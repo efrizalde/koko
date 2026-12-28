@@ -1,6 +1,8 @@
 // Settings › Plugins: explicit copies of declarations; never package files or credentials.
-import { Working } from '../kit/Working.tsx'
 import { useMemo, useState } from 'react'
+import { useApp } from '../state.ts'
+import { isConnectionPending } from '../settings/resource.ts'
+import { SkeletonSection } from '../settings/skeletons.tsx'
 import type { PluginsNetworkView } from '../../../../packages/koko-client/src/types.ts'
 import { contentsText, enabledText, pluginRows, providerName, jobText, type PluginFilter, type PluginRow } from '../../../../packages/koko-client/src/pluginSync.ts'
 import { Button } from '../kit/Button.tsx'
@@ -18,13 +20,32 @@ import { refreshPlugins, usePluginsView } from './store.ts'
 
 export function Plugins({ inlineSheet = false }: { inlineSheet?: boolean }) {
   const t = useTheme()
+  const status = useApp((s) => s.status)
   const { view, error, loading } = usePluginsView()
   const [query, setQuery] = useState(''), [filter, setFilter] = useState<PluginFilter>('all'), [limit, setLimit] = useState(50)
   // Freeze the entire review. Refreshes cannot silently change what Confirm authorizes.
   const [review, setReview] = useState<{ view: PluginsNetworkView; rows: PluginRow[]; target?: string } | null>(null)
   const all = useMemo(() => view ? pluginRows(view) : [], [view])
   const rows = useMemo(() => view ? pluginRows(view, query, filter) : [], [view, query, filter])
-  if (!view) return <Section title="Plugins"><Row title="" description={error ? <ErrorText>{error}</ErrorText> : loading ? <Working label="Reading plugins on your machines" /> : <Hint>Connect to a machine to see its plugins.</Hint>} /></Section>
+  if (!view) {
+    if (!error && (loading || isConnectionPending(status))) {
+      return (
+        <SkeletonSection
+          blockKey="plugins-loading"
+          testId="plugins-loading"
+          title="Plugins"
+          label="Reading plugins on your machines"
+          announce
+          rows={[
+            { titleWidth: 132, descWidth: 268, control: 'button' },
+            { titleWidth: 116, descWidth: 232, control: 'button' },
+            { titleWidth: 148, descWidth: 256, control: 'button' },
+          ]}
+        />
+      )
+    }
+    return <Section title="Plugins"><Row title="" description={error ? <ErrorText>{error}</ErrorText> : <Hint>Connect to a machine to see its plugins.</Hint>} /></Section>
+  }
   const jobs = view.machines.flatMap(m => m.inventory?.jobs ?? []).slice(0, 12)
   const emptyTitle = 'No plugins match'
   const emptyDescription = 'Try another filter or refresh after installing a plugin in your agent.'

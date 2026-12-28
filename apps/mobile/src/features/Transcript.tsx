@@ -85,7 +85,7 @@ function AccountWaitRow({ threadId, text }: { threadId: string; text: string }) 
   const run = (method: "threads.account_wait.continue" | "threads.interrupt", action: string) => {
     if (busy) return;
     setBusy(true);
-    rpc(method, { thread_id: threadId })
+    rpc(method, method === "threads.interrupt" ? { thread_id: threadId, seen_through: getState().threads.find((thread) => thread.id === threadId)?.last_seq } : { thread_id: threadId })
       .catch((e) => failedToast(e, action, { params: { thread_id: threadId } }))
       .finally(() => setBusy(false));
   };

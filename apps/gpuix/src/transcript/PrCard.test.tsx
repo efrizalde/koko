@@ -15,6 +15,7 @@ interface TestNode {
   id: number
   type: string
   customProps: Record<string, unknown>
+  style?: unknown
   text?: string
   children: number[]
 }
@@ -33,6 +34,9 @@ function createTreeHarness() {
         } else if (kind === 'setCustomProp') {
           const node = nodes.get(id)
           if (node) node.customProps[String(value)] = extra
+        } else if (kind === 'setStyle') {
+          const node = nodes.get(id)
+          if (node) node.style = value
         } else if (kind === 'setText') {
           const node = nodes.get(id)
           if (node) node.text = String(value)
@@ -142,7 +146,7 @@ test('PrCard omits the state wave and PrStateWave updates from the shared cache'
   }
 })
 
-test('TurnFooter places the merged PR wave after the turn timestamp', () => {
+test('TurnFooter keeps the timestamp on one line before the merged PR wave', () => {
   resetPullCacheForTest()
   setPullDetailForTest(link, mergedDetail)
   const endAt = '2026-12-18T19:23:00Z'
@@ -199,6 +203,8 @@ test('TurnFooter places the merged PR wave after the turn timestamp', () => {
     const waveIdx = nodes.findIndex((n) => n.customProps.testId === 'pr-state')
     expect(cardIdx).toBeGreaterThanOrEqual(0)
     expect(timeIdx).toBeGreaterThan(cardIdx)
+    const timeLabel = nodes.find(n => n.children.includes(nodes[timeIdx]!.id))
+    expect(timeLabel?.style).toMatchObject({ whiteSpace: 'nowrap', flexShrink: 0 })
     expect(waveIdx).toBeGreaterThan(timeIdx)
   } finally {
     root.unmount()

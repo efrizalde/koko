@@ -1,5 +1,341 @@
 [
   {
+    "version": "0.5.2",
+    "channel": "Stable",
+    "date": "2026-12-27",
+    "summary": "Clone a repository straight into a new project from desktop or mobile, see every worktree in Storage and free the safe ones, and group a project's sidebar threads by worktree. Screen readers now hear the results of dialogs, cards, and actions across the desktop, from permission and approval cards to usage, notes, and settings recovery. Transcripts, find, scrolling, and terminal decoding get faster, Settings loads with layout-matched skeletons, queued actions stay hidden until hover with a labelled Steer, usage shows what you work on most with tokens by day, and the onboarding preview draws the real composer shapes, across 82 updates.",
+    "links": [
+      {
+        "label": "Speak Usage dialog results",
+        "url": "https://github.com/efrizalde/koko/pull/2050"
+      },
+      {
+        "label": "Speak terminal sheet results",
+        "url": "https://github.com/efrizalde/koko/pull/2051"
+      },
+      {
+        "label": "Fix the review findings on Muse Code",
+        "url": "https://github.com/efrizalde/koko/pull/2054"
+      },
+      {
+        "label": "Accelerate Markdown, diffs and find jumps with Blood and TypeScript",
+        "url": "https://github.com/efrizalde/koko/pull/2057"
+      },
+      {
+        "label": "Speak merge branch results",
+        "url": "https://github.com/efrizalde/koko/pull/2059"
+      },
+      {
+        "label": "Speak Delete Pal progress",
+        "url": "https://github.com/efrizalde/koko/pull/2060"
+      },
+      {
+        "label": "Speak Space editor results",
+        "url": "https://github.com/efrizalde/koko/pull/2061"
+      },
+      {
+        "label": "Speak Describe Pal draft results",
+        "url": "https://github.com/efrizalde/koko/pull/2062"
+      },
+      {
+        "label": "Speak Add a machine results",
+        "url": "https://github.com/efrizalde/koko/pull/2063"
+      },
+      {
+        "label": "Pin borrowed draft attachments so reclaim never deletes the original file",
+        "url": "https://github.com/efrizalde/koko/pull/2064"
+      },
+      {
+        "label": "Speak avatar picker results",
+        "url": "https://github.com/efrizalde/koko/pull/2065"
+      },
+      {
+        "label": "Speak machine picker failures",
+        "url": "https://github.com/efrizalde/koko/pull/2066"
+      },
+      {
+        "label": "Speak Pal group dialog results",
+        "url": "https://github.com/efrizalde/koko/pull/2067"
+      },
+      {
+        "label": "Speak archived bar restore progress",
+        "url": "https://github.com/efrizalde/koko/pull/2068"
+      },
+      {
+        "label": "Speak settled work stop results",
+        "url": "https://github.com/efrizalde/koko/pull/2069"
+      },
+      {
+        "label": "Speak thread note results",
+        "url": "https://github.com/efrizalde/koko/pull/2070"
+      },
+      {
+        "label": "Speak New Pal dialog results",
+        "url": "https://github.com/efrizalde/koko/pull/2071"
+      },
+      {
+        "label": "Speak hand off dialog results",
+        "url": "https://github.com/efrizalde/koko/pull/2072"
+      },
+      {
+        "label": "Speak pasted-secret form results",
+        "url": "https://github.com/efrizalde/koko/pull/2073"
+      },
+      {
+        "label": "Speak Delete space progress",
+        "url": "https://github.com/efrizalde/koko/pull/2074"
+      },
+      {
+        "label": "Speak Fix with agent results",
+        "url": "https://github.com/efrizalde/koko/pull/2075"
+      },
+      {
+        "label": "Speak move bar results",
+        "url": "https://github.com/efrizalde/koko/pull/2076"
+      },
+      {
+        "label": "Speak preview recording results",
+        "url": "https://github.com/efrizalde/koko/pull/2077"
+      },
+      {
+        "label": "Speak Tidy notes results",
+        "url": "https://github.com/efrizalde/koko/pull/2078"
+      },
+      {
+        "label": "Speak armed switch cancel results",
+        "url": "https://github.com/efrizalde/koko/pull/2079"
+      },
+      {
+        "label": "Speak interface size readout",
+        "url": "https://github.com/efrizalde/koko/pull/2080"
+      },
+      {
+        "label": "Speak expired answers results",
+        "url": "https://github.com/efrizalde/koko/pull/2081"
+      },
+      {
+        "label": "Speak attachment preview results",
+        "url": "https://github.com/efrizalde/koko/pull/2082"
+      },
+      {
+        "label": "Speak large paste results",
+        "url": "https://github.com/efrizalde/koko/pull/2083"
+      },
+      {
+        "label": "Speak sign-in chip results",
+        "url": "https://github.com/efrizalde/koko/pull/2084"
+      },
+      {
+        "label": "Speak settings recovery results",
+        "url": "https://github.com/efrizalde/koko/pull/2085"
+      },
+      {
+        "label": "Speak crash offer results",
+        "url": "https://github.com/efrizalde/koko/pull/2086"
+      },
+      {
+        "label": "Speak close guard results",
+        "url": "https://github.com/efrizalde/koko/pull/2087"
+      },
+      {
+        "label": "Speak port forward results",
+        "url": "https://github.com/efrizalde/koko/pull/2088"
+      },
+      {
+        "label": "Speak locked composer bar results",
+        "url": "https://github.com/efrizalde/koko/pull/2089"
+      },
+      {
+        "label": "Speak memory warning results",
+        "url": "https://github.com/efrizalde/koko/pull/2090"
+      },
+      {
+        "label": "Index cached thread history for repeated searches",
+        "url": "https://github.com/efrizalde/koko/pull/2091"
+      },
+      {
+        "label": "Speak side question results",
+        "url": "https://github.com/efrizalde/koko/pull/2092"
+      },
+      {
+        "label": "Speak harness update results",
+        "url": "https://github.com/efrizalde/koko/pull/2093"
+      },
+      {
+        "label": "Speak shared instructions offer results",
+        "url": "https://github.com/efrizalde/koko/pull/2094"
+      },
+      {
+        "label": "Speak Notes pane results",
+        "url": "https://github.com/efrizalde/koko/pull/2095"
+      },
+      {
+        "label": "Speak secret request results",
+        "url": "https://github.com/efrizalde/koko/pull/2096"
+      },
+      {
+        "label": "Speak account offer results",
+        "url": "https://github.com/efrizalde/koko/pull/2097"
+      },
+      {
+        "label": "Speak plan strip results",
+        "url": "https://github.com/efrizalde/koko/pull/2098"
+      },
+      {
+        "label": "Speak message pin results",
+        "url": "https://github.com/efrizalde/koko/pull/2099"
+      },
+      {
+        "label": "Speak Coordinator card results",
+        "url": "https://github.com/efrizalde/koko/pull/2100"
+      },
+      {
+        "label": "Speak outside file dialog results",
+        "url": "https://github.com/efrizalde/koko/pull/2101"
+      },
+      {
+        "label": "Speak permission card results",
+        "url": "https://github.com/efrizalde/koko/pull/2102"
+      },
+      {
+        "label": "Trim scroll work and speed up terminal decoding",
+        "url": "https://github.com/efrizalde/koko/pull/2103"
+      },
+      {
+        "label": "Speak provision request results",
+        "url": "https://github.com/efrizalde/koko/pull/2104"
+      },
+      {
+        "label": "Speak schedule proposal results",
+        "url": "https://github.com/efrizalde/koko/pull/2105"
+      },
+      {
+        "label": "Audit Settings loading states and add layout-matched skeletons",
+        "url": "https://github.com/efrizalde/koko/pull/2106"
+      },
+      {
+        "label": "Speak approval card results",
+        "url": "https://github.com/efrizalde/koko/pull/2107"
+      },
+      {
+        "label": "Speak visual answer results",
+        "url": "https://github.com/efrizalde/koko/pull/2108"
+      },
+      {
+        "label": "Start the Git actions row hidden",
+        "url": "https://github.com/efrizalde/koko/pull/2109"
+      },
+      {
+        "label": "Rename in place for GitLab authors and on Bitbucket",
+        "url": "https://github.com/efrizalde/koko/pull/2110"
+      },
+      {
+        "label": "Speak password prompt results",
+        "url": "https://github.com/efrizalde/koko/pull/2113"
+      },
+      {
+        "label": "Hand back the addon a dispatched build made",
+        "url": "https://github.com/efrizalde/koko/pull/2115"
+      },
+      {
+        "label": "Refuse a stop sent before the thread was cleared",
+        "url": "https://github.com/efrizalde/koko/pull/2116"
+      },
+      {
+        "label": "Speak held message results",
+        "url": "https://github.com/efrizalde/koko/pull/2118"
+      },
+      {
+        "label": "Let an agent propose steer-or-start delivery",
+        "url": "https://github.com/efrizalde/koko/pull/2119"
+      },
+      {
+        "label": "Speak question deadline results",
+        "url": "https://github.com/efrizalde/koko/pull/2120"
+      },
+      {
+        "label": "Clean up finished one-time schedules after a grace period",
+        "url": "https://github.com/efrizalde/koko/pull/2121"
+      },
+      {
+        "label": "Name every forge in empty and row copy",
+        "url": "https://github.com/efrizalde/koko/pull/2122"
+      },
+      {
+        "label": "Queue a remote new chat when its machine drops mid-create",
+        "url": "https://github.com/efrizalde/koko/pull/2124"
+      },
+      {
+        "label": "Attach the marked region, and land the crop frame",
+        "url": "https://github.com/efrizalde/koko/pull/2125"
+      },
+      {
+        "label": "Land two stacked fixes that merged into already landed branches",
+        "url": "https://github.com/efrizalde/koko/pull/2126"
+      },
+      {
+        "label": "Record one-hour cache writes and the fast speed tier",
+        "url": "https://github.com/efrizalde/koko/pull/2129"
+      },
+      {
+        "label": "Keep force-added ignored files on rewind",
+        "url": "https://github.com/efrizalde/koko/pull/2130"
+      },
+      {
+        "label": "Recap each finished turn in the attention list",
+        "url": "https://github.com/efrizalde/koko/pull/2131"
+      },
+      {
+        "label": "Clean up clones interrupted by shutdown",
+        "url": "https://github.com/efrizalde/koko/pull/2132"
+      },
+      {
+        "label": "Clone a repository into a new project",
+        "url": "https://github.com/efrizalde/koko/pull/2133"
+      },
+      {
+        "label": "Clone a repository from desktop and mobile",
+        "url": "https://github.com/efrizalde/koko/pull/2134"
+      },
+      {
+        "label": "List every worktree and free the safe ones",
+        "url": "https://github.com/efrizalde/koko/pull/2135"
+      },
+      {
+        "label": "Show worktrees in Storage and free the safe ones",
+        "url": "https://github.com/efrizalde/koko/pull/2136"
+      },
+      {
+        "label": "Hide queued actions at rest and show labelled Steer on hover",
+        "url": "https://github.com/efrizalde/koko/pull/2137"
+      },
+      {
+        "label": "Show what you work on most and tokens by day",
+        "url": "https://github.com/efrizalde/koko/pull/2138"
+      },
+      {
+        "label": "Group a project's threads by worktree",
+        "url": "https://github.com/efrizalde/koko/pull/2139"
+      },
+      {
+        "label": "Recovery screen when Koko can't start",
+        "url": "https://github.com/efrizalde/koko/pull/2140"
+      },
+      {
+        "label": "Animate Stop into Send on a single composer button",
+        "url": "https://github.com/efrizalde/koko/pull/2142"
+      },
+      {
+        "label": "Record keyboard chord in gitleaks ignore",
+        "url": "https://github.com/efrizalde/koko/pull/2143"
+      },
+      {
+        "label": "Draw the real composer shapes in the Look & Feel preview",
+        "url": "https://github.com/efrizalde/koko/pull/2144"
+      }
+    ]
+  },
+  {
     "version": "0.5.1",
     "channel": "Stable",
     "date": "2026-12-27",

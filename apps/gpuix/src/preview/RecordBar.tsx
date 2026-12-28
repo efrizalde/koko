@@ -16,7 +16,9 @@ import { ink, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { resolveAction } from '../problems/actions.ts'
 import { getState } from '../state.ts'
 import { formatBytes, formatDuration } from './recordTimeline.ts'
-import { dismissRecording, retryExport, saveRecordingCopy, setRecordSettings, startRecording, stopRecording, useRecording } from './recorder.ts'
+import { dismissRecording, recordState, retryExport, saveRecordingCopy, setRecordSettings, startRecording, stopRecording, useRecording } from './recorder.ts'
+import { nextSavedCopyAttempt, offerRecordSpoken, recordSpoken, runSavedCopy, savedCopySignature } from './recordSpoken.ts'
+import { toastProblem } from '../problems/toast.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
 const recordIcon = glyph('record')
@@ -83,17 +85,27 @@ export function RecordStrip({ threadId }: { threadId: string }) {
   const t = useTheme(), s = useRecording(threadId)
   const elapsed = useElapsed(s.startedAt, s.phase === 'recording')
   const { renderer } = useGpuix()
-  const [saved, setSaved] = useState<string | null>(null)
+  const [savedCopy, setSavedCopy] = useState<{ threadId: string, resultPath: string, target: string, attempt: number } | null>(null)
+  const saved = savedCopy?.threadId === threadId && savedCopy.resultPath === s.result?.path ? savedCopy.target : null
+  const line = recordSpoken(s, saved)
+  const signature = saved && savedCopy ? savedCopySignature(s.revision, saved, savedCopy.attempt) : `${s.revision}:`
+  useEffect(() => {
+    offerRecordSpoken(threadId, signature, line)
+  }, [threadId, signature, line])
   if (s.phase === 'idle') return null
-  const saveCopy = async () => {
-    const folders = await renderer?.promptForPaths?.({ directories: true, files: false, prompt: 'Save recording' })
-    const folder = folders?.[0]
-    if (!folder) return
-    const target = saveRecordingCopy(threadId, folder)
-    if (target) setSaved(target)
-  }
   const owner = browserOwner(threadId)
   const projectId = getState().threads.find(thread => thread.id === owner)?.project_id ?? ''
+  const saveCopy = () => runSavedCopy(async () => {
+    const resultPath = s.result?.path
+    if (!resultPath) return
+    if (!renderer?.promptForPaths) throw new Error('The folder picker is not available.')
+    const folders = await renderer.promptForPaths({ directories: true, files: false, prompt: 'Save recording' })
+    const folder = folders?.[0]
+    if (!folder || recordState(threadId).result?.path !== resultPath) return
+    const target = saveRecordingCopy(threadId, folder)
+    if (!target) throw new Error('The recording is no longer available to copy.')
+    setSavedCopy({ threadId, resultPath, target, attempt: nextSavedCopyAttempt() })
+  }, error => toastProblem(error, { action: 'save a copy of the recording', projectId, retry: () => void saveCopy() }))
   const install = s.needsFfmpeg ? resolveAction({ id: 'install_tool', label: 'Install ffmpeg', params: { tool: 'ffmpeg' } }, { projectId, retry: () => void retryExport(threadId) }, 'preview-record-install') : null
   return <div testId="preview-record-strip" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 36, flexShrink: 0, paddingLeft: 10, paddingRight: 8, paddingTop: 4, paddingBottom: 4, borderBottomWidth: 1, borderColor: t.surfaceDivider, backgroundColor: t.buttonSecondary }}>
     {s.phase === 'recording' && <>

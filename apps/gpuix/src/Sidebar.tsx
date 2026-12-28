@@ -47,6 +47,8 @@ import {
   GoneCopyRow,
   OlderRow,
   SnoozedRow,
+  toggleWorktreeFold,
+  WorktreeRow,
   ArchivedRow,
   ProjectHeader,
   RecentsHeader,
@@ -133,6 +135,8 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
   const composerDrafts = useNav((s) => s.composerDrafts)
   const olderOpen = useNav((s) => s.olderOpen)
   const snoozedOpen = useNav((s) => s.snoozedOpen)
+  const groupByWorktree = useNav((s) => s.groupByWorktree)
+  const worktreeFolded = useNav((s) => s.worktreeFolded)
   // Advances at each failed-attention expiry so rows rebuild and markers clear live.
   const attentionNow = useNav((s) => s.attentionNow)
   const archivedCounts = useApp((s) => s.archivedCounts)
@@ -153,13 +157,13 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
       showAll,
       omitted,
       expanded,
-      nav: { children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, hideEmptyProjects, heldProjects, activityCollapsed, settled, pending },
+      nav: { children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, hideEmptyProjects, groupByWorktree, worktreeFolded, heldProjects, activityCollapsed, settled, pending },
       archivedCounts,
       goneCopies: goneCopiesOf,
       now: Date.now(),
       space: { id: space?.id ?? null, count: spaceCount },
     }),
-    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, hideEmptyProjects, heldProjects, activityCollapsed, settled, pending],
+    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, manualUnread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, hideEmptyProjects, groupByWorktree, worktreeFolded, heldProjects, activityCollapsed, settled, pending],
   )
   const rows = useMemo(() => buildRows(rowInput), [rowInput])
   const filterShowing = rows.filter((row) => row.kind === 'thread').length
@@ -300,6 +304,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
         else if (row.kind === 'more') (row.older ? loadOlder : toggleMore)(row.projectId)
         else if (row.kind === 'older') toggleOlder(row.projectId)
         else if (row.kind === 'snoozed') toggleSnoozed(row.projectId)
+        else if (row.kind === 'worktree') toggleWorktreeFold(row.projectId, row.cluster)
         else if (row.kind === 'archived') setNav({ archived: { projectId: row.projectId } })
         return
       case 'right':
@@ -308,6 +313,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
         else if ((row.kind === 'thread' || row.kind === 'child') && row.childCount > 0 && !row.childrenOpen) toggleChildren(row.thread.id, true)
         else if (row.kind === 'older' && !row.open) toggleOlder(row.projectId)
         else if (row.kind === 'snoozed' && !row.open) toggleSnoozed(row.projectId)
+        else if (row.kind === 'worktree' && !row.open) toggleWorktreeFold(row.projectId, row.cluster)
         return
       case 'left':
         if (row.kind === 'project' && row.open) toggleProjectRow(row.project.id)
@@ -315,6 +321,7 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
         else if ((row.kind === 'thread' || row.kind === 'child') && row.childrenOpen) toggleChildren(row.thread.id, false)
         else if (row.kind === 'older' && row.open) toggleOlder(row.projectId)
         else if (row.kind === 'snoozed' && row.open) toggleSnoozed(row.projectId)
+        else if (row.kind === 'worktree' && row.open) toggleWorktreeFold(row.projectId, row.cluster)
         return
     }
   }, [moveCursor, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder])
@@ -708,6 +715,7 @@ function sameSidebarRow(a: Row, b: Row): boolean {
     }
     case 'older': return a.projectId === (b as typeof a).projectId && a.open === (b as typeof a).open
     case 'snoozed': return a.projectId === (b as typeof a).projectId && a.open === (b as typeof a).open
+    case 'worktree': { const o = b as typeof a; return a.projectId === o.projectId && a.cluster === o.cluster && a.label === o.label && a.count === o.count && a.open === o.open }
     case 'archived': return a.projectId === (b as typeof a).projectId
     case 'no-threads': return true
     case 'empty-space': return a.onlySpace === (b as typeof a).onlySpace
@@ -791,6 +799,8 @@ function renderRow(row: Row, ctx: RowContext) {
       return <MoreRow key={row.key} projectId={row.projectId} projectName={row.projectName} count={row.count} showAll={row.showAll} older={row.older} onToggle={row.older ? ctx.loadOlder : ctx.toggleMore} kb={ctx.kb} cursorFocused={focused} />
     case 'older':
       return <OlderRow key={row.key} projectId={row.projectId} open={row.open} onToggle={ctx.toggleOlder} kb={ctx.kb} cursorFocused={focused} />
+    case 'worktree':
+      return <WorktreeRow key={row.key} rowKey={row.key} projectId={row.projectId} cluster={row.cluster} label={row.label} count={row.count} open={row.open} kb={ctx.kb} cursorFocused={focused} />
     case 'snoozed':
       return <SnoozedRow key={row.key} projectId={row.projectId} open={row.open} onToggle={ctx.toggleSnoozed} kb={ctx.kb} cursorFocused={focused} />
     case 'archived':

@@ -9,7 +9,8 @@ import { editorHasFocus, noteEditorFocus } from '../dock/editorFocus.ts'
 import { setNav } from '../nav/store.ts'
 import { resetAllBindings, setCommandBinding } from '../nav/keybindings.ts'
 import { findRowIndex, pageInTarget, type FindRowInfo } from './jump.ts'
-import { findRanges, matchesBefore, nthMatch, resolveSearchHit, searchHitPageDirection, searchJumpTarget, stepIndex, targetOf } from './model.ts'
+import { answerMatch, findRanges, matchesBefore, nthMatch, resolveSearchHit, searchHitPageDirection, searchJumpTarget, stepIndex, targetOf } from './model.ts'
+import { bloodMatch } from '../transcript/blood.ts'
 import { closeFind, findCount, findDay, findKey, findRange, getFind } from './store.ts'
 import { onFindKey } from './keys.ts'
 
@@ -50,6 +51,38 @@ test('ASCII hits preserve offsets, case rules and non-overlapping matches', () =
   expect(findRanges('abc', '', true)).toEqual([])
   // Even an ASCII haystack can match a Unicode query after normalization.
   expect(findRanges('K', 'K', true)).toEqual([[0, 1]])
+})
+
+test('one answer target follows edits, changed queries and repeated matches', () => {
+  const target = targetOf([hit(1, 'message', 0)], 0, 1)!
+  expect(answerMatch(target, 'abc abc', 'abc')).toBe(0)
+  expect(answerMatch(target, 'abc abc', 'abc')).toBe(0)
+  expect(answerMatch(target, 'abc abc', 'bc')).toBe(1)
+  expect(answerMatch(target, 'xabc abc', 'bc')).toBe(2)
+  target.occurrence = 1
+  expect(answerMatch(target, 'xabc abc', 'bc')).toBe(6)
+})
+
+test('Blood jumps to non-overlapping ASCII matches and defers ambiguous edges', () => {
+  const text = 'aAaAa ABC\r\n' + '.'.repeat(8192) + 'aBc'
+  expect(bloodMatch(text, 'AA', 1)).toBe(2)
+  expect(bloodMatch(text, 'ABC', 9)).toBe(text.length - 3)
+  expect(bloodMatch(text, 'absent', 0)).toBe(-1)
+  expect(nthMatch(text, 'ABC', true, 9)).toBe(6)
+  expect(nthMatch(text, '\r', false, 0)).toBe(-1)
+  expect(bloodMatch(text + '\u0301', 'abc', 1)).toBeUndefined()
+  expect(nthMatch(text + '\u0301', 'abc', false, 1)).toBe(6)
+  expect(nthMatch('K' + text, 'k', false, 0)).toBe(0)
+  expect(bloodMatch('a'.repeat(262144), 'a', 2)).toBeUndefined()
+  expect(nthMatch('a'.repeat(262144), 'a', false, 2)).toBe(2)
+})
+
+test('Unicode jumps across a newline keep grapheme boundaries and the last visible hit', () => {
+  const text = 'café' + '.'.repeat(4096) + '\n\u0301cafe\u0301\r\n' + '.'.repeat(4096) + '\n👍🏽 café'
+  for (const query of ['\u0301', 'CAFÉ', '👍', 'fa', 'café']) {
+    const hits = findRanges(text, query, false)
+    for (const n of [0, 1, 8]) expect(nthMatch(text, query, false, n)).toBe(hits[Math.min(n, hits.length - 1)]?.[0] ?? -1)
+  }
 })
 
 describe('composed and decomposed spellings', () => {

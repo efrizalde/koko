@@ -17,6 +17,7 @@ import { applyQueueMove, queueMoveAnchor, type QueueMoveDirection } from '../../
 import { previousQueuedId } from '../../../../packages/koko-client/src/queueMerge.ts'
 import { queueHoldMayChange } from '../../../../packages/koko-client/src/queueHold.ts'
 import { OfflineError } from '../../../../packages/koko-client/src/machines.ts'
+import { ConnectionClosedError, isOutcomeUnknown } from '../../../../packages/koko-client/src/client.ts'
 import { isSteerTurnEnded, runningTurnId } from '../../../../packages/koko-client/src/steering.ts'
 import { uploadMediaType } from '../../../../packages/koko-client/src/mediaTypes.ts'
 import { TEXT_PREVIEW_BYTES, textPreviewRange } from '../../../../packages/koko-client/src/textPreview.ts'
@@ -34,7 +35,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { useRef, useSyncExternalStore } from 'react'
 import { clientFor, machineHub } from '../machines/index.ts'
-import { localClient, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneIds, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent, onThreadClosed, threadShownInPane } from '../state.ts'
+import { localClient, seenThrough, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneIds, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent, onThreadClosed, threadShownInPane } from '../state.ts'
 import type { MentionPart } from '../../../../packages/koko-client/src/userInput.ts'
 import type { QuestionDraftAttachment } from '../../../../packages/koko-client/src/questionDrafts.ts'
 import type {
@@ -1116,7 +1117,7 @@ export async function steerQueued(threadId: ThreadId, item: QueuedMessage, onFee
 }
 
 export async function interruptThread(threadId: ThreadId) {
-  await rpc(threadId).call('threads.interrupt', { thread_id: threadId })
+  await rpc(threadId).call('threads.interrupt', { thread_id: threadId, seen_through: seenThrough(threadId) })
 }
 
 /** A new chat from the home screen, optimistic (`composer/newChats.ts`): the thread gets its id here, its row and page show
@@ -1160,7 +1161,7 @@ export function launchNewChat(opts: {
  *  later answers a repeat from the first delivery. */
 export async function createOnMachine(target: Pick<MachineChoice, 'machineId' | 'state'>, params: ThreadsCreateParams & { thread_id: ThreadId }): Promise<Thread | QueuedCreate> {
   if (target.state === 'online') {
-    try { return await clientFor(target.machineId).call('threads.create', params) } catch (error) { if (!(error instanceof OfflineError)) throw error }
+    try { return await clientFor(target.machineId).call('threads.create', params) } catch (error) { if (!lostOnTheWay(error, params)) throw error }
   }
   // Too large to queue: hold the chat in this app instead of failing it (`composer/heldChat.ts`).
   // At or under the limit it queues through the outbox exactly as before, app closed or not.
@@ -1176,6 +1177,17 @@ export async function createOnMachine(target: Pick<MachineChoice, 'machineId' | 
     if (isQueuedAttachmentRefusal(error)) return holdCreate(target.machineId, params)
     throw error
   }
+}
+
+/** Whether a create to an online machine failed only because the connection went (#534), so the outbox can carry it.
+ *  `OfflineError`: the machine was already away. A plain closed connection: dropped before the request went out. A drop
+ *  after it went out leaves the outcome unknown, and the queued copy is still safe: the daemon answers a repeat of the
+ *  same thread and message ids from the first delivery (`finish_client_create`), so the chat is never made twice. Without
+ *  a message id that repeat can't be matched, so the failure shows instead. Anything the daemon answered (a refusal, a
+ *  bad project) is not a lost connection and fails as before. */
+function lostOnTheWay(error: unknown, params: ThreadsCreateParams): boolean {
+  if (!(error instanceof ConnectionClosedError)) return false
+  return !isOutcomeUnknown(error) || !!params.message_id
 }
 
 /** The chats this window holds for away machines; made on first use, like the hub it watches. */
@@ -1300,6 +1312,21 @@ export async function assetExists(assetId: string, threadId?: ThreadId, machineI
     return response.status !== 404
   } catch {
     return true
+  }
+}
+
+/** Pin borrowed draft attachments on their machine (#1877), so reclaim
+ * keeps the original file while this draft holds it. True only when the pin
+ * landed: an older daemon without the method, or one away, answers false so
+ * the caller retries on reconnect instead of remembering a pin that never
+ * happened. */
+export async function pinBorrowedAssets(assetIds: string[], threadId?: ThreadId, machineId?: MachineId): Promise<boolean> {
+  if (!assetIds.length) return true
+  try {
+    await assetsOwner(threadId, machineId).call('assets.pin', { asset_ids: assetIds })
+    return true
+  } catch {
+    return false
   }
 }
 

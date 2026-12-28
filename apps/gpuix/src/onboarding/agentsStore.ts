@@ -246,14 +246,15 @@ export async function openSheet(kind: ProviderKind, mode: SheetMode) {
   const command = agentCommand(kind, mode === 'login' ? 'login' : mode, activeEnvironment().local ? process.platform : 'linux')
   if (!client || !command) return
   const name = AGENT_NAMES[kind]
-  agents.set({ popover: null, sheet: { kind, mode, title: mode === 'login' ? `Sign in to ${name}` : mode === 'update' ? `Update ${name}` : `Install ${name}`, command, info: null, exited: false, error: null } })
+  const sheet: Sheet = { kind, mode, title: mode === 'login' ? `Sign in to ${name}` : mode === 'update' ? `Update ${name}` : `Install ${name}`, command, info: null, exited: false, error: null }
+  agents.set({ popover: null, sheet })
   setOverride(kind, 'installing')
   try {
-    const wanted = (info: TerminalInfo) => { const live = agents.get().sheet; return live?.kind === kind && (!live.info || live.info.id === info.id) }
+    const wanted = (info: TerminalInfo) => { const live = agents.get().sheet; return live === sheet || live?.info?.id === info.id }
     const info = await openTypedTerminal(client, command, { cwd: activeEnvironment().local ? homedir() : '/', wanted, later })
-    if (info) agents.set((s) => ({ sheet: s.sheet ? { ...s.sheet, info } : s.sheet }))
+    if (info) agents.set((s) => ({ sheet: s.sheet === sheet ? { ...sheet, info } : s.sheet }))
   } catch (error) {
-    agents.set((s) => ({ sheet: s.sheet ? { ...s.sheet, error: describe(error, { action: 'open a terminal' }).body } : s.sheet }))
+    agents.set((s) => ({ sheet: s.sheet === sheet ? { ...sheet, error: describe(error, { action: 'open a terminal' }).body } : s.sheet }))
   }
 }
 

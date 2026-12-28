@@ -43,7 +43,8 @@ import { CardShell, DigitKey, ExpandLink, HintText, Hints, Kbd, OptionList, Opti
 import { focusCard } from './ui.ts'
 import { keyboardAnswer } from './Panel.tsx'
 import { DeadlineHint, usePauseController } from './Deadline.tsx'
-import { actOnRequest, refreshProgress, useRequestProgress } from './progress.ts'
+import { useThreadLive } from '../state.ts'
+import { actOnRequest, followDeadlineProgress, useRequestProgress } from './progress.ts'
 import { clearQuestionDraft, markQuestionDraftRestorePending, questionDraft, saveQuestionDraft } from './questionDrafts.ts'
 import { isPrimary } from '../platform/keys.ts'
 import { A } from '../motion/actionGlyphs.ts'
@@ -494,7 +495,7 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
   const fit = (need: { full: number; short: number }) => room >= need.full ? 'full' : room >= need.short ? 'short' : 'none'
   const enterHint = direct || reviewing ? 'to send' : last ? 'to review' : 'for the next question'
   let hint: ReactNode
-  if (deadline) hint = <><DeadlineHint approvalId={deadline.approvalId} deadline={deadline.deadline} chosen={specs.length === 1 && defaults(specs[0]!) >= 0 ? specs[0]!.options[defaults(specs[0]!)]!.label : null} /><WaitForMe approvalId={deadline.approvalId} disabled={busy} /></>
+  if (deadline) hint = <><DeadlineHint approvalId={deadline.approvalId} threadId={threadId ?? ''} deadline={deadline.deadline} chosen={specs.length === 1 && defaults(specs[0]!) >= 0 ? specs[0]!.options[defaults(specs[0]!)]!.label : null} /><WaitForMe approvalId={deadline.approvalId} disabled={busy} /></>
   else if (reviewing) hint = <HintText>Check your answers before sending.</HintText>
   else if (editing) {
     const shown = fit(fieldHint)
@@ -685,7 +686,11 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const deadline = questionDeadline(approval)
-  useEffect(() => { if (deadline) void refreshProgress(approval.thread_id) }, [approval.id])
+  // The shell keeps following this deadline after the card leaves, so a
+  // remote pause, hold, or answer still reaches its spoken timers. A
+  // machine that was away at mount is retried when its thread is live.
+  const threadLive = useThreadLive(approval.thread_id)
+  useEffect(() => { if (deadline) followDeadlineProgress(approval.thread_id, approval.id) }, [approval.id, approval.thread_id, threadLive])
   const elicitation = approval.tool_name === 'mcp_elicitation'
   const isUrl = elicitation && input.mode === 'url'
   const schema = record(input.requestedSchema ?? input.requested_schema)

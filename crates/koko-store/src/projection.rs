@@ -178,6 +178,7 @@ impl TranscriptLookup {
 
 #[derive(Default, Clone)]
 pub struct TranscriptFold {
+    pub(crate) find_index: crate::find::FindIndex,
     lookup: TranscriptLookup,
     out: Vec<TranscriptEntry>,
     turn_started_at: std::collections::HashMap<TurnId, chrono::DateTime<chrono::Utc>>,
@@ -252,6 +253,7 @@ impl TranscriptFold {
     }
 
     pub fn apply(&mut self, ev: &ThreadEvent) {
+        self.find_index.take();
         let start = self.out.len();
         // A retried message written again supersedes its old copy in place
         // in the row list, shifting indices the lookup holds.
@@ -332,6 +334,7 @@ impl TranscriptFold {
         if count == 0 {
             return Vec::new();
         }
+        self.find_index.take();
         let drained: Vec<TranscriptEntry> = self.out.drain(..count).collect();
         // Row indices moved: rebuild the assistant/turn index over what
         // stays. Seen user message ids stay seen, so a repeated prompt event

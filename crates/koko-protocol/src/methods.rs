@@ -268,10 +268,129 @@ pub enum StorageReclaimStatus {
 }
 
 method!(StorageStatsGet, "storage.stats", Some(Scope::OrchestrationRead), Empty, StorageStats);
+
+/// Pin uploads a composer draft borrowed from a sent prompt (#1877): the
+/// daemon keeps each file while the pin lease lasts, even if the original
+/// thread is deleted, so removing the attachment from the draft or clearing
+/// the draft can never lose the original file. Clients renew on restore and
+/// on draft load; an abandoned draft's pin expires on its own.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct AssetsPinParams {
+    pub asset_ids: Vec<crate::AssetId>,
+}
+method!(AssetsPin, "assets.pin", Some(Scope::OrchestrationOperate), AssetsPinParams, Empty);
 // Start compacting the database in the background. Progress arrives as
 // `storage.reclaim.progress`; `storage.stats` reports it too.
 method!(StorageReclaim, "storage.reclaim", Some(Scope::OrchestrationOperate), Empty, StorageReclaimStatus);
 pub const STORAGE_RECLAIM_PROGRESS_NOTIFICATION: &str = "storage.reclaim.progress";
+
+// ---- worktrees in Storage (#1071) ----
+
+/// `storage.worktrees`: every Koko-managed thread worktree on this machine, or one project's.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct StorageWorktreesParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+}
+
+/// Whether bulk free-up may remove a worktree, and if not, why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorktreeHealth {
+    /// Free up removes it: unused, clean, its branch landed, and only build output is ignored.
+    Safe,
+    /// A running turn, queued message, session, terminal, process or another conversation uses it.
+    InUse,
+    /// Uncommitted changes.
+    Dirty,
+    /// Its branch has commits that haven't landed in the main branch.
+    Unmerged,
+    /// Ignored files other than build output (a local `.env`, say) would go with it.
+    IgnoredFiles,
+    /// Made in the last day by a conversation that isn't archived.
+    New,
+    /// The folder is already gone; nothing to free.
+    Missing,
+    /// Koko can't check it (another repository, outside the managed folder, changed outside Koko).
+    Blocked,
+}
+
+/// A conversation that used a worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeThreadRef {
+    pub thread_id: ThreadId,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StorageWorktree {
+    pub path: String,
+    pub project_id: ProjectId,
+    pub project_name: String,
+    pub branch: String,
+    pub health: WorktreeHealth,
+    /// What keeps it from being safe, in plain words. Empty when safe.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
+    pub threads: Vec<WorktreeThreadRef>,
+    /// Estimated space on disk from the last measurement (`cleanup.worktree.usage`), when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_bytes: Option<u64>,
+    /// Of that, the build output free-up removes first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_output_bytes: Option<u64>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StorageWorktreesResult {
+    /// By project name, then path.
+    pub worktrees: Vec<StorageWorktree>,
+}
+method!(StorageWorktrees, "storage.worktrees", Some(Scope::OrchestrationRead), StorageWorktreesParams, StorageWorktreesResult);
+
+/// `storage.worktrees.free`: remove the listed worktrees that are still safe. Each is checked again just before
+/// removal, its build output goes first, removal never forces, and the branch and conversation stay.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StorageWorktreesFreeParams {
+    /// Paths from `storage.worktrees`. Any other path is refused.
+    pub paths: Vec<String>,
+    /// The view free-up was started from: a path outside this project is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeFreed {
+    pub path: String,
+    /// The estimate it had before removal, when measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeKept {
+    pub path: String,
+    pub health: WorktreeHealth,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct StorageWorktreesFreeResult {
+    pub removed: Vec<WorktreeFreed>,
+    /// Worktrees that turned unsafe since the list, or failed to remove.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<WorktreeKept>,
+}
+method!(
+    StorageWorktreesFree,
+    "storage.worktrees.free",
+    Some(Scope::OrchestrationOperate),
+    StorageWorktreesFreeParams,
+    StorageWorktreesFreeResult
+);
 
 // ---- unrecognized provider event diagnostics ----
 
@@ -1941,6 +2060,81 @@ pub struct CloneProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes_per_sec: Option<u64>,
 }
+/// Clone a repository by its address into a new folder on this machine and add it as a project (#461).
+/// Answers at once with the clone; it runs in the background, and `projects.clone.list` shows its progress.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsCloneStartParams {
+    /// What `git clone` takes: an https or ssh address, `user@host:path`, or a `file://` path.
+    pub url: String,
+    /// The folder to clone into. Absent: a folder named after the repository, beside most of this
+    /// machine's projects (else `~/projects`), with `-2`, `-3`… when the name is taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The project's name; the folder's name when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<SpaceId>,
+    /// Fetch only the newest commit (`--depth 1`) for a fast first look.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shallow: bool,
+}
+/// Where a clone started by `projects.clone.start` stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectCloneStatus {
+    Cloning,
+    Failed,
+    Done,
+}
+/// One clone started by `projects.clone.start`, kept in memory until it is dismissed or the daemon restarts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectClone {
+    pub id: String,
+    /// The address without credentials.
+    pub url: String,
+    pub path: String,
+    pub name: String,
+    pub shallow: bool,
+    pub status: ProjectCloneStatus,
+    /// Live progress while cloning, as git last reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<CloneProgress>,
+    /// Why the last try failed: network, sign-in, not found, disk, or cancelled, with what to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<crate::rpc::Problem>,
+    /// The project it became, once done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    pub started_at: chrono::DateTime<chrono::Utc>,
+}
+method!(ProjectsCloneStart, "projects.clone.start", Some(Scope::OrchestrationOperate), ProjectsCloneStartParams, ProjectClone);
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsCloneListParams {}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsCloneListResult {
+    /// Newest first.
+    pub clones: Vec<ProjectClone>,
+}
+method!(ProjectsCloneList, "projects.clone.list", Some(Scope::OrchestrationRead), ProjectsCloneListParams, ProjectsCloneListResult);
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsCloneRefParams {
+    pub clone_id: String,
+}
+// Stop a running clone. Its partial folder is removed and nothing is added; it stays listed as cancelled.
+method!(ProjectsCloneCancel, "projects.clone.cancel", Some(Scope::OrchestrationOperate), ProjectsCloneRefParams, Empty);
+/// Try a failed or cancelled clone again, into the same folder.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsCloneRetryParams {
+    pub clone_id: String,
+    /// Clone only the newest commit this time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shallow: bool,
+}
+method!(ProjectsCloneRetry, "projects.clone.retry", Some(Scope::OrchestrationOperate), ProjectsCloneRetryParams, ProjectClone);
+// Forget a finished, failed or cancelled clone. A running one is refused: cancel it first.
+method!(ProjectsCloneDismiss, "projects.clone.dismiss", Some(Scope::OrchestrationOperate), ProjectsCloneRefParams, Empty);
+
 method!(
     ProjectsMembersStatus,
     "projects.members.status",
@@ -3183,7 +3377,17 @@ pub struct ThreadsAnswerParams {
 }
 method!(ThreadsAnswer, "threads.answer", Some(Scope::OrchestrationOperate), ThreadsAnswerParams, Empty);
 method!(ThreadsCompact, "threads.compact", Some(Scope::OrchestrationOperate), ThreadsInterruptParams, ThreadsSendResult);
-method!(ThreadsInterrupt, "threads.interrupt", Some(Scope::OrchestrationOperate), ThreadsInterruptParams, Empty);
+/// `threads.interrupt`: stop the running turn. `seen_through` is the newest event sequence the
+/// sender's view of the thread holds. A stop whose view predates the thread's latest session clear
+/// was meant for a round that is gone (#869): the daemon refuses it before interrupting anything or
+/// touching the queue. Without it (older clients, or a sender with no view) a stop acts as before.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsStopParams {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_through: Option<EventSeq>,
+}
+method!(ThreadsInterrupt, "threads.interrupt", Some(Scope::OrchestrationOperate), ThreadsStopParams, Empty);
 // `/clear`: close the thread's agent and start its next turn in a fresh provider session (same harness, account,
 // model, effort and mode). The transcript stays, with a `SessionCleared` divider. Refused while a turn runs.
 // Daemons that have it list `session.clear.v1` in `daemon.info` features.
@@ -9285,6 +9489,7 @@ registry!(
     DaemonDrain,
     DaemonDrainCancel,
     StorageStatsGet,
+    AssetsPin,
     StorageReclaim,
     DiagnosticsUnrecognized,
     DiagnosticsClear,
@@ -9340,6 +9545,8 @@ registry!(
     DaemonUpdateRun,
     AppUpdaterAttach,
     AppUpdaterReport,
+    StorageWorktrees,
+    StorageWorktreesFree,
     ProjectsList,
     ProjectsBrowse,
     ProjectsAdd,
@@ -9347,6 +9554,11 @@ registry!(
     ProjectsMembersRetry,
     ProjectsMembersCancel,
     ProjectsMembersDismiss,
+    ProjectsCloneStart,
+    ProjectsCloneList,
+    ProjectsCloneCancel,
+    ProjectsCloneRetry,
+    ProjectsCloneDismiss,
     ProjectsRemove,
     ProjectsScanRepos,
     ProjectsMembersStatus,

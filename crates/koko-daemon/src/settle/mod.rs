@@ -409,6 +409,12 @@ fn usage_cache() -> &'static Mutex<HashMap<PathBuf, (Instant, CleanupWorktreeUsa
     CACHE.get_or_init(Default::default)
 }
 
+/// The last measurement of a worktree, however old, for estimates shown before anyone measures again.
+pub(crate) fn cached_usage(path: &Path) -> Option<CleanupWorktreeUsage> {
+    let root = std::fs::canonicalize(path).ok()?;
+    usage_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&root).map(|(_, usage)| usage.clone())
+}
+
 fn forget_usage(path: &Path) {
     let mut cache = usage_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     cache.retain(|cached, _| !cached.starts_with(path) && std::fs::canonicalize(path).map_or(true, |path| !cached.starts_with(path)));
@@ -529,6 +535,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             last_turn_attention: None,
+            recap: None,
             problem: None,
             archived_with: None,
             diff_layout: None,

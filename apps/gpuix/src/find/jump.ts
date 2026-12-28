@@ -4,7 +4,7 @@
 // through the virtual rows and the block that draws the match is placed a third of the way down the viewport, unless it is
 // already in view.
 import type { Block, TurnGroup } from '../../../../packages/koko-client/src/transcript.ts'
-import { needsOlderPage, nthMatch, type FindTarget } from './model.ts'
+import { answerMatch, needsOlderPage, type FindTarget } from './model.ts'
 
 /** Older pages loaded at most for one jump (each is several whole turns). */
 export const MAX_FIND_PAGES = 400
@@ -48,7 +48,7 @@ export function findRowIndex(rows: readonly FindRowInfo[], target: FindTarget, q
   if (turnAt < 0) return { index: -1 }
   const turn = rows[turnAt]!.turn
   if (turn.answer?.seq === target.seq && target.part === 'message') {
-    const at = nthMatch(turn.answer.text, query, false, target.occurrence)
+    const at = answerMatch(target, turn.answer.text, query)
     if (at >= 0) {
       let header: { index: number; partKey: string } | null = null
       for (let i = turnAt + 1; i < rows.length && rows[i]!.turn === turn; i++) {

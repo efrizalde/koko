@@ -207,9 +207,9 @@ export function newSchedule(prompt = '', projectId: ProjectId | null = null, opt
   setSchedules({ openId: null, creating: { prompt, projectId, nonce: Date.now(), ...options } })
 }
 
-/** Newest first by creation, as the list shows them. */
+/** Newest first by creation, as the list shows them, with finished one-time schedules due for cleanup after the rest (#1523). */
 export function sortedSchedules(map: Record<string, ListedSchedule>): ListedSchedule[] {
-  return Object.values(map).sort((a, b) => b.created_at.localeCompare(a.created_at))
+  return Object.values(map).sort((a, b) => Number(!!a.cleanup_at) - Number(!!b.cleanup_at) || b.created_at.localeCompare(a.created_at))
 }
 
 // ---- the machines ----

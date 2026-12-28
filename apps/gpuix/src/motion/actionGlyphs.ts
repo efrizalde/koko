@@ -8,6 +8,8 @@
 import { glyph, identityGlyph } from '../icons.tsx'
 
 export const A = {
+  /** Clone a repository from its web address into a new project (#461). */
+  cloneRepository: glyph('globe'),
   agentMenu: glyph('more'),
   machineMenu: glyph('more'),
   menuIssue: glyph('more'),

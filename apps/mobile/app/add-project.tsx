@@ -12,7 +12,9 @@ import {
 } from "../../../packages/koko-client/src/groups";
 import { supportsProjectRoots } from "../../../packages/koko-client/src/projectRoots";
 import { PROJECT_ROOTS_MAX } from "../../../packages/koko-client/src/types";
+import { CloneProjectForm } from "../src/features/CloneProjectForm";
 import { FolderBrowser } from "../src/features/FolderBrowser";
+import { supportsProjectClone } from "../../../packages/koko-client/src/projectClone";
 import { setDraft } from "../src/state/draft";
 import { folderName, newProjectPickLabel, restFolders, toggleFolder } from "../src/state/folderSelection";
 import { candidateDetail, toggleCandidate } from "../src/state/groups";
@@ -29,7 +31,7 @@ import { Segmented } from "../src/ui/Segmented";
 import { MONO, inputSelection, radius, space, useTheme, useType } from "../src/ui/theme";
 import { useLists } from "../src/state/useLists";
 
-type Kind = "single" | "group";
+type Kind = "single" | "group" | "clone";
 
 // The form below the Segmented changes height, so it cross-fades in place rather than sliding.
 const swap = FadeIn.duration(150).reduceMotion(ReduceMotion.Never);
@@ -83,17 +85,14 @@ export default function AddProject() {
         )}
       </>
     );
-  const picker = groups ? (
-    <Segmented
-      label="Project type"
-      value={kind}
-      onChange={setKind}
-      options={[
-        { value: "single", label: "One repository" },
-        { value: "group", label: "Group of repositories" },
-      ]}
-    />
-  ) : null;
+  // Clone shows when the computer the phone is at clones by address (#461); another machine is checked on start.
+  const clone = supportsProjectClone(machineClient(undefined)?.info?.features);
+  const options: { value: Kind; label: string }[] = [
+    { value: "single", label: "One repository" },
+    ...(groups ? [{ value: "group" as const, label: "Group of repositories" }] : []),
+    ...(clone ? [{ value: "clone" as const, label: "Clone" }] : []),
+  ];
+  const picker = options.length > 1 ? <Segmented label="Project type" value={kind} onChange={setKind} options={options} /> : null;
   return <NewProject kind={kind} picker={picker} />;
 }
 
@@ -111,6 +110,7 @@ function NewProject({ kind, picker }: { kind: Kind; picker: React.ReactNode }) {
     </>
   ) : picker;
   // Another machine starts over: its folders and repositories are its own.
+  if (kind === "clone") return <CloneProjectForm key={target ?? "here"} header={header} target={target} where={where} />;
   return kind === "group"
     ? <GroupForm key={target ?? "here"} header={header} target={target} where={where} />
     : <SingleForm key={target ?? "here"} header={header} target={target} where={where} />;

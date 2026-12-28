@@ -30,6 +30,7 @@ import { PalField } from './Field.tsx'
 import { DescribePal } from './learning/DescribePal.tsx'
 import { PalAvatarView, readPresetPortrait } from './PalAvatar.tsx'
 import { hasExplicitPalModel, PalModelControl } from './PalModelControl.tsx'
+import { createPalSpoken } from './createPalSpoken.ts'
 import { closeCreatePal, createPal, usePals, usePalsUi } from './store.ts'
 import { useSelectedComputer } from './transfer/remote.ts'
 import { openPalOn } from './transfer/store.ts'
@@ -71,7 +72,9 @@ export function CreatePalForm() {
   // The draft from "Describe your Pal" the form took, if any: Create applies it (its skills are written then).
   const [generated, setGenerated] = useState<GeneratedPalDraft | null>(null)
   const [attempted, setAttempted] = useState(false)
-  const [busy, setBusy] = useState(false)
+  // The name pinned at press while Create runs, so the spoken line cannot be renamed mid-flight.
+  const [creatingName, setCreatingName] = useState<string | null>(null)
+  const busy = creatingName !== null
   const [error, setError] = useState('')
   // A seed for the colored initial before the Pal has an id.
   const [seed] = useState(() => `new-${Date.now()}`)
@@ -98,7 +101,7 @@ export function CreatePalForm() {
   const create = async () => {
     setAttempted(true)
     if (Object.keys(problems).length > 0 || modelMissing || busy) return
-    setBusy(true); setError('')
+    setCreatingName(draft.name); setError('')
     try {
       const baseParams = palCreateParamsWithDraft(draft, generated)
       const uploadedImage = image
@@ -124,7 +127,7 @@ export function CreatePalForm() {
     } catch (e) {
       setError(problemSentence(e, { action: 'create the Pal' }))
     } finally {
-      setBusy(false)
+      setCreatingName(null)
     }
   }
 
@@ -137,6 +140,7 @@ export function CreatePalForm() {
 
   return (
     <>
+      <div testId="create-pal-announcer" role="status" aria-live="polite" aria-label={createPalSpoken({ creatingName, attempted, modelMissing, problems, error })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <DialogHeader
         title={computer ? `New Pal on ${computer.name}` : 'New Pal'}
         description="Start from a preset or describe your own, then choose a model."

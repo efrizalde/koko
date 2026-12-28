@@ -3,7 +3,6 @@
 // row opens its sheet: the form, who may use it, its recent calls and Remove. Last, the servers the agents' own
 // settings name; pressing one opens the same sheet prefilled and switched off. The switch and the fix stay outside
 // the press area. The wording and checks are in `toolsModel.ts`.
-import { Working } from '../kit/Working.tsx'
 import { useState, type ReactNode } from 'react'
 import type { McpGatewayFoundServer, McpGatewayServerView, McpGatewayView, ProjectId, ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { PROVIDER_DISPLAY_NAME } from '../../../../packages/koko-client/src/types.ts'
@@ -22,6 +21,7 @@ import { failure, ProblemLine, type Failure } from '../problems/Line.tsx'
 import { PageBlock, Row, Section } from './controls.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { useResource } from './resource.ts'
+import { SKELETON_FADE, SkeletonBar, SkeletonRows } from './skeletons.tsx'
 import { toolsSpoken } from './toolsSpoken.ts'
 import { S } from './glyphs.ts'
 import { emptyForm, filterTools, formFromServer, GATEWAY_HARNESSES, operationLine, processSummary, scopeSummary, serverFromForm, serverOrder, serverStatus, transportSummary, type ServerForm, type Tone } from './toolsModel.ts'
@@ -93,7 +93,17 @@ export function Tools() {
     {(!searching || filtered.servers.length > 0 || !view || !!error) && <Section id="tools-servers" title="Servers">
       {error && <div key="problem" style={{ padding: 16 }}><ProblemLine error={error.error} action={error.action} testId="tools-problem" /></div>}
       {gateway.error && !view && <div key="load-problem" style={{ padding: 16 }}><ProblemLine error={gateway.error} action="read the MCP gateway" retry={gateway.refresh} testId="tools-load-problem" /></div>}
-      {!view && !gateway.error && <Row key="loading" title="" description={<Working size={14} label="Reading the servers" />} />}
+      {!view && !gateway.error && (
+        <SkeletonRows
+          testId="tools-servers-loading"
+          label="Reading the servers"
+          rows={[
+            { lead: 28, leadRadius: 7, titleWidth: 132, descWidth: 224, control: 'button' },
+            { lead: 28, leadRadius: 7, titleWidth: 108, descWidth: 196, control: 'button' },
+            { lead: 28, leadRadius: 7, titleWidth: 148, descWidth: 244, control: 'button' },
+          ]}
+        />
+      )}
       {view && !servers.length && <Row key="empty" title="No servers yet" description="Add a server by the command that starts it, or by its web address." />}
       {filtered.servers.map((entry) => {
         const status = serverStatus(entry, on)
@@ -108,7 +118,16 @@ export function Tools() {
     </Section>}
     {(!searching || filtered.found.length > 0 || !found.data) && <Section id="tools-found" title="Found in your agents’ settings">
       {found.error && !found.data && <div key="found-problem" style={{ padding: 16 }}><ProblemLine error={found.error} action="read your agents’ MCP settings" retry={found.refresh} testId="tools-found-problem" /></div>}
-      {!found.data && !found.error && <Row key="found-loading" title="" description={<Working size={14} label="Reading your agents’ settings" />} />}
+      {!found.data && !found.error && (
+        <SkeletonRows
+          testId="tools-found-loading"
+          label="Reading your agents' settings"
+          rows={[
+            { lead: 24, leadRadius: 6, titleWidth: 118, descWidth: 236, control: 'button' },
+            { lead: 24, leadRadius: 6, titleWidth: 140, descWidth: 210, control: 'button' },
+          ]}
+        />
+      )}
       {found.data && !newlyFound.length && <Row key="found-empty" title="Nothing new" description="Servers named in Claude Code, Codex, OpenCode, Omp or Pi settings show up here. Koko reads those files and changes nothing in them." />}
       {filtered.found.map((entry) => <Row key={`${entry.harness}:${entry.name}`} testId={`tools-found-${entry.harness}-${entry.name}`} pressTestId={`tools-found-open-${entry.harness}-${entry.name}`} pressLabel={`Add ${entry.name}`} pressDisabled={!view || full || !!busy} onPress={() => setAdding(entry)} title={entry.name} lead={<ServerTile />} description={`${PROVIDER_DISPLAY_NAME[entry.harness]} · ${transportSummary(entry.server)}`} />)}
     </Section>}
@@ -225,7 +244,12 @@ function ServerSheet({ entry, found, onClose, onSaved }: { entry: McpGatewayServ
         {entry && <Field title="Recent calls" hint="Each call is recorded before it is sent. A call cut off by a stop is never sent again.">
           {operations.data?.operations.length
             ? operations.data.operations.map((operation) => { const { line, tone } = operationLine(operation); return <StatusLine key={operation.id} line={line} tone={tone} /> })
-            : operations.loading ? <Working size={14} label="Reading calls" /> : <Label color={t.textSecondary} size={14} lineHeight={21.7}>No calls yet.</Label>}
+            : operations.loading ? (
+              <div aria-busy="true" paintTransform={SKELETON_FADE} style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 2, paddingBottom: 2 }}>
+                <SkeletonBar width={260} height={12} radius={5} />
+                <SkeletonBar width={196} height={12} radius={5} />
+              </div>
+            ) : <Label color={t.textSecondary} size={14} lineHeight={21.7}>No calls yet.</Label>}
         </Field>}
         {problem && <Label color={t.red} size={14} lineHeight={21.7}>{problem}</Label>}
         {error && <ProblemLine error={error.error} action={error.action} testId="tools-form-error" />}

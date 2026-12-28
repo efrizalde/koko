@@ -12,7 +12,7 @@ import { setNav } from '../nav/store.ts'
 import { chooseTab, setDock } from '../dock/store.ts'
 import { projectClient, requireProjectClient, requireThreadClient, useApp } from '../state.ts'
 import { Label, useTheme } from '../ui.tsx'
-import { Skeleton } from '../kit/Skeleton.tsx'
+import { SKELETON_FADE, SkeletonBar } from './skeletons.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { PageBlock, Select } from './controls.tsx'
@@ -158,10 +158,11 @@ export function Integrations() {
 function CatalogLoading() {
   const t = useTheme()
   const g = useGlass()
-  return <div aria-busy="true" style={{ display: 'flex', flexDirection: 'column', ...settingsCardStyle(t, g), overflow: 'hidden' }}><GlassEdge radius={12} color={g.highlight} />
+  return <div testId="integrations-loading" aria-busy="true" paintTransform={SKELETON_FADE} style={{ display: 'flex', flexDirection: 'column', ...settingsCardStyle(t, g), overflow: 'hidden' }}><GlassEdge radius={12} color={g.highlight} />
     {[0, 1, 2].map((row) => <div key={row} style={{ display: 'flex', alignItems: 'flex-start', gap: 12, paddingLeft: 18, paddingRight: 18, paddingTop: 16, paddingBottom: 16, borderTopWidth: row ? 1 : 0, borderColor: t.v('--app-settings-card-border') }}>
-      <Skeleton width={32} height={32} radius={8} />
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 2, flexGrow: 1 }}><Skeleton width={160} height={14} /><Skeleton width={352} height={12} style={{ maxWidth: '100%' }} /></div>
+      <SkeletonBar width={32} height={32} radius={8} />
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 2, flexGrow: 1, minWidth: 0 }}><SkeletonBar width={160} height={14} radius={5} /><SkeletonBar width={352} height={12} radius={5} style={{ maxWidth: '100%' }} /></div>
+      <SkeletonBar width={76} height={28} radius={8} style={{ flexShrink: 0, marginTop: 2 }} />
     </div>)}
   </div>
 }

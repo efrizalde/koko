@@ -83,8 +83,9 @@ impl Orchestrator {
     ) -> Option<(MachineUsageStatus, PeerUsageSnapshot)> {
         let monitor: &UsageMonitor = self.usage();
         if online && let Some(hub) = self.remote_hub() {
-            let params = serde_json::to_value(PeerUsageSnapshotParams { since, untracked_providers: excluded.clone() })
-                .unwrap_or_else(|_| json!({}));
+            // An older machine can't read a request that names a newer kind; the pooled answer leaves it out anyway.
+            let untracked_providers = excluded.iter().copied().filter(|kind| kind.older_peers_read()).collect();
+            let params = serde_json::to_value(PeerUsageSnapshotParams { since, untracked_providers }).unwrap_or_else(|_| json!({}));
             let answer =
                 tokio::time::timeout(PEER_WAIT, hub.call(target_id, koko_protocol::methods::PeerUsageSnapshotMethod::NAME, params)).await;
             if let Ok(Ok(value)) = answer

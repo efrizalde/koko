@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from 'bun:test'
 import { crc32, deflateSync } from 'node:zlib'
 import * as pngRows from './pngRows.ts'
+import { decodePngPixels } from '../theme/extractPalette.ts'
 import { decodePng, encodePng, squarePng } from './squarePng.ts'
 
 /** A `width` × `height` RGBA image whose pixel (x, y) is (x, y, 7, 255). */
@@ -49,7 +50,8 @@ for (const channels of [3, 4]) {
       try {
         const image = decodePng(png)!
         const crop = squarePng(png, 137)!
-        expect(rows).toHaveBeenCalledTimes(2)
+        expect(decodePngPixels(png)?.pixels).toEqual(image.rgba)
+        expect(rows).toHaveBeenCalledTimes(3)
         expect(rows).toHaveReturnedWith(true)
         expect(image.rgba.length).toBe(width * height * 4)
         const side = Math.min(width, height)
@@ -66,6 +68,7 @@ for (const channels of [3, 4]) {
           return false
         })
         expect(decodePng(png)?.rgba).toEqual(image.rgba)
+        expect(decodePngPixels(png)?.pixels).toEqual(image.rgba)
         expect(squarePng(png, 137)).toEqual(crop)
       } finally {
         rows.mockRestore()
@@ -102,6 +105,7 @@ test('unfiltered rows bypass Wasm and reject extra or missing inflated bytes', (
     const raw = new Uint8Array(1025 * 256)
     raw[1025 + 1] = 42
     expect(decodePng(filteredPng(256, 256, raw))!.rgba[1024]).toBe(42)
+    expect(decodePngPixels(filteredPng(256, 256, raw))!.pixels[1024]).toBe(42)
     expect(rows).not.toHaveBeenCalled()
     expect(squarePng(filteredPng(256, 256, raw.subarray(1)))).toBeNull()
     expect(squarePng(filteredPng(256, 256, new Uint8Array(raw.length + 1)))).toBeNull()

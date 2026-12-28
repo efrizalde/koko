@@ -16,7 +16,7 @@ import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
 import { localClient, selectThread, useApp } from '../state.ts'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { useEnvironment } from './environment.ts'
-import { contributorRows, warningSummary } from './memoryPressure.ts'
+import { contributorRows, MEMORY_WARNING_TITLE, memoryBannerSpoken, warningSummary } from './memoryPressure.ts'
 import type { PaintTransformProps } from '@gpuix/native/host'
 
 const POLL_MS = 15_000
@@ -37,6 +37,7 @@ export function MemoryBanner() {
   const g = useGlass()
   const [memory, setMemory] = useState<MachineMemory>()
   const [dismissed, setDismissed] = useState(false)
+  const [hadWarning, setHadWarning] = useState(false)
   // Only macOS reports the pressure this warns on, and only for local agents.
   const active = local && status === 'open' && process.platform === 'darwin'
   useEffect(() => {
@@ -61,17 +62,20 @@ export function MemoryBanner() {
     return () => { disposed = true; clearTimeout(timer) }
   }, [active])
   const summary = warningSummary(memory)
-  // A dismissed card stays gone until the warning clears, then re-arms.
-  if (!summary && dismissed) setDismissed(false)
+  if (summary && !hadWarning) setHadWarning(true)
+  // A dismissed card stays gone until a measured clear, then re-arms. An
+  // unknown poll is not a clear, so it cannot undo a dismissal.
+  if (memory && !memory.warning && hadWarning) setHadWarning(false)
+  if (memory && !memory.warning && dismissed) setDismissed(false)
   const show = !!summary && !dismissed
   const occludeRef = useWebOcclusionRef(10, show)
   const rows = memory ? contributorRows(memory, 3) : []
   return (
     <div
       testId="memory-banner"
-      role="alert"
       style={{ position: 'absolute', top: 56, left: 12, right: 12, display: 'flex', justifyContent: 'center', pointerEvents: 'none' }}
     >
+      <div testId="memory-banner-announcer" role="status" aria-live="polite" aria-label={memoryBannerSpoken(memory, dismissed, hadWarning)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <Presence show={show} enter={ENTER()} exit={EXIT} style={{ flexDirection: 'row' }}>
         <div
           ref={occludeRef}
@@ -99,9 +103,9 @@ export function MemoryBanner() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <div style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: t.warning }} />
             <Label color={t.text} size={13} weight={600} lineHeight={18} style={{ flexGrow: 1, minWidth: 0 }}>
-              Memory pressure is high
+              {MEMORY_WARNING_TITLE}
             </Label>
-            <Button testId="memory-banner-dismiss" size="sm" variant="ghost" onClick={() => setDismissed(true)}>Dismiss</Button>
+            <Button testId="memory-banner-dismiss" size="sm" variant="ghost" label="Dismiss memory warning" onClick={() => setDismissed(true)}>Dismiss</Button>
           </div>
           <Label color={t.textSecondary} size={12} lineHeight={17}>{summary}</Label>
           {rows.map((row, index) => (
@@ -109,7 +113,7 @@ export function MemoryBanner() {
               <Label color={t.text} size={12} lineHeight={17} truncate style={{ flexGrow: 1, minWidth: 0 }}>{row.label}</Label>
               <Label color={t.textSecondary} size={12} lineHeight={17} style={{ flexShrink: 0 }}>{row.detail}</Label>
               {row.threadId && (
-                <Button testId={`memory-banner-open-${index}`} size="sm" variant="ghost" onClick={() => void selectThread(row.threadId!)}>
+                <Button testId={`memory-banner-open-${index}`} size="sm" variant="ghost" label={`Open ${row.label}`} onClick={() => void selectThread(row.threadId!)}>
                   Open
                 </Button>
               )}

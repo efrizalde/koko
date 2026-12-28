@@ -135,6 +135,14 @@ expression: schema_for!(Schedule)
         "null"
       ]
     },
+    "cleanup_at": {
+      "description": "When the home daemon removes this finished one-time schedule and its run history on its own (#1523).\nThe home daemon persists this date when the schedule first becomes eligible, a full grace period\nahead, and clears it on an edit, run or pause. Absent while it can still run or needs a person\n(paused, an unseen failed run, a run still going, a proposal waiting) and for repository schedules.\nIts threads and files are kept.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "format": "date-time"
+    },
     "moved_thread": {
       "description": "Where the kept thread went, when the schedule is paused because it moved: the thread to point the\nschedule at to follow it. Absent when the move's target is not known.",
       "anyOf": [

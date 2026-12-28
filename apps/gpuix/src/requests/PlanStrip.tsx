@@ -16,7 +16,10 @@ import { observeElementBounds, type LayoutRect } from '../native/layout.ts'
 import { EDGE_FADE } from '../native/local-build.ts'
 import { StatusGlyph } from '../tasks/Glyphs.tsx'
 import { T } from '../transcript/glyphs.ts'
+import { useApp } from '../state.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
+import { planStripKey, planStripLine } from './planStripSpoken.ts'
+import { usePlanStripSpoken } from './usePlanStripSpoken.ts'
 
 /** A one-line step. The list shows seven and a half before it scrolls, so a cut row says it goes on. */
 const ROW = 28
@@ -25,17 +28,20 @@ const FADE = 16
 /** The reader's open/closed choice per thread, for this session. */
 const chosen = new Map<string, boolean>()
 
-export const PlanStrip = memo(function PlanStrip({ threadId, steps }: { threadId: string; steps: readonly PlanStep[] }) {
+export const PlanStrip = memo(function PlanStrip({ threadId, turnId, steps }: { threadId: string; turnId: string; steps: readonly PlanStep[] }) {
   const t = useTheme()
   const c = useControls()
   const [open, setOpen] = useState(() => chosen.get(threadId) ?? false)
   const [keyboard, setKeyboard] = useState(false)
   const { done, total, current } = planProgress(steps)
+  const machineId = useApp((s) => s.selectedMachineId)
+  const spoken = usePlanStripSpoken(planStripKey(threadId, turnId, machineId ?? undefined), planStripLine(steps))
   const toggle = (viaKeyboard: boolean) => { chosen.set(threadId, !open); setKeyboard(viaKeyboard); setOpen(!open) }
   const line = open ? 'Tasks' : current ? planStepLabel(current) : `All ${total} tasks done`
   const list = <PlanList steps={steps} current={current} />
   return (
-    <div testId="plan-strip" style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+    <div testId="plan-strip" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, position: 'relative' }}>
+      <div testId="plan-strip-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <div
         testId="plan-toggle"
         role="button"
@@ -61,7 +67,7 @@ export const PlanStrip = memo(function PlanStrip({ threadId, steps }: { threadId
       {keyboard ? (open ? list : null) : <Collapse open={open}>{list}</Collapse>}
     </div>
   )
-}, (a, b) => a.threadId === b.threadId && a.steps === b.steps)
+}, (a, b) => a.threadId === b.threadId && a.turnId === b.turnId && a.steps === b.steps)
 
 function PlanList({ steps, current }: { steps: readonly PlanStep[]; current: PlanStep | null }) {
   const { renderer } = useGpuix()
