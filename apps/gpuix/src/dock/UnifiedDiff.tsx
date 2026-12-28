@@ -37,7 +37,7 @@ export const UnifiedDiff = memo(function UnifiedDiff({ path, patch, palette, wor
   glass?: boolean
   bounded?: boolean
   testId?: string
-  /** Stage or unstage control for a hunk, on its header row in the word layout. */
+  /** Stage or unstage control for a hunk, on its parsed header row. */
   hunkAction?: (hunkIndex: number) => ReactNode
 }) {
   const theme = useMemo(() => {

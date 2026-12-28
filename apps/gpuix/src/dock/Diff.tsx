@@ -709,8 +709,9 @@ export function hunkAction(file: FileChange, patch: string, actions: FileGitActi
  * One row per hunk with its stage or unstage control (#109), for the native
  * unified body: its hunk header rows render inside the native diff element,
  * so no React control can sit on them. Each row names its hunk by number and
- * line range so it maps to the header below it. The split and word layouts
- * render their own headers and carry the control there instead. Binary,
+ * line range so it maps to the header below it. The split and word layouts,
+ * and the parsed unified body while a pick is open, render their own headers
+ * and carry the control there instead. Binary,
  * renamed, deleted and truncated patches stage by file, so they get no rows.
  */
 export function HunkActionRows({ file, patch, actions }: { file: FileChange; patch: string; actions: FileGitActions }) {
@@ -776,10 +777,12 @@ export const FileDiff = memo(function FileDiff({ listWidth, file, threadId, sour
     if (first) setDraft({ path: file.path, side: first.side, startLine: first.line, endLine: first.line })
   }
   // Split and word layouts render React hunk headers, so the hunk control sits
-  // on its header row there. The native unified body cannot, and keeps the
+  // on its header row there. An open pick renders the parsed unified rows, so
+  // it does the same instead of repeating the hunk range in a labelled row
+  // above the parsed header. The native unified body cannot, and keeps the
   // labelled rows above it. A whitespace-filtered patch renumbers hunks, so
   // it keeps the rows too, indexed against the raw patch that staging uses.
-  const headerHunks = !!(actions && rawPatch && !truncated && !showRichMarkdown && !filtered && (layout === 'split' || settings.wordDiff))
+  const headerHunks = !!(actions && rawPatch && !truncated && !showRichMarkdown && !filtered && (layout === 'split' || settings.wordDiff || draft))
   // Line staging (#109) rides the same pick as a line comment: click a
   // line, click another to extend, then stage or unstage just those lines.
   // A whitespace-filtered patch renumbers lines, so it keeps hunk staging
