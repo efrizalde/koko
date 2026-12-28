@@ -429,9 +429,11 @@ export function activityLine(activity: readonly ThreadActivitySummary[]): string
   return parts.length ? parts.join(" · ") : null;
 }
 
-/** "Now", "5m", "3h", "2d", "4w". */
+/** "Now", "5m", "3h", "2d", "4w"; empty when the time cannot be read. */
 export function relativeTime(at: string, now = Date.now()) {
-  const minutes = Math.max(0, (now - Date.parse(at)) / 60000);
+  const parsed = Date.parse(at);
+  if (!Number.isFinite(parsed) || !Number.isFinite(now)) return "";
+  const minutes = Math.max(0, (now - parsed) / 60000);
   if (minutes < 1) return "Now";
   if (minutes < 60) return `${Math.floor(minutes)}m`;
   if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;

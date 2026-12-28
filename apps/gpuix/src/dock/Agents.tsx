@@ -183,7 +183,7 @@ function Lineage({ owner, projectId, choiceKey, runtime }: { owner: Owner; proje
         </virtual-list>
       </div>}
     {removing && <Dialog onClose={() => { if (!busy) setRemoving(null) }} width={420} testId="dock-remove-worktree">
-      <DialogHeader title="Remove this worktree?" description={`${removing?.title || 'This agent'} left its worktree on disk because it has unmerged changes. Removing it deletes those files from ${osLabels().thisComputerInline}. The branch is deleted only if already merged.`} onClose={() => { if (!busy) setRemoving(null) }} />
+      <DialogHeader title="Remove this worktree?" description={`${removing?.title || 'This agent'} left its worktree on disk because it has unmerged changes or a paused Git operation. Removing it deletes those files from ${osLabels().thisComputerInline} and discards any paused state, including an autostash. The branch is deleted only if already merged.`} onClose={() => { if (!busy) setRemoving(null) }} />
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: 12 }}>
         <Button size="lg" disabled={busy} onClick={() => setRemoving(null)}>Cancel</Button>
         <Button size="lg" variant="destructive" busy={busy} onClick={() => void run('remove the worktree', async () => { await client.call('delegations.worktree_remove', { thread_id: removing.id, force: true }); setRemoving(null) })}>{busy ? 'Removing…' : 'Remove worktree'}</Button>

@@ -71,7 +71,7 @@ impl Encoding {
 /// Sections whose content is valid UTF-8 (and sections without hunks,
 /// such as binary placeholders) come back exactly as a lossy UTF-8 read
 /// would produce them.
-pub(crate) fn decode_patch(bytes: &[u8]) -> String {
+pub fn decode_patch(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     for section in split_sections(bytes) {
         decode_section(section, &mut out);

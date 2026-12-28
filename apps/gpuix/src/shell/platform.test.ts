@@ -8,6 +8,7 @@ test('SSH plans preserve desktop target validation and loopback-only forwarding'
   expect(parseSshTarget('ssh://deploy@10.0.0.4:2222')).toEqual({ target: 'deploy@10.0.0.4', port: 2222 })
   for (const input of ['-oProxyCommand=evil', 'user@-host', 'host name', 'host:0', 'host:65536', 'a@b@c']) expect(() => parseSshTarget(input)).toThrow()
   expect(sshConfigHosts('Host work *.example !other\nHost work staging # comment\n')).toEqual(['work', 'staging'])
+  expect(sshConfigHosts('host=lower\nHost "two words" plain\n  Host  =  spaced\n')).toEqual(['lower', 'plain', 'spaced'])
   const config = { target: 'deploy@host', port: 2222, localPort: 50001, remotePort: 4173, dataDir: "/tmp/a'$(touch nope)" }
   const plan = bootstrapPlan(config)
   expect(plan.installIfMissingOrOlder.stdin).toContain('KOKO_REPO must name the Koko release repository')

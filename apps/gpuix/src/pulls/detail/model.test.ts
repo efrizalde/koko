@@ -27,6 +27,13 @@ describe('verdict actions', () => {
     expect(requestForPrimary(a.primary)).toEqual({ kind: 'enable_auto_merge', method: 'squash' })
     expect(needsConfirmation(requestForPrimary(a.primary)!)).toBe(false)
   })
+  test('a required check that never reported waits instead of reading as passed', () => {
+    const reported = [check('Tests (1/4)', 'COMPLETED', 'SUCCESS', { is_required: true }), check('Tests (2/4)', '', 'EXPECTED', { is_required: true })]
+    const a = assessPullRequest({ pull_request: pr, merge_state_status: 'BLOCKED', checks: reported, viewer }, NOW)
+    expect(a.tone).toBe('waiting')
+    expect(a.title).toBe('Waiting on 1 check')
+    expect(a.detail).not.toContain('All')
+  })
   test('checks that are not required can be merged past, after a confirmation that says so', () => {
     const a = assessPullRequest({ pull_request: pr, merge_state_status: 'UNSTABLE', checks: [check('A', 'IN_PROGRESS', '')], viewer }, NOW)
     expect(requestForPrimary(a.primary)).toBeNull()

@@ -8,6 +8,7 @@ import { useSyncExternalStore } from 'react'
 import { load as loadPreference, save as savePreference } from '../shell/persist.ts'
 import type { StoredReferences } from './promptDraft.ts'
 import { quotePreview, type Quote } from './quotes.ts'
+import { clipGraphemesWithin } from '../../../../packages/koko-client/src/text.ts'
 
 /** An attachment as the composer holds it (the drafts store persists the same shape). */
 export interface StashedAttachment {
@@ -89,7 +90,7 @@ export function useStashes(): StashEntry[] {
 /** One line for the stash list: the prompt's first words, its files, or its quote. */
 export function stashPreview(entry: StashEntry): string {
   const text = entry.text.replace(/\s+/g, ' ').trim()
-  if (text) return text.length > 80 ? `${text.slice(0, 79)}…` : text
+  if (text) return clipGraphemesWithin(text, 80)
   const names = entry.attachments.map((a) => a.name)
   if (names.length) return names.join(', ')
   const quote = entry.quotes?.[0]

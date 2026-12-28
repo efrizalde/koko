@@ -78,13 +78,13 @@ const catalog = (count: number): ProviderModel[] => Array.from({ length: count }
   id: `${['anthropic', 'openai', 'google'][i % 3]}/model-${i}`, display_name: `Model ${i}`, provider: ['anthropic', 'openai', 'google'][i % 3],
   ...(i % 2 ? { description: `Model ${i} description` } : {}),
 }))
-const picker = (models: ProviderModel[]) => {
+const picker = (models: ProviderModel[], accountTip?: string) => {
   const providers: ProviderStatus[] = [{ kind: 'opencode', display_name: 'OpenCode', available: true, supported_permission_modes: [], supports_fork: false, supports_model_switch: true, models, instances: ['default'] }]
   return (
     <ThemeProvider>
       <ModelPicker provider={{ kind: 'opencode', instance: 'default' }} providers={providers} model={models[0]!.id} canPickModel canPickProvider={false} canReload={false}
         loading={false} busy={false} accounts={[]} onModelChange={async () => true} onEffortChange={async () => true} onProviderChange={async () => true}
-        onReload={() => {}} label={() => null} />
+        onReload={() => {}} accountTip={accountTip} label={() => null} />
     </ThemeProvider>
   )
 }
@@ -94,6 +94,22 @@ const open = (h: ReturnType<typeof harness>, models: ProviderModel[]) => {
   h.fire(h.find('model-picker')!, { eventType: 'click' })
   return { search: h.find('model-search')!, list: h.find('model-list')! }
 }
+
+test('the account tip appears on focus and leaves the picker clickable', () => {
+  const h = harness()
+  const account = 'work@example.com'
+  h.render(picker(catalog(6), account))
+  const trigger = h.find('model-picker')!
+  expect(h.text()).not.toContain(account)
+  expect(h.custom.get(trigger)?.['aria-label']).toContain(account)
+  h.fire(trigger, { eventType: 'focus' })
+  expect(h.text()).toContain(account)
+  h.fire(trigger, { eventType: 'mouseDown' })
+  h.fire(trigger, { eventType: 'click' })
+  expect(h.find('model-picker-panel')).toBeDefined()
+  expect(h.find('tooltip')).toBeUndefined()
+  h.render(null)
+})
 
 test('a large catalog lists its models in a native virtual list; a small one keeps the scroll box', () => {
   const small = harness()

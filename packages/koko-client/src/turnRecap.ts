@@ -14,8 +14,11 @@ const OUTCOME: Record<TurnRecapOutcome, string> = {
 export function turnRecapLine(recap: TurnRecap): string {
   const parts = [OUTCOME[recap.outcome] ?? "Done"];
   const files = recap.files_changed;
-  if (files !== undefined) parts.push(files === 0 ? "No file changes" : files === 1 ? "1 file" : `${files} files`);
-  if (recap.duration_ms !== undefined) parts.push(formatDuration(recap.duration_ms));
+  if (files !== undefined && Number.isInteger(files) && files >= 0) {
+    parts.push(files === 0 ? "No file changes" : files === 1 ? "1 file" : `${files} files`);
+  }
+  const duration = recap.duration_ms;
+  if (duration !== undefined && Number.isFinite(duration) && duration >= 0) parts.push(formatDuration(duration));
   return parts.join(" · ");
 }
 

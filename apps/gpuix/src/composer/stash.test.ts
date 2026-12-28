@@ -55,6 +55,9 @@ describe('prompt stash', () => {
     expect(stashPreview(entry('a', '  fix   the\nlogin  '))).toBe('fix the login')
     const files = { ...entry('b', ''), attachments: [{ id: 'x', name: 'log.txt', media_type: 'text/plain', size: 1, label: 'file1', path: '/tmp/log.txt' }] }
     expect(stashPreview(files)).toBe('log.txt')
+    const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}'
+    expect(stashPreview(entry('d', `${'a'.repeat(78)}${family}tail`))).toBe(`${'a'.repeat(78)}${family}…`)
+    expect(stashPreview(entry('e', `${'a'.repeat(79)}${family}tail`))).toBe(`${'a'.repeat(79)}…`)
   })
 
   test('a quote-only prompt previews its quote and keeps its chips', () => {

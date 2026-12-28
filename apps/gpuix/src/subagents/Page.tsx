@@ -1,4 +1,7 @@
 import { WorkingGlyph } from '../kit/Working.tsx'
+import { formatEffort } from '@/lib/format'
+import { modelNameIn, threadModels } from '../composer/modelName.ts'
+import { useComposer } from '../composer/store.ts'
 import { clockTime } from '../transcript/clock.ts'
 import { Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
@@ -85,6 +88,11 @@ export function SubagentBar({ thread, embedded = false }: { thread: Thread; embe
   const elapsed = span?.endedAt != null ? span.endedAt - span.startedAt : null
   const state = subagentBarState(thread, elapsed)
   const tokens = formatTokenCount(subagentTokenCount(thread))
+  const machineId = useApp(s => s.selectedMachineId)
+  const models = useComposer(d => threadModels(d, thread.id, thread.provider, machineId))
+  const model = thread.model && modelNameIn(models, thread.model)
+  const details = [model, thread.effort && `${formatEffort(thread.effort)} effort`].filter(Boolean).join(' · ')
+  const [pinned, setPinned] = useState(false)
   // Actions that appear because the child changed state fade in; a bar first rendered in that state shows them at once.
   const [firstPhase] = useState(phase)
   const settled = phase !== firstPhase
@@ -98,8 +106,22 @@ export function SubagentBar({ thread, embedded = false }: { thread: Thread; embe
     </SwapOnChange>
     {phase === 'working' && span && !isSubagentQueued(thread) && <Elapsed startedAt={span.startedAt} endedAt={null} />}
     <div style={{ height: 16, width: 1, backgroundColor: t.border }} />
-    <ProviderMark kind={thread.provider.kind} size={12} />
-    <Label color={muted(t)} size={12} truncate>{[thread.model, thread.effort, tokens].filter(Boolean).join(' · ')}</Label>
+    <Tip label={details} disabled={!details} open={pinned} sideOffset={15} rootStyle={{ marginLeft: -4 }}>
+      <div testId="subagent-usage" role={details ? 'button' : undefined} tabIndex={details ? 0 : undefined}
+        aria-label={details ? [tokens, details].filter(Boolean).join(' · ') : undefined}
+        onClick={details ? () => setPinned(value => !value) : undefined}
+        onBlur={() => setPinned(false)} onMouseLeave={() => setPinned(false)}
+        onKeyDown={e => {
+          if (e.key === 'escape' && pinned) { e.preventDefault?.(); setPinned(false) }
+          if (e.key === 'enter' || e.key === 'space') setPinned(value => !value)
+        }}
+        style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 24, minWidth: 24, paddingLeft: 4, paddingRight: 4, borderRadius: 4,
+          ...(details ? { cursor: 'pointer', hover: { backgroundColor: t.border },
+            focusVisible: { outlineWidth: 2, outlineColor: t.link, outlineOffset: 2 } } as const : {}) }}>
+        <ProviderMark kind={thread.provider.kind} size={12} />
+        {tokens && <Label color={muted(t)} size={12}>{tokens}</Label>}
+      </div>
+    </Tip>
     <div style={{ flexGrow: 1 }} />
     {phase === 'failed' && (info.result || info.detail) && <BarAction play={settled}><Button variant="ghost" size="sm" onClick={() => copyText(info.result || info.detail || '')}>Copy error</Button></BarAction>}
     {openParent && <Button variant="ghost" size="sm" testId="subagent-open-parent" onClick={openParent}>Open parent</Button>}

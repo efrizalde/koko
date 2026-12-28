@@ -109,6 +109,26 @@ export type CheckBucket = "passed" | "failed" | "pending" | "skipped";
 
 const FAILED = ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"];
 
+const unknownPicker = { title: "Pull and merge requests", loading: "Fetching pull and merge requests" };
+
+/** The # picker opens before the list arrives. Use the cached, normalized origin for display only.
+ * A group's primary remote cannot speak for all its members. The daemon still selects the actual provider. */
+export function pullPickerLabels(project?: Pick<Project, "kind" | "repo">) {
+  const host = project?.kind === "group" ? undefined : project?.repo?.remote?.split("/", 1)[0]?.toLowerCase();
+  if (host?.startsWith("gitlab.")) return { title: "Merge requests", loading: "Fetching merge requests from GitLab" };
+  if (host === "github.com" || host === "ssh.github.com") return { title: "Pull requests", loading: "Fetching pull requests from GitHub" };
+  if (host === "bitbucket.org") return { title: "Pull requests", loading: "Fetching pull requests from Bitbucket" };
+  return unknownPicker;
+}
+
+/** Each result has its own URL, even when a group spans multiple hosts. */
+export function pullPickerRow(pr: Pick<PullRequest, "url" | "number" | "title">) {
+  const gitlab = isGitLabMergeRequest(pr.url);
+  const section = gitlab ? "Merge requests" : "Pull requests";
+  const number = (gitlab ? "!" : "#") + pr.number;
+  return { section, number, title: pr.title || `${section.slice(0, -1)} ${number}` };
+}
+
 export function isGitLabMergeRequest(url: string | undefined): boolean {
   if (!url) return false;
   try {

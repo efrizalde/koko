@@ -33,6 +33,8 @@ export const GENERATED_FILE_NAMES: ReadonlySet<string> = new Set([
   "pubspec.lock",
   "MODULE.bazel.lock",
   "pixi.lock",
+  "verification-metadata.xml",
+  "lint-baseline.xml",
 ]);
 
 /**
@@ -76,16 +78,25 @@ export function basenameOf(path: string): string {
   return normalized.slice(normalized.lastIndexOf("/") + 1);
 }
 
-/** Path-only classification: an exact lockfile/generated-output name, a fixed generated-output suffix, a `.generated.` infix, or sqlx offline query metadata (`.sqlx/query-<hash>.json`, written by the sqlx CLI). */
+/** Path-only classification: an exact lockfile/generated-output name, a fixed generated-output suffix, a `.generated.` infix, Yarn or Android baseline profile output, or sqlx offline query metadata (`.sqlx/query-<hash>.json`, written by the sqlx CLI). */
 export function isGeneratedPath(path: string | null | undefined): boolean {
   if (!path) return false;
   const name = basenameOf(path);
   if (GENERATED_FILE_NAMES.has(name) || GENERATED_FILE_SUFFIXES.some((suffix) => name.endsWith(suffix)) || name.includes(".generated.")) {
     return true;
   }
-  // Whole-segment match, so lookalike folders stay normal.
+  // Yarn ships its release, plugins and editor SDKs under `.yarn/`; the
+  // patches beside them are hand-written. Android baseline profile rules
+  // live under a `baselineProfiles` folder. Sqlx query metadata sits
+  // directly under `.sqlx/`. All match whole path segments, so lookalike
+  // folders stay normal.
   const segments = path.split(/[\\/]/);
-  return name.startsWith("query-") && name.endsWith(".json") && segments[segments.length - 2] === ".sqlx";
+  const yarnOutput = segments.some(
+    (segment, at) => segment === ".yarn" && ["releases", "plugins", "sdks"].includes(segments[at + 1] ?? ""),
+  );
+  const baselineProfile = name.endsWith(".txt") && segments.slice(0, -1).includes("baselineProfiles");
+  const sqlxMetadata = name.startsWith("query-") && name.endsWith(".json") && segments[segments.length - 2] === ".sqlx";
+  return yarnOutput || baselineProfile || sqlxMetadata;
 }
 
 /** Whether one of the file's first lines carries a generated-code marker. */

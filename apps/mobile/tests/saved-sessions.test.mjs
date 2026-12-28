@@ -51,3 +51,27 @@ test("a late page from another scope or query never appends", () => {
     { ...list, sessions: [{ id: "one" }, { id: "two" }], cursor: null },
   );
 });
+
+test("an overlapping page never shows a session twice", () => {
+  assert.deepEqual(
+    appendSavedSessionsPage(
+      list,
+      "mac:claude-code",
+      "fix",
+      [{ id: "one" }, { id: "two" }, { id: "two" }, { id: "three" }],
+      "later",
+    ),
+    {
+      ...list,
+      sessions: [{ id: "one" }, { id: "two" }, { id: "three" }],
+      cursor: "later",
+    },
+  );
+});
+
+test("a cursor that comes back unchanged ends paging", () => {
+  assert.deepEqual(
+    appendSavedSessionsPage(list, "mac:claude-code", "fix", [{ id: "two" }], "next"),
+    { ...list, sessions: [{ id: "one" }, { id: "two" }], cursor: null },
+  );
+});

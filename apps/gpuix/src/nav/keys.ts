@@ -37,6 +37,7 @@ import { paneRects } from '../split/Workspace.tsx'
 // true has consumed the event.
 import type { EventPayload } from '@gpuix/react'
 import { closeFocusedTab, toggleDock } from '../dock/store.ts'
+import { closeActiveNoteTab, cycleNoteTabs, notesTabsInView, numberNoteTab, reopenNoteTab } from '../notes/store.ts'
 import { getFocusedPaneId, getState, set } from '../state.ts'
 import { goBack, goForward, newThread, openThread } from './history.ts'
 import { goToNextAttention, markThreadUnread, toggleThreadRead } from './attention.ts'
@@ -58,6 +59,8 @@ import { dialogOpen } from '../dialogs/store.ts'
 import { navDialogOpen, navMenuOpen } from './overlayState.ts'
 import { handleSwitcherKeyDown, handleSwitcherKeyUp, isSwitcherChord, switcherActive } from './threadSwitcher.ts'
 import { resetZoom, zoomIn, zoomKey, zoomOut } from '../shell/uiZoom.ts'
+import { resetThemesToDefault } from '../theme/store.ts'
+import { toast } from '../shell/toasts.tsx'
 
 type Handler = (event: EventPayload) => boolean | void
 const handlers = new Set<Handler>()
@@ -95,6 +98,10 @@ function tabCycleDirection(event: EventPayload): number {
 function tabShortcut(event: EventPayload): boolean {
   const m = event.modifiers
   const nav = getNav()
+  if (notesTabsInView()) {
+    const direction = tabCycleDirection(event)
+    return direction ? cycleNoteTabs(direction > 0 ? 1 : -1) : false
+  }
   if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
   const direction = tabCycleDirection(event)
   if (direction) return cycleTabs(direction)
@@ -242,8 +249,11 @@ function shortcut(event: EventPayload): boolean {
   const key = event.key
   const nav = getNav()
   const home = nav.page === 'home' && !nav.settingsOpen
+  const notes = notesTabsInView()
   if (m?.shift) return false
+  if (notes && key && /^[1-9]$/.test(key)) return numberNoteTab(Number(key))
   if (home && !nav.paletteOpen && key && /^[1-9]$/.test(key)) return numberTab(Number(key))
+  if (key === 'w' && notes) return closeActiveNoteTab()
   if (key === 'w' && home && !nav.paletteOpen) return closeFocusedTab()
   return false
 }
@@ -270,6 +280,15 @@ function searchShortcut(event: EventPayload): boolean {
   if (!chord || !chordMatches(chord, event)) return false
   if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
   setNav({ paletteOpen: !getNav().paletteOpen })
+  return true
+}
+
+/** Reset color theme (#270): back to the default theme in both modes, from anywhere, so a broken theme is always escapable. */
+function themeResetShortcut(event: EventPayload): boolean {
+  const chord = commandChord('reset-color-theme')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  if (resetThemesToDefault()) toast.success('Color theme reset to the default')
   return true
 }
 
@@ -423,11 +442,12 @@ function nextAttentionShortcut(event: EventPayload): boolean {
  *  typing. Consumed only when a tab actually reopens. */
 function reopenTabShortcut(event: EventPayload): boolean {
   const nav = getNav()
-  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  const notes = notesTabsInView()
+  if (!notes && (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen)) return false
   const chord = commandChord('reopen-tab')
   if (!chord || !chordMatches(chord, event)) return false
   if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
-  return reopenTab()
+  return notes ? reopenNoteTab() : reopenTab()
 }
 
 /** Close pane (#35): mod+shift+w by default, rebindable in Settings. It
@@ -460,6 +480,8 @@ function copySurfaceShortcut(event: EventPayload): boolean {
 }
 
 export function onWindowKeyDown(event: EventPayload) {
+  // Before every surface handler and the terminal: nothing may shadow the escape from a broken theme.
+  if (!event.isHeld && themeResetShortcut(event)) return
   if (terminalOwns(event)) return
   // An auto-repeating switcher chord walks the preview; every other held key is one press.
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
@@ -474,7 +496,7 @@ export function onWindowKeyDown(event: EventPayload) {
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'go-back', 'go-forward', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-pane', 'copy-surface', 'open-parent-thread']) {
+  for (const id of ['reset-color-theme', 'next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'go-back', 'go-forward', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-pane', 'copy-surface', 'open-parent-thread']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }

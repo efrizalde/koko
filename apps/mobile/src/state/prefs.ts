@@ -4,6 +4,7 @@
 import { Directory, File, Paths } from "expo-file-system";
 import { Platform } from "react-native";
 import { parseMentionReminders, type MentionReminder } from "../../../../packages/koko-client/src/mentionReminders.ts";
+import { DelayedListPrefsWrites } from "./listPrefsWriteModel.ts";
 
 export type ListPrefs = {
   /** Threads whose turn finished while nobody was looking. */
@@ -48,26 +49,24 @@ export function readPrefs(environmentId: string): ListPrefs {
   }
 }
 
-let pending: ReturnType<typeof setTimeout> | undefined;
-/** Writes soon after the last change, once. */
+const writes = new DelayedListPrefsWrites<ListPrefs>((environmentId, prefs) => {
+  try {
+    const file = fileFor(environmentId);
+    if (!file.exists) file.create();
+    file.writeSync(JSON.stringify(prefs));
+  } catch {
+    // Preferences are a convenience; the next change tries again.
+  }
+});
+/** Writes soon after the last change, once per machine. */
 export function writePrefs(environmentId: string, prefs: ListPrefs) {
   if (Platform.OS === "web") return;
-  clearTimeout(pending);
-  pending = setTimeout(() => {
-    try {
-      const file = fileFor(environmentId);
-      if (!file.exists) file.create();
-      file.writeSync(JSON.stringify(prefs));
-    } catch {
-      // Preferences are a convenience; the next change tries again.
-    }
-  }, 400);
+  writes.schedule(environmentId, prefs);
 }
 
 /** Cancel any pending write and delete every saved machine list prefs file on disk. */
 export function clearAllPrefs() {
-  clearTimeout(pending);
-  pending = undefined;
+  writes.cancelAll();
   if (Platform.OS === "web") return;
   try {
     for (const entry of new Directory(Paths.document).list()) {
@@ -80,10 +79,9 @@ export function clearAllPrefs() {
   }
 }
 
-/** Cancel any pending write and delete this machine's saved list preferences on disk. */
+/** Cancel this machine's pending write and delete its saved list preferences on disk. */
 export function clearPrefs(environmentId: string) {
-  clearTimeout(pending);
-  pending = undefined;
+  writes.cancel(environmentId);
   if (Platform.OS === "web") return;
   try {
     const file = fileFor(environmentId);

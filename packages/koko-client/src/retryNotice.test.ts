@@ -80,3 +80,19 @@ test("an OpenCode retry counts down to now, attempt and reason kept", () => {
   expect(retryNoticeText(block, start + 12_400, true)).toBe("Retrying now (attempt 2): 429 rate limited");
   expect(retryNoticeText(block, start + 60_000, true)).toBe("Retrying now (attempt 2): 429 rate limited");
 });
+
+test("clipping the reason never splits a character at the cut", () => {
+  const woman = "\u{1F469}\u200D\u{1F4BB}";
+  const block: RetryNoticeBlock = {
+    text: `${"a".repeat(178)}${woman}${"b".repeat(20)}`,
+    at,
+    data: { kind: "provider_retry", key: "overloaded" },
+  };
+  expect(retryNoticeText(block, start, true)).toBe(`${"a".repeat(178)}${woman}\u2026`);
+  const accented: RetryNoticeBlock = {
+    text: `${"a".repeat(178)}e\u0301${"b".repeat(20)}`,
+    at,
+    data: { kind: "provider_retry", key: "overloaded" },
+  };
+  expect(retryNoticeText(accented, start, true)).toBe(`${"a".repeat(178)}e\u0301\u2026`);
+});

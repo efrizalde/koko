@@ -20,7 +20,7 @@ test("status speaks started, waiting, finished, and failed, and nothing else", (
   assert.deepEqual(a.handle(event({ kind: "turn_started" }), open), ["Agent started."]);
   assert.deepEqual(a.handle(message("Working on it."), open), []);
   assert.deepEqual(a.handle(tool("Read", { file_path: "/tmp/x.ts" }), open), []);
-  assert.equal(a.flushStep(), null);
+  assert.equal(a.flushStep("t1"), null);
   assert.deepEqual(a.handle(event({ kind: "approval_requested" }), open), ["Needs approval."]);
   assert.deepEqual(a.handle(event({ kind: "user_input_requested" }), open), ["Needs your input."]);
   assert.deepEqual(a.handle(event({ kind: "turn_completed", stop_reason: "completed" }), open), [
@@ -54,13 +54,13 @@ test("everything coalesces rapid steps to the latest, status supersedes a pendin
   const a = at("everything");
   a.handle(tool("Read", { file_path: "/tmp/a.ts" }), open);
   a.handle(tool("Read", { file_path: "/tmp/b.ts" }), open);
-  const step = a.flushStep();
+  const step = a.flushStep("t1");
   assert.match(step, /b\.ts/);
   assert.doesNotMatch(step, /a\.ts/);
-  assert.equal(a.flushStep(), null);
+  assert.equal(a.flushStep("t1"), null);
   a.handle(tool("Read", { file_path: "/tmp/c.ts" }), open);
   assert.deepEqual(a.handle(event({ kind: "approval_requested" }), open), ["Needs approval."]);
-  assert.equal(a.flushStep(), null);
+  assert.equal(a.flushStep("t1"), null);
 });
 
 test("background threads are named, snoozed and archived stay silent", () => {
@@ -92,4 +92,38 @@ test("the old switch migrates, unknown values fall back to status", () => {
   assert.equal(normalizeSpokenStatusLevel(null), "status");
   assert.equal(normalizeSpokenStatusLevel("loud"), "status");
   assert.equal(serializeSpokenStatusLevel("everything"), "everything");
+});
+
+test("a pending step belongs to its thread, not the latest event", () => {
+  const a = at("everything");
+  const other = { title: "Ship it", background: true, silenced: false };
+  const toolOn = (thread_id, name) => ({
+    thread_id,
+    kind: "tool_call_started",
+    call: { id: "c1", name: "Read", input: { file_path: `/tmp/${name}.ts` } },
+    origin: { kind: "root" },
+  });
+  a.handle(toolOn("t1", "alpha"), open);
+  a.handle(toolOn("t2", "beta"), other);
+  assert.match(a.flushStep("t1"), /alpha\.ts/);
+  assert.match(a.flushStep("t2"), /^Ship it: .*beta\.ts/);
+  // Another thread finishing does not drop this thread's waiting step.
+  a.handle(toolOn("t1", "gamma"), open);
+  a.handle({ thread_id: "t2", kind: "turn_completed" }, other);
+  assert.match(a.flushStep("t1"), /gamma\.ts/);
+  // Its own status event still supersedes it.
+  a.handle(toolOn("t1", "delta"), open);
+  a.handle(event({ kind: "approval_requested" }), open);
+  assert.equal(a.flushStep("t1"), null);
+});
+
+test("a step waiting when its thread goes silent or the level drops never speaks", () => {
+  let level = "everything";
+  const a = new TurnAnnouncer(() => level);
+  a.handle(tool("Read", { file_path: "/tmp/a.ts" }), open);
+  a.handle(tool("Read", { file_path: "/tmp/b.ts" }), { ...open, silenced: true });
+  assert.equal(a.flushStep("t1"), null);
+  a.handle(tool("Read", { file_path: "/tmp/c.ts" }), open);
+  level = "status";
+  assert.equal(a.flushStep("t1"), null);
 });

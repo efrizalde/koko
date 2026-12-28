@@ -204,6 +204,22 @@ test('initial terminal fit preserves replay above the cursor instead of dropping
   expect(vt.screen[17]!.chars.join('')).toBe('bottom')
 })
 
+test('replayed scrollback answers no queries, live output still does', () => {
+  const replies: string[] = []
+  const vt = new VT(80, 24, 24_000, 6_000_000, text => replies.push(text))
+  // Device attributes, cursor position, a colour query and a mode report,
+  // as retained scrollback carries them on attach or reconnect.
+  vt.write('\x1b[c\x1b[6n\x1b]11;?\x07\x1b[?1004$p', true)
+  expect(replies).toEqual([])
+  // The same queries arriving live are answered, so capability probes work.
+  vt.write('\x1b[c\x1b[6n')
+  expect(replies).toEqual(['\x1b[?1;2c', '\x1b[1;1R'])
+  // Focus reporting turning on in replay still reports current focus.
+  replies.length = 0
+  vt.write('\x1b[?1004h', true)
+  expect(replies).toEqual(['\x1b[O'])
+})
+
 describe('shell exit marks (OSC 133)', () => {
   const marked = (vt: VT) => vt.lines().filter(line => line.exitCode !== undefined).map(line => [line.chars.join('').trimEnd(), line.exitCode])
   test('a finished command carries its exit code on its own line', () => {

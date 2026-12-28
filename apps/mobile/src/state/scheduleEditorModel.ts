@@ -2,6 +2,7 @@
 // over, when a form is dirty, how an outside change is followed, and what a draft still needs.
 // The screen (`app/schedule-edit.tsx`) owns the fields; the daemon owns the truth, including the
 // next-runs preview this model only words.
+import { cleanLinkPrompt } from "../../../../packages/koko-client/src/promptLinks.ts";
 import type {
   MachineId,
   PermissionMode,
@@ -447,6 +448,15 @@ const LINK_NAME_MAX = 120;
 const LINK_PROMPT_MAX = 4000;
 const LINK_CRON_MAX = 200;
 
+/** Cap link text without splitting a character that straddles the cut. */
+function capLinkText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const last = text.charCodeAt(max - 1);
+  const next = text.charCodeAt(max);
+  const splits = last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+  return text.slice(0, splits ? max - 1 : max);
+}
+
 function linkTiming(value: unknown, now: Date): ScheduleTiming | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const timing = value as Record<string, unknown>;
@@ -472,10 +482,10 @@ function linkTiming(value: unknown, now: Date): ScheduleTiming | null {
         : null;
     case "once":
       return typeof timing.at === "string" && !Number.isNaN(new Date(timing.at).getTime()) ? { kind: "once", at: timing.at } : null;
-    case "cron":
-      return typeof timing.expr === "string" && timing.expr.trim() && timing.expr.length <= LINK_CRON_MAX
-        ? { kind: "cron", expr: timing.expr.trim() }
-        : null;
+    case "cron": {
+      const expr = typeof timing.expr === "string" ? timing.expr.trim() : "";
+      return expr && expr.length <= LINK_CRON_MAX ? { kind: "cron", expr } : null;
+    }
     default:
       return null;
   }
@@ -484,7 +494,8 @@ function linkTiming(value: unknown, now: Date): ScheduleTiming | null {
 /**
  * A draft carried by a link (#732), sanitized field by field over the blank draft: only name,
  * prompt, timing, time zone, thread policy and missed-run policy can ride along, each only in
- * the right shape, name and prompt capped, timing validated. Computer, project, agent, model,
+ * the right shape, name and prompt cleaned of invisible characters like a prompt link and
+ * capped without splitting a character, timing validated. Computer, project, agent, model,
  * permissions and script stay the blank draft's, and enabled is never carried, so a link can
  * open a proposed draft but cannot arm it. Malformed input opens the blank editor, never an
  * error and never a partially armed schedule.
@@ -500,8 +511,9 @@ export function linkDraft(raw: string | undefined, blank: ScheduleDraft, now = n
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return blank;
   const link = parsed as Record<string, unknown>;
   const draft: ScheduleDraft = { ...blank, enabled: false };
-  if (typeof link.name === "string") draft.name = link.name.replace(/\s+/g, " ").trim().slice(0, LINK_NAME_MAX);
-  if (typeof link.prompt === "string") draft.prompt = link.prompt.slice(0, LINK_PROMPT_MAX);
+  if (typeof link.name === "string")
+    draft.name = capLinkText(cleanLinkPrompt(link.name).text.replace(/\s+/g, " ").trim(), LINK_NAME_MAX);
+  if (typeof link.prompt === "string") draft.prompt = capLinkText(cleanLinkPrompt(link.prompt).text, LINK_PROMPT_MAX);
   const timing = linkTiming(link.timing, now);
   if (timing) {
     draft.timing = timing;

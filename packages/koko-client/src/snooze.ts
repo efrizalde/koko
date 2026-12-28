@@ -45,9 +45,17 @@ export function snoozePresetLabel(preset: SnoozePreset, now = new Date()): strin
   return `${preset.label} \u00b7 ${date}`;
 }
 
-/** The `threads.update` patch a choice sends. */
-export function snoozePatch(choice: SnoozeChoice): { snoozed_until: string } | { snooze_indefinitely: true } {
-  return "indefinitely" in choice ? { snooze_indefinitely: true } : { snoozed_until: choice.until.toISOString() };
+/** The `threads.update` patch a choice sends. A timed choice also carries
+ * the client's clock reading: the deadline was computed on that clock, and
+ * the daemon shifts it by the difference from its own, so a preset keeps its
+ * length when the two clocks disagree. */
+export function snoozePatch(
+  choice: SnoozeChoice,
+  now = new Date(),
+): { snoozed_until: string; snooze_client_now: string } | { snooze_indefinitely: true } {
+  return "indefinitely" in choice
+    ? { snooze_indefinitely: true }
+    : { snoozed_until: choice.until.toISOString(), snooze_client_now: now.toISOString() };
 }
 
 /** The patch that wakes a thread (manual Wake, Undo of a snooze, Return now). */
@@ -63,7 +71,9 @@ export function isSnoozed(thread: Pick<Thread, "snoozed_until" | "snoozed_indefi
 }
 
 /**
- * The patch that puts a thread back to the snooze it had, for Undo: archiving
+ * The patch that puts a thread back to the snooze it had, for Undo. It sends
+ * no clock reading: the stored deadline is already on the daemon's clock and
+ * must come back exactly. Archiving
  * ends a snooze, so the archive Undo reapplies it, and a Wake Undo does the
  * same. Null when there is nothing to restore, including a deadline that
  * passed while the Undo toast was up: that snooze already ended on time.
@@ -144,6 +154,11 @@ const UNIT_MS: Record<string, number> = {
   w: 604_800_000, week: 604_800_000, weeks: 604_800_000,
 };
 
+/** A deadline the patch can name: a real date, in the future, year at most 9999. */
+function representable(at: Date, now: Date): boolean {
+  return !Number.isNaN(at.getTime()) && at.getTime() > now.getTime() && at.getFullYear() <= 9999;
+}
+
 /**
  * Read a custom snooze: a duration ("45m", "2 hours", "3d"), "tomorrow" or
  * "tomorrow 9am", "next week", "indefinitely", or a date/time the platform
@@ -160,9 +175,11 @@ export function parseCustomSnooze(text: string, now = new Date()): SnoozeChoice 
   if (duration) {
     const ms = Number(duration[1]) * UNIT_MS[duration[2]!.toLowerCase()]!;
     if (!(ms > 0)) return null;
-    return { until: new Date(now.getTime() + ms) };
+    const until = new Date(now.getTime() + ms);
+    // A huge duration overflows the date range or lands past the year the
+    // wire format names plainly; that input is unreadable, not a snooze.
+    return representable(until, now) ? { until } : null;
   }
   const at = new Date(text.trim());
-  if (!Number.isNaN(at.getTime()) && at.getTime() > now.getTime()) return { until: at };
-  return null;
+  return representable(at, now) ? { until: at } : null;
 }
