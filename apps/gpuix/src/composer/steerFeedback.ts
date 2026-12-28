@@ -6,6 +6,7 @@
 // report; they never cancel, resend, or reorder the message, and a late
 // confirmed outcome replaces an earlier still-queued or unconfirmed report
 // instead of leaving the wrong one standing.
+import { graphemePrefixWithinUnits } from '../../../../packages/koko-client/src/text.ts'
 
 export type SteerOutcome = 'steered' | 'returned-to-queue' | 'still-queued' | 'unconfirmed' | 'failed'
 
@@ -38,7 +39,7 @@ const PREVIEW_LIMIT = 72
 export function steerPreview(parts: readonly { type: string; text?: string }[]): string {
   const words = parts.flatMap(part => (part.type === 'text' && part.text ? [part.text] : [])).join(' ').replace(/\s+/g, ' ').trim()
   if (!words) return 'Your follow-up'
-  return words.length > PREVIEW_LIMIT ? `${words.slice(0, PREVIEW_LIMIT - 1).trimEnd()}…` : words
+  return words.length > PREVIEW_LIMIT ? `${graphemePrefixWithinUnits(words, PREVIEW_LIMIT - 1).trimEnd()}…` : words
 }
 
 export function steerFeedbackCopy(outcome: SteerOutcome, preview: string): SteerFeedbackCopy {
