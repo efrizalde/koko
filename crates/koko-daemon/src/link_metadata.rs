@@ -120,6 +120,10 @@ mod tests {
         assert_eq!(state_name(&json!({"state": "open"}), "issues"), "open");
         assert_eq!(state_name(&json!({"state": "closed", "state_reason": "completed"}), "issues"), "completed");
         assert_eq!(state_name(&json!({"state": "closed", "state_reason": "not_planned"}), "issues"), "not_planned");
-        assert_eq!(state_name(&json!({"state": "closed", "state_reason": "duplicate"}), "issues"), "not_planned", "a duplicate was not completed");
+        assert_eq!(
+            state_name(&json!({"state": "closed", "state_reason": "duplicate"}), "issues"),
+            "not_planned",
+            "a duplicate was not completed"
+        );
     }
 }
