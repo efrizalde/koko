@@ -32,7 +32,7 @@ try {
     }
     await sample('fresh Home, Notes never opened')
     await app.getByTestId('rail-notes').click(); await pause(700)
-    if (await app.getByTestId('notes-back').count()) { await app.getByTestId('notes-back').click(); await pause(300) }
+    if (await app.getByTestId('note-editor').count()) { await app.getByTestId('tab-notes-gallery').click(); await pause(300) }
     await sample('gallery, six fixture notes + existing scratch notes')
     await app.getByTestId(`note-card-${ids[0]}`).click(); await pause(700)
     await sample('document, five native Markdown blocks')

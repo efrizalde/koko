@@ -37,6 +37,7 @@ import { paneRects } from '../split/Workspace.tsx'
 // true has consumed the event.
 import type { EventPayload } from '@gpuix/react'
 import { closeFocusedTab, toggleDock } from '../dock/store.ts'
+import { closeActiveNoteTab, cycleNoteTabs, notesTabsInView, numberNoteTab, reopenNoteTab } from '../notes/store.ts'
 import { getFocusedPaneId, getState, set } from '../state.ts'
 import { goBack, goForward, newThread, openThread } from './history.ts'
 import { goToNextAttention, markThreadUnread, toggleThreadRead } from './attention.ts'
@@ -95,6 +96,10 @@ function tabCycleDirection(event: EventPayload): number {
 function tabShortcut(event: EventPayload): boolean {
   const m = event.modifiers
   const nav = getNav()
+  if (notesTabsInView()) {
+    const direction = tabCycleDirection(event)
+    return direction ? cycleNoteTabs(direction > 0 ? 1 : -1) : false
+  }
   if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
   const direction = tabCycleDirection(event)
   if (direction) return cycleTabs(direction)
@@ -242,8 +247,11 @@ function shortcut(event: EventPayload): boolean {
   const key = event.key
   const nav = getNav()
   const home = nav.page === 'home' && !nav.settingsOpen
+  const notes = notesTabsInView()
   if (m?.shift) return false
+  if (notes && key && /^[1-9]$/.test(key)) return numberNoteTab(Number(key))
   if (home && !nav.paletteOpen && key && /^[1-9]$/.test(key)) return numberTab(Number(key))
+  if (key === 'w' && notes) return closeActiveNoteTab()
   if (key === 'w' && home && !nav.paletteOpen) return closeFocusedTab()
   return false
 }
@@ -423,11 +431,12 @@ function nextAttentionShortcut(event: EventPayload): boolean {
  *  typing. Consumed only when a tab actually reopens. */
 function reopenTabShortcut(event: EventPayload): boolean {
   const nav = getNav()
-  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  const notes = notesTabsInView()
+  if (!notes && (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen)) return false
   const chord = commandChord('reopen-tab')
   if (!chord || !chordMatches(chord, event)) return false
   if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
-  return reopenTab()
+  return notes ? reopenNoteTab() : reopenTab()
 }
 
 /** Close pane (#35): mod+shift+w by default, rebindable in Settings. It
