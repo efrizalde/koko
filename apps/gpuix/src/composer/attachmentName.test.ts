@@ -34,6 +34,12 @@ describe('fitAttachmentName', () => {
     expect(fitted.length).toBeLessThan('quarterly-report-final-approved-v2.pdf'.length)
   })
 
+  test('the audio chip budget, net of the duration label, keeps the extension', () => {
+    const fitted = fitAttachmentName('quarterly-review-recording-final.mp3', 202 - 6 - '12:34'.length * 7, 13)
+    expect(fitted.endsWith('….mp3')).toBe(true)
+    expect(fitted.length).toBeLessThan('quarterly-review-recording-final.mp3'.length)
+  })
+
   test('names without a short extension return unchanged', () => {
     expect(fitAttachmentName('.gitignore', 44, 10)).toBe('.gitignore')
     expect(fitAttachmentName('README', 44, 10)).toBe('README')

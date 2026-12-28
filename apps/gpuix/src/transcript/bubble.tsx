@@ -452,6 +452,11 @@ function AssetPreview({ path, label, close }: { path: string; label: string; clo
 function FileChip({ name, assetId, onPreview, durationMs, audio }: { name: string; assetId?: string; onPreview?: () => void; durationMs?: number | null; audio?: boolean }) {
   const t = useTheme()
   const g = useGlass()
+  const duration = audio && durationMs != null ? formatDurationMs(durationMs) : null
+  // The chip row is capped at 240 px, so a trailing duration label takes
+  // its width plus the gap out of the name budget. Without that, the
+  // fitted name is cut again by the label and the extension is lost.
+  const nameMaxWidth = duration ? 202 - 6 - duration.length * 7 : 202
   return (
     <div
       {...(onPreview ? {
@@ -468,10 +473,10 @@ function FileChip({ name, assetId, onPreview, durationMs, audio }: { name: strin
       style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, maxWidth: 256, paddingLeft: 8, paddingRight: 8, borderRadius: 14, borderWidth: 1, borderColor: t.border, backgroundColor: raisedFill(g, t.composer), cursor: onPreview ? 'pointer' : undefined }}
     >
       <Icon source={T.file} size={14} color={t.text} />
-      <AttachmentName name={name} color={t.text} size={13} weight={500} maxWidth={202} />
-      {audio && durationMs != null && (
+      <AttachmentName name={name} color={t.text} size={13} weight={500} maxWidth={nameMaxWidth} />
+      {duration && (
         <Label color={muted(t, 0.7)} size={12}>
-          {formatDurationMs(durationMs)}
+          {duration}
         </Label>
       )}
     </div>
