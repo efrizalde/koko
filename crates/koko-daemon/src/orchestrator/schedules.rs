@@ -1498,7 +1498,28 @@ impl Orchestrator {
         if self.inner.drain.is_draining() {
             return Ok(());
         }
-        let schedules = self.inner.store.schedules_list(None)?;
+        let mut schedules = self.inner.store.schedules_list(None)?;
+        // A due time written while this machine's clock was ahead sits far past
+        // the timing's own next occurrence once the clock is corrected, and
+        // only a due time at or before now ever fires: the schedule would stay
+        // silent until the stored time. Pull such a time back to the timing's
+        // next occurrence. This runs before the wake gate, so the corrected
+        // time is what clients see while a wake is still unconfirmed.
+        for schedule in &mut schedules {
+            let Some(stored) = schedule.next_run_at.filter(|_| schedule.enabled) else { continue };
+            let zone = timing::zone(&schedule.time_zone).unwrap_or(jiff::tz::TimeZone::UTC);
+            let recalculated = match timing::recalculated_next(&schedule.timing, &zone, stored, now) {
+                Ok(recalculated) => recalculated,
+                Err(_) => continue,
+            };
+            if let Some(next) = recalculated
+                && self.inner.store.schedule_recalculate_next(schedule.id, stored, schedule.updated_at, next)?
+            {
+                tracing::info!(schedule = %schedule.id, "a schedule due time written under an ahead clock was recalculated");
+                schedule.next_run_at = Some(next);
+                self.publish_schedule(schedule.id);
+            }
+        }
         // Confirmed wake (#419): while it is unconfirmed, due runs wait unclaimed. Their due times stay
         // put, so nothing is dropped and catch-up coalesces whatever passed once the gate opens.
         let (confirmed, release, sleep_evidence) = {
@@ -1525,7 +1546,6 @@ impl Orchestrator {
         let held = std::mem::take(&mut *self.inner.schedules.wake_held.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
         // Bounded parallel runs (#299): due runs claim in due order while a slot is free; the rest wait
         // unclaimed, so nothing is lost or doubled and pausing or deleting stops them.
-        let mut schedules = schedules;
         schedules.sort_by_key(|schedule| (schedule.next_run_at, schedule.created_at, schedule.id));
         let reserved = self.inner.schedules.slot_reserved.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut active = self.inner.store.schedule_active_run_count()? + *reserved;
