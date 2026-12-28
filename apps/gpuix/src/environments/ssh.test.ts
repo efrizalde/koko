@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { bootstrapSsh, listSshHosts, parseProbe, runSsh, type BootstrapDependencies, type BootstrapProgress } from './ssh.ts'
+import { bootstrapSsh, listSshHosts, readSshConfigHosts, parseProbe, runSsh, type BootstrapDependencies, type BootstrapProgress } from './ssh.ts'
 import { readPackagedReleaseTag, writePackagedReleaseTag } from '../../packaging/release-tag.ts'
 import type { CommandPlan } from '../shell/platform.ts'
 const machine = 'os=Linux\narch=aarch64\nkokod=/fixture/kokod\nversion=0.9.1\ncurl=1\nport=4173\ntoken=fixture-bootstrap\n'
@@ -164,5 +164,30 @@ describe('SSH adoption by bound address', () => {
     f.deps.info = async () => { throw Error('refused') }
     await expect(bootstrapSsh({ name: 'Fixture', target: 'fixture' }, f.report, f.deps)).rejects.toThrow('tried IPv4 127.0.0.1:4173, IPv6 [::1]:4173')
     expect(f.paired).toHaveLength(0)
+  })
+})
+
+describe('SSH config import (#214)', () => {
+  test('includes are followed with quoted paths, several per line, globs, ~ and relative paths, and unreadable files are named', async () => {
+    const home = await mkdtemp(path.join(tmpdir(), 'koko-ssh-config-'))
+    try {
+      const ssh = path.join(home, '.ssh'), app = path.join(home, 'Library', 'Application Support', 'tool')
+      await mkdir(path.join(ssh, 'config.d'), { recursive: true }); await mkdir(app, { recursive: true })
+      await writeFile(path.join(ssh, 'config'), [
+        'Host main',
+        `Include "~/Library/Application Support/tool/ssh_config" config.d/* missing.conf`,
+        'include=nested', 'Host = "quoted" *.wild !neg # comment',
+      ].join('\n'))
+      await writeFile(path.join(app, 'ssh_config'), 'Host from-space\n')
+      await writeFile(path.join(ssh, 'config.d', 'b'), 'HOST from-glob-b\n')
+      await writeFile(path.join(ssh, 'config.d', 'a'), 'Host from-glob-a other\n')
+      await writeFile(path.join(ssh, 'nested'), 'Host nested\nInclude config\n')
+      const found = await readSshConfigHosts(path.join(ssh, 'config'), home)
+      expect(found.hosts.sort()).toEqual(['from-glob-a', 'from-glob-b', 'from-space', 'main', 'nested', 'other', 'quoted'])
+      expect(found.skipped).toEqual([path.join(ssh, 'missing.conf')])
+    } finally { await rm(home, { recursive: true, force: true }) }
+  })
+  test('a missing top-level config is simply empty', async () => {
+    expect(await readSshConfigHosts('/nonexistent/koko/config', '/nonexistent')).toEqual({ hosts: [], skipped: [] })
   })
 })

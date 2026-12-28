@@ -70,6 +70,21 @@ export function clipGraphemes(text: string, limit: number): string {
 }
 
 /**
+ * `text` cut to at most `limit` UTF-16 units without splitting a grapheme
+ * cluster. For storage caps stated in units, where a plain slice could
+ * leave a lone surrogate or half a joined emoji behind.
+ */
+export function graphemePrefixWithinUnits(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  let out = "";
+  for (const cluster of graphemes(text)) {
+    if (out.length + cluster.length > limit) break;
+    out += cluster;
+  }
+  return out;
+}
+
+/**
  * `text` cut to at most `limit` grapheme clusters including the ellipsis:
  * keeps `limit - 1` clusters plus "…" when cut. For labels whose total
  * visible length is the limit.

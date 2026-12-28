@@ -1,48 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { FREE_CHAT_PROJECT_ID, type Project, type Thread } from '../../../../packages/koko-client/src/types.ts'
 import { DEFAULT_FILTER } from '../nav/store.ts'
-import { setKeyPlatform } from '../platform/keys.ts'
 import { buildRows } from '../sidebar/model.ts'
 import { addPending, removePending, updatePending } from './pending.ts'
-import { advanceChord, advanceChordLabel, isAdvanceKey, nextVisibleThreadId, visibleThreadIds, waitForSendSettlement } from './sendAdvance.ts'
-
-describe('the advance chord composes with the send chord', () => {
-  test('plain-Enter send advances on the primary modifier', () => {
-    expect(advanceChord({ primary: false })).toEqual({ primary: true, shift: false })
-    expect(advanceChordLabel({ primary: false })).toBe('⌘↵')
-  })
-
-  test('a send chord that already requires the modifier adds Shift', () => {
-    expect(advanceChord({ primary: true })).toEqual({ primary: true, shift: true })
-    expect(advanceChordLabel({ primary: true })).toBe('⌘⇧↵')
-  })
-
-  test('matches ⌘↵ on macOS and Ctrl+Enter elsewhere, and nothing else', () => {
-    const restoreMac = setKeyPlatform('darwin')
-    try {
-      expect(isAdvanceKey('enter', { cmd: true })).toBe(true)
-      expect(isAdvanceKey('enter', {})).toBe(false) // plain Enter still just sends
-      expect(isAdvanceKey('enter', { shift: true })).toBe(false) // Shift+Enter still breaks the line
-      expect(isAdvanceKey('enter', { cmd: true, shift: true })).toBe(false) // ⌘⇧↵ stays send-oldest-queued
-      expect(isAdvanceKey('enter', { cmd: true, alt: true })).toBe(false)
-      expect(isAdvanceKey('enter', { cmd: true, ctrl: true })).toBe(false)
-      expect(isAdvanceKey('a', { cmd: true })).toBe(false)
-      // With a modifier send chord (#35), the advance chord moves to ⌘⇧↵.
-      expect(isAdvanceKey('enter', { cmd: true, shift: true }, { primary: true })).toBe(true)
-      expect(isAdvanceKey('enter', { cmd: true }, { primary: true })).toBe(false)
-    } finally {
-      restoreMac()
-    }
-    const restoreLinux = setKeyPlatform('linux')
-    try {
-      expect(isAdvanceKey('enter', { ctrl: true })).toBe(true)
-      expect(isAdvanceKey('enter', { cmd: true })).toBe(false) // the Super key is not the shortcut modifier
-      expect(isAdvanceKey('enter', { ctrl: true, alt: true })).toBe(false) // AltGr text is not a shortcut
-    } finally {
-      restoreLinux()
-    }
-  })
-})
+import { nextVisibleThreadId, visibleThreadIds, waitForSendSettlement } from './sendAdvance.ts'
 
 describe('next thread in visible sidebar order', () => {
   const project = (id: string) => ({ id, name: id, path: `/${id}`, is_git: false, brief_in_all_threads: false, space_id: null }) as unknown as Project

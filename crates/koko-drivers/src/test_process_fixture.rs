@@ -51,6 +51,14 @@ fn main() {
         println!("{}", status.to_string_lossy());
         return;
     }
+    if std::env::var_os("FIXTURE_CLAUDE_CATALOG").is_some() {
+        assert!(std::env::args().any(|arg| arg == "--strict-mcp-config"));
+        let _ = std::io::stdin().lock().lines().next();
+        println!(
+            r#"{{"type":"control_response","response":{{"subtype":"success","request_id":"koko-model-catalog","response":{{"models":[{{"value":"opus","displayName":"Opus"}}]}}}}}}"#
+        );
+        return;
+    }
     if let Some(usage) = std::env::var_os("FIXTURE_CLAUDE_USAGE") {
         if cfg!(windows) {
             let args = std::env::args().collect::<Vec<_>>();

@@ -89,15 +89,23 @@ export function startTurnAnnouncer() {
   loadOnce();
   const announcer = new TurnAnnouncer(() => level);
   const startedAt = Date.now();
-  let stepTimer: ReturnType<typeof setTimeout> | null = null;
-  const armStep = () => {
-    if (stepTimer) clearTimeout(stepTimer);
-    stepTimer = setTimeout(() => {
-      stepTimer = null;
-      const step = announcer.flushStep();
-      if (step && AppState.currentState === "active")
-        AccessibilityInfo.announceForAccessibility(step);
-    }, STEP_QUIET_MS);
+  const stepTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const clearStep = (threadId: string) => {
+    const timer = stepTimers.get(threadId);
+    if (timer) clearTimeout(timer);
+    stepTimers.delete(threadId);
+  };
+  const armStep = (threadId: string) => {
+    clearStep(threadId);
+    stepTimers.set(
+      threadId,
+      setTimeout(() => {
+        stepTimers.delete(threadId);
+        const step = announcer.flushStep(threadId);
+        if (step && AppState.currentState === "active")
+          AccessibilityInfo.announceForAccessibility(step);
+      }, STEP_QUIET_MS),
+    );
   };
   const handle = (event: ThreadEvent) => {
     if (level === "off") return;
@@ -113,11 +121,8 @@ export function startTurnAnnouncer() {
       silenced: thread.status === "archived" || isSnoozed(thread),
     });
     if (lines.length) AccessibilityInfo.announceForAccessibility(lines.join(" "));
-    if (event.kind === "tool_call_started") armStep();
-    else if (stepTimer && event.kind !== "assistant_message_completed") {
-      clearTimeout(stepTimer);
-      stepTimer = null;
-    }
+    if (event.kind === "tool_call_started") armStep(event.thread_id);
+    else if (event.kind !== "assistant_message_completed") clearStep(event.thread_id);
   };
   onThreadEvent(handle);
   onRemoteThreadEvent(handle);

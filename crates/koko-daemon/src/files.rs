@@ -377,6 +377,12 @@ async fn add_nested(files: &mut Vec<String>, root: &Path, rel: &str) {
 fn walk(root: &Path) -> (Vec<String>, Vec<String>) {
     let mut out = Vec::new();
     let mut repos = Vec::new();
+    // Directory links are followed only inside the root and only once per
+    // real folder: a link back to an ancestor would otherwise walk the same
+    // tree forever (or flood the index with copies of it), and a link out
+    // of the root would enumerate files search can never deliver.
+    let canon_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut visited = std::collections::HashSet::from([canon_root.clone()]);
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
@@ -385,6 +391,10 @@ fn walk(root: &Path) -> (Vec<String>, Vec<String>) {
             let name = entry.file_name().to_string_lossy().to_string();
             if path.is_dir() {
                 if SKIP_DIRS.contains(&name.as_str()) || name.starts_with('.') {
+                    continue;
+                }
+                let Ok(canon) = std::fs::canonicalize(&path) else { continue };
+                if !canon.starts_with(&canon_root) || !visited.insert(canon) {
                     continue;
                 }
                 if path.join(".git").exists()
@@ -2520,6 +2530,32 @@ mod tests {
         files.sort();
         assert_eq!(files, ["AGENTS.md", "api/.gitignore", "api/main.rs", "services/web/.gitignore", "services/web/main.rs"]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_folder_walk_never_loops_through_a_directory_link_or_leaves_the_root() {
+        let base = std::env::temp_dir().join(format!("koko-files-links-{}", uuid::Uuid::now_v7()));
+        let root = base.join("project");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(root.join("notes.txt"), "").unwrap();
+        std::fs::write(root.join("sub/inner.txt"), "").unwrap();
+        std::fs::write(outside.join("secret.txt"), "").unwrap();
+        let link = |target: &std::path::Path, at: &std::path::Path| {
+            #[cfg(windows)]
+            junction::create(target, at).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, at).unwrap();
+        };
+        link(&root, &root.join("loop"));
+        link(&outside, &root.join("escape"));
+        link(&root.join("sub"), &root.join("alias"));
+        let files = super::list_uncached(&root).await.unwrap();
+        assert!(files.contains(&"notes.txt".to_string()), "{files:?}");
+        assert_eq!(files.iter().filter(|file| file.ends_with("inner.txt")).count(), 1, "one real folder, listed once: {files:?}");
+        assert!(!files.iter().any(|file| file.contains("loop") || file.contains("secret")), "{files:?}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[tokio::test]

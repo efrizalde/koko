@@ -97,3 +97,11 @@ test("the newest mention per group keys the list rules", () => {
   expect(newestMentionAtByGroup(list)).toEqual({ g1: "2026-12-14T03:00:00.000Z", g2: "2026-12-14T02:00:00.000Z" });
   expect(newestMentionAtByGroup([])).toEqual({});
 });
+
+test("a long mention preview cuts on a grapheme boundary", () => {
+  const atBoundary = mentionPreview(`@you ${"a".repeat(133)}😀 tail`);
+  expect(atBoundary).toBe(`@you ${"a".repeat(133)}😀…`);
+  expect(atBoundary?.isWellFormed()).toBe(true);
+  // 105 graphemes fits the cap even though it is 205 UTF-16 units.
+  expect(mentionPreview(`@you ${"😀".repeat(100)}`)).toBe(`@you ${"😀".repeat(100)}`);
+});

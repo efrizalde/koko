@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
+import { PROVIDER_DISPLAY_NAME } from "../src/types.ts"
 import { diffRuns } from "../src/diffFence.ts"
 import { toolDiff, toolLineCounts } from "../src/toolDiff.ts"
 import { approvalHeadline, isImageGenerationTool, humanizeToolName, isAgentLaunchTool, runtimeActivityPrompt, runtimeActivityResult, summarizeToolCalls, toolLine, toolOutputDiff, toolSummaryPhrases, toolTarget, toolVisualKind } from "../src/toolActivity.ts"
@@ -33,6 +34,122 @@ test("Claude Bash previews only the literal file body before a background test c
     assert.equal(preview("Bash", { command }, null), null)
     assert.equal(toolLineCounts(call("Bash", { command })), null)
   }
+})
+
+test("a shell write uses the same file and literal lines for the chip, counts and preview", () => {
+  const command = "cd \"$USERPROFILE/.koko\"; cat > /tmp/q.py <<'E'\nimport os\nprint('$HOME; &&')\nE\npython /tmp/q.py"
+  for (const [name, input, path, expected] of [
+    ["Bash", { command }, "/tmp/q.py", "+import os\n+print('$HOME; &&')"],
+    ["execute", { raw: { command } }, "/tmp/q.py", "+import os\n+print('$HOME; &&')"],
+    ["shell", { actions: [{ type: "unknown", command }] }, "/tmp/q.py", "+import os\n+print('$HOME; &&')"],
+    ["exec_command", { cmd: "cd 'a;b'\r\ncat <<-'E-O-F' >>\"a b\"\r\n\tone\r\n\t\ttwo\r\n\tE-O-F\r\nls" }, "a b", "+one\n+two"],
+    ["bash", { command: "pushd dir && cat >out <<\\END\n  indented\nEND" }, "out", "+  indented"],
+    ["shell", { command: "bash -lc 'cat <<\"EOF\" > a\ntext\nEOF'" }, "a", "+text"],
+    ["Bash", { command: "cat >> file <<EOF\nplain\nEOF" }, "file", "+plain"],
+    ["shell", { command: "cat>out<<'E'\n\nE" }, "out", "+"],
+  ]) {
+    const tool = call(name, input)
+    const output = { content: "unrelated terminal output", exit_code: 0 }
+    assert.equal(toolLine(tool).kind, "edit", JSON.stringify(input))
+    assert.deepEqual(toolTarget(tool), { kind: "files", paths: [path] })
+    assert.equal(preview(name, input, output), expected, JSON.stringify(input))
+    assert.deepEqual(diffRuns(expected), [{ kind: "add", text: expected }])
+    assert.deepEqual(toolLineCounts(tool, output), { additions: expected.split("\n").length, deletions: 0 })
+  }
+})
+
+test("shell previews never attribute another command's text or an expansion to a file", () => {
+  for (const command of [
+    "cat > a <<EOF\n$(date)\nEOF", "cat > a <<EOF\n$x\nEOF", "cat > a <<EOF\n\\$var\nEOF",
+    "cat > a <<'EOF'\ntext\nEOF   ", "cat > a <<'EOF' <<'B'\nwrong\nEOF\nother\nB",
+    "cat > a <<'EOF'\nfirst\nEOF\ncat > b <<'B'\nsecond\nB",
+    "cat src > a <<'EOF'\nwrong\nEOF", "cat 2> errors <<'EOF'\ntext\nEOF",
+    "cat > /dev/null <<'EOF'\ntext\nEOF", "echo hi; cat > a <<'EOF'\nwrong\nEOF",
+    "cat a > b; cat <<'EOF'\nwrong\nEOF", "cat > a <<'EOF'\nunfinished",
+  ]) {
+    assert.equal(preview("Bash", { command }, null), null, command)
+    assert.equal(toolLineCounts(call("Bash", { command })), null, command)
+  }
+})
+
+test("every registered provider has an edit that renders changed lines and matching counts", () => {
+  const diff = "-old\n+new\n+more"
+  const edit = { file_path: "a", old_string: "old", new_string: "new\nmore" }
+  const changes = [{ path: "a", kind: { type: "update" }, diff }]
+  const fixtures = {
+    "claude-code": ["Edit", edit, { structured: { structuredPatch: [{ lines: diff.split("\n") }] } }],
+    codex: ["apply_patch", { changes }, { status: "completed", changes }],
+    opencode: ["edit", { filePath: "a" }, { metadata: { filediff: { file: "a", before: "old", after: "new\nmore" } } }],
+    pi: ["edit", { path: "a", edits: [{ oldText: "old", newText: "new\nmore" }] }, { content: [] }],
+    omp: ["edit", { input: "[a#1234]\nPUT 1.=1:\n+new\n+more" }, { details: { perFileResults: [{ path: "a", diff }] } }],
+    cursor: ["edit", { title: "Edit", raw: { path: "a" } }, { diffs: [{ path: "a", old: "old", new: "new\nmore" }] }],
+    antigravity: ["Edit", { file_path: "a", raw: { ReplacementChunks: [{ TargetContent: "old", ReplacementContent: "new\nmore" }] } }, "updated"],
+    "grok-build": ["search_replace", { title: "Edit a", raw: edit }, { status: "completed" }],
+    muse: ["MultiEdit", { file_path: "a", edits: [edit] }, "updated"],
+    acp: ["edit", { title: "Edit", raw: { arguments: JSON.stringify(edit) } }, { status: "completed" }],
+  }
+  assert.deepEqual(Object.keys(fixtures).sort(), Object.keys(PROVIDER_DISPLAY_NAME).sort())
+  for (const [provider, [name, input, output]] of Object.entries(fixtures)) {
+    const tool = call(name, input)
+    assert.equal(toolLine(tool).kind, "edit", provider)
+    assert.deepEqual(toolTarget(tool), { kind: "files", paths: ["a"] }, provider)
+    assert.ok(preview(name, input, output)?.endsWith(diff), provider)
+    assert.deepEqual(toolLineCounts(tool, output), { additions: 2, deletions: 1 }, provider)
+  }
+})
+
+test("saved tool calls retain counts and previews when a provider changes its wrapper", () => {
+  for (const [name, input, output, expected] of [
+    ["edit", { rawInput: { params: { path: "a", oldText: "x", newText: "y" } } }, null, "-x\n+y"],
+    ["str_replace", { target_file: "a", old_str: "x", new_str: "y" }, null, "-x\n+y"],
+    ["edit", { path: "a" }, { success: { diffString: "-x\n+y" } }, "-x\n+y"],
+    ["edit", { path: "a" }, { raw: JSON.stringify({ diff: "-x\n+y" }) }, "-x\n+y"],
+    ["edit", { path: "a" }, JSON.stringify({ metadata: { diff: "-x\n+y" } }), "-x\n+y"],
+    ["apply_patch", { changes: [{ path: "a", unified_diff: "-x\n+y" }] }, "done", "diff a\n-x\n+y"],
+    ["Bash", { command: "cd .; cat >a <<'E'\nproposed\nE" }, { diff: "-x\n+y" }, "-x\n+y"],
+    ["unknown", {}, { diff: "-x\n+y" }, "-x\n+y"],
+    ["unknown", {}, JSON.stringify({ diff: "-x\n+y" }), "-x\n+y"],
+    ["unknown", {}, { status: "completed", changes: [{ path: "a", diff: "-x\n+y" }] }, "diff a\n-x\n+y"],
+  ]) {
+    assert.equal(preview(name, input, output), expected)
+    assert.deepEqual(toolLineCounts(call(name, input), output), { additions: 1, deletions: 1 })
+  }
+  assert.deepEqual(toolLineCounts(call("edit", {}), { success: { linesAdded: 4, linesRemoved: 2 } }), { additions: 4, deletions: 2 })
+  assert.deepEqual(toolLineCounts(call("write", {}), { status: "success", value: { linesCreated: 7 } }), { additions: 7, deletions: 0 })
+  assert.equal(toolLineCounts(call("edit", {}), { success: { linesAdded: -1, linesRemoved: 2 } }), null)
+})
+
+test("Codex renders raw additions and removals with the same signs used for counts", () => {
+  const changes = [
+    { path: "a", kind: { type: "add" }, diff: "line\n- item\n" },
+    { path: "b", kind: { type: "delete" }, content: "gone\n+ too\n" },
+  ]
+  const output = { status: "completed", changes }
+  assert.equal(preview("apply_patch", {}, output), "diff a (new)\n+line\n+- item\ndiff b (deleted)\n-gone\n-+ too")
+  assert.deepEqual(toolLineCounts(call("apply_patch", {}), output), { additions: 2, deletions: 2 })
+  assert.equal(preview("apply_patch", { changes }, null), null)
+  const content = [{ path: "c", kind: { type: "add" }, content: "+literal\n+text" }]
+  assert.equal(preview("apply_patch", { changes: content }, null), "diff c (new)\n++literal\n++text")
+  const partial = { status: "completed", changes: [...changes, { path: "c" }] }
+  assert.equal(preview("apply_patch", { changes: changes.slice(0, 1) }, partial), null)
+  assert.equal(toolLineCounts(call("apply_patch", { changes }), partial), null)
+})
+
+test("failed or ambiguous edits cannot fall through to a nested proposed change", () => {
+  const input = { raw: { path: "a", old_string: "x", new_string: "y" } }
+  for (const output of [
+    { status: "failed", diff: "-x\n+y" }, { status: "declined" }, { status: "cancelled" },
+    { isError: true }, { is_error: true }, { exit_code: 1 }, { exitCode: 1 }, { exit_status: 1 },
+    JSON.stringify({ status: "failed" }),
+  ]) {
+    assert.equal(preview("edit", input, output), null)
+    assert.equal(toolLineCounts(call("edit", input), output), null)
+  }
+  assert.equal(preview("edit", { ...input, replace_all: true }, null), null)
+  assert.equal(toolLineCounts(call("edit", { ...input, replace_all: true })), null)
+  assert.equal(preview("edit", { input: "[a]\nPUT 1.=3:\n+x" }, null), null)
+  assert.equal(preview("edit", { input: "@@:a\n-x\n+y" }, null), null)
+  assert.equal(preview("Edit", { Edits: [{ Path: "a", Target: "a", Replacement: "x" }, { Path: "b", Target: "b", Replacement: "y" }] }, null), null)
 })
 
 test("Claude prefers structured hunks, then falls back to Edit, MultiEdit and Write arguments", () => {

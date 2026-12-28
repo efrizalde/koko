@@ -318,6 +318,7 @@ async fn permission_request_is_pending_during_active_turn_and_applies_at_idle() 
         tags: None,
         snoozed_until: None,
         snooze_indefinitely: None,
+        snooze_client_now: None,
         move_out_of_older: false,
         settle: false,
         interaction_mode: None,
@@ -354,6 +355,7 @@ async fn pending_permission_during_active_turn_is_canceled_by_restoring_current_
             tags: None,
             snoozed_until: None,
             snooze_indefinitely: None,
+            snooze_client_now: None,
             move_out_of_older: false,
             settle: false,
             interaction_mode: None,
@@ -378,6 +380,7 @@ async fn pending_permission_during_active_turn_is_canceled_by_restoring_current_
             tags: None,
             snoozed_until: None,
             snooze_indefinitely: None,
+            snooze_client_now: None,
             move_out_of_older: false,
             settle: false,
             interaction_mode: None,
@@ -613,6 +616,7 @@ async fn rejected_native_permissions_do_not_persist_or_display_requested_authori
         tags: None,
         snoozed_until: None,
         snooze_indefinitely: None,
+        snooze_client_now: None,
         move_out_of_older: false,
         settle: false,
         interaction_mode: None,
@@ -689,12 +693,8 @@ async fn child_task_updates_reconcile_onto_the_original_turn_after_session_repla
             DriverEvent::RuntimeTaskResumed(DriverRuntimeTaskUpdate {
                 id: started.id.clone(),
                 status: Some(RuntimeTaskStatus::Running),
-                detail: None,
-                backgrounded: None,
-                last_tool_name: None,
-                usage: None,
-                stats: None,
                 capabilities: Some(RuntimeTaskCapabilities { stop: true, background: false }),
+                ..Default::default()
             }),
         )
         .await
@@ -862,6 +862,7 @@ async fn receiving_modes_are_explicit_target_bound_and_queued_without_reconfigur
                 tags: None,
                 snoozed_until: None,
                 snooze_indefinitely: None,
+                snooze_client_now: None,
                 move_out_of_older: false,
                 settle: false,
                 interaction_mode: None,
@@ -990,6 +991,7 @@ async fn returning_cursor_account_exposes_compatible_legacy_id_and_accepts_its_e
         tags: None,
         snoozed_until: None,
         snooze_indefinitely: None,
+        snooze_client_now: None,
         move_out_of_older: false,
         settle: false,
         interaction_mode: None,
@@ -1265,6 +1267,28 @@ async fn a_pending_next_turn_pick_is_stored_shown_and_consumed_once() {
         "the send consumed the pending record"
     );
     assert!(!fixture.orchestrator.thread_target(thread.id).unwrap().pending_next_turn);
+}
+
+#[tokio::test]
+async fn an_account_that_only_follows_the_default_is_not_a_pending_pick() {
+    let fixture = Fixture::new();
+    let mut thread = fixture.thread(ThreadStatus::Idle);
+    thread.provider_session_id = None;
+    fixture.store.thread_upsert(&thread).unwrap();
+    add_test_account(&fixture, thread.provider.kind, "work");
+    let mut settings = fixture.orchestrator.inner.settings.get();
+    settings.providers.get_mut(&thread.provider.kind).unwrap().default_account = Some("work".into());
+    fixture.orchestrator.inner.settings.set(settings).unwrap();
+
+    // An empty chat takes the pick at once, so its row and the stored pick say the same thing.
+    let pick = SessionTarget { provider: thread.provider.clone(), model: Some("sonnet".into()), effort: None };
+    let state = fixture
+        .orchestrator
+        .set_thread_target(methods::ThreadTargetParams { thread_id: thread.id, target: pick, inherit_account: true })
+        .await
+        .unwrap();
+    assert_eq!(state.target.provider.instance, "work", "the send still runs on the default account");
+    assert!(!state.pending_next_turn, "following the default account is not a pick");
 }
 
 #[tokio::test]

@@ -25,6 +25,7 @@ import { ProblemRow } from '../kit/Problem.tsx'
 import { failure, ProblemLine, type Failure } from '../problems/Line.tsx'
 import { toast } from '../shell/toasts.tsx'
 import { saveMachine, setupSshEnvironment } from './actions.ts'
+import { HostKeyProblem, trustHostKey } from './hostKeys.ts'
 import {
   canEnableTailscale,
   defaultEnableMode,
@@ -41,7 +42,7 @@ import {
 import { pairingQrSvg } from './qr.ts'
 import { glyph, Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
-import { listSshHosts, type BootstrapProgress, type BootstrapStep } from './ssh.ts'
+import { readSshConfigHosts, type BootstrapProgress, type BootstrapStep } from './ssh.ts'
 import { sshHostSpoken } from './sshHostSpoken.ts'
 import { addMachineSpoken } from './addMachineSpoken.ts'
 import { FONT_MONO } from '../theme.ts'
@@ -96,10 +97,12 @@ function SshForm({ close, chooser, busy, setBusy, initialTarget, initialName }: 
   const [steps, setSteps] = useState<Partial<Record<BootstrapStep, BootstrapProgress>>>({})
   const [error, setError] = useState<Error | null>(null)
   const [submitted, setSubmitted] = useState<string | null>(null)
-  useEffect(() => { let live = true; void listSshHosts(process.env.KOKO_SSH_CONFIG).then(found => { if (live) setHosts(found) }); return () => { live = false } }, [])
+  const [unreadIncludes, setUnreadIncludes] = useState<string[]>([])
+  useEffect(() => { let live = true; void readSshConfigHosts(process.env.KOKO_SSH_CONFIG).then(found => { if (live) { setHosts(found.hosts); setUnreadIncludes(found.skipped) } }); return () => { live = false } }, [])
   const ready = !!name.trim() && !!target.trim()
-  const submit = async () => {
-    if (busy || !ready) return
+  const hostKey = error instanceof HostKeyProblem
+  const submit = async (trusted = false) => {
+    if (busy || !ready || (hostKey && !trusted)) return
     setBusy(true); setError(null); setSteps({}); setSubmitted(name.trim()); controller.current = new AbortController()
     try {
       const saved = await setupSshEnvironment({ name, target, data_dir: dataDir }, progress => setSteps(old => ({ ...old, [progress.step]: progress })), controller.current.signal)
@@ -107,6 +110,15 @@ function SshForm({ close, chooser, busy, setBusy, initialTarget, initialName }: 
     }
     catch (e) { setError(asError(e)) } finally { setBusy(false) }
   }
+  /** The person confirmed the fingerprint they saw: record it, then run setup again. */
+  const trust = async (problem: HostKeyProblem) => {
+    if (busy) return
+    setBusy(true); controller.current = new AbortController()
+    try { await trustHostKey(problem, controller.current.signal) } catch (e) { setError(asError(e)); setBusy(false); return }
+    setBusy(false); await submit(true)
+  }
+  /** The question is about one machine: editing the target drops it, so trust never applies to a different host. */
+  const changeTarget = (value: string) => { setTarget(value); if (hostKey) setError(null) }
   const hostMatches = target ? hosts.filter(host => host.startsWith(target) && host !== target) : []
   const suggestions = hostMatches.slice(0, 4)
   const host = target.trim().replace(/^ssh:\/\//, '').replace(/^[^@]*@/, '')
@@ -116,17 +128,19 @@ function SshForm({ close, chooser, busy, setBusy, initialTarget, initialName }: 
     <DialogBody footer>
       {chooser}
       <Field label="Name"><TextField size="lg" width="100%" testId="environment-name" label="Name" autoFocus value={name} onChange={setName} disabled={busy} placeholder="Dev server" onSubmit={() => void submit()} /></Field>
-      <Field label="Machine"><TextField size="lg" width="100%" testId="environment-machine" label="SSH machine" value={target} onChange={setTarget} disabled={busy} placeholder="user@host" onSubmit={() => void submit()} />
+      <Field label="Machine"><TextField size="lg" width="100%" testId="environment-machine" label="SSH machine" value={target} onChange={changeTarget} disabled={busy} placeholder="user@host" onSubmit={() => void submit()} />
         <div testId="ssh-host-announcer" role="status" aria-live="polite" aria-label={sshHostSpoken(target, hostMatches.length, suggestions.length)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
-        {suggestions.length > 0 && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>{suggestions.map(item => <Button key={item} variant="ghost" size="sm" testId={`ssh-host-${item}`} onClick={() => setTarget(item)}>{item}</Button>)}</div>}
+        {suggestions.length > 0 && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>{suggestions.map(item => <Button key={item} variant="ghost" size="sm" testId={`ssh-host-${item}`} onClick={() => changeTarget(item)}>{item}</Button>)}</div>}
       </Field>
+      {unreadIncludes.length > 0 && <div testId="ssh-unread-includes"><Hint>{`Hosts from ${unreadIncludes.length === 1 ? 'this file are' : 'these files are'} missing because your SSH config includes ${unreadIncludes.length === 1 ? 'it' : 'them'} but Koko could not read ${unreadIncludes.length === 1 ? 'it' : 'them'}: ${unreadIncludes.join(', ')}`}</Hint></div>}
       <Hint>Koko signs in with your SSH keys, never a password, installs and starts the daemon there, and pairs this device through a tunnel it keeps open. Aliases from ~/.ssh/config and host:port work too.</Hint>
       <Disclosure testId="environment-advanced" label="Advanced" open={advanced} toggle={() => setAdvanced(!advanced)} />
       {advanced && <Field label="Data directory on that machine (optional)"><TextField size="lg" width="100%" testId="environment-data-dir" label="Data directory on that machine (optional)" value={dataDir} onChange={setDataDir} disabled={busy} placeholder="~/.koko" onSubmit={() => void submit()} /></Field>}
       {!!Object.keys(steps).length && <div testId="environment-setup-progress" aria-label="Setup progress" style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: ink(t, t.variant === 'dark' ? .06 : .08) }}>{BOOTSTRAP_STEPS.map(step => { const state = steps[step.id]?.state ?? 'pending'; return <div key={step.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, marginTop: 2 }}>{state === 'running' ? <Spinner size={13} /> : state === 'done' ? <Icon source={N.check} size={14} color="#10b981" /> : state === 'failed' ? <div style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: t.red }} /> : <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: ink(t, .4 * .58) }} />}</div><div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}><Label color={state === 'pending' ? t.textSecondary : t.text} size={13} lineHeight={17.5}>{step.label}</Label>{steps[step.id]?.detail && state !== 'failed' && <Hint>{steps[step.id]!.detail!}</Hint>}</div></div> })}</div>}
-      {error && <SshProblem error={error} target={target.trim()} showKeyCommand={!!host} />}
+      {error instanceof HostKeyProblem ? <HostKeyQuestion problem={error} busy={busy} trust={() => void trust(error)} cancel={() => setError(null)} />
+        : error && <SshProblem error={error} target={target.trim()} showKeyCommand={!!host} />}
     </DialogBody>
-    <DialogFooter><Button size="lg" variant="primary" testId="environment-save" disabled={!ready} busy={busy} onClick={() => void submit()}>{busy ? 'Setting up' : 'Set up and connect'}</Button></DialogFooter>
+    <DialogFooter><Button size="lg" variant="primary" testId="environment-save" disabled={!ready || hostKey} busy={busy} onClick={() => void submit()}>{busy ? 'Setting up' : 'Set up and connect'}</Button></DialogFooter>
   </>
 }
 
@@ -571,6 +585,30 @@ function DeviceAccess({ close }: { close: () => void }) {
 }
 
 /** Adding over SSH failed. A refused key gets its own fix (the `ssh-copy-id` line to run); anything else is worded by `describeProblem`. */
+const keyName = (type: string) => type.startsWith('ecdsa') ? 'ecdsa' : type.replace(/^ssh-/, '').replace(/-cert-v01@openssh\.com$/, '')
+/** ssh refused a host key (#214). Inline in the form, never a chained modal: first contact asks, a changed key needs a deliberate
+ * choice beside the recorded fingerprints, a revoked key is refused without a choice. */
+export function HostKeyQuestion({ problem, busy, trust, cancel }: { problem: HostKeyProblem; busy: boolean; trust: () => void; cancel: () => void }) {
+  const t = useTheme()
+  const fingerprint = (label: string, value: string, testId: string) => <div key={testId} testId={testId} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+    <Label color={t.textSecondary} size={12} lineHeight={16}>{label}</Label>
+    <Label color={t.text} size={13} lineHeight={19.5} font={FONT_MONO}>{value}</Label>
+  </div>
+  const offered = keyName(problem.type)
+  if (problem.state === 'revoked') return <ProblemRow tone="danger" icon="lock" title={`The host key for ${problem.host} is revoked`} body="Koko never connects to a revoked key. Ask whoever runs that machine which key is current." detail={`${offered.toUpperCase()} ${problem.fingerprint}`} testId="host-key-revoked" />
+  const changed = problem.state === 'changed'
+  return <div testId="host-key-question" role="alert" style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: changed ? 'rgba(220, 38, 38, 0.45)' : ink(t, t.variant === 'dark' ? .12 : .14), backgroundColor: changed ? 'rgba(220, 38, 38, 0.08)' : 'transparent' }}>
+    <Label color={t.text} size={14} lineHeight={21} weight={500}>{changed ? `The host key for ${problem.host} changed` : `First connection to ${problem.host}`}</Label>
+    <Hint>{changed ? 'The machine may have been reinstalled, or someone may be intercepting the connection. Trust the new key only if you know why it changed.' : `Check that this fingerprint matches the machine before you trust it. On that machine, ssh-keygen -lf /etc/ssh/ssh_host_${offered}_key.pub prints it.`}</Hint>
+    {changed && problem.recorded.map((key, index) => fingerprint(`Recorded ${keyName(key.type).toUpperCase()} key${key.source === 'yours' ? ', from your known_hosts' : ''}`, key.fingerprint, `host-key-recorded-${index}`))}
+    {fingerprint(changed ? `New ${offered.toUpperCase()} key` : `${offered.toUpperCase()} key`, problem.fingerprint, 'host-key-offered')}
+    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+      <Button variant="ghost" testId="host-key-cancel" disabled={busy} onClick={cancel}>Cancel</Button>
+      <Button variant={changed ? 'destructive' : 'primary'} testId="host-key-trust" busy={busy} onClick={trust}>{changed ? 'Trust the new key' : 'Trust and connect'}</Button>
+    </div>
+  </div>
+}
+
 export function SshProblem({ error, target, showKeyCommand }: { error: Error; target: string; showKeyCommand: boolean }) {
   const t = useTheme()
   const refused = /Permission denied|publickey|ssh-copy-id/i.test(errorMessage(error))

@@ -11,6 +11,11 @@ describe("daysOfTiming", () => {
     expect(daysOfTiming({ kind: "after_finish", minutes: 30 })).toEqual([]);
     expect(daysOfTiming({ kind: "cron", expr: "0 9 * * 1-5" })).toEqual([]);
   });
+
+  test("a stored weekly day outside Sunday to Saturday names no weekday and drops", () => {
+    expect(daysOfTiming({ kind: "weekly", days: [7, 1, -1, 8, 1.5, Number.NaN], time: "09:00" })).toEqual([1]);
+    expect(daysOfTiming({ kind: "weekly", days: [7], time: "09:00" })).toEqual([]);
+  });
 });
 
 describe("missedDefaultForKind", () => {

@@ -27,6 +27,10 @@ describe("snooze presets", () => {
     const week = SNOOZE_PRESETS.find((p) => p.id === "next-week")!.choice(now);
     expect("until" in week && week.until.getDate()).toBe(22);
     expect(snoozePatch({ indefinitely: true })).toEqual({ snooze_indefinitely: true });
+    // A timed patch carries the client clock so the daemon can shift the
+    // deadline onto its own clock; a restore patch never does.
+    const until = new Date(now.getTime() + 30 * 60_000);
+    expect(snoozePatch({ until }, now)).toEqual({ snoozed_until: until.toISOString(), snooze_client_now: now.toISOString() });
   });
 });
 
@@ -70,6 +74,12 @@ describe("custom snooze parsing", () => {
     expect(parseCustomSnooze("", now)).toBeNull();
     expect(parseCustomSnooze("0m", now)).toBeNull();
     expect(parseCustomSnooze("2020-01-01", now)).toBeNull();
+    // A duration that overflows the date range, or lands past the year the
+    // wire format names plainly, is unreadable instead of a broken deadline.
+    expect(parseCustomSnooze("999999999999999999999w", now)).toBeNull();
+    expect(parseCustomSnooze("500000w", now)).toBeNull();
+    expect(parseCustomSnooze("+010000-01-01", now)).toBeNull();
+    expect(parseCustomSnooze("52w", now)).not.toBeNull();
   });
 });
 

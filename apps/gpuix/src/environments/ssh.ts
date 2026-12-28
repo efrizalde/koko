@@ -1,12 +1,13 @@
 // Bun counterpart of desktop/src-tauri/src/remote.rs. Never passes secrets in argv.
 import { problemSentence } from '../problems/sentence.ts'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { createServer, connect } from 'node:net'
 import path from 'node:path'
-import { bootstrapPlan, networkBootstrapPlan, compareVersions, describeEndpoint, endpointCandidates, parseSshTarget, sshConfigHosts, tunnelPlan, type CommandPlan, type SshConfig } from '../shell/platform.ts'
+import { bootstrapPlan, networkBootstrapPlan, compareVersions, describeEndpoint, endpointCandidates, parseSshTarget, sshConfigHosts, sshConfigLine, tunnelPlan, type CommandPlan, type SshConfig } from '../shell/platform.ts'
 import type { EnvironmentProfile } from './registry.ts'
+import { inspectHostKey, refusedHostKey } from './hostKeys.ts'
 
 export type BootstrapStep = 'connect' | 'install' | 'start' | 'pair'
 export interface BootstrapProgress { step: BootstrapStep; state: 'running' | 'done' | 'failed'; detail?: string }
@@ -24,16 +25,63 @@ export type SavedSsh = NonNullable<EnvironmentProfile['ssh']>
 export const toConfig = (ssh: SavedSsh): SshConfig => ({ target: ssh.target, port: ssh.port, remotePort: ssh.remote_port, localPort: ssh.local_port, dataDir: ssh.data_dir ?? undefined, remoteHost: ssh.remote_host ?? undefined })
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
-export async function listSshHosts(file = path.join(homedir(), '.ssh/config')) {
-  try { return sshConfigHosts(await readFile(file, 'utf8')) } catch { return [] }
+/** A glob in any part of an Include path, as ssh expands it: `*` and `?` within one path segment, matches sorted. */
+async function expandInclude(pattern: string): Promise<string[]> {
+  const parts = pattern.split(/[\\/]/), root = path.isAbsolute(pattern) ? path.parse(pattern).root : ''
+  let found = [root || '.']
+  for (const part of parts.filter((item, index) => item || index === 0).slice(root ? 1 : 0)) {
+    if (!/[*?]/.test(part)) { found = found.map(dir => path.join(dir, part)); continue }
+    const escaped = part.replace(/[.+^$(){}|[\]\\]/g, '\\$&').replaceAll('*', '[^/]*').replaceAll('?', '[^/]')
+    const match = new RegExp('^' + escaped + '$')
+    const next: string[] = []
+    for (const dir of found) next.push(...(await readdir(dir).catch(() => [])).filter(name => match.test(name) && !name.startsWith('.')).sort().map(name => path.join(dir, name)))
+    found = next
+  }
+  return found
 }
+/** Host aliases from an ssh_config and every file it includes, the way ssh reads them: relative Include paths
+ * resolve from ~/.ssh (or /etc/ssh for the system file), `~` is the home folder, a quoted path keeps its spaces,
+ * one line can name several files, and nesting stops at ssh's own depth of 16. An include that names a file which
+ * cannot be read is listed in `skipped` instead of vanishing; a glob that matches nothing is not an error, as in ssh. */
+export async function readSshConfigHosts(file = path.join(homedir(), '.ssh/config'), home = homedir()) {
+  const hosts = new Set<string>(), skipped: string[] = [], seen = new Set<string>()
+  const base = path.resolve(file).startsWith(path.resolve('/etc/ssh')) ? '/etc/ssh' : path.join(home, '.ssh')
+  const visit = async (current: string, depth: number, included: boolean) => {
+    if (depth > 16 || seen.has(current)) return
+    seen.add(current)
+    let text: string
+    try { text = await readFile(current, 'utf8') } catch { if (included) skipped.push(current); return }
+    for (const host of sshConfigHosts(text)) hosts.add(host)
+    for (const line of text.split('\n')) {
+      const parsed = sshConfigLine(line)
+      if (parsed?.key !== 'include') continue
+      for (const value of parsed.values) {
+        const expanded = value.replace(/^~(?=$|[\\/])/, home)
+        const pattern = path.isAbsolute(expanded) ? expanded : path.join(base, expanded)
+        const matches = /[*?]/.test(pattern) ? await expandInclude(pattern) : [pattern]
+        for (const match of matches) await visit(match, depth + 1, true)
+      }
+    }
+  }
+  await visit(file, 0, false)
+  return { hosts: [...hosts], skipped }
+}
+export async function listSshHosts(file?: string) { return (await readSshConfigHosts(file)).hosts }
 /** `explain_ssh_failure` in remote.rs, word for word. */
 export function explain(target: string, code: number | null, stderr: string) {
   const host = target.split('@').at(-1) ?? target, detail = stderr.trim()
   if (/sh.*(not found|not recognized)|not recognized.*sh/i.test(detail)) return 'This SSH account uses a Windows shell. Install Koko from a release archive after verifying its detached signature with a separately trusted key, configure a persistent Windows service, then add its pairing invitation. Automatic Windows SSH installation is not supported.'
+  // The port never connecting and the handshake stalling after it connected need different fixes, so they read differently.
+  const connect = /connect to host (\S+) port (\d+): (.+)/.exec(detail)
+  if (connect && /timed out|No route to host|Network is unreachable/i.test(connect[3]!)) return `${connect[1]} port ${connect[2]} never answered. Check the address, and that no firewall or security group blocks that port`
+  if (connect && /refused/i.test(connect[3]!)) return `${connect[1]} refused the connection on port ${connect[2]}. Check that SSH runs there and listens on that port`
+  if (/timed out during banner exchange/i.test(detail)) return `${target} accepted the connection, but its SSH service did not answer in time. The service may be down or overloaded`
+  if (/kex_exchange_identification|Connection closed by .* port \d+|Connection reset by/i.test(detail)) return `${target} closed the connection before SSH could start. Its SSH service may be restarting, or it does not accept this address`
   if (detail.includes('Permission denied')) return `SSH could not sign in to ${target} without a password. Copy your key there with \`ssh-copy-id ${target}\` or load it in ssh-agent, then try again`
   if (/Could not resolve hostname|Name or service not known/.test(detail)) return `Unable to resolve ${host}. Check the address`
-  if (/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/.test(detail)) return `The SSH host key for ${host} changed. Verify the machine, then remove its old entry from ~/.ssh/known_hosts`
+  if (/REVOKED HOST KEY/.test(detail)) return `The SSH host key for ${host} is revoked. Koko will not connect to it`
+  if (/REMOTE HOST IDENTIFICATION HAS CHANGED/.test(detail)) return `The SSH host key for ${host} changed. Check the machine, then add it over SSH to compare fingerprints`
+  if (/Host key verification failed/.test(detail)) return `Koko has not trusted the SSH host key for ${host} yet. Add the machine over SSH to check its fingerprint`
   if (/Connection refused|timed out|No route to host/.test(detail)) return `Unable to reach ${target} over SSH. Check that the machine is on and its SSH port is open`
   const last = detail.split('\n').reverse().find(line => line.trim())?.trim() ?? ''
   if (code === 255) return last ? `SSH to ${target} failed: ${last}` : `SSH to ${target} failed`
@@ -63,6 +111,8 @@ export function runSsh(plan: CommandPlan, signal?: AbortSignal): Promise<string>
     child.once('exit', code => {
       void Promise.race([ended, delay(500)]).then(() => {
         if (overflow) finish(Error('The SSH command returned too much output.'))
+        // A refused host key becomes a question the person answers in the app, with the fingerprint ssh was shown.
+        else if (code === 255 && refusedHostKey(detail)) void inspectHostKey(plan.args.slice(0, -2), target, signal).then(problem => finish(problem ?? Error(explain(target, code, detail))), (error: unknown) => finish(error instanceof Error ? error : Error(explain(target, code, detail))))
         else if (code !== 0) finish(Error(explain(target, code, detail)))
         else finish(null)
       })

@@ -31,3 +31,18 @@ test("no wakes, no plan, seen record untouched", () => {
   assert.equal(planSnoozeWakes([], seen, closed), null);
   assert.deepEqual(seen, { a: wake });
 });
+
+test("a stale older wake never reminds again or moves the marker back", () => {
+  const later = "2026-12-25T02:00:00Z";
+  assert.equal(planSnoozeWakes([thread("a")], { a: later }, closed), null);
+});
+
+test("a thread listed twice gets one reminder and the newest marker", () => {
+  const later = "2026-12-25T02:00:00Z";
+  const plan = planSnoozeWakes([thread("a"), thread("a", later)], {}, closed);
+  assert.equal(plan.wakes.length, 1);
+  assert.deepEqual(plan.seen, { a: later });
+  const flipped = planSnoozeWakes([thread("a", later), thread("a")], {}, closed);
+  assert.equal(flipped.wakes.length, 1);
+  assert.deepEqual(flipped.seen, { a: later });
+});

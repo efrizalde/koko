@@ -19,8 +19,16 @@ terminal.loadAddon(fit);
 terminal.open(document.getElementById("terminal"));
 const send = (value) =>
   window.ReactNativeWebView.postMessage(JSON.stringify(value));
-window.writeOutput = (data) => {
-  terminal.write(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+// Output written with replay set is scrollback the daemon resent on attach.
+// Queries inside it were asked long ago, so input the emulator generates
+// while parsing that write is marked, and the screen drops reply-shaped
+// input from it. Live output is unmarked and its replies still go through.
+let replayWrites = 0;
+window.writeOutput = (data, replay) => {
+  if (replay) replayWrites++;
+  terminal.write(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)), () => {
+    if (replay) replayWrites--;
+  });
   stale = true;
 };
 window.resetTerminal = () => {
@@ -115,7 +123,7 @@ window.requestExplain = () => {
   const trimmed = text.trim();
   send({ type: "explain", data: trimmed.slice(0, 8000), total: trimmed.length });
 };
-terminal.onData((data) => send({ type: "input", data }));
+terminal.onData((data) => send({ type: "input", data, replay: replayWrites > 0 }));
 terminal.onResize((size) => send({ type: "resize", ...size }));
 new ResizeObserver(() => fit.fit()).observe(
   document.getElementById("terminal"),

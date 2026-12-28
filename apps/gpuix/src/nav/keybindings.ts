@@ -70,6 +70,8 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   // focused terminal off macOS keeps the shipped chord for its shell; an
   // explicit binding is the override that reaches the app (`nav/keys.ts`).
   { id: 'open-settings', label: 'Open Settings', defaultChord: 'mod+,', context: 'Everywhere' },
+  // The escape from an unreadable custom theme (#270): works on any page, even with Settings or a sheet open.
+  { id: 'reset-color-theme', label: 'Reset color theme', defaultChord: 'mod+alt+shift+0', context: 'Everywhere' },
   // The thread panel toggle (#35): mod+b ships as the default, so a person
   // whose terminal or window manager owns it can move or unassign it. A
   // focused terminal off macOS keeps the shipped chord for its shell; an
@@ -124,6 +126,13 @@ export const TAB_COMMANDS: readonly BindableCommand[] = [
   // the shipped chord still reaches the app from a focused terminal, and a
   // recorded chord is the explicit override (`nav/keys.ts`).
   { id: 'reopen-tab', label: 'Reopen tab', defaultChord: 'mod+shift+t', context: 'Thread tabs' },
+  // Close tab (#35): mod+w ships as the default, so a person whose
+  // terminal or window manager owns it can move or unassign it. Off macOS
+  // a focused terminal keeps the shipped Ctrl+W for its shell; a recorded
+  // chord is the explicit override (`nav/keys.ts`). On macOS the shipped
+  // chord arrives as the window close request, which closes the tab only
+  // while this binding still names it (`shell/CloseGuard.tsx`).
+  { id: 'close-tab', label: 'Close tab', defaultChord: 'mod+w', context: 'Thread tabs' },
   // Close pane (#35): mod+shift+w ships as the default, so a person whose
   // terminal or window manager owns it can move or unassign it. Off macOS
   // the shipped chord still reaches the app from a focused terminal, and a
@@ -136,7 +145,27 @@ export const TAB_COMMANDS: readonly BindableCommand[] = [
   // recorded chord is the explicit override (`nav/keys.ts`).
   { id: 'split-right', label: 'Split right', defaultChord: 'mod+\\', context: 'Thread tabs' },
   { id: 'split-down', label: 'Split down', defaultChord: 'mod+shift+\\', context: 'Thread tabs' },
+  // Tab numbers (#35): mod+1 to mod+9 ship as defaults (the first is the
+  // chat, the ninth is the last tab), so a person whose window manager owns
+  // them can move or unassign each one. Off macOS a focused terminal keeps
+  // a shipped Ctrl+number for its shell; a recorded chord is the explicit
+  // override (`nav/keys.ts`).
+  ...Array.from({ length: 9 }, (_, i) => ({ id: `tab-${i + 1}`, label: `Tab ${i + 1}`, defaultChord: `mod+${i + 1}`, context: 'Thread tabs' })),
 ]
+
+/** Picking a space by number (#35): ctrl+1 to ctrl+9 ship on macOS and
+ *  alt+1 to alt+9 elsewhere (Ctrl+number picks tabs there), the ninth
+ *  picking the last space, so a person whose window manager owns them can
+ *  move or unassign each one. A focused terminal keeps a shipped chord
+ *  for its shell; a recorded chord is the explicit override
+ *  (`spaces/keys.ts`). */
+export const SPACE_COMMANDS: readonly BindableCommand[] = Array.from({ length: 9 }, (_, i) => ({
+  id: `space-${i + 1}`,
+  label: `Space ${i + 1}`,
+  defaultChord: `ctrl+${i + 1}`,
+  defaultChordOffMac: `alt+${i + 1}`,
+  context: 'Spaces',
+}))
 
 /** Cycling focus areas (#35): F6 and Shift+F6 ship as defaults, so a person
  *  whose terminal or window manager owns them can move or unassign them.
@@ -145,6 +174,20 @@ export const TAB_COMMANDS: readonly BindableCommand[] = [
 export const FOCUS_COMMANDS: readonly BindableCommand[] = [
   { id: 'next-area', label: 'Next area', defaultChord: 'f6', context: 'Everywhere' },
   { id: 'previous-area', label: 'Previous area', defaultChord: 'shift+f6', context: 'Everywhere' },
+]
+
+/** Interface size (#35): mod+=, mod+-, and mod+0 ship as defaults, so a
+ *  person whose terminal or window manager owns them can move or unassign
+ *  them. While Zoom in is uncustomized its shipped alias (mod+shift+=, the
+ *  plus key) also zooms; a recorded or unassigned binding ends the alias.
+ *  Off macOS a focused terminal keeps a freed shipped chord for its shell,
+ *  and a recorded chord is the explicit override (`nav/keys.ts`). An open
+ *  image keeps its own fixed zoom keys, which zoom the image, not the
+ *  interface. */
+export const VIEW_COMMANDS: readonly BindableCommand[] = [
+  { id: 'zoom-in', label: 'Zoom in', defaultChord: 'mod+=', context: 'Everywhere' },
+  { id: 'zoom-out', label: 'Zoom out', defaultChord: 'mod+-', context: 'Everywhere' },
+  { id: 'actual-size', label: 'Actual size', defaultChord: 'mod+0', context: 'Everywhere' },
 ]
 
 /** Stepping between user turns in the open thread: unbound until the person binds them, so no
@@ -180,13 +223,16 @@ export const THREAD_COMMANDS: readonly BindableCommand[] = [
 
 /**
  * Composer commands (#35): stashing the draft ships on mod+shift+s,
- * editing the newest queued follow-up on mod+shift+e, and sending the
- * oldest queued follow-up on mod+shift+enter, so a person whose editor
- * or window manager owns any of them can move or unassign it. The
- * composer handler (`Composer.tsx`) owns the surface guards; a shipped
- * default yields to an explicit binding on the same chord.
+ * editing the newest queued follow-up on mod+shift+e, sending the
+ * oldest queued follow-up on mod+shift+enter, and steering a running
+ * turn (or sending and advancing when nothing runs) on mod+enter, so a
+ * person whose editor or window manager owns any of them can move or
+ * unassign it. The composer handler (`Composer.tsx`) owns the surface
+ * guards; a shipped default yields to an explicit binding on the same
+ * chord.
  */
 export const COMPOSER_COMMANDS: readonly BindableCommand[] = [
+  { id: 'steer-or-send-and-advance', label: 'Steer or send and advance', defaultChord: 'mod+enter', context: 'Composer' },
   { id: 'stash-draft', label: 'Stash draft', defaultChord: 'mod+shift+s', context: 'Composer' },
   { id: 'edit-newest-queued', label: 'Edit newest queued follow-up', defaultChord: 'mod+shift+e', context: 'Composer' },
   { id: 'send-oldest-queued', label: 'Send oldest queued follow-up', defaultChord: 'mod+shift+enter', context: 'Composer' },
@@ -203,7 +249,7 @@ export const EFFORT_COMMANDS: readonly BindableCommand[] = [
 ]
 
 /** Every command Settings › Keyboard lists, unassigned ones included (#35). */
-export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TAB_COMMANDS, ...FOCUS_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS, ...COMPOSER_COMMANDS, ...EFFORT_COMMANDS]
+export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TAB_COMMANDS, ...SPACE_COMMANDS, ...FOCUS_COMMANDS, ...VIEW_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS, ...COMPOSER_COMMANDS, ...EFFORT_COMMANDS]
 
 const COMMANDS = new Map(BINDABLE_COMMANDS.map((command) => [command.id, command]))
 
@@ -285,19 +331,13 @@ export function chordCaps(chord: Chord): string[] {
 
 /**
  * The built-in chords a user binding can shadow (`nav/keys.ts`, the composer
- * chords, find, zoom). A binding that lands on one wins while its command's
+ * chords, find). A binding that lands on one wins while its command's
  * surface is showing and yields everywhere else; the recorder (#35) uses
  * this to warn before saving. Chords whose spelling differs per platform
  * (focus-group arrows) stay out until a row can name both spellings, so no
  * platform gets a warning for a chord it does not use.
  */
 export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
-  { chord: 'mod+w', label: 'Close tab' },
-  { chord: 'mod+enter', label: 'Steer or send and advance' },
-  { chord: 'mod+=', label: 'Zoom in' },
-  { chord: 'mod+-', label: 'Zoom out' },
-  { chord: 'mod+0', label: 'Actual size' },
-  ...Array.from({ length: 9 }, (_, i) => ({ chord: `mod+${i + 1}`, label: `Tab ${i + 1}` })),
 ]
 
 /** The built-in a chord collides with, if any. */

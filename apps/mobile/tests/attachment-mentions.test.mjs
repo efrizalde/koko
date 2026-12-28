@@ -5,6 +5,7 @@ import {
   assembleMessageParts,
   attachmentMentionRows,
   attachmentReferences,
+  mergeRestoredDraftAttachments,
   restoreDraftAttachments,
   restoreUploadLabels,
 } from "../src/state/attachmentMentions.ts";
@@ -170,4 +171,33 @@ test("an edited message gets its mentioned labels back; unmentioned ones take th
   // A token of the wrong kind never claims an attachment.
   const mismatched = restoreDraftAttachments([file("c")], "see @image1");
   assert.deepEqual(mismatched.map((entry) => entry.label), ["file1"]);
+});
+
+test("editing a failed message keeps attachments already in the draft", () => {
+  const existing = appendDraftAttachments([], [image("mine")]);
+  const merged = mergeRestoredDraftAttachments(
+    existing,
+    [image("a"), image("b")],
+    "compare this with @image2 please",
+  );
+  // The drafted photo stays with its label; the edited message's mentioned
+  // image keeps @image2 and its unmentioned one takes the next free label.
+  assert.deepEqual(
+    merged.map((entry) => [entry.part.asset_id, entry.label]),
+    [["mine", "image1"], ["a", "image3"], ["b", "image2"]],
+  );
+  assert.deepEqual(
+    send(merged, "mine @image1\n\ncompare this with @image2 please")
+      .filter((part) => part.type === "attachment")
+      .map((part) => part.asset_id),
+    ["a", "mine", "b"],
+  );
+  // A label the draft already holds is never handed out again, and an
+  // attachment already drafted is not restored twice.
+  const held = appendDraftAttachments([], [image("x"), image("b")]);
+  const again = mergeRestoredDraftAttachments(held, [image("b"), image("c")], "look at @image2");
+  assert.deepEqual(
+    again.map((entry) => [entry.part.asset_id, entry.label]),
+    [["x", "image1"], ["b", "image2"], ["c", "image3"]],
+  );
 });
