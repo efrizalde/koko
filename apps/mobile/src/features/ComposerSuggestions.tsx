@@ -143,15 +143,16 @@ export function ComposerSuggestions({
   const hash = trigger.marker === "#";
   const parsed = mention ? parseQuery(trigger.query) : { kind: null, term: trigger.query };
   const kind = parsed.kind ?? (filter === "all" ? null : filter);
+  const wantsCatalog = !hash && (!mention || kind === null || kind === "plugin");
   useEffect(() => {
     let alive = true;
     setSkills([]);
     setSkillsLoading(true);
-    if (!projectId) {
+    if (!projectId || !wantsCatalog) {
       setSkillsLoading(false);
       return;
     }
-    void rpc("skills.list", { project_id: projectId, provider, instance })
+    void rpc("skills.list", { project_id: projectId, provider, instance, skills_only: !mention })
       .then((r) => {
         if (alive) {
           const catalog = uniqueSkills(r.skills);
@@ -169,18 +170,18 @@ export function ComposerSuggestions({
     return () => {
       alive = false;
     };
-  }, [projectId, provider, instance, onCatalog]);
+  }, [projectId, provider, instance, onCatalog, wantsCatalog, mention]);
   const wantsFiles = mention && (kind === null || kind === "file");
   useEffect(() => {
     let alive = true;
     setFiles([]);
     setError("");
+    if (!wantsFiles || !projectId) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     const timer = setTimeout(() => {
-      if (!wantsFiles || !projectId) {
-        setLoading(false);
-        return;
-      }
       void rpc("files.search", {
         project_id: projectId,
         query: parsed.term,
@@ -195,7 +196,7 @@ export function ComposerSuggestions({
         .finally(() => {
           if (alive) setLoading(false);
         });
-    }, 120);
+    }, parsed.term ? 60 : 0);
     return () => {
       alive = false;
       clearTimeout(timer);
@@ -434,10 +435,12 @@ export function ComposerSuggestions({
           <T variant="footnote" tone="secondary" style={{ padding: space.md }}>
             {hash
               ? pullsLoading
-                ? "Loading pull requests…"
+                ? "Fetching pull requests from GitHub…"
                 : pullsError || (!projectId ? "Open a project chat to mention pull requests." : "No pull requests match. Try a number or another word.")
               : error ||
-                (loading || skillsLoading
+                (skillsLoading && mention && provider === "codex"
+                  ? "Checking Codex plugins and online apps…"
+                  : loading || skillsLoading
                   ? "Loading suggestions…"
                   : !projectId && wantsFiles
                     ? "Choose a project to find files and skills."

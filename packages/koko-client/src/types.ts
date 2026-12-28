@@ -6211,6 +6211,8 @@ export interface SkillsListParams {
   provider: ProviderKind;
   /** Also list the skills in other agents' folders, each tagged with its `home`. An older daemon ignores it. */
   include_other_agents?: boolean;
+  /** Skip plugin and connected-app mentions for skill pickers. Older daemons return the full catalog. */
+  skills_only?: boolean;
 }
 
 /**

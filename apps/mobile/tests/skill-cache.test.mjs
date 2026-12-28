@@ -27,6 +27,17 @@ test("skill discovery shares requests and isolates projects, providers and clien
   await other.client.call("skills.list", params);
   assert.equal(other.calls.length, 1);
 });
+test("a pending app listing never blocks a skill picker, and other agents have their own cache entry", async () => {
+  const { client, calls } = fixture();
+  const full = client.call("skills.list", params);
+  const picker = client.call("skills.list", { ...params, skills_only: true });
+  const others = client.call("skills.list", { ...params, skills_only: true, include_other_agents: true });
+  assert.notEqual(full, picker);
+  assert.notEqual(picker, others);
+  assert.equal(client.call("skills.list", { ...params, skills_only: false }), full);
+  assert.equal(calls.length, 3);
+  await Promise.all([full, picker, others]);
+});
 test("discovery expires and configuration changes invalidate cached results", async () => {
   const { client, calls } = fixture();
   await client.call("skills.list", params);

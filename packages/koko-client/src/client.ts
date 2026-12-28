@@ -396,7 +396,7 @@ export class KokoClient {
   ): Promise<ResultOf<M>> {
     if (method === "skills.list" && this._status === "open") {
       const input = params as ParamsOf<"skills.list">;
-      const key = JSON.stringify([input.project_id, input.provider, input.instance ?? null]);
+      const key = JSON.stringify([input.project_id, input.provider, input.instance ?? null, !!input.include_other_agents, !!input.skills_only]);
       const cached = this.skills.get(key);
       if (cached && cached.expires > Date.now())
         return cached.value as Promise<ResultOf<M>>;

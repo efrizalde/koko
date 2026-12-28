@@ -268,6 +268,10 @@ export function useCompletion({
   const mentionKey = mention ? `@${mention.start}` : null
   const attachmentsOnly = attachmentQuery(mention?.query ?? null)
   const filter: MentionFilter = attachmentsOnly ? 'all' : scope?.kind ?? (chip.key === mentionKey ? chip.filter : 'all')
+  const wants = (kind: MentionKind) => !!mention && !attachmentsOnly && (filter === 'all' || filter === kind)
+  const wantsNotes = wants('note')
+  const wantsTasks = wants('task')
+  const wantsPlugins = wants('plugin')
   // The directory picker behind the Folders chip: the folder being browsed, rooted at the project (or the thread's
   // worktree). A new `@` starts back at the root; drilling never attaches, only the picker's Use row does.
   const [browse, setBrowse] = useState<{ key: string; dir: string }>({ key: '', dir: '' })
@@ -370,35 +374,37 @@ export function useCompletion({
     hits: term !== null && (filter === 'all' || filter === 'model') ? rankMentionModels(modelCatalog, term, provider?.kind) : [],
   }), [modelCatalog, term, filter, provider?.kind])
 
-  // Searches wait 60ms for typing to settle, as on the desktop.
+  // Search independent sources together. A scoped picker never needs to fan out to the other sources.
+  const searchFiles = wants('file') && !!projectId
+  const searchThreads = wants('thread') && !!term
+  const searchNotes = wantsNotes && !!term
   useEffect(() => {
-    if (term === null) return
+    if (term === null || !(searchFiles || searchThreads || searchNotes)) return
     let live = true
     const id = setTimeout(() => {
       const client = listClient(), ownProject = listProject
       if (!client) return
-      if (projectId)
+      if (searchFiles && projectId)
         void client
           // A thread searches its own workspace (its worktree), as the file explorer lists it.
           .call('files.search', { project_id: ownProject ?? projectId, query: term, limit: 12, panel: searchPanel.current, ...(currentThreadId ? { thread_id: currentThreadId } : {}) })
           .then((r) => live && setFiles({ query: term, files: r.files, folders: r.folders ?? [] }))
           .catch(() => live && setFiles({ query: term, files: [], folders: [] }))
-      if (!term) { setFound({ query: '', threads: [] }); setNoteHits({ query: '', hits: NO_HITS }); return }
-      void client
+      if (searchThreads) void client
         .call('threads.search', { project_id: ownProject ?? null, all_projects: true, query: term, limit: 12 })
         .then((r) => live && setFound({ query: term, threads: r.threads }))
         .catch(() => live && setFound({ query: term, threads: [] }))
       // Titles and previews match locally at once; the daemon adds body matches.
-      void client
+      if (searchNotes) void client
         .call('notes.search', { query: term, limit: 8 })
         .then((r) => live && setNoteHits({ query: term, hits: new Map(r.results.map((hit) => [hit.id, hit.snippet])) }))
         .catch(() => live && setNoteHits({ query: term, hits: NO_HITS }))
-    }, 60)
+    }, term ? 30 : 0)
     return () => {
       live = false
       clearTimeout(id)
     }
-  }, [term, projectId, currentThreadId, listMachine, listProject, listLive])
+  }, [term, projectId, currentThreadId, listMachine, listProject, listLive, searchFiles, searchThreads, searchNotes])
 
   // The directory picker lists one folder at a time from the thread's machine, so empty folders are reachable too.
   const folderListKey = `${listMachine ?? ''}:${listProject ?? projectId ?? ''}:${currentThreadId ?? ''}:${browseDir}`
@@ -416,14 +422,17 @@ export function useCompletion({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [browsing, folderListKey, listLive])
 
-  const catalogKey = provider ? `${listMachine ?? ''}:${skillsProject}:${provider.kind}:${provider.instance}` : ''
-  const needsSkills = !!skill || !!slash || !!mention
-  useEffect(() => { if ((mentionsOpen || hasNoteMention) && localClient()) { void refreshNotes(); if (mentionsOpen) void refreshTasks() } }, [mentionsOpen, hasNoteMention])
+  // Only @ needs connected apps. A slow app request must never hold up $ or / for the same account.
+  const skillsOnly = !mention
+  const catalogKey = provider ? JSON.stringify([listMachine, skillsProject, provider.kind, provider.instance, skillsOnly]) : ''
+  const needsSkills = !!skill || !!slash || wantsPlugins
+  useEffect(() => { if ((wantsNotes || hasNoteMention) && localClient()) void refreshNotes() }, [wantsNotes, hasNoteMention])
+  useEffect(() => { if (wantsTasks && localClient()) void refreshTasks() }, [wantsTasks])
   useEffect(() => {
     if (!needsSkills || !provider) return
     let live = true
     void listClient()
-      ?.call('skills.list', { project_id: skillsProject, provider: provider.kind, instance: provider.instance, include_other_agents: true })
+      ?.call('skills.list', { project_id: skillsProject, provider: provider.kind, instance: provider.instance, include_other_agents: skillsOnly, skills_only: skillsOnly })
       .then((r) => live && setCatalog({ key: catalogKey, skills: uniqueSkills(r.skills) }))
       .catch(() => live && setCatalog({ key: catalogKey, skills: [] }))
     return () => {
@@ -552,14 +561,18 @@ export function useCompletion({
   }, [mention, term, filter, attachmentsOnly, text, threadHits, files, folderList, folderListKey, browseDir, projects, projectId, skills, attachments, attachmentViews, skill, slash, commands, mentionNotes, mentionTasks, mentionProjects, mentionModels, elsewhere, hash, pullHits])
 
   const menuKey = hash ? `#${hash.start}` : mention ? `@${mention.start}` : skill ? `$${skill.start}` : slash ? `/${slash.start}` : null
-  const wants = (kind: MentionKind) => filter === 'all' || filter === kind
   const pullsLoading = !!hash && pullList.key !== pullKey
+  const pluginsLoading = wantsPlugins && !!provider && listLive && catalog.key !== catalogKey
+  const pluginStatus = pluginsLoading && provider?.kind === 'codex' ? 'Checking Codex plugins and online apps' : null
   const loading = attachmentsOnly ? false : hash
     ? pullsLoading
-    : mention && term !== null ? (filter === 'folder' ? !!projectId && folderList.key !== folderListKey : wants('file') && !!projectId && files.query !== term) || (wants('thread') && !!term && found.query !== term) : (!!skill || !!slash) && catalog.key !== catalogKey
+    : mention && term !== null
+      ? (browsing && folderList.key !== folderListKey) || (searchFiles && files.query !== term) ||
+        (searchThreads && found.query !== term) || (searchNotes && noteHits.query !== term) || pluginsLoading
+      : (!!skill || !!slash) && catalog.key !== catalogKey
   const empty = hash
     ? pullsLoading
-      ? 'Loading pull requests'
+      ? 'Fetching pull requests from GitHub'
       : pullList.error
         ? 'Pull requests could not be loaded from this machine'
         : hash.query.trim()
@@ -567,7 +580,7 @@ export function useCompletion({
           : 'No pull requests in this repository'
     : mention && term !== null
       ? loading
-        ? 'Searching'
+        ? pluginStatus ?? 'Searching'
         : attachmentsOnly ? 'No attachments in this draft' : mentionEmptyText(filter, term, !!projectId)
       : loading
         ? 'Loading agent skills'
@@ -910,6 +923,7 @@ export function useCompletion({
       empty={empty}
       spoken={completionSpoken(hash ? hash.query : mention ? term ?? '' : skill ? skill.query : slash ? slash.query : '', items.length, empty, loading, hash ? 'pull requests' : 'suggestions')}
       loading={loading}
+      pluginStatus={pluginStatus}
       projects={projects}
       threads={threads}
       onHover={(i) => setSel({ sig: signature, index: i })}
@@ -1045,6 +1059,7 @@ function CompletionList({
   empty,
   spoken,
   loading,
+  pluginStatus,
   projects,
   threads,
   onHover,
@@ -1065,6 +1080,7 @@ function CompletionList({
   empty: string
   spoken: string
   loading: boolean
+  pluginStatus: string | null
   projects: { id: string; name: string }[]
   threads: Thread[]
   onHover: (i: number) => void
@@ -1196,6 +1212,9 @@ function CompletionList({
         </>
       )}
       </div>
+      {items.length > 0 && pluginStatus && <div style={{ display: 'flex', paddingLeft: 16, paddingRight: 16, paddingTop: 6, paddingBottom: 6 }}>
+        <Working lineHeight={20} label={pluginStatus} />
+      </div>}
     </PopupLayer>
   )
 }

@@ -1599,6 +1599,7 @@ export const Composer = memo(function Composer({
               project_id: thread?.project_id ?? draft.projectId,
               provider: thread?.provider.kind ?? draft.provider,
               instance: thread?.provider.instance ?? draft.instance,
+              skills_only: !sentText.includes("@"),
             })
           ).skills
         : [];
