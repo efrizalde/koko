@@ -32,6 +32,10 @@ export const ThreadParticipantsPopover = memo(function ThreadParticipantsPopover
 
   const visible = participants.slice(0, MAX_STACK)
   const extra = participants.length - visible.length
+  const itemBox = AVATAR_SIZE + 3
+  const step = itemBox - 6
+  const totalSlots = visible.length + (extra > 0 ? 1 : 0)
+  const stackWidth = totalSlots > 0 ? (totalSlots - 1) * step + itemBox : 0
   const primaryName = providerLabel(thread.provider.kind) ?? thread.provider.kind
   const summary =
     participants.length === 1
@@ -53,16 +57,17 @@ export const ThreadParticipantsPopover = memo(function ThreadParticipantsPopover
           style={{
             display: 'flex',
             alignItems: 'center',
-            height: 24,
+            height: 26,
             paddingLeft: 4,
             paddingRight: 4,
-            borderRadius: 12,
+            borderRadius: 13,
             cursor: 'pointer',
             flexShrink: 0,
             pointerEvents: 'none',
             hover: { backgroundColor: t.hover },
           }}
         >
+          <div style={{ position: 'relative', width: stackWidth, height: itemBox, flexShrink: 0 }}>
             {visible.map((participant, index) => {
               const live = hostPals.find((p) => p.id === participant.palId)
               const name = live?.profile.name || participant.palName || 'Pal'
@@ -70,11 +75,13 @@ export const ThreadParticipantsPopover = memo(function ThreadParticipantsPopover
                 <div
                   key={participant.palId}
                   style={{
+                    position: 'absolute',
+                    left: index * step,
+                    top: 0,
                     display: 'flex',
-                    marginLeft: index === 0 ? 0 : -6,
-                    borderRadius: (AVATAR_SIZE + 3) / 2,
+                    borderRadius: itemBox / 2,
                     borderWidth: 1.5,
-                    borderColor: t.surface,
+                    borderColor: t.v('--app-frame-surface'),
                     flexShrink: 0,
                   }}
                 >
@@ -96,18 +103,20 @@ export const ThreadParticipantsPopover = memo(function ThreadParticipantsPopover
               <div
                 testId="thread-participants-extra"
                 style={{
+                  position: 'absolute',
+                  left: visible.length * step,
+                  top: 0,
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  height: AVATAR_SIZE,
-                  minWidth: AVATAR_SIZE,
+                  height: itemBox,
+                  minWidth: itemBox,
                   paddingLeft: 4,
                   paddingRight: 4,
-                  marginLeft: -5,
-                  borderRadius: AVATAR_SIZE / 2,
+                  borderRadius: itemBox / 2,
                   backgroundColor: t.buttonSecondary,
                   borderWidth: 1.5,
-                  borderColor: t.surface,
+                  borderColor: t.v('--app-frame-surface'),
                   flexShrink: 0,
                 }}
               >
@@ -117,6 +126,7 @@ export const ThreadParticipantsPopover = memo(function ThreadParticipantsPopover
               </div>
             )}
           </div>
+        </div>
       )}
     >
       {/* Primary agent row */}

@@ -558,7 +558,6 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
             {!inSplit && !strip && <MachinePill machineId={(thread as StateThread).machineId} testId="header-machine" />}
             {size === 'md' && !inSplit && <ThreadContextChips thread={thread} />}
             {size === 'md' && !inSplit && !thread.subagent && <GoalChip thread={thread} />}
-            {!pal && !thread.subagent && <ThreadParticipants thread={thread} />}
             {thread.coordinator_project_id && size === 'md' && !inSplit && (
               <Label color={muted(t, 0.6)} size={10} weight={500} style={{ flexShrink: 0 }}>
                 Project coordinator
@@ -573,6 +572,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
           <PalTitleActions pal={pal} threadId={thread.id} paneId={paneId} size={box} inSplit={inSplit} />
         ) : (
           <>
+            {!thread.subagent && <ThreadParticipants thread={thread} />}
             {!thread.subagent && others.length > 0 && (
               <Menu
                 align="end"
