@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { themeContrastWarnings, themeSlug } from './catalog.ts'
 import { KOKO_COLORS } from '../../../../packages/koko-client/src/brand.ts'
 import { controlsFor } from '../kit/controls.ts'
 import { THEMES, materialFor, themeFor } from '../theme.ts'
@@ -85,5 +86,25 @@ describe('dynamic theme derivation and full-stack harmony', () => {
     const hsl = hexToHsl(KOKO_COLORS.lime)
     const back = hslToHex(hsl.h, hsl.s, hsl.l)
     expect(wcagContrast(KOKO_COLORS.lime, back)).toBeLessThan(1.05)
+  })
+})
+
+describe('theme ids and contrast (#270)', () => {
+  test('Latin names keep their readable slug; non-Latin names get stable, distinct ids', () => {
+    expect(themeSlug('Tokyo Night')).toBe('tokyo-night')
+    expect(themeSlug('Café Noir')).toBe('caf-noir')
+    const a = themeSlug('Тёмная'), b = themeSlug('Тёплая')
+    expect(a).toMatch(/^theme-[0-9a-f]{8}$/)
+    expect(a).not.toBe(b)
+    expect(themeSlug('Тёмная')).toBe(a)
+    expect(themeSlug('夜 2')).toMatch(/^2-[0-9a-f]{8}$/)
+    expect(themeSlug(themeSlug('Тёмная'))).toBe(a)
+    expect(themeSlug('x'.repeat(60) + ' 夜').length).toBeLessThanOrEqual(40)
+  })
+  test('each color below its minimum is named with its ratio', () => {
+    const warnings = themeContrastWarnings({ surface: '#ffffff', ink: '#999999', accent: '#111111', semanticColors: { diffAdded: '#eeeeee', diffRemoved: '#b91c1c', skill: '#6d28d9' } })
+    expect(warnings.map(w => w.token)).toEqual(['Text', 'Added lines'])
+    expect(warnings[0]).toEqual({ token: 'Text', ratio: 2.8, minimum: 4.5 })
+    expect(themeContrastWarnings({ surface: '#000000', ink: '#ffffff', accent: '#ffcc00', semanticColors: { diffAdded: '#40c977', diffRemoved: '#fa423e', skill: '#ad7bf9' } })).toEqual([])
   })
 })

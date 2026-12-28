@@ -499,8 +499,21 @@ export async function setThreadModel(threadId: ThreadId, model: string | undefin
 
 // ---- sending ----
 
-/** Optimistic follow-ups whose `queue.add` has not answered yet. */
-const queueing = new Set<string>()
+/** Optimistic follow-ups whose `queue.add` has not answered yet, by id: a reload keeps their
+ *  row, and a tray action on the row waits for its delivery instead of racing it. Never rejects. */
+const queueing = new Map<string, Promise<void>>()
+/** The tail of each thread's queued-follow-up deliveries. Delivery runs in the background, in
+ *  submission order, so a slow reply never holds the composer and nothing overtakes. Never rejects. */
+const queueChain = new Map<ThreadId, Promise<void>>()
+function chainQueued(threadId: ThreadId, deliver: () => Promise<void>): Promise<void> {
+  const before = inflight.get(threadId), previous = queueChain.get(threadId)
+  const done = (async () => { await before; await previous; await deliver() })()
+  queueChain.set(threadId, done)
+  void done.then(() => { if (queueChain.get(threadId) === done) queueChain.delete(threadId) })
+  return done
+}
+const dropQueuedRow = (threadId: ThreadId, id: string) =>
+  patch((d) => ({ queued: { ...d.queued, [threadId]: (d.queued[threadId] ?? []).filter((m) => m.id !== id) } }))
 
 export async function loadQueue(threadId: ThreadId) {
   // A chat waiting in the outbox, or a thread on a machine that is away, has no queue to read.
@@ -529,7 +542,8 @@ export async function loadQueue(threadId: ThreadId) {
 
 /** Optimistic: a send or steer shows as a pending user block on this frame and this returns before the daemon answers;
  * a rejection stays on that block as "Not sent" with Retry (`pending.ts`). A queued follow-up joins the queue list at
- * once and rejects (the composer gets the text back) when `queue.add` fails. */
+ * once and returns just as fast; its delivery runs behind the thread's earlier sends and follow-ups (`chainQueued`),
+ * and a failure leaves the same "Not sent" block, never overwriting a draft typed meanwhile. */
 /** Confirmed outcomes of steers someone is watching (`steerQueued`), by send id. `deliverPending`
  *  reports each outcome once; watching never changes the send. */
 const steerWatchers = new Map<string, (outcome: SteerOutcome) => void>()
@@ -550,32 +564,8 @@ export async function sendToThread(threadId: ThreadId, message: UserMessage, del
   if (delivery === 'queue' && newChats.uncreated(threadId)) delivery = 'send'
   if (delivery === 'queue') {
     const client = rpc(threadId), item: QueuedMessage = { id: crypto.randomUUID(), thread_id: threadId, message }
-    queueing.add(item.id)
     patch((d) => ({ queued: { ...d.queued, [threadId]: [...(d.queued[threadId] ?? []), item] } }))
-    try {
-      await inflight.get(threadId)
-      await client.call('queue.add', item)
-    } catch (e) {
-      // The thread's machine is away: the follow-up waits in this machine's outbox instead, as a
-      // waiting bubble once the local write lands. If that write fails, the throw below hands the
-      // draft and its attachments back to the composer and no waiting state is shown.
-      const machine = e instanceof OfflineError ? machineOfThreadId(threadId) : undefined
-      if (!machine) {
-        patch((d) => ({ queued: { ...d.queued, [threadId]: (d.queued[threadId] ?? []).filter((m) => m.id !== item.id) } }))
-        throw e
-      }
-      addPending({ id: item.id, threadId, message, at: new Date().toISOString(), delivery: 'send', state: 'sending' })
-      try {
-        await queueSend(machine, { thread_id: threadId, message, message_id: item.id })
-      } catch (queueError) {
-        removePending(threadId, item.id)
-        patch((d) => ({ queued: { ...d.queued, [threadId]: (d.queued[threadId] ?? []).filter((m) => m.id !== item.id) } }))
-        throw queueError
-      }
-      patch((d) => ({ queued: { ...d.queued, [threadId]: (d.queued[threadId] ?? []).filter((m) => m.id !== item.id) } }))
-      return item.id
-    } finally { queueing.delete(item.id) }
-    if (threadClient(threadId) === client) await loadQueue(threadId)
+    queueing.set(item.id, chainQueued(threadId, () => deliverQueued(threadId, item, client)))
     return item.id
   }
   // A composer steer names the running turn it means to join, from the open
@@ -591,7 +581,10 @@ export async function sendToThread(threadId: ThreadId, message: UserMessage, del
   addPending(send)
   const before = inflight.get(threadId)
   if (delivery === 'steer') { void (before ?? Promise.resolve()).then(() => deliverPending(send)); return send.id }
-  track(threadId, deliverPending(send))
+  // A plain send submitted after queued follow-ups still being delivered waits for them, so it
+  // cannot start a turn ahead of a follow-up the daemon has not been told about yet.
+  const queuedBefore = queueChain.get(threadId)
+  track(threadId, (async () => { await queuedBefore; await deliverPending(send) })())
   return send.id
 }
 
@@ -602,6 +595,46 @@ const inflight = new Map<ThreadId, Promise<void>>()
 function track(threadId: ThreadId, done: Promise<void>) {
   inflight.set(threadId, done)
   void done.then(() => { if (inflight.get(threadId) === done) inflight.delete(threadId) })
+}
+
+/** One queued follow-up's background delivery. Success re-reads the queue so the tray shows the
+ *  daemon's row. Failure keeps the text recoverable: a "Not sent" block with Retry and Edit,
+ *  except an away machine's failed local write, which hands the draft back (appended, so a draft
+ *  typed meanwhile stays whole) like a failed send's does. */
+async function deliverQueued(threadId: ThreadId, item: QueuedMessage, client: ReturnType<typeof rpc>) {
+  try {
+    await client.call('queue.add', item)
+  } catch (e) {
+    // The thread's machine is away: the follow-up waits in this machine's outbox instead, as a
+    // waiting bubble once the local write lands. If that write fails, the draft and its
+    // attachments go back to the composer and no waiting state is shown.
+    const machine = e instanceof OfflineError ? machineOfThreadId(threadId) : undefined
+    if (!machine) {
+      dropQueuedRow(threadId, item.id)
+      addPending({ id: item.id, threadId, message: item.message, at: new Date().toISOString(), delivery: 'queue', state: 'failed', error: sendFailure(e), dismissed: false })
+      queueing.delete(item.id)
+      return
+    }
+    addPending({ id: item.id, threadId, message: item.message, at: new Date().toISOString(), delivery: 'queue', state: 'sending' })
+    try {
+      await queueSend(machine, { thread_id: threadId, message: item.message, message_id: item.id })
+    } catch (queueError) {
+      removePending(threadId, item.id)
+      dropQueuedRow(threadId, item.id)
+      queueing.delete(item.id)
+      if (restoreToComposer(`thread:${threadId}`, item.message.parts, item.message.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join(''))) {
+        void import('../problems/toast.ts').then(({ toastProblem }) => toastProblem(queueError, { action: 'queue your message for the other machine' })).catch(() => {})
+      } else {
+        addPending({ id: item.id, threadId, message: item.message, at: new Date().toISOString(), delivery: 'queue', state: 'failed', error: sendFailure(queueError), dismissed: false })
+      }
+      return
+    }
+    dropQueuedRow(threadId, item.id)
+    queueing.delete(item.id)
+    return
+  }
+  queueing.delete(item.id)
+  if (threadClient(threadId) === client) await loadQueue(threadId)
 }
 
 async function deliverPending(send: PendingSend) {
@@ -644,6 +677,13 @@ async function deliverPending(send: PendingSend) {
         if (done?.adoptedId) return adoptNewChat(getFocusedPaneId(), send.threadId, done.adoptedId, send.id)
         if (done?.state === 'waiting') return updatePending(send.threadId, send.id, { state: 'waiting', held: !!done.held, ...(done.machineId ? { machineId: done.machineId } : {}) })
       }
+    } else if (send.delivery === 'queue') {
+      // Retry of a follow-up whose queue delivery failed: it queues again under its own id, and
+      // the tray row replaces the bubble.
+      await rpc(send.threadId).call('queue.add', { id: send.id, thread_id: send.threadId, message: send.message })
+      removePending(send.threadId, send.id)
+      await loadQueue(send.threadId)
+      return
     } else if (send.delivery === 'send') {
       const result = await rpc(send.threadId).call('threads.send', { thread_id: send.threadId, message: send.message, message_id: send.id })
       // The turn had already started (a Pal chat takes it anyway): the queue row is its one representation.
@@ -704,6 +744,9 @@ async function deliverPending(send: PendingSend) {
 /** Queue a refused named steer behind the waiting follow-ups under its own id. A failure
  * stays a failed bubble whose Retry queues it again, never a send ahead of the line. */
 async function requeueRefusedSteer(send: PendingSend) {
+  return chainQueued(send.threadId, () => requeueRefusedSteerNow(send))
+}
+async function requeueRefusedSteerNow(send: PendingSend) {
   try {
     await rpc(send.threadId).call('queue.add', { id: send.id, thread_id: send.threadId, message: send.message })
   } catch (e) {
@@ -732,6 +775,7 @@ export function retryPending(threadId: ThreadId, id: string) {
   // A named steer retries as a steer: the daemon answers its receipt if it
   // did record it, and refuses it for requeueing if its turn has ended.
   if (next.delivery === 'send') track(threadId, deliverPending(next))
+  else if (next.delivery === 'queue') void chainQueued(threadId, () => deliverPending(next))
   else void deliverPending(next)
 }
 
@@ -947,6 +991,7 @@ export function supportsPalJoin(threadId: ThreadId): boolean {
  * the tray never shows a pause the daemon refused (a row already
  * sending). Later follow-ups keep sending around a paused row. */
 export async function setQueuedPaused(threadId: ThreadId, id: string, paused: boolean) {
+  await queueing.get(id)
   const client = rpc(threadId)
   patch((d) => ({ queued: { ...d.queued, [threadId]: (d.queued[threadId] ?? []).map((m) => m.id === id ? { ...m, paused } : m) } }))
   try {
@@ -959,6 +1004,7 @@ export async function setQueuedPaused(threadId: ThreadId, id: string, paused: bo
 }
 
 export async function removeQueued(threadId: ThreadId, id: string) {
+  await queueing.get(id)
   const client = rpc(threadId)
   await client.call('queue.remove', { thread_id: threadId, id })
   if (threadClient(threadId) === client) await loadQueue(threadId)
@@ -967,6 +1013,7 @@ export async function removeQueued(threadId: ThreadId, id: string) {
 /** A queued follow-up edited in place: `queue.update` replaces its message and keeps its queue position. The daemon
  *  refuses one that already started, so an edit can never send a follow-up twice. */
 export async function updateQueued(threadId: ThreadId, item: QueuedMessage) {
+  await queueing.get(item.id)
   const client = rpc(threadId)
   await client.call('queue.update', item)
   if (threadClient(threadId) === client) await loadQueue(threadId)
@@ -977,6 +1024,7 @@ export async function updateQueued(threadId: ThreadId, item: QueuedMessage) {
  *  adjacent, or is already sending) with a typed problem, and the queue re-reads either way so the tray
  *  never shows an order the daemon would not send. */
 export async function moveQueued(threadId: ThreadId, id: string, direction: QueueMoveDirection) {
+  await queueChain.get(threadId)
   const items = data.queued[threadId] ?? []
   const anchorId = queueMoveAnchor(items, id, direction)
   if (!anchorId) return
@@ -997,6 +1045,7 @@ export async function moveQueued(threadId: ThreadId, id: string, direction: Queu
  * with its neighbor) with a typed problem; the queue re-reads either way so
  * the tray never shows a merge the daemon would not send. */
 export async function mergeQueued(threadId: ThreadId, id: string) {
+  await queueChain.get(threadId)
   const intoId = previousQueuedId(data.queued[threadId] ?? [], id)
   if (!intoId) return
   const client = rpc(threadId)

@@ -86,7 +86,9 @@ import { SwapOnChange } from '../motion/kit.tsx'
 import { pressRow } from '../shell/motion.ts'
 import { highlightRing } from '../kit/highlightRing.ts'
 import { TICK_GAP, TreeLines, type TreeShape } from '../tree/Tree.tsx'
-import { FadeBack, Leave, markDisclosure, MarqueeLabel, PadTween, Reveal, TitleSwap } from './motion.tsx'
+import { FadeBack, Leave, markDisclosure, MarqueeLabel, PadTween, Reveal, SubtitleSwap, TitleSwap } from './motion.tsx'
+import { activitySubtitleMode, rowAttentionCue, shouldShowThreadPeek, type CueTone } from './threadRowCue.ts'
+import { ThreadPeek } from './ThreadPeek.tsx'
 import { worktreeFoldKey } from './worktreeGroups.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
@@ -111,7 +113,10 @@ export const INSET = { paddingLeft: 6, paddingRight: 6 } as const
 const labelInset = rowIndent(0) + markSlot.width + iconGap
 const PROJECT_TINT = 0.04
 export const SidebarMachines = createContext<ReadonlyMap<string, string> | null>(null)
+export const SidebarWide = createContext<boolean>(false)
 const settledInk = (t: Theme) => ink(t, t.variant === 'dark' ? 0.57 : 0.64)
+const cueInk = (tone: CueTone, t: Theme, secondary: string) =>
+  tone === 'done' ? t.link : tone === 'warning' ? amberText(t) : tone === 'failed' ? t.red : secondary
 const TRAILING = { position: 'absolute', top: 0, bottom: 0, right: 2, display: 'flex', alignItems: 'center' } as const
 const actionInset = (count: number) => TRAILING.right + count * CONTROL.sm.height + iconGap
 
@@ -979,6 +984,7 @@ export const ThreadRow = memo(function ThreadRow({
   }, [hover, thread.id])
   const remote = thread as StateThread
   const machines = useContext(SidebarMachines)
+  const wide = useContext(SidebarWide)
   const machineName = remote.machineId ? machines?.get(remote.machineId) : undefined
   const machineGlyph = machineName && remote.machineId && activityProject === undefined ? glyphOfMachine(remote.machineId) : undefined
   const rowRef = useRef<PublicInstance | null>(null)
@@ -999,9 +1005,11 @@ export const ThreadRow = memo(function ThreadRow({
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
   const problem = threadHasProblem(thread)
   const snoozed = isSnoozed(thread)
+  const wakeText = snoozed ? wakeLabel(thread) : undefined
   // The latest turn's recap (#178), only while the thread needs attention for it: unseen, failed or waiting.
   // The pending badge, the snooze wake time, damage and a running turn each name the state already, so they win.
   const recapLine = visibleTurnRecap(thread.recap ?? undefined, unread || !!badge || thread.status === 'failed', !!badge || snoozed || problem || thread.status === 'running' || activity === 'working')
+  const cue = rowAttentionCue({ badge, snoozed, wakeText, recap: thread.recap ?? undefined, recapLine, compareLabel })
   const statusLabel = threadStatusLabel(badge ? 'awaiting-approval' : thread.status, activity, unread, thread.pinned, badge, problem)
   // Spoken once: a shown recap already says Failed or that the turn finished unseen.
   const spokenStatus = recapLine && (statusLabel === 'Failed' || statusLabel === 'Unread') ? (thread.pinned ? 'Pinned' : null) : statusLabel
@@ -1016,7 +1024,21 @@ export const ThreadRow = memo(function ThreadRow({
     run: () => void setThreadSettled(remote, settle === 'settle').catch(e => toastProblem(e, { action: `${settle} the thread`, projectId: thread.project_id })),
   }
   const [fileOver, setFileOver] = useState(false)
+  const [pressed, setPressed] = useState(false)
   const reveal = hover && !renaming && !tagging
+  const revealing = (hover || rowFocus.focused) && !renaming && !tagging
+  const subtitleMode = activitySubtitleMode({ hasCue: !!cue, revealing, wide })
+  const peekEligible = shouldShowThreadPeek({
+    title: thread.title || 'Untitled',
+    swapped: activityView && !!cue && !wide,
+    fullStatus: cue?.full ?? (problem ? statusLabel : null),
+    hasWorktree: !!thread.worktree,
+    hasMachine: !!machineName,
+    hasDraft,
+    tagCount: thread.tags?.length ?? 0,
+    hasCompare: !!compareLabel,
+    mentionCount,
+  })
   const showToggle = childCount > 0 && (depth > 0 || hover)
   const fill = fileOver ? accentActive(t) : selected ? accentActive(t) : reveal ? accent(t) : undefined
   const pendingPop = usePopOnChange(!!badge)
@@ -1028,18 +1050,36 @@ export const ThreadRow = memo(function ThreadRow({
     if (formatThreadTags(next) !== formatThreadTags(thread.tags))
       void updateThread(thread.id, { tags: next }).catch((e) => toastProblem(e, { action: 'tag the thread', projectId: thread.project_id }))
   }
+  // Keep Activity View's trailing reserve matched between resting (time + glyph) and
+  // hover (Pin + Settle/Wake) so hovering never shifts or squeezes the title.
+  const activityActionWidth = actionInset(settleAction || snoozed ? 2 : 1)
+  const trailingPad = activityView
+    ? (reveal ? activityActionWidth : hasGlyph || thread.pinned ? Math.max(50, activityActionWidth) : 34)
+    : (reveal ? actionInset(2) : hasGlyph || thread.pinned ? 28 : 8)
+  const showProjectLineCue = !activityView && !renaming && !tagging && !!cue
+  const showProjectLineExtras = !activityView && !renaming && !tagging && (wide || !cue)
   return (
     <div style={{ position: 'relative', paddingTop: 2, ...INSET }}>
-      <div {...bind} style={{ position: 'relative' }}>
+      <div
+        onMouseEnter={bind.onMouseEnter}
+        onMouseLeave={() => { setPressed(false); bind.onMouseLeave() }}
+        style={{
+          position: 'relative',
+          borderRadius: 8,
+          backgroundColor: fill,
+          ...(fileOver || rowFocus.focused || revealed ? { boxShadow: focusRing(t) } : {}),
+          ...(remote.offline ? { opacity: 0.5 } : {}),
+        }}
+      >
         <div
           testId={`thread-${thread.id}`}
           ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
           {...rowFocus.props}
-          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', compareLabel ?? '', recapLine ?? '', snoozed ? `Snoozed ${wakeLabel(thread)}` : '', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
+          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', compareLabel ?? '', recapLine ?? '', snoozed ? `Snoozed ${wakeText}` : '', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
           aria-description={spokenStatus ?? undefined}
-          onMouseDown={e => { noteThreadRowPress(thread.id, !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.shift && !e.modifiers?.alt); beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null }); }}
+          onMouseDown={e => { setPressed(true); noteThreadRowPress(thread.id, !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.shift && !e.modifiers?.alt); beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null }); }}
           onMouseMove={trackThreadDrag}
-          onMouseUp={finishSplitDrag}
+          onMouseUp={() => { setPressed(false); finishSplitDrag() }}
           onAuxClick={(e) => { if (!renaming && !tagging) menu.onAuxClick(e) }}
           onFileDragChange={(e) => setFileOver(!renaming && !tagging && !!e.hovered)}
           onFileDrop={(e) => {
@@ -1047,8 +1087,10 @@ export const ThreadRow = memo(function ThreadRow({
             if (renaming || tagging) return
             if (dropFilesOnRow(`thread:${thread.id}`, e.paths) > 0) openThread(thread.id)
           }}
-          onClick={() => {
-            if (!consumeThreadDrag(thread.id) && !renaming && !tagging) openThread(thread.id)
+          onClick={e => {
+            if (consumeThreadDrag(thread.id) || renaming || tagging) return
+            if (e.clickCount === 2) rename.begin()
+            else openThread(thread.id)
           }}
           style={{
             display: 'flex',
@@ -1062,9 +1104,6 @@ export const ThreadRow = memo(function ThreadRow({
             overflow: 'hidden',
             cursor: 'pointer',
             userSelect: 'none',
-            backgroundColor: fill,
-            ...(fileOver || rowFocus.focused || revealed ? { boxShadow: focusRing(t) } : {}),
-            ...(remote.offline ? { opacity: 0.5 } : {}),
             ...pressRow(t, fill ?? accent(t)),
           }}
         >
@@ -1114,54 +1153,143 @@ export const ThreadRow = memo(function ThreadRow({
                 <MarqueeLabel hover={hover} text={thread.title || 'Untitled'} color={dim ? secondary : selected ? t.text : resting(t)} />
               </TitleSwap>
             )}
-            {!activityView && hasDraft && !renaming && !tagging && <DraftMarker />}
-            {mentionCount > 0 && !renaming && !tagging && (
+            {showProjectLineExtras && hasDraft && <DraftMarker />}
+            {!activityView && !renaming && !tagging && mentionCount > 0 && (wide || !cue) && (
               <div testId={`mention-hint-${thread.id}`} style={{ flexShrink: 0 }}>
                 <Label color={t.link} size={11} weight={600}>{mentionCount > 1 ? `@${mentionCount}` : '@'}</Label>
               </div>
             )}
-            {!renaming && !tagging && <TagChips thread={thread} />}
-            {!renaming && !tagging && snoozed && (
-              <Label color={secondary} size={11} truncate style={{ flexShrink: 0, maxWidth: '60%', minWidth: 0 }}>
-                {`Snoozed ${wakeLabel(thread)}`}
-              </Label>
-            )}
-            {recapLine && !renaming && !tagging && (
-              <Label color={secondary} size={11} truncate style={{ flexShrink: 0, maxWidth: '60%', minWidth: 0 }}>
-                {recapLine}
-              </Label>
-            )}
-            {compareLabel && !renaming && !tagging && (
-              <CompareLabel label={compareLabel} color={secondary} testId={`compare-label-${thread.id}`} />
-            )}
-            {/* One trailing label, never squeezed out by a long title: the title truncates first. */}
-            {badge && (
-              <Label color={amberText(t)} size={10} weight={500} truncate style={{ flexShrink: 0, minWidth: 0 }} paintAnimation={pendingPop ? popAnimation() : undefined}>
-                {badge}
-              </Label>
+            {showProjectLineExtras && <TagChips thread={thread} />}
+            {showProjectLineCue && cue && (
+              cue.kind === 'compare' && compareLabel ? (
+                <CompareLabel label={compareLabel} color={secondary} testId={`compare-label-${thread.id}`} />
+              ) : (
+                <Label
+                  color={cueInk(cue.tone, t, secondary)}
+                  size={11}
+                  weight={cue.tone === 'warning' || cue.tone === 'done' || cue.tone === 'failed' ? 500 : 400}
+                  truncate
+                  style={{ flexShrink: 0, maxWidth: wide ? '45%' : 72, minWidth: 0 }}
+                  paintAnimation={cue.kind === 'badge' && pendingPop ? popAnimation() : undefined}
+                >
+                  {wide ? cue.text : cue.compact}
+                </Label>
+              )
             )}
           </div>
-          {!activityView && thread.worktree && <WorktreeMarker branch={thread.worktree.branch} />}
-          {machineGlyph && <MachineBadge glyph={machineGlyph} name={machineName} testId={`machine-${thread.id}`} />}
-          {activityView && !reveal && (
-            <Label color={secondary} size={12} style={{ flexShrink: 0 }}>{relativeTime(thread.updated_at)}</Label>
-          )}
-          <PadTween width={reveal ? actionInset(activityView && !settleAction ? 1 : 2) : hasGlyph || thread.pinned ? 28 : 8} cancelGap={iconGap} />
+          {showProjectLineExtras && thread.worktree && <WorktreeMarker branch={thread.worktree.branch} />}
+          {showProjectLineExtras && machineGlyph && <MachineBadge glyph={machineGlyph} name={machineName} testId={`machine-${thread.id}`} />}
+          <PadTween width={trailingPad} cancelGap={iconGap} />
           {activityView && (
             <div style={{ position: 'absolute', left: labelInset, right: 8, top: 24, height: 18, display: 'flex', alignItems: 'center', gap: iconGap }}>
               {activityProject && <div style={{ ...markSlot, opacity: dim ? 0.55 : 1 }}><ProjectMark project={activityProject} open={false} sticky /></div>}
-              <Label color={secondary} size={12} truncate style={{ flexGrow: 1 }}>{activityProjectName ?? activityProject?.name ?? 'Free chat'}</Label>
-              {machineName && (
-                <Tip label={`Remote machine: ${machineName}`} side="right" size={18}>
-                  <div testId={`machine-${thread.id}`} aria-label={`Remote machine: ${machineName}`}
-                    style={{ display: 'flex', alignItems: 'center', height: 18, gap: iconGap, maxWidth: 80 }}>
-                    <Icon source={N.server} size={14} color={secondary} />
-                    <Label color={secondary} size={12} weight={500} truncate style={{ pointerEvents: 'none' }}>{machineName}</Label>
-                  </div>
-                </Tip>
+              {subtitleMode === 'both' && cue ? (
+                <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0, height: 18 }}>
+                  <Label color={secondary} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>
+                    {activityProjectName ?? activityProject?.name ?? 'Free chat'}
+                  </Label>
+                  {machineName && (
+                    <Tip label={`Remote machine: ${machineName}`} side="right" size={18}>
+                      <div testId={`machine-${thread.id}`} aria-label={`Remote machine: ${machineName}`}
+                        style={{ display: 'flex', alignItems: 'center', height: 18, gap: iconGap, maxWidth: 80 }}>
+                        <Icon source={N.server} size={14} color={secondary} />
+                        <Label color={secondary} size={12} weight={500} truncate style={{ pointerEvents: 'none' }}>{machineName}</Label>
+                      </div>
+                    </Tip>
+                  )}
+                  {!renaming && !tagging && <TagChips thread={thread} />}
+                  {mentionCount > 0 && !renaming && !tagging && (
+                    <div testId={`mention-hint-${thread.id}`} style={{ flexShrink: 0 }}>
+                      <Label color={t.link} size={11} weight={600}>{mentionCount > 1 ? `@${mentionCount}` : '@'}</Label>
+                    </div>
+                  )}
+                  <Label
+                    color={cueInk(cue.tone, t, secondary)}
+                    size={11}
+                    weight={cue.tone === 'warning' ? 500 : 400}
+                    truncate
+                    style={{ flexShrink: 0, maxWidth: 132, minWidth: 0 }}
+                    paintAnimation={cue.kind === 'badge' && pendingPop ? popAnimation() : undefined}
+                  >
+                    {machineName && (thread.tags?.length ?? 0) > 0 ? cue.compact : cue.text}
+                  </Label>
+                  {hasDraft && !renaming && !tagging && <DraftMarker compact side="right" />}
+                  {thread.worktree && <WorktreeMarker branch={thread.worktree.branch} side="right" />}
+                </div>
+              ) : cue ? (
+                <SubtitleSwap
+                  showSecondary={subtitleMode === 'project'}
+                  primary={(
+                    <>
+                      <Label
+                        color={cueInk(cue.tone, t, secondary)}
+                        size={12}
+                        weight={cue.tone === 'warning' ? 500 : 400}
+                        truncate
+                        style={{ flexGrow: 1, minWidth: 0 }}
+                        paintAnimation={cue.kind === 'badge' && pendingPop ? popAnimation() : undefined}
+                      >
+                        {cue.text}
+                      </Label>
+                      {mentionCount > 0 && !renaming && !tagging && (
+                        <div testId={`mention-hint-${thread.id}`} style={{ flexShrink: 0 }}>
+                          <Label color={t.link} size={11} weight={600}>{mentionCount > 1 ? `@${mentionCount}` : '@'}</Label>
+                        </div>
+                      )}
+                      {!renaming && !tagging && cue.kind !== 'recap' && <TagChips thread={thread} />}
+                      {hasDraft && !renaming && !tagging && <DraftMarker compact side="right" />}
+                      {thread.worktree && <WorktreeMarker branch={thread.worktree.branch} side="right" />}
+                    </>
+                  )}
+                  secondary={(
+                    <>
+                      <Label color={ink(t, 0.88)} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>
+                        {activityProjectName ?? activityProject?.name ?? 'Free chat'}
+                      </Label>
+                      {!renaming && !tagging && <TagChips thread={thread} />}
+                      {mentionCount > 0 && !renaming && !tagging && (
+                        <div testId={`mention-hint-${thread.id}`} style={{ flexShrink: 0 }}>
+                          <Label color={t.link} size={11} weight={600}>{mentionCount > 1 ? `@${mentionCount}` : '@'}</Label>
+                        </div>
+                      )}
+                      {machineName && (
+                        <Tip label={`Remote machine: ${machineName}`} side="right" size={18}>
+                          <div testId={`machine-${thread.id}`} aria-label={`Remote machine: ${machineName}`}
+                            style={{ display: 'flex', alignItems: 'center', height: 18, gap: iconGap, maxWidth: 80 }}>
+                            <Icon source={N.server} size={14} color={secondary} />
+                            <Label color={secondary} size={12} weight={500} truncate style={{ pointerEvents: 'none' }}>{machineName}</Label>
+                          </div>
+                        </Tip>
+                      )}
+                      {hasDraft && !renaming && !tagging && <DraftMarker compact side="right" />}
+                      {thread.worktree && <WorktreeMarker branch={thread.worktree.branch} side="right" />}
+                    </>
+                  )}
+                />
+              ) : (
+                <div style={{ display: 'flex', alignItems: 'center', gap: iconGap, flexGrow: 1, minWidth: 0, height: 18 }}>
+                  <Label color={secondary} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>
+                    {activityProjectName ?? activityProject?.name ?? 'Free chat'}
+                  </Label>
+                  {!renaming && !tagging && <TagChips thread={thread} />}
+                  {mentionCount > 0 && !renaming && !tagging && (
+                    <div testId={`mention-hint-${thread.id}`} style={{ flexShrink: 0 }}>
+                      <Label color={t.link} size={11} weight={600}>{mentionCount > 1 ? `@${mentionCount}` : '@'}</Label>
+                    </div>
+                  )}
+                  {machineName && (
+                    <Tip label={`Remote machine: ${machineName}`} side="right" size={18}>
+                      <div testId={`machine-${thread.id}`} aria-label={`Remote machine: ${machineName}`}
+                        style={{ display: 'flex', alignItems: 'center', height: 18, gap: iconGap, maxWidth: 80 }}>
+                        <Icon source={N.server} size={14} color={secondary} />
+                        <Label color={secondary} size={12} weight={500} truncate style={{ pointerEvents: 'none' }}>{machineName}</Label>
+                      </div>
+                    </Tip>
+                  )}
+                  {hasDraft && !renaming && !tagging && <DraftMarker compact side="right" />}
+                  {thread.worktree && <WorktreeMarker branch={thread.worktree.branch} side="right" />}
+                </div>
               )}
-              {hasDraft && !renaming && !tagging && <DraftMarker compact side="right" />}
-              {thread.worktree && <WorktreeMarker branch={thread.worktree.branch} side="right" />}
             </div>
           )}
         </div>
@@ -1175,12 +1303,19 @@ export const ThreadRow = memo(function ThreadRow({
             label={`${childrenOpen ? 'Collapse' : 'Expand'} ${childCount} nested ${childCount === 1 ? 'thread' : 'threads'} of ${thread.title || 'Untitled'}`}
           />
         )}
-        {/* The resting glyph and the hover actions share the row's right edge: the glyph fades back in as the actions fade out. The glyph box stays
-            mounted so a status change cross-swaps (`StatusGlyph`); it is passive, so the actions above it keep the pointer. */}
+        {/* The resting time + glyph and the hover actions share the row's right edge: they crossfade in place over the same footprint
+            so hovering never shifts or squeezes the title. The glyph box stays mounted so a status change cross-swaps (`StatusGlyph`). */}
         {!reveal && (
           <div style={{ position: 'absolute', top: 0, bottom: activityView ? 18 : 0, right: 6, display: 'flex', alignItems: 'center', pointerEvents: 'none' }}>
-            <FadeBack play={wasRevealed} style={{ width: 15 }}>
-              <StatusGlyph status={badge ? 'awaiting-approval' : thread.status} activity={activity} unread={unread} pinned={thread.pinned} badge={badge} problem={problem} tipOpen={rowFocus.focused ? true : undefined} />
+            <FadeBack play={wasRevealed} style={{ gap: 5 }}>
+              {activityView && (
+                <Label color={secondary} size={12} style={{ flexShrink: 0 }}>{relativeTime(thread.updated_at)}</Label>
+              )}
+              {(hasGlyph || thread.pinned) && (
+                <div style={{ width: 15, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <StatusGlyph status={badge ? 'awaiting-approval' : thread.status} activity={activity} unread={unread} pinned={thread.pinned} badge={badge} problem={problem} tipOpen={rowFocus.focused && !peekEligible ? true : undefined} />
+                </div>
+              )}
             </FadeBack>
           </div>
         )}
@@ -1210,6 +1345,26 @@ export const ThreadRow = memo(function ThreadRow({
           </Reveal>
         </div>
       </div>
+      {peekEligible && (
+        <ThreadPeek
+          active={revealing && !pressed && !menu.at}
+          instant={rowFocus.focused && !hover}
+          anchorRef={rowRef}
+          title={thread.title || 'Untitled'}
+          fullStatus={cue?.full ?? (problem ? statusLabel : null)}
+          statusTone={cue?.tone ?? (problem ? 'failed' : undefined)}
+          project={activityProject}
+          projectName={activityProjectName}
+          showProject={activityView}
+          branch={thread.worktree?.branch}
+          machineName={machineName}
+          hasDraft={hasDraft}
+          compareLabel={compareLabel}
+          tags={thread.tags ?? []}
+          mentionCount={mentionCount}
+          testId={`thread-peek-${thread.id}`}
+        />
+      )}
       {nested && <TreeLines shape={tree} />}
       {renameEditMenu.menu}
       {tagsEditMenu.menu}

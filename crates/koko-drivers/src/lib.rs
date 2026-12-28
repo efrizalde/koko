@@ -543,9 +543,11 @@ pub(crate) fn background_command_label(command: &str) -> &str {
         .unwrap_or("PowerShell here-string")
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct DriverRuntimeTaskUpdate {
     pub id: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
     pub status: Option<RuntimeTaskStatus>,
     pub detail: Option<String>,
     pub backgrounded: Option<bool>,
@@ -557,16 +559,7 @@ pub struct DriverRuntimeTaskUpdate {
 
 impl DriverRuntimeTaskUpdate {
     pub fn status(id: impl Into<String>, status: RuntimeTaskStatus) -> Self {
-        Self {
-            id: id.into(),
-            status: Some(status),
-            detail: None,
-            backgrounded: None,
-            last_tool_name: None,
-            usage: None,
-            stats: None,
-            capabilities: None,
-        }
+        Self { id: id.into(), status: Some(status), ..Self::default() }
     }
 }
 

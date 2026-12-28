@@ -70,7 +70,7 @@ async fn plan_in(
     binary: &Path,
     env: &BTreeMap<String, String>,
     cwd: &Path,
-    _places: &crate::latest::Places,
+    places: &crate::latest::Places,
 ) -> Result<UpdateCommand> {
     if kind == ProviderKind::Acp {
         bail!("ACP agents update through their registry entry in Settings \u{203a} Agent providers.");
@@ -122,6 +122,11 @@ async fn plan_in(
         _ => "update",
     };
     if !output.status.success() || !advertises(&text, command) {
+        if let Some((name, reinstall)) = script_reinstall(kind, binary, places) {
+            bail!(
+                "Koko doesn't run downloaded install scripts, so it can't update {name} here. Update it with its original installer by running this in a terminal, then restart Koko: {reinstall}"
+            );
+        }
         bail!("This CLI does not advertise a supported self-updater. Update it with its original installer.");
     }
     let mut args = vec![command.into()];
@@ -133,6 +138,26 @@ async fn plan_in(
         args.push("--self".into());
     }
     Ok(UpdateCommand { program: binary.to_owned(), args, env: &[] })
+}
+
+/// For a script install Koko recognises (#913), the agent's name and the vendor's own install command for this platform, to
+/// run by hand. Koko never runs it: executing a freshly downloaded vendor script with the person's privileges is a
+/// supply-chain step the app does not take on their behalf, however fixed the command. Re-running it is how these
+/// installers update, so naming it exactly is the whole fix.
+fn script_reinstall(kind: ProviderKind, binary: &Path, places: &crate::latest::Places) -> Option<(&'static str, &'static str)> {
+    use crate::latest::Source;
+    let windows = places.os == "windows";
+    let pick = |shell, powershell| if windows { powershell } else { shell };
+    match crate::latest::detect(kind, binary, places).source? {
+        Source::Antigravity { .. } => {
+            Some(("Antigravity CLI", pick(crate::antigravity::INSTALL_COMMAND_SHELL, crate::antigravity::INSTALL_COMMAND_POWERSHELL)))
+        }
+        Source::Grok { .. } => Some(("Grok Build", pick(crate::grok::INSTALL_COMMAND_SHELL, crate::grok::INSTALL_COMMAND_POWERSHELL))),
+        Source::CursorInstallPage { .. } => {
+            Some(("the Cursor CLI", pick(crate::cursor::acp::INSTALL_COMMAND_SHELL, crate::cursor::acp::INSTALL_COMMAND_POWERSHELL)))
+        }
+        _ => None,
+    }
 }
 
 fn advertises(help: &str, command: &str) -> bool {
@@ -323,14 +348,19 @@ mod tests {
         std::fs::create_dir_all(agy.parent().unwrap()).unwrap();
         koko_protocol::process::write_executable(&agy, "#!/bin/sh\necho '  login  Sign in'\n").unwrap();
         let env = BTreeMap::new();
-        let error = unbusy(|| plan_in(ProviderKind::Antigravity, &agy, &env, root.path(), &places)).await.unwrap_err();
-        assert!(error.to_string().contains("original installer"), "{error}");
+        let error = unbusy(|| plan_in(ProviderKind::Antigravity, &agy, &env, root.path(), &places)).await.unwrap_err().to_string();
+        assert!(error.contains("original installer"), "{error}");
+        // #913: the refusal stays, and names the exact vendor command to run by hand instead of leaving the person to find it.
+        assert!(error.contains("doesn't run downloaded install scripts"), "{error}");
+        assert!(error.contains(crate::antigravity::INSTALL_COMMAND_SHELL), "{error}");
+        assert!(!error.contains(crate::antigravity::INSTALL_COMMAND_POWERSHELL), "the command for this platform only: {error}");
         // The same CLI somewhere Koko does not recognise keeps the old answer.
         let other = root.path().join("elsewhere/agy");
         std::fs::create_dir_all(other.parent().unwrap()).unwrap();
         koko_protocol::process::write_executable(&other, "#!/bin/sh\necho '  login  Sign in'\n").unwrap();
         let error = unbusy(|| plan_in(ProviderKind::Antigravity, &other, &env, root.path(), &places)).await.unwrap_err();
         assert!(error.to_string().contains("original installer"), "{error}");
+        assert!(!error.to_string().contains("install.sh"), "no command is guessed for an install Koko does not recognise: {error}");
         // Cursor's SDK is not updated here; only the Cursor CLI from Cursor's installer is.
         let error = unbusy(|| plan_in(ProviderKind::Cursor, &other, &env, root.path(), &places)).await.unwrap_err();
         assert!(error.to_string().contains("Cursor SDK"), "{error}");

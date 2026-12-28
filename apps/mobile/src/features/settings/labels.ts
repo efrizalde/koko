@@ -76,16 +76,20 @@ export function connectionRoute(url: string): Route {
     return "Internet";
   }
   host = host.replace(/^\[|\]$/g, "");
-  if (host === "localhost" || host === "::1" || host.startsWith("127.")) return "This computer";
+  if (host === "localhost" || host === "::1") return "This computer";
   if (host.endsWith(".ts.net")) return "Tailscale";
   const parts = host.split(".").map(Number);
   if (parts.length === 4 && parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
     const [a, b] = parts as [number, number, number, number];
+    if (a === 127) return "This computer";
     if (a === 100 && b >= 64 && b <= 127) return "Tailscale";
     if (a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 169 && b === 254))
       return "Local network";
   }
-  if (host.endsWith(".local") || host.startsWith("fd") || host.startsWith("fe80")) return "Local network";
+  // Unique local (fc00::/7) and link local (fe80::/10) are address ranges, so
+  // they only count on an IP literal, never on a public name starting alike.
+  if (host.endsWith(".local") || (host.includes(":") && (/^f[cd]/.test(host) || /^fe[89ab]/.test(host))))
+    return "Local network";
   return "Internet";
 }
 

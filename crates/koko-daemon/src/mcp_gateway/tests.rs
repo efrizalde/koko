@@ -280,6 +280,19 @@ async fn adding_a_found_server_copies_its_secrets_inside_the_daemon() {
 }
 
 #[test]
+fn the_left_out_notice_names_every_server_that_did_not_start() {
+    assert_eq!(super::left_out_notice(&[]), None);
+    assert_eq!(
+        super::left_out_notice(&["github".into()]).as_deref(),
+        Some("github didn't start, so this session runs without its tools. Check it in Settings, Tools.")
+    );
+    assert_eq!(
+        super::left_out_notice(&["github".into(), "linear".into(), "memory".into()]).as_deref(),
+        Some("github, linear and memory didn't start, so this session runs without their tools. Check them in Settings, Tools.")
+    );
+}
+
+#[test]
 fn tool_names_and_expansion() {
     assert!(is_gateway_tool("github__create_issue"));
     assert!(!is_gateway_tool("koko_notes_read"));
@@ -352,7 +365,9 @@ async fn a_server_referencing_an_unset_variable_is_left_out_until_it_is_set() {
     let problem = view.status.problem.clone().unwrap_or_default();
     assert_eq!(problem.matches("KOKO_GATEWAY_UNSET_KEY").count(), 1, "named once however often referenced: {problem}");
     assert!(!problem.contains("present-value-must-not-appear"), "no expanded value in the status: {problem}");
-    assert!(gateway.session_tools(&thread(Uuid::now_v7()), MAX_SESSION_TOOLS).await.is_empty(), "left out of a session");
+    let (tools, failed) = gateway.session_start(&thread(Uuid::now_v7()), MAX_SESSION_TOOLS).await;
+    assert!(tools.is_empty(), "left out of a session");
+    assert_eq!(failed, ["needy"], "and named, so the thread can say it started without it");
 
     // Setting the variable lets the next check start it; a default would do the same.
     unsafe { std::env::set_var("KOKO_GATEWAY_UNSET_KEY", "now-set") };

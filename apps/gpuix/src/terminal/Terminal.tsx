@@ -407,7 +407,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
       if (syncGuard) { clearTimeout(syncGuard); syncGuard = undefined }
       if (!timer && isWindowVisible()) timer = setTimeout(() => { timer = undefined; if (live) update(v => v + 1) }, OUTPUT_MS)
     }
-    const output = client.onNotification('terminal.output', params => { const output = params as TerminalOutputNotification; if (output.terminal_id === info.id) { model.write(decoder.decodeString(Buffer.from(output.data, 'base64'))); changed() } })
+    const output = client.onNotification('terminal.output', params => { const output = params as TerminalOutputNotification; if (output.terminal_id === info.id) { model.write(decoder.decodeString(Buffer.from(output.data, 'base64')), output.replay === true); changed() } })
     const exited = client.onNotification('terminal.exited', params => {
       const event = params as TerminalExitedNotification
       if (event.terminal_id !== info.id) return

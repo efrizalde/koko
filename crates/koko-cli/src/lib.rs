@@ -3221,7 +3221,13 @@ pub async fn run() -> Result<()> {
             let project = project.ok_or_else(|| anyhow!("Name a project: koko skills <project>, or koko skills machines"))?;
             let project_id = resolve_project(&client, &project, false).await?;
             let r = client
-                .call::<SkillsList>(SkillsListParams { project_id, provider, instance: None, include_other_agents: other_agents })
+                .call::<SkillsList>(SkillsListParams {
+                    project_id,
+                    provider,
+                    instance: None,
+                    include_other_agents: other_agents,
+                    skills_only: false,
+                })
                 .await?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&r)?);

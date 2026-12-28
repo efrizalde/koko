@@ -15,6 +15,7 @@ fn tags_update(thread: &Thread, tags: Option<Vec<String>>) -> methods::ThreadsUp
         tags,
         snoozed_until: None,
         snooze_indefinitely: None,
+        snooze_client_now: None,
         interaction_mode: None,
         promote_side_chat: false,
     }

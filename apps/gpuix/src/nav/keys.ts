@@ -8,7 +8,7 @@ import { paneRects } from '../split/Workspace.tsx'
 // needing attention (rebindable in Settings, `nav/attention.ts`), ⌘⇧C copy the active surface's link
 // or path (rebindable in Settings, #332, `nav/copySurface.ts`: a text selection wins, then the dock
 // or pulls page when they hold focus, else the focused tab). In-thread tabs (ADE-54): ⌘1 the chat, ⌘2–⌘9 the tabs (⌘9 the
-// last), ⌃Tab / ⌃⇧Tab cycle, ⌘W closes the tab (never the thread; on a split's chat
+// last), ⌃Tab / ⌃⇧Tab cycle, ⌘W closes the tab (never the thread, rebindable in Settings; on a split's chat
 // tab, the pane), ⌘⇧W closes the focused pane (rebindable in Settings), ⌘⇧T reopens the last closed one (rebindable in Settings),
 // ⌘\ / ⌘⇧\ move the tab into a new group (on the chat: a second thread pane; rebindable in Settings), ⌘⌥←/→/↑/↓ (Alt+Shift+arrows off
 // macOS, `isFocusGroupModifier`) focus the next group. They work while typing, like the desktop's
@@ -21,8 +21,9 @@ import { paneRects } from '../split/Workspace.tsx'
 // Alt+Shift+arrows and the Ctrl+Shift shortcuts still work there.
 //
 // Interface size (#292, `shell/uiZoom.ts`): ⌘+ (⌘= and ⌘⇧=), ⌘−, ⌘0 zoom in, out and to actual size, everywhere, also
-// with a focused terminal off macOS (Ctrl+= Ctrl+− Ctrl+0 are the window's there, as in Windows Terminal). An open image
-// takes the same chords for its own zoom first (`ImageMorph.tsx`, `motion/zoomController.ts`).
+// with a focused terminal off macOS (Ctrl+= Ctrl+− Ctrl+0 are the window's there, as in Windows Terminal), rebindable in
+// Settings. The plus alias stands only while Zoom in keeps its shipped chord. An open image
+// takes the fixed chords for its own zoom first (`ImageMorph.tsx`, `motion/zoomController.ts`).
 //
 // Composer chords (`Composer.tsx`, `composer/sendAdvance.ts`): ↵ sends (queues behind a running turn), ⌘↵ steers a
 // running turn and, with nothing running, sends and advances (#256: a new chat starts in the background and leaves
@@ -37,6 +38,7 @@ import { paneRects } from '../split/Workspace.tsx'
 // true has consumed the event.
 import type { EventPayload } from '@gpuix/react'
 import { closeFocusedTab, toggleDock } from '../dock/store.ts'
+import { closeActiveNoteTab, cycleNoteTabs, notesTabsInView, numberNoteTab, reopenNoteTab } from '../notes/store.ts'
 import { getFocusedPaneId, getState, set } from '../state.ts'
 import { goBack, goForward, newThread, openThread } from './history.ts'
 import { goToNextAttention, markThreadUnread, toggleThreadRead } from './attention.ts'
@@ -58,6 +60,8 @@ import { dialogOpen } from '../dialogs/store.ts'
 import { navDialogOpen, navMenuOpen } from './overlayState.ts'
 import { handleSwitcherKeyDown, handleSwitcherKeyUp, isSwitcherChord, switcherActive } from './threadSwitcher.ts'
 import { resetZoom, zoomIn, zoomKey, zoomOut } from '../shell/uiZoom.ts'
+import { resetThemesToDefault } from '../theme/store.ts'
+import { toast } from '../shell/toasts.tsx'
 
 type Handler = (event: EventPayload) => boolean | void
 const handlers = new Set<Handler>()
@@ -95,6 +99,10 @@ function tabCycleDirection(event: EventPayload): number {
 function tabShortcut(event: EventPayload): boolean {
   const m = event.modifiers
   const nav = getNav()
+  if (notesTabsInView()) {
+    const direction = tabCycleDirection(event)
+    return direction ? cycleNoteTabs(direction > 0 ? 1 : -1) : false
+  }
   if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
   const direction = tabCycleDirection(event)
   if (direction) return cycleTabs(direction)
@@ -178,12 +186,32 @@ function renameShortcut(event: EventPayload): boolean {
   return !!id && renameThreadRow(id)
 }
 
+/** Interface size (#35): mod+=, mod+-, and mod+0 by default, rebindable in
+ *  Settings. It acts exactly where the fixed chords did (everywhere, a
+ *  focused terminal off macOS included while the shipped chord stands),
+ *  surface handlers still run first so an open image zooms itself, and a
+ *  bare hand-edited chord does not steal typing. The shipped plus alias
+ *  (mod+shift+=) stands only while Zoom in is uncustomized, so moving or
+ *  unassigning it frees both spellings. */
 function zoomShortcut(event: EventPayload): boolean {
+  for (const [id, run] of [['zoom-in', zoomIn], ['zoom-out', zoomOut], ['actual-size', resetZoom]] as const) {
+    const chord = commandChord(id)
+    if (!chord || !chordMatches(chord, event)) continue
+    if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+    run()
+    return true
+  }
+  if (!isCustomized('zoom-in') && zoomKey(event) === 'in') { zoomIn(); return true }
+  return false
+}
+
+/** The zoom command whose shipped chord this press is, while that command
+ *  still stands on its default, or null. A freed shipped chord belongs to
+ *  a focused terminal off macOS again. */
+function shippedZoomId(event: EventPayload): string | null {
   const key = zoomKey(event)
-  if (key === 'in') zoomIn()
-  else if (key === 'out') zoomOut()
-  else if (key === 'reset') resetZoom()
-  return key !== null
+  const id = key === 'in' ? 'zoom-in' : key === 'out' ? 'zoom-out' : key === 'reset' ? 'actual-size' : null
+  return id && !isCustomized(id) ? id : null
 }
 
 /** Off macOS, while a terminal has focus: Ctrl+key without Shift (but not Ctrl+Tab or a zoom chord) and Alt+key are the shell's. */
@@ -221,6 +249,8 @@ function terminalOwns(event: EventPayload): boolean {
   if (attention && isCustomized('next-attention') && chordMatches(attention, event)) return false
   const reopen = commandChord('reopen-tab')
   if (reopen && isCustomized('reopen-tab') && chordMatches(reopen, event)) return false
+  const closeTab = commandChord('close-tab')
+  if (closeTab && isCustomized('close-tab') && chordMatches(closeTab, event)) return false
   const closePane = commandChord('close-pane')
   if (closePane && isCustomized('close-pane') && chordMatches(closePane, event)) return false
   const copySurface = commandChord('copy-surface')
@@ -231,9 +261,33 @@ function terminalOwns(event: EventPayload): boolean {
     const split = commandChord(id)
     if (split && isCustomized(id) && chordMatches(split, event)) return false
   }
+  for (let n = 1; n <= 9; n++) {
+    const tab = commandChord(`tab-${n}`)
+    if (tab && isCustomized(`tab-${n}`) && chordMatches(tab, event)) return false
+  }
+  for (const id of ['zoom-in', 'zoom-out', 'actual-size']) {
+    const zoom = commandChord(id)
+    if (zoom && isCustomized(id) && chordMatches(zoom, event)) return false
+  }
   if (isMacKeys() || !terminalHasFocus()) return false
   const m = event.modifiers
-  return (isPrimaryChord(m) && event.key !== 'tab' && !zoomKey(event)) || isAltOnly(m)
+  return (isPrimaryChord(m) && event.key !== 'tab' && !shippedZoomId(event)) || isAltOnly(m)
+}
+
+/** Tab numbers (#35): mod+1 to mod+9 by default, rebindable in Settings.
+ *  They act exactly where the fixed chords did, on the home page outside
+ *  Settings and the palette, and a bare hand-edited chord does not steal
+ *  typing. Consumed only when a tab actually opens. */
+function numberTabShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  for (let n = 1; n <= 9; n++) {
+    const chord = commandChord(`tab-${n}`)
+    if (!chord || !chordMatches(chord, event)) continue
+    if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+    return numberTab(n)
+  }
+  return false
 }
 
 function shortcut(event: EventPayload): boolean {
@@ -242,9 +296,9 @@ function shortcut(event: EventPayload): boolean {
   const key = event.key
   const nav = getNav()
   const home = nav.page === 'home' && !nav.settingsOpen
+  const notes = notesTabsInView()
   if (m?.shift) return false
-  if (home && !nav.paletteOpen && key && /^[1-9]$/.test(key)) return numberTab(Number(key))
-  if (key === 'w' && home && !nav.paletteOpen) return closeFocusedTab()
+  if (notes && key && /^[1-9]$/.test(key)) return numberNoteTab(Number(key))
   return false
 }
 
@@ -270,6 +324,15 @@ function searchShortcut(event: EventPayload): boolean {
   if (!chord || !chordMatches(chord, event)) return false
   if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
   setNav({ paletteOpen: !getNav().paletteOpen })
+  return true
+}
+
+/** Reset color theme (#270): back to the default theme in both modes, from anywhere, so a broken theme is always escapable. */
+function themeResetShortcut(event: EventPayload): boolean {
+  const chord = commandChord('reset-color-theme')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  if (resetThemesToDefault()) toast.success('Color theme reset to the default')
   return true
 }
 
@@ -423,11 +486,28 @@ function nextAttentionShortcut(event: EventPayload): boolean {
  *  typing. Consumed only when a tab actually reopens. */
 function reopenTabShortcut(event: EventPayload): boolean {
   const nav = getNav()
-  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  const notes = notesTabsInView()
+  if (!notes && (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen)) return false
   const chord = commandChord('reopen-tab')
   if (!chord || !chordMatches(chord, event)) return false
   if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
-  return reopenTab()
+  return notes ? reopenNoteTab() : reopenTab()
+}
+
+/** Close tab (#35): mod+w by default, rebindable in Settings. It acts
+ *  exactly where the fixed chord did, on the home page outside Settings
+ *  and the palette, and a bare hand-edited chord does not steal typing.
+ *  Consumed only when a tab actually closes. On macOS the shipped chord
+ *  arrives as the window close request instead of a key event, and that
+ *  path checks this binding too (`shell/CloseGuard.tsx`). */
+function closeTabShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  const notes = notesTabsInView()
+  if (!notes && (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen)) return false
+  const chord = commandChord('close-tab')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  return notes ? closeActiveNoteTab() : closeFocusedTab()
 }
 
 /** Close pane (#35): mod+shift+w by default, rebindable in Settings. It
@@ -460,21 +540,23 @@ function copySurfaceShortcut(event: EventPayload): boolean {
 }
 
 export function onWindowKeyDown(event: EventPayload) {
+  // Before every surface handler and the terminal: nothing may shadow the escape from a broken theme.
+  if (!event.isHeld && themeResetShortcut(event)) return
   if (terminalOwns(event)) return
   // An auto-repeating switcher chord walks the preview; every other held key is one press.
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
-  if (newChatShortcut(event) || searchShortcut(event) || settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || snoozeShortcut(event) || splitShortcut(event) || undoShortcut(event) || markUnreadShortcut(event) || nextAttentionShortcut(event) || reopenTabShortcut(event) || closePaneShortcut(event) || copySurfaceShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (newChatShortcut(event) || searchShortcut(event) || settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || snoozeShortcut(event) || splitShortcut(event) || undoShortcut(event) || markUnreadShortcut(event) || nextAttentionShortcut(event) || reopenTabShortcut(event) || closeTabShortcut(event) || closePaneShortcut(event) || copySurfaceShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
-  if (!shortcut(event) && !historyShortcut(event) && !parentShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
+  if (!numberTabShortcut(event) && !shortcut(event) && !historyShortcut(event) && !parentShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
 }
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'go-back', 'go-forward', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-pane', 'copy-surface', 'open-parent-thread']) {
+  for (const id of ['reset-color-theme', 'next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'go-back', 'go-forward', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-tab', 'close-pane', 'copy-surface', 'open-parent-thread', 'zoom-in', 'zoom-out', 'actual-size', 'tab-1', 'tab-2', 'tab-3', 'tab-4', 'tab-5', 'tab-6', 'tab-7', 'tab-8', 'tab-9']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }

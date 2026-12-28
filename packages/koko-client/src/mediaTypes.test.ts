@@ -111,4 +111,11 @@ test("audio names classify as audio; an ambiguous webm name does not", async () 
   assert.equal(uploadMediaType("voice.webm", "video/webm"), "video/webm", "the daemon sniffs webm content");
   assert.equal(formatDurationMs(65_000), "1:05");
   assert.equal(formatDurationMs(3_723_000), "1:02:03");
+  assert.equal(formatDurationMs(0), "0:00");
+  assert.equal(formatDurationMs(999), "0:00");
+  // A malformed record's duration never renders as NaN or negative fields.
+  assert.equal(formatDurationMs(-65_000), "0:00");
+  assert.equal(formatDurationMs(Number.NaN), "0:00");
+  assert.equal(formatDurationMs(Number.POSITIVE_INFINITY), "0:00");
+  assert.equal(formatDurationMs(Number.NEGATIVE_INFINITY), "0:00");
 });

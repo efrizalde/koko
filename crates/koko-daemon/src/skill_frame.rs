@@ -68,10 +68,11 @@ Its folder is {folder}; paths in it are relative to that folder."
     format!("{intro}\n\n<skill name=\"{name}\" path=\"{}\">\n{}{more}\n</skill>", shown(file), body.trim_end())
 }
 
-/// A path as the agent should read it: without the `\\?\` prefix Windows adds when canonicalizing.
+/// A path as the agent should read it: without the `\\?\` prefix Windows adds when canonicalizing
+/// a drive or UNC path. A plain strip would turn `\\?\UNC\host\share` into the relative
+/// `UNC\host\share`, which names nothing; device paths keep their prefix.
 fn shown(path: &Path) -> String {
-    let text = path.display().to_string();
-    text.strip_prefix(r"\\?\").map(str::to_owned).unwrap_or(text)
+    koko_git::simplify_path(path).display().to_string()
 }
 
 /// `text` cut to at most `max` bytes on a character boundary.
@@ -170,5 +171,13 @@ mod tests {
         let copy = expand(&message("big", &file), ProviderKind::Pi, &tree.homes()).unwrap();
         let ContentPart::Text { text } = &copy.parts[1] else { panic!() };
         assert!(text.contains("[Cut here. Read the rest in") && text.len() < MAX_BODY_BYTES + 1024);
+    }
+
+    #[test]
+    fn a_shown_path_keeps_its_unc_share_and_device_prefix() {
+        assert_eq!(shown(Path::new(r"\\?\D:\skills\polish")), r"D:\skills\polish");
+        assert_eq!(shown(Path::new(r"\\?\UNC\box\share\polish")), r"\\box\share\polish", "a UNC share stays absolute");
+        assert_eq!(shown(Path::new(r"\\?\Volume{1234}\polish")), r"\\?\Volume{1234}\polish");
+        assert_eq!(shown(Path::new("/home/me/skills/polish")), "/home/me/skills/polish");
     }
 }
