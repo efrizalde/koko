@@ -97,3 +97,15 @@ test("a stale or unreadable use-before-reset hint drops out", () => {
   assert.equal(useBeforeResetLabel([hint("stale", -1)], (h) => h.account_key, now), null);
   assert.equal(useBeforeResetLabel([hint("a", 2, Number.NaN)], (h) => h.account_key, now), null);
 });
+
+test("an unreadable all-models pool does not fold a readable scoped pool away", () => {
+  const scoped = pool({ scope: "Opus", remaining_percent: 20 });
+  const [kept] = forecastProviders({ pools: [pool({ remaining_percent: Number.NaN }), scoped] });
+  assert.deepEqual(kept.byModel, [scoped], "no split view, but the scoped pool is the only readable line");
+  assert.deepEqual(kept.allModels, []);
+  const [keptEmpty] = forecastProviders({ pools: [pool({ members: [] }), scoped] });
+  assert.deepEqual(keptEmpty.byModel, [scoped]);
+  // A readable single-account all-models pool gets no pooled line itself,
+  // yet it still folds matching scoped pools away as before.
+  assert.deepEqual(forecastProviders({ pools: [pool({ members: [member()] }), scoped] }), []);
+});

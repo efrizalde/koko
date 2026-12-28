@@ -92,8 +92,12 @@ export function forecastProviders(forecast: QuotaForecast | null | undefined): P
     const headline = readableHeadline(raw);
     if (headline && (headline.pools_compared > 1 || headline.accounts > 1)) entry(headline.provider).headline = headline;
   }
-  const scopedOnly = new Set((forecast?.pools ?? []).map((pool) => pool.provider));
-  for (const pool of forecast?.pools ?? []) if (!pool.scope) scopedOnly.delete(pool.provider);
+  // Readable pools decide the fold, not pooled-line eligibility: a readable
+  // single-account all-models pool still folds scoped pools away, but an
+  // unreadable one must not hide a readable scoped pool.
+  const readable = (forecast?.pools ?? []).map(readablePool).filter((pool): pool is QuotaPool => !!pool);
+  const scopedOnly = new Set(readable.map((pool) => pool.provider));
+  for (const pool of readable) if (!pool.scope) scopedOnly.delete(pool.provider);
   for (const pool of forecastPools(forecast)) {
     const target = entry(pool.provider);
     if (!pool.scope) target.allModels.push(pool);
