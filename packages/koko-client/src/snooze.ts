@@ -154,6 +154,11 @@ const UNIT_MS: Record<string, number> = {
   w: 604_800_000, week: 604_800_000, weeks: 604_800_000,
 };
 
+/** A deadline the patch can name: a real date, in the future, year at most 9999. */
+function representable(at: Date, now: Date): boolean {
+  return !Number.isNaN(at.getTime()) && at.getTime() > now.getTime() && at.getFullYear() <= 9999;
+}
+
 /**
  * Read a custom snooze: a duration ("45m", "2 hours", "3d"), "tomorrow" or
  * "tomorrow 9am", "next week", "indefinitely", or a date/time the platform
@@ -170,9 +175,11 @@ export function parseCustomSnooze(text: string, now = new Date()): SnoozeChoice 
   if (duration) {
     const ms = Number(duration[1]) * UNIT_MS[duration[2]!.toLowerCase()]!;
     if (!(ms > 0)) return null;
-    return { until: new Date(now.getTime() + ms) };
+    const until = new Date(now.getTime() + ms);
+    // A huge duration overflows the date range or lands past the year the
+    // wire format names plainly; that input is unreadable, not a snooze.
+    return representable(until, now) ? { until } : null;
   }
   const at = new Date(text.trim());
-  if (!Number.isNaN(at.getTime()) && at.getTime() > now.getTime()) return { until: at };
-  return null;
+  return representable(at, now) ? { until: at } : null;
 }
