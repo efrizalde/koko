@@ -123,7 +123,9 @@ export function SwarmPane({ thread, width }: { thread: Thread; width?: number })
           onOpenSide={(targetId) => openSideThread(thread.id, targetId, machineId)}
           testIdPrefix="dock-swarm-map"
         />
-        <SwarmLiveTicker swarm={swarm} onSelectMember={setSelectedMember} />
+        {chosenMember?.name !== (swarm.members ?? []).find((m) => m.status === 'working')?.name && (
+          <SwarmLiveTicker swarm={swarm} onSelectMember={setSelectedMember} />
+        )}
         {chosenMember && (
           <SelectedMemberSpotlight
             ownerId={thread.id}

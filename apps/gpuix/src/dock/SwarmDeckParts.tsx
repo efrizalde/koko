@@ -97,7 +97,6 @@ export function SwarmLiveTicker({
       <div style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, overflow: 'hidden' }}>
         <Shimmer text={statusLine} color={ink(t, 0.8)} size={11} lineHeight={16} />
       </div>
-      <Label color={muted(t, 0.65)} size={10} style={{ flexShrink: 0 }}>Inspect</Label>
     </div>
   )
 }

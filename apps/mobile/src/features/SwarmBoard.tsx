@@ -431,6 +431,7 @@ function SwarmConstellationCard({
       {layout.nodes.map((node) => {
         const selected = selectedMember === node.member.name;
         const dimmed = !!selectedMember && !neighbors.has(node.member.name);
+        const nodePillW = Math.round(Math.min(pillW, Math.max(58, node.member.name.length * 7 + 38)));
         const phase = node.member.failure
           ? "failed"
           : node.member.status === "working"
@@ -447,9 +448,9 @@ function SwarmConstellationCard({
             onPress={() => onSelectMember(selected ? null : node.member.name)}
             style={{
               position: "absolute",
-              left: Math.round(node.x - pillW / 2),
+              left: Math.round(node.x - nodePillW / 2),
               top: Math.round(node.y - pillH / 2),
-              width: pillW,
+              width: nodePillW,
               height: pillH,
               paddingHorizontal: 8,
               borderRadius: radius.full,

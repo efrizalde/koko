@@ -93,6 +93,13 @@ function UnreadPill({ count, accent }: { count: number; accent: string }) {
   )
 }
 
+function nodePillWidth(member: SwarmMember, maxWidth: number, compact: boolean): number {
+  const sub = compact ? '' : member.activity || (member.model ? modelLabel(member.model) : member.role || '')
+  const textWidth = Math.max(member.name.length * (compact ? 6.5 : 7.2), sub.length * 5.8)
+  const chrome = (compact ? 34 : 36) + (member.unread ? 22 : 0)
+  return Math.round(Math.min(maxWidth, Math.max(compact ? 60 : 92, textWidth + chrome)))
+}
+
 export function SwarmConstellation({
   swarm,
   width,
@@ -276,7 +283,7 @@ export function SwarmConstellation({
           x={node.x}
           y={node.y}
           isHub={node.isHub}
-          width={pillW}
+          width={nodePillWidth(node.member, pillW, compact)}
           height={pillH}
           compact={compact}
           selected={selectedMember === node.member.name}

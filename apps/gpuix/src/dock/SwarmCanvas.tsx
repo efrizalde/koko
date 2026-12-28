@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import {
+  filterSwarmMessages,
   pluralizeSwarmUnit,
-  swarmMemberCounts,
   swarmStatusSummary,
 } from '../../../../packages/koko-client/src/swarm.ts'
 import type { ThreadSwarmSnapshot } from '../../../../packages/koko-client/src/types.ts'
@@ -14,7 +14,7 @@ import { N } from '../nav/glyphs.ts'
 import { muted } from '../nav/overlay.tsx'
 import { useApp } from '../state.ts'
 import { useThreadRecord } from '../tabs/Strip.tsx'
-import { ink, Label, useTheme } from '../ui.tsx'
+import { Label, useTheme } from '../ui.tsx'
 import { DOCK_ICONS } from './icons.ts'
 import { LoadingLines } from './loading.tsx'
 import { DockEmpty, ErrorLine, Section } from './parts.tsx'
@@ -23,7 +23,6 @@ import { SwarmConstellation } from './SwarmConstellation.tsx'
 import {
   AttentionRow,
   BoardFeed,
-  PopCount,
   QuickSteerBar,
   SelectedMemberSpotlight,
   SwarmLiveTicker,
@@ -42,7 +41,6 @@ export function SwarmCanvasTab({ threadId, width }: { threadId: string; width: n
   const [query, setQuery] = useState('')
   const [compactTab, setCompactTab] = useState<'plan' | 'board'>('plan')
 
-  const counts = useMemo(() => swarmMemberCounts(swarm), [swarm])
   const summary = useMemo(() => swarmStatusSummary(swarm), [swarm])
   const wide = width >= 760
 
@@ -64,6 +62,8 @@ export function SwarmCanvasTab({ threadId, width }: { threadId: string; width: n
   }
 
   const chosenMember = selectedMember ? (swarm.members ?? []).find((m) => m.name === selectedMember) ?? null : null
+  const activeMemberName = (swarm.members ?? []).find((m) => m.status === 'working')?.name
+  const boardCount = filterSwarmMessages(swarm.messages ?? [], { channel, member: selectedMember ?? '', query }).length
   const killedCount = (swarm.members ?? []).filter((m) => m.status === 'killed').length
   const leftWidth = wide ? Math.max(400, Math.round(width * 0.55)) : width
   const constellationWidth = Math.max(240, leftWidth - 32)
@@ -82,8 +82,10 @@ export function SwarmCanvasTab({ threadId, width }: { threadId: string; width: n
         onOpenSide={(targetId) => openSideThread(threadId, targetId, machineId)}
         testIdPrefix="swarm-tab-map"
       />
-      <SwarmLiveTicker swarm={swarm} onSelectMember={handleSelectMember} />
-      {chosenMember ? (
+      {chosenMember?.name !== activeMemberName && (
+        <SwarmLiveTicker swarm={swarm} onSelectMember={handleSelectMember} />
+      )}
+      {chosenMember && (
         <SelectedMemberSpotlight
           ownerId={threadId}
           machineId={machineId}
@@ -92,10 +94,6 @@ export function SwarmCanvasTab({ threadId, width }: { threadId: string; width: n
           onClear={() => setSelectedMember(null)}
           testId="swarm-tab-spotlight"
         />
-      ) : (
-        <Label color={muted(t, 0.65)} size={11}>
-          Click any member node to inspect recent steps and filter the board.
-        </Label>
       )}
       <PlanSections
         ownerId={threadId}
@@ -113,11 +111,6 @@ export function SwarmCanvasTab({ threadId, width }: { threadId: string; width: n
         <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, gap: 2 }}>
           <Label color={t.text} size={15} weight={600} truncate>{swarm.title || 'Swarm'}</Label>
           <Label color={muted(t, 0.72)} size={12} truncate>{summary}</Label>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          <MetricChip label="working" count={counts.working} active={counts.working > 0} />
-          <MetricChip label="posts" count={swarm.messages?.length ?? 0} />
-          {counts.attention > 0 && <MetricChip label="alerts" count={counts.attention} warn />}
         </div>
         {killedCount > 0 && (
           <Button size="sm" variant="ghost" testId="swarm-tab-toggle-killed" onClick={() => setShowKilled((prev) => !prev)}>
@@ -139,7 +132,7 @@ export function SwarmCanvasTab({ threadId, width }: { threadId: string; width: n
                 {selectedMember ? `Board · @${selectedMember}` : 'Live board'}
               </Label>
               <Label color={muted(t, 0.66)} size={11}>
-                {pluralizeSwarmUnit(swarm.messages?.length ?? 0, 'post')}
+                {pluralizeSwarmUnit(boardCount, 'post')}
               </Label>
             </div>
             <BoardFeed
@@ -203,17 +196,6 @@ export function SwarmCanvasTab({ threadId, width }: { threadId: string; width: n
           />
         </div>
       )}
-    </div>
-  )
-}
-
-function MetricChip({ label, count, active = false, warn = false }: { label: string; count: number; active?: boolean; warn?: boolean }) {
-  const t = useTheme()
-  const color = warn ? t.warning : active ? t.green : t.textSecondary
-  return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 4, height: 22, paddingLeft: 8, paddingRight: 8, borderRadius: 999, backgroundColor: ink(t, 0.05) }}>
-      <PopCount value={count} color={color} size={11} weight={600} />
-      <Label color={muted(t, 0.7)} size={11}>{label}</Label>
     </div>
   )
 }
