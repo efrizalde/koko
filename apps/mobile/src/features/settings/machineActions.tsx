@@ -1,7 +1,7 @@
 // The actions on one machine, shared by its row's menu on Machines and its detail page. Rows that act through a member are
 // built only when the member passes the version gate (ADE-99 §0); the phone-only Disconnect and Forget are never gated.
 import { router } from "expo-router";
-import type { MachineId } from "../../../../../packages/koko-client/src/types";
+import { SCREEN_CONTROL_FEATURE, type MachineId } from "../../../../../packages/koko-client/src/types";
 import { MACHINES_COPY } from "../../machines/settingsModel";
 import { canAdminNetwork, memberParity, pauseOnNetwork, removeFromNetwork } from "../../state/machineActions";
 import { connect, errorText, machineHub, removeMachine } from "../../state/runtime";
@@ -69,7 +69,12 @@ export function pauseFlow(state: Pick<MachineRowState, "id" | "name">, run: (wor
 export function machineMenu(state: MachineRowState, run: (work: () => Promise<unknown>) => void, options: { activeId: string | null; onDeleted?: () => void }): MenuItem[] {
   const hub = machineHub();
   const gated = state.member && canAdminNetwork() && memberParity();
+  const connection = hub.connections().find((item) => item.record.machineId === state.id);
+  const screen = (connection?.status === "online" || connection?.status === "relaying") && connection.info?.features?.includes(SCREEN_CONTROL_FEATURE);
   return [
+    ...(screen
+      ? [{ title: "Remote control", icon: "display" as const, onPress: () => router.push({ pathname: "/remote-control", params: { id: state.id } }) }]
+      : []),
     ...(state.switchable
       ? [{ title: MACHINES_COPY.switchTo, icon: "arrow.triangle.swap" as const, onPress: () => run(async () => { connect(state.id); }) }]
       : []),

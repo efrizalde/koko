@@ -376,6 +376,7 @@ function Navigation() {
         <Stack.Screen name="settings" options={{ animation: "fade", title: "Settings" }} />
         <Stack.Screen name="machines" options={{ title: "Machines" }} />
         <Stack.Screen name="machine/[id]" options={{ title: "Machine" }} />
+        <Stack.Screen name="remote-control" options={{ title: "Remote control" }} />
         <Stack.Screen name="machine-rename" options={{ title: "Rename machine", ...sheet }} />
         <Stack.Screen name="thread-tags" options={{ title: "Tags", ...sheet }} />
         <Stack.Screen name="thread-goal" options={{ title: "Thread goal", ...sheet }} />

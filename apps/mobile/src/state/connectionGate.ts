@@ -1,5 +1,5 @@
 const localRoutes = new Set([
-  "index", "menu", "settings", "app-updates", "machines", "machine/[id]",
+  "index", "menu", "settings", "app-updates", "machines", "machine/[id]", "remote-control",
   "connect", "pair", "scan-pairing",
   "dev-kit", "dev-sheet", "+not-found",
 ]);
