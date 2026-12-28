@@ -3,10 +3,16 @@
 // schedule does about runs it missed while its keeper was asleep.
 import type { ScheduleMissed, ScheduleTiming } from "./types.ts";
 
-/** Days a timing runs on, sorted with repeats dropped; daily is every day. */
+/**
+ * Days a timing runs on, sorted with repeats dropped; daily is every day.
+ * A stored weekly day outside 0 (Sunday) to 6 (Saturday) names no weekday
+ * either editor can show, and keeping it would let a day tap save it back
+ * for the daemon to refuse, so it drops here.
+ */
 export function daysOfTiming(timing: ScheduleTiming): number[] {
   if (timing.kind === "daily") return [0, 1, 2, 3, 4, 5, 6];
-  if (timing.kind === "weekly") return [...new Set(timing.days)].sort((a, b) => a - b);
+  if (timing.kind === "weekly")
+    return [...new Set(timing.days.filter((day) => Number.isInteger(day) && day >= 0 && day <= 6))].sort((a, b) => a - b);
   return [];
 }
 

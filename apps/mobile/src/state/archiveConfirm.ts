@@ -1,10 +1,11 @@
 // The archive confirmation names the thread it will archive, so a mis-tap in a long list can be
 // caught before confirming. Pure, so the wording is tested alone.
+import { clipGraphemesWithin } from "../../../../packages/koko-client/src/text.ts";
 
 /** One line, bounded: a long title truncates instead of pushing the rest of the message away. */
 export function archiveTitleLine(title: string): string {
   const oneLine = title.replace(/\s+/g, " ").trim();
-  return oneLine.length > 80 ? `${oneLine.slice(0, 79)}…` : oneLine;
+  return clipGraphemesWithin(oneLine, 80);
 }
 
 /**

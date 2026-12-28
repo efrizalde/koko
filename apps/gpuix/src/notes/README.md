@@ -1,6 +1,6 @@
 # Where project notes live on desktop
 
-The Notes page chooses a gallery or editor. Leaving it unmounts its current view, while the overlay host opens quick capture or the conversation’s save picker on demand. Cmd+Shift+N opens capture and Cmd+N has its Notes-specific action. The gallery uses the shared desktop model and a conservative line merge. Cards start at 248 px with 20 px gaps, and the reading column is about 640 px.
+The Notes page uses the shared title-bar tab strip: one pinned Notes gallery tab followed by open note tabs. Leaving the page unmounts its current view, while the overlay host opens quick capture or the conversation’s save picker on demand. Cmd+Shift+N opens capture and Cmd+N has its Notes-specific action. On Notes, Cmd+1 shows the gallery, Cmd+2 to Cmd+9 jump to open note tabs, Ctrl+Tab cycles, Cmd+W closes the active note tab, and Cmd+Shift+T reopens the last closed tab. The gallery uses the shared desktop model and a conservative line merge. Cards start at 248 px with 20 px gaps, and the reading column is about 640 px.
 
 ## Write, link, and save
 
@@ -10,7 +10,7 @@ The save-to-note picker quotes the selected reply and appends its conversation l
 
 The session serializes writes so new input stays attached to the next save while a previous one is in flight. A conflict merges compatible line edits and offers a choice where they overlap. Network retries apply only while a mounted session still has changes and back off between one and fifteen seconds. After a failed save the draft remains recoverable. Deleted notes stay read-only until restored.
 
-Per-environment state uses `koko.notes.display` for list preferences, `koko.notes.quick` for the quick input, and `koko.notes.draft:env:note:<id>` for unsaved changes. GPUIX also remembers the last opened note under `koko.notes.lastOpenId`. Check the environment switch before assuming a draft disappeared.
+Per-environment state uses `koko.notes.display` for list preferences, `koko.notes.quick` for the quick input, `koko.notes.tabs` for open note tabs and the active selection (migrating legacy `koko.notes.lastOpenId` on first read), and `koko.notes.draft:env:note:<id>` for unsaved changes. Check the environment switch before assuming a draft disappeared.
 
 ## Compare native measurements in their original context
 

@@ -12,6 +12,21 @@ import {
 
 export type { BudgetUsage };
 
+/**
+ * A reported size the budget can use. Anything else (missing, negative, or
+ * not finite) is an unreported size: it counts toward the count alone, like
+ * a picker that gave no size, and never poisons the byte total. A NaN total
+ * would pass every later budget comparison and admit files without limit.
+ */
+const knownBytes = (size: number | undefined): number =>
+  size !== undefined && Number.isFinite(size) && size > 0 ? size : 0;
+
+/** The draft usage admission starts from, with the same guard applied. */
+const knownUsage = (usage: BudgetUsage): BudgetUsage => ({
+  count: Number.isFinite(usage.count) && usage.count > 0 ? usage.count : 0,
+  bytes: knownBytes(usage.bytes),
+});
+
 /** What a draft carries: its attachment parts plus its pre-uploads. */
 export function draftBudgetUsage(
   parts: readonly { type: string; size?: number }[],
@@ -21,8 +36,8 @@ export function draftBudgetUsage(
   return {
     count: attachments.length + uploads.length,
     bytes:
-      attachments.reduce((sum, part) => sum + (part.size ?? 0), 0) +
-      uploads.reduce((sum, upload) => sum + (upload.size ?? 0), 0),
+      attachments.reduce((sum, part) => sum + knownBytes(part.size), 0) +
+      uploads.reduce((sum, upload) => sum + knownBytes(upload.size), 0),
   };
 }
 
@@ -61,16 +76,17 @@ export function admitSeededParts<T extends { type: string; name?: string | null;
 ): SeededAdmission<T> {
   const accepted: T[] = [];
   const refused: { name: string; reason: string }[] = [];
-  let usage = current;
+  let usage = knownUsage(current);
   for (const part of parts) {
     if (part.type !== "attachment") {
       accepted.push(part);
       continue;
     }
-    const verdict = checkBudget(usage, { count: 1, bytes: part.size ?? 0 });
+    const bytes = knownBytes(part.size);
+    const verdict = checkBudget(usage, { count: 1, bytes });
     if (verdict.ok) {
       accepted.push(part);
-      usage = { count: usage.count + 1, bytes: usage.bytes + (part.size ?? 0) };
+      usage = { count: usage.count + 1, bytes: usage.bytes + bytes };
     } else {
       refused.push({ name: part.name ?? "Attachment", reason: verdict.reason });
     }
@@ -82,12 +98,13 @@ export function admitSeededParts<T extends { type: string; name?: string | null;
 export function admitFiles(current: BudgetUsage, files: readonly PickedFile[]): Admission {
   const accepted: PickedFile[] = [];
   const refused: { name: string; reason: string }[] = [];
-  let usage = current;
+  let usage = knownUsage(current);
   for (const file of files) {
-    const verdict = checkBudget(usage, { count: 1, bytes: file.size ?? 0 });
+    const bytes = knownBytes(file.size);
+    const verdict = checkBudget(usage, { count: 1, bytes });
     if (verdict.ok) {
       accepted.push(file);
-      usage = { count: usage.count + 1, bytes: usage.bytes + (file.size ?? 0) };
+      usage = { count: usage.count + 1, bytes: usage.bytes + bytes };
     } else {
       refused.push({ name: file.name, reason: verdict.reason });
     }

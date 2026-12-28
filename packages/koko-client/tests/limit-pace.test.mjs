@@ -29,4 +29,10 @@ test("no mark without a window and a reset ahead, or in a window's first 5%", ()
   assert.equal(limitPace(fiveHour(10, 6), now), null);
   assert.equal(limitPace(fiveHour(1, 4.9), now), null);
   assert.equal(limitPace({ ...fiveHour(10, 3), used_percent: Number.NaN }, now), null);
+  // An unreadable reset time or clock slips past comparisons as NaN, and an
+  // endless window would read as fully elapsed. None of them has a pace.
+  assert.equal(limitPace({ ...fiveHour(10, 3), resets_at: Number.NaN }, now), null);
+  assert.equal(limitPace(fiveHour(10, 3), Number.NaN), null);
+  assert.equal(limitPace({ ...fiveHour(10, 3), window_minutes: Number.POSITIVE_INFINITY }, now), null);
+  assert.equal(limitPace({ ...fiveHour(10, 3), window_minutes: -300 }, now), null);
 });

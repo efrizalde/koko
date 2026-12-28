@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-const { draftAnswerValues, draftRestoreLines, draftWorthSaving, expiredRestoreLines, mergeRestoreText, parseQuestionDrafts, pruneQuestionDrafts, sameQuestionDraftAnswers } = await import("../src/questionDrafts.ts")
+const { draftAnswerValues, draftRestoreLines, draftWorthSaving, expiredRestoreLines, mergeKeptQuestionDrafts, mergeRestoreText, parseQuestionDrafts, pruneQuestionDrafts, sameQuestionDraftAnswers } = await import("../src/questionDrafts.ts")
 
 const answer = (patch = {}) => ({ id: "q1", title: "Which layout?", selected: [], custom: "", touched: false, ...patch })
 const draft = (answers, patch = {}) => ({ key: "a1", threadId: "t1", answers, updatedAt: 1, ...patch })
@@ -78,4 +78,17 @@ test("a completing send clears only the exact answers that were sent", () => {
   assert.equal(sameQuestionDraftAnswers([answer({ custom: "typed while sending", touched: true })], sent), false)
   assert.equal(sameQuestionDraftAnswers(sent, undefined), false, "a draft that appeared during the send is newer")
   assert.equal(sameQuestionDraftAnswers(undefined, undefined), true)
+})
+
+test("saved drafts landing late never overwrite newer typing or a clear", () => {
+  const kept = {
+    a1: draft([answer({ custom: "saved words", touched: true })]),
+    a2: draft([answer({ custom: "deleted words", touched: true })], { key: "a2" }),
+    a3: draft([answer({ custom: "untouched words", touched: true })], { key: "a3" }),
+  }
+  const current = { a1: draft([answer({ custom: "typed while loading", touched: true })], { updatedAt: 2 }) }
+  const merged = mergeKeptQuestionDrafts(kept, current, new Set(["a2"]))
+  assert.equal(merged.a1.answers[0].custom, "typed while loading", "newer typing wins over its saved copy")
+  assert.equal(merged.a2, undefined, "a draft cleared while loading stays cleared")
+  assert.equal(merged.a3.answers[0].custom, "untouched words", "other saved drafts still restore")
 })

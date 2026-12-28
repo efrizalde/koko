@@ -13,7 +13,20 @@ export type Size = { width: number; height: number };
 /** The rect a contained image occupies at fit scale, centered in the view. Unknown natural size falls back to the whole view. */
 export function containedImageSize(natural: Size | null, view: Size): Size {
   "worklet";
-  if (!natural || natural.width <= 0 || natural.height <= 0) return view;
+  // A nonsensical natural size is unknown, not a rect: an infinite width
+  // would fit to a zero size and pin every pan at the center.
+  if (
+    !natural ||
+    !Number.isFinite(natural.width) ||
+    !Number.isFinite(natural.height) ||
+    natural.width <= 0 ||
+    natural.height <= 0 ||
+    !Number.isFinite(view.width) ||
+    !Number.isFinite(view.height) ||
+    view.width <= 0 ||
+    view.height <= 0
+  )
+    return view;
   const fit = Math.min(view.width / natural.width, view.height / natural.height);
   return { width: natural.width * fit, height: natural.height * fit };
 }
@@ -25,6 +38,19 @@ export function containedImageSize(natural: Size | null, view: Size): Size {
  */
 export function panLimits(contained: Size, view: Size, scale: number): { x: number; y: number } {
   "worklet";
+  if (
+    !Number.isFinite(contained.width) ||
+    !Number.isFinite(contained.height) ||
+    !Number.isFinite(view.width) ||
+    !Number.isFinite(view.height) ||
+    !Number.isFinite(scale) ||
+    contained.width < 0 ||
+    contained.height < 0 ||
+    view.width < 0 ||
+    view.height < 0 ||
+    scale <= 0
+  )
+    return { x: 0, y: 0 };
   return {
     x: Math.max(0, (contained.width * scale - view.width) / 2),
     y: Math.max(0, (contained.height * scale - view.height) / 2),
@@ -67,8 +93,8 @@ export function doubleTapZoom({
   targetScale: number;
 }): { scale: number; x: number; y: number } {
   "worklet";
-  if (targetScale <= 1) return { scale: 1, x: 0, y: 0 };
-  const ratio = targetScale / scale;
+  if (!Number.isFinite(targetScale) || targetScale <= 1) return { scale: 1, x: 0, y: 0 };
+  const ratio = targetScale / (Number.isFinite(scale) && scale > 0 ? scale : 1);
   const next = clampPanOffset(
     {
       x: (tap.x - view.width / 2) * (1 - ratio) + offset.x * ratio,

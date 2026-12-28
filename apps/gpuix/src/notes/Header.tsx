@@ -7,14 +7,8 @@ import { SplitButton } from '../kit/SplitButton.tsx'
 import { Menu, MenuItem, MenuLabel, Tip } from '../nav/overlay.tsx'
 import { useSpaceProjects } from '../spaces/current.ts'
 import { globalNotesHome, setGlobalNotesHome } from './home.ts'
-import { Label, useTheme } from '../ui.tsx'
-import { CUSTOMIZE, NOTES_UI } from './kit.tsx'
-import { createNote, display, newNote, openNote, refreshNotes, setNotes, useNotes } from './store.ts'
-
-export function NotesHeaderTitle() {
-  const t = useTheme()
-  return <div style={{ paddingLeft: 2, paddingRight: 2 }}><Label color={t.text} size={NOTES_UI} lineHeight={21} weight={500}>Notes</Label></div>
-}
+import { CUSTOMIZE } from './kit.tsx'
+import { createNote, display, newNote, openNote, refreshNotes, resetNoteTabs, setNotes, useNotes } from './store.ts'
 
 export const notesSearchRef: { current: PublicInstance | null } = { current: null }
 
@@ -36,7 +30,7 @@ export function NotesHeaderActions() {
         {(['gallery', 'list'] as const).map((value) => <MenuItem key={value} id={value} testId={`notes-layout-${value}`} label={value === 'gallery' ? 'Gallery' : 'List'} checked={prefs.layout === value} onSelect={() => display({ layout: value })} />)}
         {(['none', 'date', 'project'] as const).map((value) => <MenuItem key={value} id={value} label={`Group: ${value === 'none' ? 'None' : value === 'date' ? 'Date' : 'Project'}`} checked={prefs.group === value} onSelect={() => display({ group: value })} />)}
         {(['edited', 'created', 'title'] as const).map((value) => <MenuItem key={value} id={value} label={`Sort: ${value === 'edited' ? 'Last edited' : value === 'created' ? 'Created' : 'Title'}`} checked={prefs.sort === value} onSelect={() => display({ sort: value })} />)}
-        <MenuItem id="global-home" testId="notes-global-home" label="Share Global notes across environments" checked={globalNotesHome() === 'shared'} onSelect={() => { setGlobalNotesHome(globalNotesHome() === 'shared' ? 'separate' : 'shared'); setNotes({ selected: null, loaded: false }); void refreshNotes() }} />
+        <MenuItem id="global-home" testId="notes-global-home" label="Share Global notes across environments" checked={globalNotesHome() === 'shared'} onSelect={() => { setGlobalNotesHome(globalNotesHome() === 'shared' ? 'separate' : 'shared'); resetNoteTabs(); setNotes({ loaded: false }); void refreshNotes() }} />
         <MenuItem id="hints" label="Show keyboard hints" checked={prefs.hints} onSelect={() => display({ hints: !prefs.hints })} />
       </Menu>
       <Tip label="New note" shortcut={['⌘', 'N']} side="bottom"><div><SplitButton variant="secondary" testId="notes-new" menuTestId="notes-new-more" menuLabel="New note in a project" onClick={() => void newNote()} menu={<><MenuLabel>New note in</MenuLabel><MenuItem id="global" label="Global" onSelect={() => void newNoteIn('')} />{projects.map((p) => <MenuItem key={p.id} id={p.id} label={p.name} onSelect={() => void newNoteIn(p.id)} />)}</>}>New note</SplitButton></div></Tip>

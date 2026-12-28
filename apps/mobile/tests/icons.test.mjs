@@ -8,10 +8,16 @@ test("the raised hand is gone from the mobile icon set", () => {
   assert.equal(Object.values(androidIcons).includes("pan_tool"), false);
 });
 
-test("the attention language has its bell and padlocks", () => {
+test("the attention language has its bell, padlock and open door", () => {
   assert.equal(androidIcons.bell, "notifications");
   assert.equal(androidIcons.lock, "lock");
-  assert.equal(androidIcons["lock.open"], "lock_open");
+  assert.equal(androidIcons["lock.open"], "door_open");
+  assert.equal(androidIcons["lock.shield"], "shield_lock");
+  assert.equal(androidIcons["person.3"], "handshake");
+  assert.equal(androidIcons["pause.circle"], "pause");
+  assert.equal(androidIcons["play.circle"], "smart_display");
+  assert.equal(androidIcons["plus.circle.fill"], "playlist_add");
+  assert.equal(androidIcons["minus.circle"], "indeterminate_check_box");
 });
 
 test("every icon name maps to a unique Android glyph", () => {
@@ -74,6 +80,14 @@ test("filled silhouettes: lookalike families get radically distinct shapes", () 
     "sidebar.leading": "rectangle.lefthalf.inset.filled.arrow.left",
     "sidebar.right": "rectangle.righthalf.inset.filled",
     "sidebar.trailing": "rectangle.righthalf.inset.filled.arrow.right",
+    "lock.open": "door.left.hand.open",
+    "lock.shield": "checkmark.shield.fill",
+    "person.3": "figure.2.arms.open",
+    "pause.circle": "pause.fill",
+    "play.circle": "play.square.fill",
+    "plus.circle.fill": "text.badge.plus",
+    "minus.circle": "minus.square.fill",
+    "arrow.down.circle": "arrow.down.doc.fill",
   };
   for (const [name, glyph] of Object.entries(expected)) {
     assert.equal(iosIcons[name], glyph, name);
@@ -268,16 +282,23 @@ test("the glyph registry covers every meaning with a distinct glyph per set", ()
     .filter(([, glyphs]) => glyphs.kubai === null)
     .map(([meaning]) => meaning)
     .sort();
+  // The last four gaps are upstream Kubai colour-set gaps for the
+  // distinct-contour glyphs (handshake, list-plus, square-minus, close):
+  // those meanings draw the Anime shape in Kubai rather than collapsing
+  // back to the lookalike glyph the other sets left.
   assert.deepEqual(fallbacks, [
     "arrow.up.doc",
     "checkmark",
     "chevron.down.circle",
     "chevron.up.circle",
     "keyboard.chevron.compact.down",
-    "play.circle",
+    "minus.circle",
+    "person.3",
+    "plus.circle.fill",
     "sidebar.leading",
     "sidebar.right",
     "sidebar.trailing",
+    "xmark",
     "xmark.circle",
   ]);
   for (const glyphs of Object.values(iconGlyphs)) {
@@ -347,4 +368,54 @@ test("no legacy direct symbol rendering outside the Icon primitive", () => {
     offenders.map((file) => file.slice(mobileRoot.length + 1).replaceAll("\\", "/")).sort(),
     ["src/ui/iconWeight.android.ts", "src/ui/iconWeight.ts", "src/ui/iconWeight.web.ts", "src/ui/icons.ts"],
   );
+});
+
+
+test("lock, team, stash and circle families keep distinct contours in every bundled set", () => {
+  // One object per action at 14 to 16px: the padlock is only supervised,
+  // full access is an open door, Permissions is a shield, the team logo
+  // is a handshake rather than rounder Agents heads, stash is a folder
+  // rather than a second bookmark, and the old ring family splits into
+  // file, list, square, bars, screen and a plain cross. Anchors keep
+  // their learned shapes. Kubai nulls are upstream colour-set gaps and
+  // draw the Anime shape, never the lookalike.
+  const pinned = {
+    lock: ["lock", "lock", "SquareLock01Icon"],
+    "lock.open": ["door-open", "door-open", "DoorOpenIcon"],
+    "lock.shield": ["shield-check", "shield-check", "ShieldCheckIcon"],
+    "person.2": ["users", "users", "UsersIcon"],
+    "person.3": ["handshake", null, "HandshakeIcon"],
+    "pin.fill": ["bookmark-check", "bookmark-check", "BookmarkCheck01Icon"],
+    "tray.and.arrow.down": ["folder-down", "folder-down", "FolderDownloadIcon"],
+    "arrow.down.circle": ["file-down", "file-down", "FileDownloadIcon"],
+    "plus.circle.fill": ["list-plus", null, "ListPlusIcon"],
+    "minus.circle": ["square-minus", null, "SquareMinusIcon"],
+    "pause.circle": ["pause", "pause", "PauseIcon"],
+    "play.circle": ["tv", "tv", "PlaySquareIcon"],
+    xmark: ["close", null, "Cancel01Icon"],
+    "circle.inset.filled": ["circle-dot", "circle-dot", "CircleDotIcon"],
+    safari: ["compass", "compass", "CompassIcon"],
+  };
+  const neighbours = new Set([
+    "shield", "shield-half", "log-in", "folder", "file", "list",
+    "square", "play", "badge-x", "ban",
+  ]);
+  for (const [meaning, [withGlyph, kubai, huge]] of Object.entries(pinned)) {
+    const glyphs = iconGlyphs[meaning];
+    for (const set of ["anime", "kawaii", "line", "clay"]) {
+      assert.equal(glyphs[set], withGlyph, meaning + " " + set);
+    }
+    assert.equal(glyphs.kubai, kubai, meaning + " kubai");
+    assert.equal(glyphs.huge, huge, meaning + " huge");
+    assert.equal(neighbours.has(withGlyph), false, meaning + " collides with a neighbour");
+  }
+  for (const set of ["anime", "kawaii", "line", "clay", "kubai", "huge"]) {
+    const names = Object.keys(pinned)
+      .map((meaning) => iconGlyphs[meaning][set])
+      .filter((glyph) => glyph !== null);
+    assert.equal(new Set(names).size, names.length, set + " family glyphs must differ");
+  }
+  // At most the two anchors stay rings in the bundled naming.
+  const rings = Object.values(pinned).filter(([glyph]) => glyph.includes("circle") || glyph === "compass");
+  assert.deepEqual(rings.map(([glyph]) => glyph).sort(), ["circle-dot", "compass"]);
 });

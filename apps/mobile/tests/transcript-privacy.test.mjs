@@ -57,6 +57,7 @@ const modules = {
       fixture.calls.push(["open", name]);
       if (fixture.failOpen) throw new Error("SQLite unavailable");
       const db = new DatabaseSync(join(fixture.root, "SQLite", name));
+      fixture.databases.push(db);
       db.exec("PRAGMA journal_mode=WAL");
       return {
         runAsync(sql, params) { return db.prepare(sql).run(...params); },
@@ -114,8 +115,12 @@ function setup(t, items = {}) {
   const root = mkdtempSync(join(tmpdir(), "koko-transcript-test-"));
   mkdirSync(join(root, "SQLite"));
   seedSecure({ ...savedMachines, ...items });
-  const fixture = globalThis.fixture = { root, calls: [], keys: 0, nonces: 0 };
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const fixture = globalThis.fixture = { root, calls: [], keys: 0, nonces: 0, databases: [] };
+  t.after(() => {
+    // A booted runtime keeps its SQLite handle open. Windows cannot remove its files until it closes.
+    for (const db of fixture.databases) if (db.isOpen) db.close();
+    rmSync(root, { recursive: true, force: true });
+  });
   return { fixture, file: (name) => join(root, "SQLite", name) };
 }
 

@@ -112,6 +112,7 @@ export default function PullRequestScreen() {
       params: { projectId, number: String(number), ...(repo ? { repo } : {}), ...(threadId ? { threadId } : {}), ...(mode === "review" ? {} : { mode }) },
     });
   const approve = approveHeader(detail, pr.draft);
+  const updatedAgo = p ? relativeTime(p.updated_at) : "";
   const approveArmedNow = approve.kind === "approve" && approveArmed === detail?.head_sha;
   const clickApprove = () => {
     if (!detail || pr.busy) return;
@@ -223,7 +224,7 @@ export default function PullRequestScreen() {
                 <T variant="footnote" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
                   {[
                     project?.name,
-                    `Updated ${relativeTime(p!.updated_at) === "Now" ? "just now" : `${relativeTime(p!.updated_at)} ago`}`,
+                    updatedAgo ? `Updated ${updatedAgo === "Now" ? "just now" : `${updatedAgo} ago`}` : "",
                     count(detail.changed_files, "file"),
                     p!.additions != null ? `+${p!.additions} −${p!.deletions ?? 0}` : "",
                   ]

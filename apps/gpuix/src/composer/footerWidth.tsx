@@ -2,7 +2,7 @@
 // footer's content width, not the window's. `@max-[N px]` means width < N. The breakpoints used by `views/Composer.tsx` and
 // `ComposerModelTriggerLabel.tsx`:
 //   < 620  effort and other traits ("High", "1M") leave the model chip
-//   < 480  the permission label (icon stays), the account name and the model qualifier
+//   < 480  the permission label (icon stays) and the model qualifier
 //   < 360  the model name (mark and chevron stay); the Queue button becomes an icon (clock, or the spinner while sending)
 // The width comes from the native layout observer (post-paint, changes only, no timer); only a breakpoint crossing re-renders.
 import { createContext, memo, use, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -13,7 +13,7 @@ import { observeElementBounds } from '../native/layout.ts'
 export interface FooterFit {
   /** `@max-[620px]:hidden`: effort and traits. */
   effort: boolean
-  /** `@max-[480px]`: permission label, account name, qualifier. */
+  /** `@max-[480px]`: permission label and model qualifier. */
   labels: boolean
   /** `@max-[360px]`: model name; Queue collapses to an icon. */
   model: boolean

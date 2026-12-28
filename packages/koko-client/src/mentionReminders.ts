@@ -9,6 +9,7 @@
 // the list. Pure rules shared by desktop and mobile; each client persists
 // the list with its own list preferences.
 
+import { clipGraphemesWithin } from "./text.ts";
 import type { MessageId, Thread, ThreadEvent, ThreadId, TurnId } from "./types.ts";
 
 /** The token that mentions the reader personally. */
@@ -49,7 +50,7 @@ export function mentionPreview(text: string): string | null {
   for (const line of prose.split("\n")) {
     if (!/(?:^|[^\w@])@you(?![\w-])/i.test(line)) continue;
     const collapsed = line.replace(/[#>*_[\]]/g, "").replace(/\s+/g, " ").trim();
-    if (collapsed) return collapsed.length > 140 ? `${collapsed.slice(0, 139)}…` : collapsed;
+    if (collapsed) return clipGraphemesWithin(collapsed, 140);
   }
   return null;
 }

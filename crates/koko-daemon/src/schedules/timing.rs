@@ -278,6 +278,39 @@ pub fn next_after(timing: &ScheduleTiming, tz: &TimeZone, after: DateTime<Utc>) 
     })
 }
 
+/// How far past the timing's own next due time a stored one may sit before it
+/// counts as written under a clock that was ahead. A smaller gap self-heals at
+/// the next firing, which recomputes from the corrected clock.
+const CLOCK_AHEAD_GRACE: chrono::Duration = chrono::Duration::hours(1);
+
+/// The due time that replaces a stored one no clock reading the timing now
+/// would produce: it sits more than [`CLOCK_AHEAD_GRACE`] past the first due
+/// time after `now`, so an occurrence would be skipped and the schedule would
+/// stay silent until the stored time, as after the machine clock was briefly
+/// ahead and then corrected. `None` keeps the stored time. A one-time
+/// schedule keeps its picked time however far out it is, and a
+/// finish-relative one is pulled back to one interval from now, the longest
+/// it can ever legitimately wait.
+pub fn recalculated_next(
+    timing: &ScheduleTiming,
+    tz: &TimeZone,
+    stored: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<Option<DateTime<Utc>>, String> {
+    if stored <= now {
+        return Ok(None);
+    }
+    let expected = match timing {
+        ScheduleTiming::Once { .. } => return Ok(None),
+        ScheduleTiming::AfterFinish { minutes } => now + chrono::Duration::minutes(i64::from(*minutes)),
+        _ => match next_after(timing, tz, now)? {
+            Some(next) => next,
+            None => return Ok(None),
+        },
+    };
+    Ok((stored > expected + CLOCK_AHEAD_GRACE).then_some(expected))
+}
+
 /// The next `count` due times after `after`.
 pub fn upcoming(timing: &ScheduleTiming, tz: &TimeZone, after: DateTime<Utc>, count: usize) -> Result<Vec<DateTime<Utc>>, String> {
     // A finish-relative interval has no second due time until the first run ends: preview only that one (#299).

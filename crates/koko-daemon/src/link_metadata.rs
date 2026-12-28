@@ -76,16 +76,49 @@ async fn github_state(url: &reqwest::Url) -> Value {
     let result = tokio::time::timeout(Duration::from_secs(5), crate::github::run(Path::new("."), "gh", &["api", &endpoint])).await;
     let Ok(Ok(raw)) = result else { return json!({}) };
     let Ok(value) = serde_json::from_str::<Value>(&raw) else { return json!({}) };
-    let state = if value["draft"] == true {
-        "draft"
-    } else if value["merged_at"].is_string() {
+    json!({"state": state_name(&value, kind)})
+}
+
+/// The link decoration state for one issue or pull reply. A merged or
+/// closed pull can still carry `draft: true`, so draft only names an open
+/// pull; merged and closed win first.
+fn state_name(value: &Value, kind: &str) -> &'static str {
+    if value["merged_at"].is_string() {
         "merged"
     } else if value["state"] == "open" {
-        "open"
+        if value["draft"] == true { "draft" } else { "open" }
     } else if value["state_reason"] == "not_planned" || kind == "pulls" {
         "not_planned"
     } else {
         "completed"
-    };
-    json!({"state":state})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::state_name;
+    use serde_json::json;
+
+    #[test]
+    fn draft_only_names_an_open_pull() {
+        assert_eq!(state_name(&json!({"state": "open", "draft": true}), "pulls"), "draft");
+        assert_eq!(state_name(&json!({"state": "open", "draft": false}), "pulls"), "open");
+        assert_eq!(
+            state_name(&json!({"state": "closed", "draft": true, "merged_at": "2026-12-28T11:59:14Z"}), "pulls"),
+            "merged",
+            "a merged pull can still carry draft true"
+        );
+        assert_eq!(
+            state_name(&json!({"state": "closed", "draft": true, "merged_at": null}), "pulls"),
+            "not_planned",
+            "a closed unmerged draft is closed, not a draft"
+        );
+    }
+
+    #[test]
+    fn issue_states_are_unchanged() {
+        assert_eq!(state_name(&json!({"state": "open"}), "issues"), "open");
+        assert_eq!(state_name(&json!({"state": "closed", "state_reason": "completed"}), "issues"), "completed");
+        assert_eq!(state_name(&json!({"state": "closed", "state_reason": "not_planned"}), "issues"), "not_planned");
+    }
 }

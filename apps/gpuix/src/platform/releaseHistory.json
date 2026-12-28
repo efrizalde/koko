@@ -1,5 +1,425 @@
 [
   {
+    "version": "0.5.3",
+    "channel": "Stable",
+    "date": "2026-12-28",
+    "summary": "Keyboard chords for Close tab, zoom, tab numbers, space numbers, and Steer or send and advance are now rebindable in Settings. Notes open in title-bar tabs, the sidebar thread cards are redesigned, subagents show compact hover previews with model and effort, and usage gains a unified daily activity heatmap. SSH host keys are confirmed on first contact, generated files from sqlx, Yarn, and Gradle are classified in diffs, terminal replay no longer answers old queries, and a long run of small fixes hardens attachments, schedules, snooze, pairing, bookmarks, previews, and text handling on desktop and mobile, across 103 updates.",
+    "links": [
+      {
+        "label": "Insert a skill's instructions as editable text",
+        "url": "https://github.com/efrizalde/koko/pull/2112"
+      },
+      {
+        "label": "Settle the attachment budget and refuse oversized files up front",
+        "url": "https://github.com/efrizalde/koko/pull/2117"
+      },
+      {
+        "label": "Name the vendor command when a script install cannot update itself",
+        "url": "https://github.com/efrizalde/koko/pull/2123"
+      },
+      {
+        "label": "Keep snoozed and pull request threads out of a quiet check",
+        "url": "https://github.com/efrizalde/koko/pull/2128"
+      },
+      {
+        "label": "Choose Projects or Activity during onboarding",
+        "url": "https://github.com/efrizalde/koko/pull/2146"
+      },
+      {
+        "label": "Show the next message row only for a real pick",
+        "url": "https://github.com/efrizalde/koko/pull/2147"
+      },
+      {
+        "label": "Split lock, team, stash and circle glyph contours",
+        "url": "https://github.com/efrizalde/koko/pull/2148"
+      },
+      {
+        "label": "Classify Yarn and Gradle outputs as generated",
+        "url": "https://github.com/efrizalde/koko/pull/2149"
+      },
+      {
+        "label": "Never restore through a directory link",
+        "url": "https://github.com/efrizalde/koko/pull/2150"
+      },
+      {
+        "label": "Classify sqlx query metadata as generated",
+        "url": "https://github.com/efrizalde/koko/pull/2151"
+      },
+      {
+        "label": "Never lose Stop while a turn starts",
+        "url": "https://github.com/efrizalde/koko/pull/2152"
+      },
+      {
+        "label": "Show unreported required checks as pending",
+        "url": "https://github.com/efrizalde/koko/pull/2153"
+      },
+      {
+        "label": "Keep worktrees with a paused Git operation",
+        "url": "https://github.com/efrizalde/koko/pull/2154"
+      },
+      {
+        "label": "Never fork a session without its cut anchor",
+        "url": "https://github.com/efrizalde/koko/pull/2155"
+      },
+      {
+        "label": "Recalculate a due time written under an ahead clock",
+        "url": "https://github.com/efrizalde/koko/pull/2156"
+      },
+      {
+        "label": "Keep newer typing over a late saved draft",
+        "url": "https://github.com/efrizalde/koko/pull/2157"
+      },
+      {
+        "label": "Rebase a preset deadline onto the daemon clock",
+        "url": "https://github.com/efrizalde/koko/pull/2158"
+      },
+      {
+        "label": "Retry a copy no machine could serve yet",
+        "url": "https://github.com/efrizalde/koko/pull/2159"
+      },
+      {
+        "label": "Cap a long input line on a character boundary",
+        "url": "https://github.com/efrizalde/koko/pull/2160"
+      },
+      {
+        "label": "Keep the chosen repository filter reachable",
+        "url": "https://github.com/efrizalde/koko/pull/2161"
+      },
+      {
+        "label": "Keep backing off while a machine flaps",
+        "url": "https://github.com/efrizalde/koko/pull/2162"
+      },
+      {
+        "label": "Clone the repository from a pasted page address",
+        "url": "https://github.com/efrizalde/koko/pull/2163"
+      },
+      {
+        "label": "Keep the file extension on a truncated chip name",
+        "url": "https://github.com/efrizalde/koko/pull/2164"
+      },
+      {
+        "label": "Keep drafted attachments when editing a failed message",
+        "url": "https://github.com/efrizalde/koko/pull/2165"
+      },
+      {
+        "label": "Settle a queued run when its thread is deleted",
+        "url": "https://github.com/efrizalde/koko/pull/2166"
+      },
+      {
+        "label": "Keep the file extension on a truncated attachment name",
+        "url": "https://github.com/efrizalde/koko/pull/2167"
+      },
+      {
+        "label": "Drop stream chunks for a slow client with one gap signal",
+        "url": "https://github.com/efrizalde/koko/pull/2168"
+      },
+      {
+        "label": "Find a branch by its words in any order",
+        "url": "https://github.com/efrizalde/koko/pull/2169"
+      },
+      {
+        "label": "Never loop file search through a directory link",
+        "url": "https://github.com/efrizalde/koko/pull/2171"
+      },
+      {
+        "label": "Confirm SSH host keys on first contact and on change",
+        "url": "https://github.com/efrizalde/koko/pull/2172"
+      },
+      {
+        "label": "Read SSH config includes and quoted values for host suggestions",
+        "url": "https://github.com/efrizalde/koko/pull/2175"
+      },
+      {
+        "label": "Tell a port that never connected from a stalled SSH handshake",
+        "url": "https://github.com/efrizalde/koko/pull/2176"
+      },
+      {
+        "label": "Warn on low contrast imports and add a broken theme escape",
+        "url": "https://github.com/efrizalde/koko/pull/2177"
+      },
+      {
+        "label": "Read \"disabled\": true as off in agent MCP settings",
+        "url": "https://github.com/efrizalde/koko/pull/2178"
+      },
+      {
+        "label": "Keep hash lines in app commit messages when cleanup is strip",
+        "url": "https://github.com/efrizalde/koko/pull/2179"
+      },
+      {
+        "label": "Name gateway servers a session started without",
+        "url": "https://github.com/efrizalde/koko/pull/2181"
+      },
+      {
+        "label": "Stage legacy-encoded hunks from raw diff bytes",
+        "url": "https://github.com/efrizalde/koko/pull/2182"
+      },
+      {
+        "label": "Show edit counts and diffs across providers",
+        "url": "https://github.com/efrizalde/koko/pull/2183"
+      },
+      {
+        "label": "Never let a tag shadow the base branch",
+        "url": "https://github.com/efrizalde/koko/pull/2184"
+      },
+      {
+        "label": "Show the subagent model and effort on hover",
+        "url": "https://github.com/efrizalde/koko/pull/2186"
+      },
+      {
+        "label": "Show the account name on hover",
+        "url": "https://github.com/efrizalde/koko/pull/2187"
+      },
+      {
+        "label": "Return at once when queueing a follow-up",
+        "url": "https://github.com/efrizalde/koko/pull/2188"
+      },
+      {
+        "label": "Redesign sidebar thread cards with micro-tokens and smart hover",
+        "url": "https://github.com/efrizalde/koko/pull/2189"
+      },
+      {
+        "label": "Show local skills without waiting for connected apps",
+        "url": "https://github.com/efrizalde/koko/pull/2190"
+      },
+      {
+        "label": "Open notes in title-bar tabs",
+        "url": "https://github.com/efrizalde/koko/pull/2191"
+      },
+      {
+        "label": "Shrink chip mention and stale label before the extension",
+        "url": "https://github.com/efrizalde/koko/pull/2192"
+      },
+      {
+        "label": "Mark outdated findings in the repair prompt",
+        "url": "https://github.com/efrizalde/koko/pull/2193"
+      },
+      {
+        "label": "Mark inline and indented code when saving an excerpt",
+        "url": "https://github.com/efrizalde/koko/pull/2194"
+      },
+      {
+        "label": "Keep MCP servers off during the model list refresh",
+        "url": "https://github.com/efrizalde/koko/pull/2195"
+      },
+      {
+        "label": "Make Close tab rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/2196"
+      },
+      {
+        "label": "Make the zoom trio rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/2197"
+      },
+      {
+        "label": "Strip query and fragment from a named repo",
+        "url": "https://github.com/efrizalde/koko/pull/2198"
+      },
+      {
+        "label": "Never split a character at the length cap",
+        "url": "https://github.com/efrizalde/koko/pull/2199"
+      },
+      {
+        "label": "Make tab number chords rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/2200"
+      },
+      {
+        "label": "Make Steer or send and advance rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/2201"
+      },
+      {
+        "label": "Make space number chords rebindable",
+        "url": "https://github.com/efrizalde/koko/pull/2202"
+      },
+      {
+        "label": "Recheck turn comments under a renamed file",
+        "url": "https://github.com/efrizalde/koko/pull/2203"
+      },
+      {
+        "label": "Refuse a custom duration that overflows the date range",
+        "url": "https://github.com/efrizalde/koko/pull/2205"
+      },
+      {
+        "label": "Scroll expanded code as one block",
+        "url": "https://github.com/efrizalde/koko/pull/2206"
+      },
+      {
+        "label": "Never answer queries in replayed scrollback",
+        "url": "https://github.com/efrizalde/koko/pull/2208"
+      },
+      {
+        "label": "Leave links written inside inline code as source text",
+        "url": "https://github.com/efrizalde/koko/pull/2209"
+      },
+      {
+        "label": "Never answer queries in replayed scrollback",
+        "url": "https://github.com/efrizalde/koko/pull/2210"
+      },
+      {
+        "label": "Compact hover previews and share a themed loading wave",
+        "url": "https://github.com/efrizalde/koko/pull/2211"
+      },
+      {
+        "label": "Enable Send on the first inline visual click on Windows",
+        "url": "https://github.com/efrizalde/koko/pull/2212"
+      },
+      {
+        "label": "Clean invisible characters from a link draft",
+        "url": "https://github.com/efrizalde/koko/pull/2214"
+      },
+      {
+        "label": "Unify daily activity heatmap and streamline Most active strip",
+        "url": "https://github.com/efrizalde/koko/pull/2215"
+      },
+      {
+        "label": "Cut long previews on a grapheme boundary",
+        "url": "https://github.com/efrizalde/koko/pull/2216"
+      },
+      {
+        "label": "Never split a character at the clip",
+        "url": "https://github.com/efrizalde/koko/pull/2217"
+      },
+      {
+        "label": "Cap saved text on a grapheme boundary",
+        "url": "https://github.com/efrizalde/koko/pull/2218"
+      },
+      {
+        "label": "Refuse a held answer with no readable expiry",
+        "url": "https://github.com/efrizalde/koko/pull/2219"
+      },
+      {
+        "label": "Never split a character at the cut",
+        "url": "https://github.com/efrizalde/koko/pull/2220"
+      },
+      {
+        "label": "Never split a character at the clip",
+        "url": "https://github.com/efrizalde/koko/pull/2221"
+      },
+      {
+        "label": "Never split a character in stash and quote previews",
+        "url": "https://github.com/efrizalde/koko/pull/2222"
+      },
+      {
+        "label": "Never let a nonsensical size poison the budget",
+        "url": "https://github.com/efrizalde/koko/pull/2223"
+      },
+      {
+        "label": "Never render a nonsensical recording duration",
+        "url": "https://github.com/efrizalde/koko/pull/2224"
+      },
+      {
+        "label": "Refuse a page address carrying credentials",
+        "url": "https://github.com/efrizalde/koko/pull/2225"
+      },
+      {
+        "label": "Show nothing for an unreadable time",
+        "url": "https://github.com/efrizalde/koko/pull/2226"
+      },
+      {
+        "label": "Only read a slug from a real GitHub remote",
+        "url": "https://github.com/efrizalde/koko/pull/2227"
+      },
+      {
+        "label": "Show no pace for an unreadable window or reset",
+        "url": "https://github.com/efrizalde/koko/pull/2228"
+      },
+      {
+        "label": "Read the connection route from the address, not a name prefix",
+        "url": "https://github.com/efrizalde/koko/pull/2229"
+      },
+      {
+        "label": "Double-click a sidebar thread to rename it",
+        "url": "https://github.com/efrizalde/koko/pull/2230"
+      },
+      {
+        "label": "Show no line for unreadable numbers",
+        "url": "https://github.com/efrizalde/koko/pull/2231"
+      },
+      {
+        "label": "Only name a secret file inside the workspace",
+        "url": "https://github.com/efrizalde/koko/pull/2232"
+      },
+      {
+        "label": "Never show a saved session twice",
+        "url": "https://github.com/efrizalde/koko/pull/2233"
+      },
+      {
+        "label": "Drop stored weekdays outside Sunday to Saturday",
+        "url": "https://github.com/efrizalde/koko/pull/2234"
+      },
+      {
+        "label": "Sort a nonsensical size with the unknown sizes",
+        "url": "https://github.com/efrizalde/koko/pull/2235"
+      },
+      {
+        "label": "Read a prototype-named decline note as a decline",
+        "url": "https://github.com/efrizalde/koko/pull/2236"
+      },
+      {
+        "label": "Show no checklist badge for unreadable counts",
+        "url": "https://github.com/efrizalde/koko/pull/2237"
+      },
+      {
+        "label": "Keep each machine's pending write",
+        "url": "https://github.com/efrizalde/koko/pull/2238"
+      },
+      {
+        "label": "Never count one run twice",
+        "url": "https://github.com/efrizalde/koko/pull/2239"
+      },
+      {
+        "label": "Forward Windows precision touchpad scrolling",
+        "url": "https://github.com/efrizalde/koko/pull/2240"
+      },
+      {
+        "label": "Never call a prerelease newer than its release",
+        "url": "https://github.com/efrizalde/koko/pull/2241"
+      },
+      {
+        "label": "Leave nonsensical counts and durations out",
+        "url": "https://github.com/efrizalde/koko/pull/2242"
+      },
+      {
+        "label": "Treat a nonsensical size as unknown",
+        "url": "https://github.com/efrizalde/koko/pull/2243"
+      },
+      {
+        "label": "Never record or attach on a nonsensical size",
+        "url": "https://github.com/efrizalde/koko/pull/2244"
+      },
+      {
+        "label": "Never adopt a quoted model named for something else",
+        "url": "https://github.com/efrizalde/koko/pull/2245"
+      },
+      {
+        "label": "Strip string escapes whole, payload and all",
+        "url": "https://github.com/efrizalde/koko/pull/2246"
+      },
+      {
+        "label": "Only call an open pull a draft",
+        "url": "https://github.com/efrizalde/koko/pull/2247"
+      },
+      {
+        "label": "Read a prototype-named scope as unknown",
+        "url": "https://github.com/efrizalde/koko/pull/2248"
+      },
+      {
+        "label": "Keep each thread's pending step apart",
+        "url": "https://github.com/efrizalde/koko/pull/2249"
+      },
+      {
+        "label": "Never remind again for a stale older wake",
+        "url": "https://github.com/efrizalde/koko/pull/2250"
+      },
+      {
+        "label": "Keep a UNC skill folder absolute",
+        "url": "https://github.com/efrizalde/koko/pull/2251"
+      },
+      {
+        "label": "Read a quoted sign-in link without its punctuation",
+        "url": "https://github.com/efrizalde/koko/pull/2252"
+      }
+    ]
+  },
+  {
     "version": "0.5.2",
     "channel": "Stable",
     "date": "2026-12-27",

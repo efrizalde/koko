@@ -29,7 +29,7 @@ export function savedSessionsCursor<S>(
   return list.scope === scope && list.query === query ? list.cursor : null;
 }
 
-export function appendSavedSessionsPage<S>(
+export function appendSavedSessionsPage<S extends { id: string }>(
   list: SavedSessionsList<S>,
   scope: string,
   query: string,
@@ -37,5 +37,18 @@ export function appendSavedSessionsPage<S>(
   cursor: string | null,
 ): SavedSessionsList<S> {
   if (list.scope !== scope || list.query !== query) return list;
-  return { ...list, sessions: [...list.sessions, ...sessions], cursor };
+  // Pages can overlap when the saved list shifts between reads, and rows are
+  // keyed by id, so a session already shown never appends a second time.
+  const seen = new Set(list.sessions.map((session) => session.id));
+  const fresh = sessions.filter((session) => {
+    if (seen.has(session.id)) return false;
+    seen.add(session.id);
+    return true;
+  });
+  // A cursor that comes back unchanged would fetch this same page forever.
+  return {
+    ...list,
+    sessions: [...list.sessions, ...fresh],
+    cursor: cursor === list.cursor ? null : cursor,
+  };
 }

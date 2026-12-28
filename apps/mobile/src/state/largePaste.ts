@@ -11,6 +11,7 @@
 //
 // This module is kept free of native imports so its rules are testable
 // in Node, like the attachment upload queue's model.
+import { clipGraphemesWithin } from "../../../../packages/koko-client/src/text.ts";
 import type { ContentPart } from "./protocol";
 
 /** Pastes at or above this many UTF-8 bytes fold, matching the desktop. */
@@ -147,7 +148,7 @@ export function pastePreview(text: string, lines = 2, width = 72): string {
   return text
     .split("\n")
     .slice(0, lines)
-    .map((line) => (line.length > width ? `${line.slice(0, width - 1)}…` : line))
+    .map((line) => clipGraphemesWithin(line, width))
     .join(" ⏎ ");
 }
 

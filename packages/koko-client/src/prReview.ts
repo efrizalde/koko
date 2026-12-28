@@ -287,7 +287,9 @@ export function repairReviewPrompt(
     { heading: "Pull request title", text: title },
     ...selectedReviewFindings(draft).map((entry) => ({
       heading: entry.path
-        ? `${entry.path}:${entry.line ?? "?"} (${entry.side ?? "RIGHT"})`
+        ? entry.line == null
+          ? `${entry.path} (outdated: refers to code that has changed since; check whether it still applies)`
+          : `${entry.path}:${entry.line} (${entry.side ?? "RIGHT"})`
         : `Review by ${entry.author}`,
       text: entry.body,
     })),
@@ -298,7 +300,7 @@ export function repairReviewPrompt(
   ]
   const headText = `Repair pull request #${number}.\n${url}\nReviewed head: ${head}\n\nAddress the selected review findings in the data block below and verify the changes.`
   const tail =
-    "Keep the repair on this pull request’s branch. Report the changes and validation. Leave publishing reviews, closing and merging to the human."
+    "Keep the repair on this pull request’s branch. Report the changes and validation. Do not resolve review threads or reply to them; change the code and push, and leave resolving, publishing reviews, closing and merging to the human."
   const limit = 64 * 1024
   const budget =
     limit - new TextEncoder().encode(`${headText}\n\n\n\n${tail}`).byteLength
