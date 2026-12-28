@@ -61,6 +61,7 @@ import {
   quoteChipPreview,
   quoteChipsFor,
   removeQuoteChip,
+  savedExcerptSelection,
   selectedCodeLanguage,
   selectedQuoteText,
   restoreQuoteChips,
@@ -136,6 +137,38 @@ test("an unnamed or unclosed fence is code with no language named", () => {
   assert.equal(selectedCodeLanguage(unclosed, { start: 12, end: 22 }), "sh");
   const tilde = "~~~go\nrun()\n~~~";
   assert.equal(selectedCodeLanguage(tilde, { start: 6, end: 11 }), "go");
+});
+
+test("a selection inside an inline snippet is code with no language named", () => {
+  const text = "Run `make build` first, then ``ship `warm` now`` and rest.";
+  const at = (part) => ({ start: text.indexOf(part), end: text.indexOf(part) + part.length });
+  assert.equal(selectedCodeLanguage(text, at("make build")), "");
+  assert.equal(selectedCodeLanguage(text, at("build")), "", "part of a snippet still counts");
+  assert.equal(selectedCodeLanguage(text, at("ship `warm` now")), "", "a longer run can hold backticks");
+  assert.equal(selectedCodeLanguage(text, at("`make build`")), null, "picking the backticks stays plain");
+  assert.equal(selectedCodeLanguage(text, at("make build` first")), null, "spanning out stays plain");
+  assert.equal(selectedCodeLanguage(text, at("and rest.")), null, "prose is not code");
+  const escaped = "Type \\`make build\\` literally.";
+  assert.equal(selectedCodeLanguage(escaped, { start: 7, end: 17 }), null, "escaped backticks are prose");
+  const fenced = "```\nrun `make build`\n```";
+  assert.equal(selectedCodeLanguage(fenced, { start: 9, end: 19 }), "", "a fence still names the code, unnamed here");
+});
+
+test("a selection inside an indented block is code, dedented for the note", () => {
+  const text = "Try this:\n\n    let warm = true;\n    ship(warm);\n\nThen rest.";
+  const at = (part) => ({ start: text.indexOf(part), end: text.indexOf(part) + part.length });
+  assert.equal(selectedCodeLanguage(text, at("let warm = true;")), "");
+  assert.equal(selectedCodeLanguage(text, at("warm = true")), "", "mid-line edges still count");
+  assert.equal(selectedCodeLanguage(text, at("ship(warm);\n\nThen")), null, "spanning out stays plain");
+  assert.equal(selectedCodeLanguage(text, at("Then rest.")), null, "prose is not code");
+  const excerpt = savedExcerptSelection(text, at("    let warm = true;\n    ship(warm);"));
+  assert.deepEqual(excerpt, { text: "let warm = true;\nship(warm);", codeLanguage: "" });
+  const paragraph = "Try this:\n    not code, a wrapped line";
+  assert.equal(selectedCodeLanguage(paragraph, { start: 14, end: 22 }), null, "indent cannot interrupt a paragraph");
+  const listed = "- item\n\n    list content, not code";
+  assert.equal(selectedCodeLanguage(listed, { start: 12, end: 24 }), null, "indent under a list item is its content");
+  const prose = savedExcerptSelection(text, at("Then rest."));
+  assert.deepEqual(prose, { text: "Then rest." });
 });
 
 test("different parts of one message are separate chips, the same part is one", () => {
