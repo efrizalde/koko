@@ -36,7 +36,8 @@ import { paneRects } from '../split/Workspace.tsx'
 // their own window shortcuts with `addWindowKeyHandler`; a handler that returns
 // true has consumed the event.
 import type { EventPayload } from '@gpuix/react'
-import { closeFocusedTab, toggleDock } from '../dock/store.ts'
+import { closeFocusedTab, getDock, setDock, toggleDock } from '../dock/store.ts'
+import { readSwarmEntry } from '../dock/swarmStore.ts'
 import { getFocusedPaneId, getState, set } from '../state.ts'
 import { goBack, goForward, newThread, openThread } from './history.ts'
 import { goToNextAttention, markThreadUnread, toggleThreadRead } from './attention.ts'
@@ -205,6 +206,8 @@ function terminalOwns(event: EventPayload): boolean {
   if (panel && isCustomized('toggle-thread-panel') && chordMatches(panel, event)) return false
   const dock = commandChord('toggle-dock')
   if (dock && isCustomized('toggle-dock') && chordMatches(dock, event)) return false
+  const swarm = commandChord('toggle-swarm')
+  if (swarm && isCustomized('toggle-swarm') && chordMatches(swarm, event)) return false
   const snooze = commandChord('snooze-thread')
   if (snooze && isCustomized('snooze-thread') && chordMatches(snooze, event)) return false
   for (const id of ['go-back', 'go-forward']) {
@@ -314,6 +317,26 @@ function dockShortcut(event: EventPayload): boolean {
   if (!chord || !chordMatches(chord, event)) return false
   if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
   toggleDock(true)
+  return true
+}
+
+/** Toggle the Antigravity Swarm dock tab (Alt+S by default), only when the focused thread has a swarm. */
+function swarmShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.settingsOpen || nav.page !== 'home' || nav.paletteOpen) return false
+  const chord = commandChord('toggle-swarm')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  const id = getState().selectedId
+  if (!id) return false
+  const machine = getState().selectedMachineId
+  if (!readSwarmEntry(id, machine).swarm) return false
+  const current = getDock(id, machine)
+  if (current.open && current.tab === 'swarm') {
+    setDock(id, { open: false, instant: true }, machine)
+  } else {
+    setDock(id, { open: true, tab: 'swarm', tabs: current.tabs.includes('swarm') ? current.tabs : [...current.tabs, 'swarm'], instant: true }, machine)
+  }
   return true
 }
 
@@ -465,7 +488,7 @@ export function onWindowKeyDown(event: EventPayload) {
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
-  if (newChatShortcut(event) || searchShortcut(event) || settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || snoozeShortcut(event) || splitShortcut(event) || undoShortcut(event) || markUnreadShortcut(event) || nextAttentionShortcut(event) || reopenTabShortcut(event) || closePaneShortcut(event) || copySurfaceShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (newChatShortcut(event) || searchShortcut(event) || settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || swarmShortcut(event) || snoozeShortcut(event) || splitShortcut(event) || undoShortcut(event) || markUnreadShortcut(event) || nextAttentionShortcut(event) || reopenTabShortcut(event) || closePaneShortcut(event) || copySurfaceShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
@@ -474,7 +497,7 @@ export function onWindowKeyDown(event: EventPayload) {
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'go-back', 'go-forward', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-pane', 'copy-surface', 'open-parent-thread']) {
+  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'toggle-swarm', 'snooze-thread', 'split-right', 'split-down', 'go-back', 'go-forward', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-pane', 'copy-surface', 'open-parent-thread']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }

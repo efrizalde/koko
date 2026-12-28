@@ -3186,6 +3186,8 @@ method!(ThreadsGoalGet, "threads.goal.get", Some(Scope::OrchestrationRead), Thre
 method!(ThreadsGoalSet, "threads.goal.set", Some(Scope::OrchestrationOperate), ThreadsGoalSetParams, ThreadGoal);
 // Clear the goal everywhere. Clearing a thread with no goal succeeds.
 method!(ThreadsGoalClear, "threads.goal.clear", Some(Scope::OrchestrationOperate), ThreadsGoalClearParams, Empty);
+// Read-only live snapshot of an Antigravity `/swarm` board, roster, plan, and overview.
+method!(ThreadsSwarmGet, "threads.swarm.get", Some(Scope::OrchestrationRead), crate::ThreadsSwarmGetParams, crate::ThreadsSwarmGetResult);
 
 /// Which side of the conversation a pinned message came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -9601,6 +9603,7 @@ registry!(
     ThreadsGoalGet,
     ThreadsGoalSet,
     ThreadsGoalClear,
+    ThreadsSwarmGet,
     ThreadRecapGet,
     ThreadRecapGenerate,
     ThreadAside,

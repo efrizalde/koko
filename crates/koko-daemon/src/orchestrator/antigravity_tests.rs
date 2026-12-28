@@ -1263,3 +1263,117 @@ async fn edit_from_here_at_first_checkpoint_preserves_imported_history() {
     );
     assert!(seeded.contains("edited first koko prompt"), "{seeded}");
 }
+
+#[tokio::test]
+async fn thread_swarm_get_links_child_threads_and_honors_etag() {
+    let fixture = Fixture::new();
+    std::fs::create_dir_all(&fixture.root).unwrap();
+    let home = std::env::temp_dir().join(format!("koko-daemon-swarm-{}", uuid::Uuid::new_v4()));
+    let coord = "ec34f5b3-5e4e-41f1-8c05-37153f062dde";
+    let worker = "d428df9b-ea39-46dc-868c-37cd8aae26ea";
+    let swarm_dir = home.join(".gemini/antigravity-cli/brain").join(coord).join(".system_generated/swarm");
+    std::fs::create_dir_all(&swarm_dir).unwrap();
+    std::fs::write(
+        swarm_dir.join("members.json"),
+        serde_json::json!({
+            "title": "Synthetic swarm",
+            "members": {
+                "coordinator": { "conversation_id": coord, "role": "coordinator", "model": "gemini-neon-high", "wake_mode": "mentions", "killed": false },
+                "schema": { "conversation_id": worker, "role": "worker", "model": "gemini-helium-high", "wake_mode": "mentions", "killed": false }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        swarm_dir.join("board.jsonl"),
+        "{\"seq\":1,\"agent\":\"coordinator\",\"text\":\"@schema start\",\"time\":\"2026-12-28 10:00:00\",\"kind\":\"brief\"}\n",
+    )
+    .unwrap();
+    let worker_tr = home.join(".gemini/antigravity-cli/brain").join(worker).join(".system_generated/logs/transcript.jsonl");
+    std::fs::create_dir_all(worker_tr.parent().unwrap()).unwrap();
+    std::fs::write(
+        &worker_tr,
+        "{\"step_index\":0,\"type\":\"ERROR_MESSAGE\",\"status\":\"ERROR\",\"error\":\"RESOURCE_EXHAUSTED: quota exceeded\"}\n",
+    )
+    .unwrap();
+
+    // Configure named Antigravity account pointing at our temp home so we never touch the host profile.
+    let mut settings = fixture.orchestrator.inner.settings.get();
+    let mut agy = settings.providers.get(&ProviderKind::Antigravity).cloned().unwrap_or_default();
+    agy.env.insert(koko_drivers::antigravity::account::HOME_ENV.into(), home.display().to_string());
+    settings.providers.insert(ProviderKind::Antigravity, agy);
+    fixture.orchestrator.inner.settings.set(settings).unwrap();
+
+    // Non-Antigravity thread returns no swarm.
+    let claude = fixture
+        .orchestrator
+        .create_thread(methods::ThreadsCreateParams {
+            provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),
+            ..antigravity_create(&fixture.project, Some(PermissionMode::FullAccess))
+        })
+        .await
+        .unwrap();
+    let none = fixture.orchestrator.thread_swarm_get(ThreadsSwarmGetParams { thread_id: claude.id, etag: None }).await.unwrap();
+    assert!(none.swarm.is_none() && !none.unchanged);
+
+    // Antigravity thread without a session returns no swarm.
+    let mut root = fixture.orchestrator.create_thread(antigravity_create(&fixture.project, Some(PermissionMode::FullAccess))).await.unwrap();
+    let no_session = fixture.orchestrator.thread_swarm_get(ThreadsSwarmGetParams { thread_id: root.id, etag: None }).await.unwrap();
+    assert!(no_session.swarm.is_none());
+
+    // Bind session id and mirror one child subagent thread.
+    root.provider_session_id = Some(coord.into());
+    fixture.store.thread_upsert(&root).unwrap();
+    let now = chrono::Utc::now();
+    let child_task = RuntimeTask {
+        id: format!("agy:{worker}"),
+        thread_id: root.id,
+        origin_turn_id: uuid::Uuid::now_v7(),
+        started_seq: 1,
+        updated_seq: 1,
+        kind: RuntimeTaskKind::Agent,
+        status: RuntimeTaskStatus::Running,
+        title: "schema".into(),
+        detail: None,
+        provider_type: Some("swarm".into()),
+        parent_id: None,
+        tool_call_id: None,
+        provider_thread_id: Some(worker.into()),
+        model: Some("gemini-helium-high".into()),
+        effort: None,
+        backgrounded: true,
+        last_tool_name: None,
+        usage: None,
+        stats: Default::default(),
+        capabilities: Default::default(),
+        started_at: now,
+        updated_at: now,
+        completed_at: None,
+    };
+    fixture.orchestrator.subagent_sync(root.id, &child_task, None).unwrap();
+    let child_id = fixture.store.subagent_thread_find(root.id, &child_task.id).unwrap().unwrap().id;
+
+    let first = fixture.orchestrator.thread_swarm_get(ThreadsSwarmGetParams { thread_id: root.id, etag: None }).await.unwrap();
+    assert!(!first.unchanged);
+    let snap = first.swarm.expect("swarm snapshot");
+    assert_eq!(snap.title, "Synthetic swarm");
+    assert_eq!(snap.members[0].thread_id, Some(root.id));
+    assert_eq!(snap.members[1].thread_id, Some(child_id));
+    assert_eq!(snap.attention[0].thread_id, Some(child_id));
+
+    // Second call with the same ETag returns unchanged.
+    let second = fixture
+        .orchestrator
+        .thread_swarm_get(ThreadsSwarmGetParams { thread_id: root.id, etag: first.etag.clone() })
+        .await
+        .unwrap();
+    assert!(second.unchanged && second.swarm.is_none());
+
+    // Calling from the worker subagent thread resolves the parent swarm too.
+    let from_child =
+        fixture.orchestrator.thread_swarm_get(ThreadsSwarmGetParams { thread_id: child_id, etag: None }).await.unwrap();
+    assert_eq!(from_child.swarm.as_ref().map(|s| s.id.as_str()), Some(coord));
+
+    let _ = std::fs::remove_dir_all(home);
+}

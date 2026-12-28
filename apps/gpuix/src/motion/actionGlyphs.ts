@@ -47,6 +47,7 @@ export const A = {
   forkHere: glyph('git-fork'),
   lineage: glyph('hierarchy'),
   panelLineage: glyph('flowchart-01'),
+  panelSwarm: glyph('grid-table'),
   removeWorktree: glyph('trash'),
   mergeBranch: glyph('git-compare-arrows'),
   sideChat: glyph('bubble-chat-add'),

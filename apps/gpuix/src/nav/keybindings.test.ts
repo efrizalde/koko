@@ -248,11 +248,21 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
   expect(searchCommands('settings').map((command) => command.id)).toEqual(['open-settings'])
   expect(searchCommands('dock').map((command) => command.id)).toEqual(['toggle-dock'])
+  expect(searchCommands('swarm').map((command) => command.id)).toEqual(['toggle-swarm'])
   expect(searchCommands('snooze').map((command) => command.id)).toEqual(['snooze-thread'])
   expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
   expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
-  expect(searchCommands('')).toHaveLength(36)
+  expect(searchCommands('')).toHaveLength(37)
+})
+
+test('toggle-swarm ships on alt+s, rebinds, and resets', () => {
+  resetAllBindings()
+  expect(formatChord(commandChord('toggle-swarm')!)).toBe('alt+s')
+  setCommandBinding('toggle-swarm', 'alt+b')
+  expect(formatChord(commandChord('toggle-swarm')!)).toBe('alt+b')
+  resetCommandBinding('toggle-swarm')
+  expect(formatChord(commandChord('toggle-swarm')!)).toBe('alt+s')
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {

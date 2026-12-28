@@ -768,3 +768,46 @@ test("a search limited to a file pattern names the pattern when there is no fold
   assert.deepEqual(toolTarget(call("Bash", { command: "rg -g '*.ts' useFresh src" })), { kind: "query", query: "useFresh", scope: "src" })
   assert.equal(toolLine(call("Bash", { command: "rg useFresh" }), false).detail, "for useFresh")
 })
+
+test("Antigravity swarm tools render clean verbs without raw fallback labels", () => {
+  assert.deepEqual(
+    toolLine(call("swarm", { action: "add", name: "worker-a", model: "gemini" }), true),
+    { verb: "Added worker", detail: "worker-a (gemini)", mono: false, kind: "delegate" },
+  )
+  assert.deepEqual(
+    toolLine(call("swarm", { action: "title", title: "API migration" }), false),
+    { verb: "Naming swarm", detail: "API migration", mono: false, kind: "other" },
+  )
+  assert.deepEqual(
+    toolLine(call("swarm", { action: "status" }), true),
+    { verb: "Checked", detail: "swarm status", mono: false, kind: "read" },
+  )
+  assert.deepEqual(
+    toolLine(call("swarm", { action: "models" }), true),
+    { verb: "Checked", detail: "swarm models", mono: false, kind: "read" },
+  )
+  assert.deepEqual(
+    toolLine(call("swarm", { action: "model", name: "worker-a", model: "pro" }), true),
+    { verb: "Switched model", detail: "worker-a to pro", mono: false, kind: "other" },
+  )
+  assert.deepEqual(
+    toolLine(call("swarm", { action: "kill", name: "worker-a" }), true),
+    { verb: "Stopped worker", detail: "worker-a", mono: false, kind: "other" },
+  )
+  assert.deepEqual(
+    toolLine(call("swarm", { action: "channel", name: "frontend" }), true),
+    { verb: "Updated channel", detail: "#frontend", mono: false, kind: "other" },
+  )
+  assert.deepEqual(
+    toolLine(call("swarm_wait", {}), false),
+    { verb: "Waiting on", detail: "swarm board", mono: false, kind: "read" },
+  )
+  assert.deepEqual(
+    toolLine(call("post_message", { channel: "#backend" }), true),
+    { verb: "Posted to", detail: "#backend", mono: false, kind: "other" },
+  )
+  assert.deepEqual(
+    toolLine(call("read_board", { channel: "backend" }), true),
+    { verb: "Read", detail: "#backend", mono: false, kind: "read" },
+  )
+})

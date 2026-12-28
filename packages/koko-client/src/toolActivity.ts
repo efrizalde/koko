@@ -1786,6 +1786,108 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
       complete
     )
   }
+  if (tool === "swarm" || leaf === "swarm") {
+    const action = (inputString(input, ["action"]) ?? "").toLowerCase()
+    const name = inputString(input, ["name"])
+    const title = inputString(input, ["title"])
+    const model = inputString(input, ["model"])
+    if (action === "add") {
+      return line(
+        "delegate",
+        name ? (model ? `${name} (${model})` : name) : model ?? "a swarm worker",
+        complete,
+        false,
+        complete ? "Added worker" : "Adding worker"
+      )
+    }
+    if (action === "title") {
+      return line(
+        "other",
+        title ?? "the swarm",
+        complete,
+        false,
+        complete ? "Named swarm" : "Naming swarm"
+      )
+    }
+    if (action === "status") {
+      return line(
+        "read",
+        "swarm status",
+        complete,
+        false,
+        complete ? "Checked" : "Checking"
+      )
+    }
+    if (action === "models") {
+      return line(
+        "read",
+        "swarm models",
+        complete,
+        false,
+        complete ? "Checked" : "Checking"
+      )
+    }
+    if (action === "model") {
+      const target = name ? (model ? `${name} to ${model}` : name) : model ?? "swarm model"
+      return line(
+        "other",
+        target,
+        complete,
+        false,
+        complete ? "Switched model" : "Switching model"
+      )
+    }
+    if (action === "kill") {
+      return line(
+        "other",
+        name ?? "swarm worker",
+        complete,
+        false,
+        complete ? "Stopped worker" : "Stopping worker"
+      )
+    }
+    if (action === "channel") {
+      return line(
+        "other",
+        name ? `#${name.replace(/^#/, "")}` : "swarm channel",
+        complete,
+        false,
+        complete ? "Updated channel" : "Updating channel"
+      )
+    }
+    return line("other", action || "board", complete, false, complete ? "Updated swarm" : "Updating swarm")
+  }
+  if (tool === "swarm_wait" || leaf === "swarmwait") {
+    return line(
+      "read",
+      "swarm board",
+      complete,
+      false,
+      complete ? "Waited on" : "Waiting on"
+    )
+  }
+  if (tool === "post_message" || leaf === "postmessage") {
+    const channel = inputString(input, ["channel"])
+    const target = channel ? `#${channel.replace(/^#/, "")}` : "swarm board"
+    return line(
+      "other",
+      target,
+      complete,
+      false,
+      complete ? "Posted to" : "Posting to"
+    )
+  }
+  if (tool === "read_board" || leaf === "readboard") {
+    const channel = inputString(input, ["channel"])
+    const target = channel ? `#${channel.replace(/^#/, "")}` : "swarm board"
+    return line(
+      "read",
+      target,
+      complete,
+      false,
+      complete ? "Read" : "Reading"
+    )
+  }
   if (matchesTool(READ_TOOLS, tool, leaf) || /^(?:read|getfile|viewfile)/.test(leaf)) {
     const path = inputString(input, ["file_path", "filePath", "path"]) ?? locationPaths(input)[0]
     const title = titleLine(inputString(input, ["title"]), complete)

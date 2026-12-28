@@ -17,6 +17,8 @@ import { Changes } from "./Changes";
 import { Files } from "./Files";
 import { Terminal } from "./Terminal";
 import { AgentsList, useAgents, type AgentsSegment } from "./AgentsSheet";
+import { SwarmBoard } from "./SwarmBoard";
+import { useSwarm } from "../state/useSwarm";
 import { Empty, Icon, IconButton, styles, T, Tap } from "../ui/primitives";
 import type { IconName } from "../ui/icons";
 import { radius, space, useTheme } from "../ui/theme";
@@ -35,6 +37,11 @@ const TABS: { key: InspectorTab; label: string; icon: IconName }[] = [
   { key: "notes", label: "Notes", icon: "doc.text" },
   { key: "recap", label: "Recap", icon: "doc.text.magnifyingglass" },
 ];
+const SWARM_TAB: { key: InspectorTab; label: string; icon: IconName } = {
+  key: "swarm",
+  label: "Swarm",
+  icon: "person.3",
+};
 const threadOf = (snapshot: ThreadState) => snapshot.thread;
 const tasksOf = (snapshot: ThreadState) => snapshot.tasks;
 
@@ -70,12 +77,14 @@ function Inspector({ threadId }: { threadId: string }) {
     );
   }, [inspectorTab]);
 
+  const swarmState = useSwarm(thread, { active: thread?.provider.kind === "antigravity", open: inspectorTab === "swarm" });
+  const tabs = swarmState.swarm || inspectorTab === "swarm" ? [...TABS, SWARM_TAB] : TABS;
   const [stripWidth, setStripWidth] = useState(0);
-  const seg = stripWidth / TABS.length;
+  const seg = stripWidth / tabs.length;
   const labels = seg >= LABEL_MIN;
   const index = Math.max(
     0,
-    TABS.findIndex((t) => t.key === inspectorTab),
+    tabs.findIndex((t) => t.key === inspectorTab),
   );
   const pillX = useSharedValue(0);
   useEffect(() => {
@@ -127,7 +136,7 @@ function Inspector({ threadId }: { threadId: string }) {
             />
           )}
           <View style={{ flexDirection: "row" }}>
-            {TABS.map((tab) => {
+            {tabs.map((tab) => {
               const active = tab.key === inspectorTab;
               return (
                 <Tap
@@ -191,7 +200,7 @@ function Inspector({ threadId }: { threadId: string }) {
         </View>
       ) : null}
       <View style={{ flex: 1 }}>
-        {TABS.map((tab) => {
+        {tabs.map((tab) => {
           if (!seen.has(tab.key)) return null;
           const active = tab.key === inspectorTab;
           return (
@@ -270,6 +279,15 @@ function Inspector({ threadId }: { threadId: string }) {
                   model={agents}
                   segment={segment}
                   onSegment={setSegment}
+                  contentContainerStyle={{
+                    padding: 16,
+                    paddingBottom: insets.bottom + 24,
+                  }}
+                />
+              )}
+              {tab.key === "swarm" && (
+                <SwarmBoard
+                  threadId={threadId}
                   contentContainerStyle={{
                     padding: 16,
                     paddingBottom: insets.bottom + 24,

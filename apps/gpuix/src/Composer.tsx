@@ -139,6 +139,8 @@ import { Button } from './kit/Button.tsx'
 import { TrayFrame } from './composer/Tray.tsx'
 import { AsideStack } from './aside/AsideStack.tsx'
 import { askAside, parseAside } from './aside/store.ts'
+import { parseSwarmBoardCommand } from '../../../packages/koko-client/src/swarm.ts'
+import { openSwarmPanel } from './dock/store.ts'
 import { G } from './composer/glyphs.ts'
 import { muted, pickerMenuOpen, PickerItem, PickerLabel, PickerMenu } from './composer/Menu.tsx'
 import { effectiveSteer, RunningControls } from './composer/DeliveryPicker.tsx'
@@ -2079,6 +2081,16 @@ export function ComposerView(input: ComposerViewProps) {
         }
         return
       }
+    }
+    // A typed /swarm board opens the native Swarm panel without sending a message.
+    // Any `/swarm <prompt>` text passes straight through to Antigravity.
+    if (props.thread && props.thread.provider.kind === 'antigravity' && parseSwarmBoardCommand(text) && !attachments.length && !quotes.length) {
+      setText('')
+      textNow.current = ''
+      drafts.drop(props.draftKey)
+      completion.reset()
+      openSwarmPanel(props.thread.id, machineOfThreadId(props.thread.id))
+      return
     }
     // A typed /btw asks a helper model beside the running turn; the agent never sees it.
     const aside = props.onAside && !editingQueuedRef.current && !attachments.length && !quotes.length ? parseAside(text) : null

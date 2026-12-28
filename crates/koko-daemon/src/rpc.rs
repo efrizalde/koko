@@ -147,6 +147,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::WORKTREE_MERGE_V1.to_string());
                     features.push(koko_protocol::features::COMMAND_ID_V1.to_string());
                     features.push(koko_protocol::features::THREAD_GOAL_V1.to_string());
+                    features.push(koko_protocol::features::THREAD_SWARM_V1.to_string());
                     features
                 },
             };
@@ -1013,6 +1014,11 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             state.orchestrator.clear_thread_goal(p).map_err(bad)?;
             ok(Empty {})
+        }
+        ThreadsSwarmGet::NAME => {
+            let p: ThreadsSwarmGetParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.thread_swarm_get(p).await.map_err(internal)?)
         }
         ThreadRecapGet::NAME => {
             let p: ThreadsInterruptParams = parse(params)?;
