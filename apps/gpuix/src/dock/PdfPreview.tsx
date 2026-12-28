@@ -289,7 +289,13 @@ function PdfFrame({ id, url, onFailed }: { id: string; url: string; onFailed: (e
   }, [id, t])
 
   return (
-    <div ref={ref} testId="pdf-frame" style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0, ...WEB_SURFACE_HOST }}>
+    <div ref={ref} testId="pdf-frame"
+      // Windows precision touchpad pans reach GPUI directly. WebView2 already gets native wheel messages.
+      onScroll={process.platform === 'win32' ? (event) => {
+        if (!readyRef.current || !event.precise || event.modifiers?.ctrl) return
+        webHost.send(id, { kind: 'koko-pdf-scroll', x: -(event.deltaX ?? 0), y: -(event.deltaY ?? 0) })
+      } : undefined}
+      style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0, ...WEB_SURFACE_HOST }}>
       <WebSurface id={id} />
     </div>
   )
