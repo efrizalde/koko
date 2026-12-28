@@ -262,10 +262,15 @@ fn valid_gh_login(name: &str) -> bool {
 
 /// `run`, with `input` written to the program's standard input.
 pub(crate) async fn run_stdin(cwd: &Path, program: &str, args: &[&str], input: &str) -> Result<String> {
+    run_stdin_bytes(cwd, program, args, input.as_bytes()).await
+}
+
+/// `run_stdin` for input that is not text, such as a patch in a legacy encoding.
+pub(crate) async fn run_stdin_bytes(cwd: &Path, program: &str, args: &[&str], input: &[u8]) -> Result<String> {
     let mut child = spawn(cwd, program, args, std::process::Stdio::piped())?;
     let mut stdin = child.stdin.take().context("program stdin")?;
     // A program that fails before reading its input (signed out) closes the pipe: its exit status and stderr say why.
-    match tokio::io::AsyncWriteExt::write_all(&mut stdin, input.as_bytes()).await {
+    match tokio::io::AsyncWriteExt::write_all(&mut stdin, input).await {
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
         other => other.with_context(|| format!("write to {program}"))?,
     }
@@ -1573,6 +1578,57 @@ fn validate_hunk_patch(patch: &str, path: &str) -> Result<()> {
     Ok(())
 }
 
+/// The bytes `git apply` receives for a renderer hunk fragment. A legacy
+/// encoded file is decoded for display, with the encoding noted on the
+/// hunk header (`[Koko: decoded as CP949]`): the note never reaches git,
+/// and the content lines are re-encoded into that encoding so the staged
+/// blob keeps the original bytes instead of the decoded text. Headers stay
+/// as written, so a non-ASCII path is untouched. A fragment whose encoding
+/// could not be determined, or whose text no longer encodes, stages whole
+/// or not at all, never as replacement characters.
+fn hunk_patch_bytes(patch: &str) -> Result<Vec<u8>> {
+    if patch.contains("[Koko: encoding could not be determined") {
+        bail!("That hunk cannot be staged on its own because the file encoding could not be determined. Stage the whole file instead.");
+    }
+    let Some(note_at) = patch.find("[Koko: decoded as ") else {
+        let text = if patch.ends_with('\n') { patch.to_string() } else { format!("{patch}\n") };
+        return Ok(text.into_bytes());
+    };
+    let label_start = note_at + "[Koko: decoded as ".len();
+    let Some(label_end) = patch[label_start..].find(']').map(|end| label_start + end) else {
+        bail!("That hunk cannot be staged on its own. Stage the whole file instead.");
+    };
+    let label = &patch[label_start..label_end];
+    // Drop the note and the space before it; the header keeps its context.
+    let note_start = if patch[..note_at].ends_with(' ') { note_at - 1 } else { note_at };
+    let text = format!("{}{}", &patch[..note_start], &patch[label_end + 1..]);
+    let mut out = Vec::with_capacity(text.len());
+    let mut in_hunk = false;
+    for line in text.split_inclusive('\n') {
+        let (body, ending) = match line.strip_suffix('\n') {
+            Some(body) => (body, "\n"),
+            None => (line, ""),
+        };
+        if body.starts_with("@@ ") {
+            in_hunk = true;
+            out.extend_from_slice(body.as_bytes());
+        } else if in_hunk && matches!(body.chars().next(), Some(' ' | '+' | '-')) {
+            let (marker, content) = body.split_at(1);
+            let encoded = koko_git::encode_text(content, label)
+                .ok_or_else(|| anyhow!("That hunk cannot be staged on its own in the file encoding. Stage the whole file instead."))?;
+            out.extend_from_slice(marker.as_bytes());
+            out.extend_from_slice(&encoded);
+        } else {
+            out.extend_from_slice(body.as_bytes());
+        }
+        out.extend_from_slice(ending.as_bytes());
+    }
+    if !out.ends_with(b"\n") {
+        out.push(b'\n');
+    }
+    Ok(out)
+}
+
 /// Stage or unstage one hunk: apply its patch to the index only, leaving the
 /// working tree untouched. A hunk that no longer matches the index (part of
 /// it already staged, or the file moved since the diff was read) fails
@@ -1584,13 +1640,13 @@ pub async fn stage_patch(cwd: &Path, path: &str, patch: &str, reverse: bool) -> 
         bail!(blocker);
     }
     validate_hunk_patch(patch, path)?;
+    let bytes = hunk_patch_bytes(patch)?;
     let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
     if reverse {
         args.push("--reverse");
     }
     args.push("-");
-    let text = if patch.ends_with('\n') { patch.to_string() } else { format!("{patch}\n") };
-    run_stdin(cwd, "git", &args, &text).await.map_err(|_| {
+    run_stdin_bytes(cwd, "git", &args, &bytes).await.map_err(|_| {
         anyhow!(
             "That hunk does not match the {} version anymore. Refresh the changes and try again.",
             if reverse { "staged" } else { "index" }
@@ -2864,6 +2920,54 @@ mod commit_push_tests {
         let file = status.files.iter().find(|f| f.path == "a.txt").unwrap();
         assert!(!file.staged && file.unstaged, "{file:?}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn legacy_encoded_hunks_stage_and_unstage_the_original_bytes() {
+        // One two-byte encoding (CP949) and one single-byte (Windows-1252).
+        // The renderer sends the decoded display text with the encoding
+        // noted on the hunk header; the staged blob must hold the original
+        // bytes, context lines included, and unstaging restores the index.
+        for (label, before, after, shown_context, shown_before, shown_after) in [
+            (
+                "CP949",
+                b"\xc7\xd1\xb1\xdb\n\xc7\xd1\xb1\xb9\xbe\xee\nthree\n".as_slice(),
+                b"\xc7\xd1\xb1\xdb\n\xc7\xd1\xb1\xb9\nthree\n".as_slice(),
+                "한글",
+                "한국어",
+                "한국",
+            ),
+            (
+                "Windows-1252",
+                b"caf\xe9\nna\xefve\nthree\n".as_slice(),
+                b"caf\xe9\nfa\xe7ade\nthree\n".as_slice(),
+                "café",
+                "naïve",
+                "façade",
+            ),
+        ] {
+            let dir = repo("hunk-legacy");
+            std::fs::write(dir.join("a.txt"), before).unwrap();
+            git(&dir, &["commit", "-q", "-am", "legacy"]);
+            std::fs::write(dir.join("a.txt"), after).unwrap();
+            let fragment = format!(
+                "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@ [Koko: decoded as {label}]\n {shown_context}\n-{shown_before}\n+{shown_after}\n three\n"
+            );
+            stage_patch(&dir, "a.txt", &fragment, false).await.unwrap();
+            let staged = std::process::Command::new("git").current_dir(&dir).args(["show", ":a.txt"]).output().unwrap();
+            assert_eq!(staged.stdout, after, "{label}: staged blob keeps the original bytes");
+            stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
+            let restored = std::process::Command::new("git").current_dir(&dir).args(["show", ":a.txt"]).output().unwrap();
+            assert_eq!(restored.stdout, before, "{label}: unstaging restores the prior index entry");
+            // An undetermined encoding refuses the hunk and stages nothing.
+            let unknown =
+                fragment.replace(&format!("decoded as {label}"), "encoding could not be determined; showing replacement characters");
+            let error = stage_patch(&dir, "a.txt", &unknown, false).await.unwrap_err().to_string();
+            assert!(error.contains("Stage the whole file instead"), "{label}: {error}");
+            let untouched = std::process::Command::new("git").current_dir(&dir).args(["show", ":a.txt"]).output().unwrap();
+            assert_eq!(untouched.stdout, before, "{label}: refused hunk staged nothing");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[tokio::test]

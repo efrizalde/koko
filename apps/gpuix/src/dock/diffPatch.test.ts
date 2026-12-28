@@ -96,6 +96,15 @@ test('a hunk fragment carries the file header and only that hunk', () => {
   // Rename and binary patches fall back to whole-file staging.
   expect(hunkPatch('diff --git a/a.ts b/b.ts\nrename from a.ts\nrename to b.ts\n@@ -1,1 +1,1 @@\n-x\n+y\n', 0)).toBeNull()
   expect(hunkPatch('diff --git a/a.bin b/a.bin\nBinary files a/a.bin and b/a.bin differ\n', 0)).toBeNull()
+  // A legacy-encoded file notes its encoding on the first hunk only; a
+  // later hunk's fragment carries the note so the daemon re-encodes it.
+  const legacy = 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@ [Koko: decoded as CP949]\n-old\n+new\n@@ -10,1 +10,1 @@\n-before\n+after\n'
+  expect(hunkPatch(legacy, 0)).toContain('[Koko: decoded as CP949]')
+  expect(hunkPatch(legacy, 1)).toContain('@@ -10,1 +10,1 @@ [Koko: decoded as CP949]')
+  // An undetermined encoding has no safe fragment; the file stages whole.
+  const unknown = legacy.replace('decoded as CP949', 'encoding could not be determined; showing replacement characters')
+  expect(hunkPatch(unknown, 0)).toBeNull()
+  expect(hunkPatch(unknown, 1)).toBeNull()
 })
 
 test('find counts content lines, not headers', () => {

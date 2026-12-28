@@ -109,6 +109,14 @@ export function whitespaceHiddenLabel(hiddenHunks: number, hiddenLines: number):
  * rename and mode patches return null and stage by file instead.
  */
 export function hunkPatch(patch: string, hunkIndex: number): string | null {
+  // The daemon decodes a legacy-encoded file for display and notes the
+  // encoding on the first hunk header only. A fragment for a later hunk
+  // carries that note too, so the daemon can re-encode the content lines
+  // to the original bytes instead of staging the decoded text. When the
+  // encoding could not be determined there is no safe fragment: the file
+  // stages whole, and the note in the diff says why.
+  if (patch.includes('[Koko: encoding could not be determined')) return null
+  const decoded = /\[Koko: decoded as ([^\]]+)\]/.exec(patch)?.[1]
   const lines = patch.split('\n')
   const header: string[] = []
   let index = -1
@@ -141,7 +149,10 @@ export function hunkPatch(patch: string, hunkIndex: number): string | null {
     if (oldLeft !== 0 || newLeft !== 0) return null
     // A no-newline marker after the counted body belongs to this hunk.
     if (lines[j]?.startsWith('\\')) { body.push(lines[j]!); j++ }
-    if (index === hunkIndex) return [...header, ...body].join('\n') + '\n'
+    if (index === hunkIndex) {
+      if (decoded && !body[0]!.includes('[Koko: decoded as ')) body[0] = `${body[0]} [Koko: decoded as ${decoded}]`
+      return [...header, ...body].join('\n') + '\n'
+    }
     i = j - 1
   }
   return null
