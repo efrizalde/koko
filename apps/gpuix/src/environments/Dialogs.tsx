@@ -99,8 +99,9 @@ function SshForm({ close, chooser, busy, setBusy, initialTarget, initialName }: 
   const [submitted, setSubmitted] = useState<string | null>(null)
   useEffect(() => { let live = true; void listSshHosts(process.env.KOKO_SSH_CONFIG).then(found => { if (live) setHosts(found) }); return () => { live = false } }, [])
   const ready = !!name.trim() && !!target.trim()
-  const submit = async () => {
-    if (busy || !ready) return
+  const hostKey = error instanceof HostKeyProblem
+  const submit = async (trusted = false) => {
+    if (busy || !ready || (hostKey && !trusted)) return
     setBusy(true); setError(null); setSteps({}); setSubmitted(name.trim()); controller.current = new AbortController()
     try {
       const saved = await setupSshEnvironment({ name, target, data_dir: dataDir }, progress => setSteps(old => ({ ...old, [progress.step]: progress })), controller.current.signal)
@@ -113,8 +114,10 @@ function SshForm({ close, chooser, busy, setBusy, initialTarget, initialName }: 
     if (busy) return
     setBusy(true); controller.current = new AbortController()
     try { await trustHostKey(problem, controller.current.signal) } catch (e) { setError(asError(e)); setBusy(false); return }
-    setBusy(false); await submit()
+    setBusy(false); await submit(true)
   }
+  /** The question is about one machine: editing the target drops it, so trust never applies to a different host. */
+  const changeTarget = (value: string) => { setTarget(value); if (hostKey) setError(null) }
   const hostMatches = target ? hosts.filter(host => host.startsWith(target) && host !== target) : []
   const suggestions = hostMatches.slice(0, 4)
   const host = target.trim().replace(/^ssh:\/\//, '').replace(/^[^@]*@/, '')
@@ -124,9 +127,9 @@ function SshForm({ close, chooser, busy, setBusy, initialTarget, initialName }: 
     <DialogBody footer>
       {chooser}
       <Field label="Name"><TextField size="lg" width="100%" testId="environment-name" label="Name" autoFocus value={name} onChange={setName} disabled={busy} placeholder="Dev server" onSubmit={() => void submit()} /></Field>
-      <Field label="Machine"><TextField size="lg" width="100%" testId="environment-machine" label="SSH machine" value={target} onChange={setTarget} disabled={busy} placeholder="user@host" onSubmit={() => void submit()} />
+      <Field label="Machine"><TextField size="lg" width="100%" testId="environment-machine" label="SSH machine" value={target} onChange={changeTarget} disabled={busy} placeholder="user@host" onSubmit={() => void submit()} />
         <div testId="ssh-host-announcer" role="status" aria-live="polite" aria-label={sshHostSpoken(target, hostMatches.length, suggestions.length)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
-        {suggestions.length > 0 && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>{suggestions.map(item => <Button key={item} variant="ghost" size="sm" testId={`ssh-host-${item}`} onClick={() => setTarget(item)}>{item}</Button>)}</div>}
+        {suggestions.length > 0 && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>{suggestions.map(item => <Button key={item} variant="ghost" size="sm" testId={`ssh-host-${item}`} onClick={() => changeTarget(item)}>{item}</Button>)}</div>}
       </Field>
       <Hint>Koko signs in with your SSH keys, never a password, installs and starts the daemon there, and pairs this device through a tunnel it keeps open. Aliases from ~/.ssh/config and host:port work too.</Hint>
       <Disclosure testId="environment-advanced" label="Advanced" open={advanced} toggle={() => setAdvanced(!advanced)} />
@@ -135,7 +138,7 @@ function SshForm({ close, chooser, busy, setBusy, initialTarget, initialName }: 
       {error instanceof HostKeyProblem ? <HostKeyQuestion problem={error} busy={busy} trust={() => void trust(error)} cancel={() => setError(null)} />
         : error && <SshProblem error={error} target={target.trim()} showKeyCommand={!!host} />}
     </DialogBody>
-    <DialogFooter><Button size="lg" variant="primary" testId="environment-save" disabled={!ready} busy={busy} onClick={() => void submit()}>{busy ? 'Setting up' : 'Set up and connect'}</Button></DialogFooter>
+    <DialogFooter><Button size="lg" variant="primary" testId="environment-save" disabled={!ready || hostKey} busy={busy} onClick={() => void submit()}>{busy ? 'Setting up' : 'Set up and connect'}</Button></DialogFooter>
   </>
 }
 
