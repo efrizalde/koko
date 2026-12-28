@@ -170,6 +170,12 @@ fn urls_become_servers_or_external() {
         "koko:x",
         "koko:x",
         "ftp://x.com",
+        // Port zero names no server, in every spelling.
+        "0",
+        ":0",
+        "localhost:0",
+        "example.com:0",
+        "https://example.com:0",
         "",
         "react docs",
     ] {

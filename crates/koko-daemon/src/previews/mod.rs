@@ -395,7 +395,7 @@ fn looks_like_path(input: &str) -> bool {
 
 fn resolve_url(input: &str) -> Result<Resolved, PreviewError> {
     let url = reqwest::Url::parse(input).map_err(|_| PreviewError::invalid_address())?;
-    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() || url.port() == Some(0) {
         return Err(PreviewError::invalid_address());
     }
     let host = url.host_str().ok_or_else(PreviewError::invalid_address)?;
