@@ -96,7 +96,7 @@ export function armedHarnessSwitchLabel(thread: Pick<Thread, "provider">, target
  * switch, and a settled send (accepted, waiting, failed) is no longer
  * executing it, so neither counts.
  */
-export function harnessSwitchExecuting(pending: readonly { delivery: "send" | "steer"; state: string }[]): boolean {
+export function harnessSwitchExecuting(pending: readonly { delivery: "send" | "steer" | "queue"; state: string }[]): boolean {
   return pending.some((send) => send.delivery === "send" && send.state === "sending");
 }
 
