@@ -3294,6 +3294,37 @@ mod commit_push_tests {
         stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
         assert_eq!(index_blob(&dir), b"one\ntwo\nthree\n", "unstaging restores the prior index entry byte for byte");
         std::fs::remove_dir_all(&dir).unwrap();
+
+        // A Shift_JIS character with two codes (the extension code 879C
+        // beside the standard 81BE) cannot be re-encoded from the decoded
+        // text alone. The raw hunk still stages the code the file held.
+        let dir = repo("hunk-shift-jis-ambiguous");
+        let before: &[u8] = b"one\ntwo\nthree\n";
+        std::fs::write(dir.join("a.txt"), before).unwrap();
+        git(&dir, &["commit", "-q", "-am", "plain"]);
+        let after: &[u8] = b"one\n\x87\x9C\ntwo\nthree\n";
+        std::fs::write(dir.join("a.txt"), after).unwrap();
+        let fragment = display_fragment(&dir, 0);
+        stage_patch(&dir, "a.txt", &fragment, false).await.unwrap();
+        assert_eq!(index_blob(&dir), after, "staged blob keeps the extension code, not the standard one");
+        stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
+        assert_eq!(index_blob(&dir), before, "unstaging restores the prior index entry byte for byte");
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // CRLF line endings ride along in the raw body lines: the staged
+        // blob keeps both the legacy byte and the carriage returns.
+        let dir = repo("hunk-legacy-crlf");
+        let before: &[u8] = b"one\r\ntwo\r\nthree\r\n";
+        std::fs::write(dir.join("a.txt"), before).unwrap();
+        git(&dir, &["commit", "-q", "-am", "crlf"]);
+        let after: &[u8] = b"one\r\ncaf\xE9\r\ntwo\r\nthree\r\n";
+        std::fs::write(dir.join("a.txt"), after).unwrap();
+        let fragment = display_fragment(&dir, 0);
+        stage_patch(&dir, "a.txt", &fragment, false).await.unwrap();
+        assert_eq!(index_blob(&dir), after, "staged blob keeps the legacy byte and CRLF endings");
+        stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
+        assert_eq!(index_blob(&dir), before, "unstaging restores the prior index entry byte for byte");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
