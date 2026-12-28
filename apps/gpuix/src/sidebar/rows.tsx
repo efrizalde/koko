@@ -1047,8 +1047,10 @@ export const ThreadRow = memo(function ThreadRow({
             if (renaming || tagging) return
             if (dropFilesOnRow(`thread:${thread.id}`, e.paths) > 0) openThread(thread.id)
           }}
-          onClick={() => {
-            if (!consumeThreadDrag(thread.id) && !renaming && !tagging) openThread(thread.id)
+          onClick={e => {
+            if (consumeThreadDrag(thread.id) || renaming || tagging) return
+            if (e.clickCount === 2) rename.begin()
+            else openThread(thread.id)
           }}
           style={{
             display: 'flex',
