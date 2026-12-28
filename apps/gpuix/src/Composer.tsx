@@ -3594,9 +3594,9 @@ const ComposerFooter = memo(function ComposerFooter({
             onReload={() => actionsRef.current.reload()}
             compare={compare}
             lead={accountLead(provider.kind, triggerAccount)}
+            accountTip={triggerAccount?.name}
             label={() => (
               <ModelTriggerLabel
-                account={triggerAccount}
                 model={modelName}
                 qualifier={qualifier}
                 fast={traits.fast}

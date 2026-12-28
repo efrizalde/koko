@@ -191,6 +191,8 @@ export interface ModelPickerProps {
   label: (color: string) => ReactNode
   /** The trigger's lead where the provider mark is not enough (the account dot over the mark); defaults to the mark. */
   lead?: ReactNode
+  /** Full account name when the composer shows only the coloured dot. */
+  accountTip?: string
   /** Where the panel opens; the composer's opens upward. */
   side?: 'top' | 'bottom'
   /** The panel's layer; one inside a dialog sits above the dialog's (`nav/overlay.tsx`). */
@@ -235,45 +237,52 @@ export function ModelPicker(props: ModelPickerProps) {
     setInstantClose(instant)
     if (triggerRef.current) renderer?.focusElement?.(triggerRef.current.id)
   }
-  return (
-    <div style={{ display: 'flex', position: 'relative', minWidth: 0, flexShrink: 1, ...(props.trigger ? { flexDirection: 'column' } : {}) }}>
-      <div
-        ref={(el) => {
-          triggerRef.current = el
-        }}
-        testId="model-picker"
-        aria-expanded={open}
-        onKeyDown={props.trigger ? e => {
-          if (enabled && (e.key === 'enter' || e.key === 'space' || e.key === 'down')) {
-            e.preventDefault()
-            setOpen(true)
-            props.onOpenChange?.(true)
-          }
-        } : undefined}
-        tabIndex={0}
-        onMouseDown={() => {
-          pressedWhileOpen.current = open
-        }}
-        onClick={() => {
-          if (!enabled) return
-          if (dismissedByOutside.current) {
-            dismissedByOutside.current = false
-            return
-          }
-          if (pressedWhileOpen.current) {
-            pressedWhileOpen.current = false
-            close()
-            return
-          }
+  const trigger = (
+    <div
+      ref={(el) => {
+        triggerRef.current = el
+      }}
+      testId="model-picker"
+      aria-label={props.accountTip ? [props.accountTip, props.model, props.effort].filter(Boolean).join(', ') : undefined}
+      aria-expanded={open}
+      onKeyDown={props.trigger ? e => {
+        if (enabled && (e.key === 'enter' || e.key === 'space' || e.key === 'down')) {
+          e.preventDefault()
           setOpen(true)
           props.onOpenChange?.(true)
-        }}
-        style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}
-      >
-        {props.trigger ? props.trigger(open) : <PickerChip bare truncate motion="modelPicker" open={open} disabled={!enabled} chevron={enabled && fit.model} {...(props.lead ? { lead: props.lead } : { mark: props.provider.kind })}>
-          {props.label(t.text)}
-        </PickerChip>}
-      </div>
+        }
+      } : undefined}
+      tabIndex={0}
+      onMouseDown={() => {
+        pressedWhileOpen.current = open
+      }}
+      onClick={() => {
+        if (!enabled) return
+        if (dismissedByOutside.current) {
+          dismissedByOutside.current = false
+          return
+        }
+        if (pressedWhileOpen.current) {
+          pressedWhileOpen.current = false
+          close()
+          return
+        }
+        setOpen(true)
+        props.onOpenChange?.(true)
+      }}
+      style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}
+    >
+      {props.trigger ? props.trigger(open) : <PickerChip bare truncate motion="modelPicker" open={open} disabled={!enabled} chevron={enabled && fit.model} {...(props.lead ? { lead: props.lead } : { mark: props.provider.kind })}>
+        {props.label(t.text)}
+      </PickerChip>}
+    </div>
+  )
+  return (
+    <div style={{ display: 'flex', position: 'relative', minWidth: 0, flexShrink: 1, ...(props.trigger ? { flexDirection: 'column' } : {}) }}>
+      {props.accountTip ? (
+        // Centre on the mark. In icon-only mode it sits directly below Send, so clear the input row.
+        <Tip label={props.accountTip} size={30} sideOffset={fit.model ? 4 : 46} disabled={open} rootStyle={{ minWidth: 0, flexShrink: 1 }}>{trigger}</Tip>
+      ) : trigger}
       <PopupPresence instant={instantClose}>{open && (
         // The desktop popover's open (`ModelPicker.tsx:129`): 250 ms smooth-out fade from the trigger.
         <PopupLayer
