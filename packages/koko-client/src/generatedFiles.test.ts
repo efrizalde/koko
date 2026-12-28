@@ -71,6 +71,31 @@ test("a per-file toggle after expand-all wins for that file only", () => {
   expect(diffFileOpen(collapsed, "b.ts", false, true)).toBe(false);
 });
 
+test("sqlx query metadata classifies but hand-written neighbours stay normal", () => {
+  for (const path of [".sqlx/query-abc123.json", "crates/api/.sqlx/query-abc123.json"]) {
+    expect(isGeneratedPath(path)).toBe(true);
+  }
+  for (const path of [
+    ".sqlx/notes.md",
+    ".sqlx/query-abc123.json.bak",
+    ".sqlx/nested/query-abc123.json",
+    "sqlx/query-abc123.json",
+    "my.sqlx/query-abc123.json",
+    "docs/specs/login.md",
+    "specs/api.md",
+    "t/basic.t",
+    "xt/author.t",
+    "meson_options.txt",
+    "conanfile.txt",
+    "conanfile.py",
+    "app/src/main/baseline-prof.txt",
+    "integration_test/login_test.dart",
+    "e2e-tests/login.spec.ts",
+  ]) {
+    expect(isGeneratedPath(path)).toBe(false);
+  }
+});
+
 test("yarn and gradle outputs classify but hand-written neighbours stay normal", () => {
   for (const path of [
     ".yarn/releases/yarn-4.5.0.cjs",
@@ -91,7 +116,6 @@ test("yarn and gradle outputs classify but hand-written neighbours stay normal",
     "specs/api.md",
     "t/basic.t",
     "xt/author.t",
-    ".sqlx/query-abc.json",
     "app/src/main/baseline-prof.txt",
     "baselineProfiles.md",
     "docs/baselineProfiles/notes.md",

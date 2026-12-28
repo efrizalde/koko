@@ -78,7 +78,7 @@ export function basenameOf(path: string): string {
   return normalized.slice(normalized.lastIndexOf("/") + 1);
 }
 
-/** Path-only classification: an exact lockfile/generated-output name, a fixed generated-output suffix, or a `.generated.` infix. */
+/** Path-only classification: an exact lockfile/generated-output name, a fixed generated-output suffix, a `.generated.` infix, Yarn or Android baseline profile output, or sqlx offline query metadata (`.sqlx/query-<hash>.json`, written by the sqlx CLI). */
 export function isGeneratedPath(path: string | null | undefined): boolean {
   if (!path) return false;
   const name = basenameOf(path);
@@ -87,14 +87,16 @@ export function isGeneratedPath(path: string | null | undefined): boolean {
   }
   // Yarn ships its release, plugins and editor SDKs under `.yarn/`; the
   // patches beside them are hand-written. Android baseline profile rules
-  // live under a `baselineProfiles` folder. Both match whole path
-  // segments, so lookalike folders stay normal.
+  // live under a `baselineProfiles` folder. Sqlx query metadata sits
+  // directly under `.sqlx/`. All match whole path segments, so lookalike
+  // folders stay normal.
   const segments = path.split(/[\\/]/);
   const yarnOutput = segments.some(
     (segment, at) => segment === ".yarn" && ["releases", "plugins", "sdks"].includes(segments[at + 1] ?? ""),
   );
   const baselineProfile = name.endsWith(".txt") && segments.slice(0, -1).includes("baselineProfiles");
-  return yarnOutput || baselineProfile;
+  const sqlxMetadata = name.startsWith("query-") && name.endsWith(".json") && segments[segments.length - 2] === ".sqlx";
+  return yarnOutput || baselineProfile || sqlxMetadata;
 }
 
 /** Whether one of the file's first lines carries a generated-code marker. */
