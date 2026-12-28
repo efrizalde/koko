@@ -151,6 +151,11 @@ test("previewText shows fenced code as code, elided past three lines", () => {
   assert.equal(long, "# not a heading\nline2\nline3\n…");
   assert.ok(!long.includes("```"), long);
   assert.equal(previewText("~~~\nkept\n~~~"), "kept");
+  assert.equal(
+    previewText("```markdown\n```ts\nconst x = 1;\n```\nAfter"),
+    "```ts\nconst x = 1;\nAfter",
+    "a fence line with an info string is code inside a fence, never its close",
+  );
   assert.equal(previewText("```\na\nb\nc\nd"), "a\nb\nc\n…", "an unclosed fence still elides, never shows its markers");
 });
 
