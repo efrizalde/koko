@@ -1118,6 +1118,18 @@ highlight, frost classes, readability floors), not a blur filter.
   name); the environment choice (new worktree vs same folder) is a
   radio-tile dialog whose same-folder tile carries the collision
   warning. Whole-thread fork sits in the thread actions menu.
+- **Notes tabs.** The Notes title bar uses the shared tab strip: one
+  pinned Notes gallery tab with the feather glyph, followed by open note
+  tabs with each note's project dot (hollow ring for Global). Actions
+  stay contextual on the right (search, Display and New note on the
+  gallery; Pin, Share and More on a note), and the strip's trailing `+`
+  shows only while a note tab is active so New note never appears twice.
+  Note tabs open permanently (no italic preview slot), keep `dirty` dots
+  for save errors or conflicts only so autosave never flickers the close
+  slot, and switch without entrance animation. Right-click offers Close
+  tab, Close others, Close tabs to the right, and Close all; `Esc` blurs
+  the editor and stays on the tab, while `⌘1`, `⌘2–⌘9`, `⌃Tab`, `⌘W`,
+  and `⌘⇧T` match thread tabs.
 - **Keep awake.** The opt-in hold (Settings › Background, off by
   default) is one quiet switch row whose description carries the
   battery cost and, when there is one to report, the current state

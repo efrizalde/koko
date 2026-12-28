@@ -9,6 +9,13 @@ import { getNotes, recordNote, rpc, subscribeNotes } from './store.ts'
 export const AUTOSAVE_MS = 500
 interface Draft { title: string; body: string; baseRevision: number }
 interface Snapshot { note: Note | null; title: string; body: string; phase: 'loading' | 'ready' | 'missing' | 'error'; status: 'saved' | 'dirty' | 'saving' | 'error' | 'conflict'; error: Error | null; conflict: Note | null; epoch: number }
+const tabMetaListeners = new Set<() => void>()
+export function subscribeNoteTabMeta(listener: () => void) {
+  tabMetaListeners.add(listener)
+  return () => { tabMetaListeners.delete(listener) }
+}
+const notifyTabMeta = () => { tabMetaListeners.forEach((listener) => listener()) }
+
 export class NoteSession {
   private snap: Snapshot = { note: null, title: '', body: '', phase: 'loading', status: 'saved', error: null, conflict: null, epoch: 0 }
   private listeners = new Set<() => void>()
@@ -29,7 +36,11 @@ export class NoteSession {
   constructor(readonly id: string) { this.client = rpc(id); this.draftKey = `koko.notes.draft:env:note:${id}` }
   getSnapshot = () => this.snap
   subscribe = (l: () => void) => { this.listeners.add(l); return () => { this.listeners.delete(l) } }
-  private set(patch: Partial<Snapshot>) { this.snap = { ...this.snap, ...patch }; this.listeners.forEach((l) => l()) }
+  private set(patch: Partial<Snapshot>) {
+    this.snap = { ...this.snap, ...patch }
+    this.listeners.forEach((l) => l())
+    if (patch.title !== undefined || patch.status !== undefined) notifyTabMeta()
+  }
   private persist() { if (this.snap.note) save(this.draftKey, { title: this.snap.title, body: this.snap.body, baseRevision: this.snap.note.revision } satisfies Draft) }
   /** Leaving the environment: keep unsaved text as its draft (restored on return) and stop all timers. */
   retire() {
@@ -161,6 +172,7 @@ export class NoteSession {
 // Sessions survive a quick page switch while a save is in flight; clean idle
 // sessions are evicted, so visiting notes cannot grow memory without bound.
 const sessions = new Map<string, NoteSession>()
+export function peekNoteSession(id: string): NoteSession | undefined { return sessions.get(id) }
 export function noteSession(id: string) {
   let session = sessions.get(id)
   if (!session) { session = new NoteSession(id); sessions.set(id, session) }

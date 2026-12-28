@@ -69,7 +69,7 @@ try {
     app = await launch({ command: 'bun', args: [path.resolve('src/main.tsx')], env: { GPUIX_BACKGROUND: '1', KOKO_DATA_DIR: data, KOKO_APPEARANCE: appearance, NAPI_RS_NATIVE_LIBRARY_PATH: process.env.NAPI_RS_NATIVE_LIBRARY_PATH! } })
     await app.getByTestId('app-ready').waitFor({ timeoutMs: 30000 }); await pause(1500)
     await click('rail-notes'); await pause(500)
-    if (await app.getByTestId('notes-back').count()) { await click('notes-back'); await pause(300) }
+    if (await app.getByTestId('note-editor').count()) { await click('tab-notes-gallery'); await pause(300) }
     await app.screenshot({ path: `${out}/gallery-${appearance}.png` })
     console.log('open document', appearance)
     await click(`note-card-${ids[0]}`); await pause(500)
@@ -89,7 +89,7 @@ try {
       assert.ok(saved.body.includes('console.log(idea)'))
       await input.press('escape')
       await app.getByTestId('note-title').fill('Autosave verified')
-      await click('notes-back'); await pause(2000)
+      await click('tab-notes-gallery'); await pause(2000)
       assert.equal((await client.call('notes.get', { id: ids[0] })).note!.title, 'Autosave verified')
       // Gallery display/search and the menu's reversible delete/restore path.
       await click('notes-display'); await pause(150)
@@ -107,7 +107,7 @@ try {
       await click(`note-card-${ids[0]}`); await pause(300)
       await click('note-restore'); await pause(400)
       assert.ok(!(await client.call('notes.get', { id: ids[0] })).note!.deleted_at)
-      await click('notes-back'); await pause(250)
+      await click('tab-notes-gallery'); await pause(250)
       await click('notes-filter-all')
       await click('notes-display'); await pause(150)
       await click('notes-layout-gallery'); await pause(200)
@@ -144,7 +144,7 @@ try {
         console.log(await new Response(active.stdout).text()); assert.equal(await active.exited, 0)
       }
     }
-    if (await app.getByTestId('notes-back').count()) await click('notes-back')
+    if (await app.getByTestId('note-editor').count()) await click('tab-notes-gallery')
     await app.getByTestId('notes-search').fill('Inline reference verification'); await pause(500)
     await click(`note-card-${media.id}`)
     await app.getByTestId('note-image').waitFor({ timeoutMs: 15000 })
