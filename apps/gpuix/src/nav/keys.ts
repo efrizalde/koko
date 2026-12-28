@@ -8,7 +8,7 @@ import { paneRects } from '../split/Workspace.tsx'
 // needing attention (rebindable in Settings, `nav/attention.ts`), ⌘⇧C copy the active surface's link
 // or path (rebindable in Settings, #332, `nav/copySurface.ts`: a text selection wins, then the dock
 // or pulls page when they hold focus, else the focused tab). In-thread tabs (ADE-54): ⌘1 the chat, ⌘2–⌘9 the tabs (⌘9 the
-// last), ⌃Tab / ⌃⇧Tab cycle, ⌘W closes the tab (never the thread; on a split's chat
+// last), ⌃Tab / ⌃⇧Tab cycle, ⌘W closes the tab (never the thread, rebindable in Settings; on a split's chat
 // tab, the pane), ⌘⇧W closes the focused pane (rebindable in Settings), ⌘⇧T reopens the last closed one (rebindable in Settings),
 // ⌘\ / ⌘⇧\ move the tab into a new group (on the chat: a second thread pane; rebindable in Settings), ⌘⌥←/→/↑/↓ (Alt+Shift+arrows off
 // macOS, `isFocusGroupModifier`) focus the next group. They work while typing, like the desktop's
@@ -221,6 +221,8 @@ function terminalOwns(event: EventPayload): boolean {
   if (attention && isCustomized('next-attention') && chordMatches(attention, event)) return false
   const reopen = commandChord('reopen-tab')
   if (reopen && isCustomized('reopen-tab') && chordMatches(reopen, event)) return false
+  const closeTab = commandChord('close-tab')
+  if (closeTab && isCustomized('close-tab') && chordMatches(closeTab, event)) return false
   const closePane = commandChord('close-pane')
   if (closePane && isCustomized('close-pane') && chordMatches(closePane, event)) return false
   const copySurface = commandChord('copy-surface')
@@ -244,7 +246,6 @@ function shortcut(event: EventPayload): boolean {
   const home = nav.page === 'home' && !nav.settingsOpen
   if (m?.shift) return false
   if (home && !nav.paletteOpen && key && /^[1-9]$/.test(key)) return numberTab(Number(key))
-  if (key === 'w' && home && !nav.paletteOpen) return closeFocusedTab()
   return false
 }
 
@@ -430,6 +431,21 @@ function reopenTabShortcut(event: EventPayload): boolean {
   return reopenTab()
 }
 
+/** Close tab (#35): mod+w by default, rebindable in Settings. It acts
+ *  exactly where the fixed chord did, on the home page outside Settings
+ *  and the palette, and a bare hand-edited chord does not steal typing.
+ *  Consumed only when a tab actually closes. On macOS the shipped chord
+ *  arrives as the window close request instead of a key event, and that
+ *  path checks this binding too (`shell/CloseGuard.tsx`). */
+function closeTabShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  const chord = commandChord('close-tab')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  return closeFocusedTab()
+}
+
 /** Close pane (#35): mod+shift+w by default, rebindable in Settings. It
  *  acts exactly where the fixed chord did, on the home page outside
  *  Settings and the palette, and a bare hand-edited chord does not steal
@@ -465,7 +481,7 @@ export function onWindowKeyDown(event: EventPayload) {
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
   if (handleSwitcherKeyDown(event)) return
-  if (newChatShortcut(event) || searchShortcut(event) || settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || snoozeShortcut(event) || splitShortcut(event) || undoShortcut(event) || markUnreadShortcut(event) || nextAttentionShortcut(event) || reopenTabShortcut(event) || closePaneShortcut(event) || copySurfaceShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
+  if (newChatShortcut(event) || searchShortcut(event) || settingsShortcut(event) || panelShortcut(event) || dockShortcut(event) || snoozeShortcut(event) || splitShortcut(event) || undoShortcut(event) || markUnreadShortcut(event) || nextAttentionShortcut(event) || reopenTabShortcut(event) || closeTabShortcut(event) || closePaneShortcut(event) || copySurfaceShortcut(event) || toggleReadShortcut(event) || settleShortcut(event) || tabShortcut(event) || regionShortcut(event) || renameShortcut(event)) { setNav({ keyboardNav: true }); return }
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
@@ -474,7 +490,7 @@ export function onWindowKeyDown(event: EventPayload) {
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'go-back', 'go-forward', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-pane', 'copy-surface', 'open-parent-thread']) {
+  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'go-back', 'go-forward', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-tab', 'close-pane', 'copy-surface', 'open-parent-thread']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }

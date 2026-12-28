@@ -122,6 +122,13 @@ export const TAB_COMMANDS: readonly BindableCommand[] = [
   // the shipped chord still reaches the app from a focused terminal, and a
   // recorded chord is the explicit override (`nav/keys.ts`).
   { id: 'reopen-tab', label: 'Reopen tab', defaultChord: 'mod+shift+t', context: 'Thread tabs' },
+  // Close tab (#35): mod+w ships as the default, so a person whose
+  // terminal or window manager owns it can move or unassign it. Off macOS
+  // a focused terminal keeps the shipped Ctrl+W for its shell; a recorded
+  // chord is the explicit override (`nav/keys.ts`). On macOS the shipped
+  // chord arrives as the window close request, which closes the tab only
+  // while this binding still names it (`shell/CloseGuard.tsx`).
+  { id: 'close-tab', label: 'Close tab', defaultChord: 'mod+w', context: 'Thread tabs' },
   // Close pane (#35): mod+shift+w ships as the default, so a person whose
   // terminal or window manager owns it can move or unassign it. Off macOS
   // the shipped chord still reaches the app from a focused terminal, and a
@@ -290,7 +297,6 @@ export function chordCaps(chord: Chord): string[] {
  * platform gets a warning for a chord it does not use.
  */
 export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
-  { chord: 'mod+w', label: 'Close tab' },
   { chord: 'mod+enter', label: 'Steer or send and advance' },
   { chord: 'mod+=', label: 'Zoom in' },
   { chord: 'mod+-', label: 'Zoom out' },
