@@ -244,6 +244,26 @@ export function prepareSearchQuery(query: string): PreparedSearchQuery {
   };
 }
 
+/**
+ * Match a pre-folded candidate against a prepared query, for callers that
+ * keep a folded index and need no highlight ranges. Null when it does not
+ * match; otherwise whether it also matches with accents kept, so callers
+ * can rank exact matches first. The whole phrase wins when present;
+ * otherwise every separate word must appear somewhere in the candidate, in
+ * any order, so "fix login" finds the branch fix-login.
+ */
+export function matchFoldedSearchText(
+  folded: string,
+  exact: string,
+  query: PreparedSearchQuery,
+): boolean | null {
+  if (!query.folded) return null;
+  if (folded.includes(query.folded)) return exact.includes(query.exact);
+  const words = query.terms.length > 1 ? query.terms : query.parts;
+  if (!words.length || !words.every((word) => folded.includes(word))) return null;
+  return query.exactTerms.length > 1 && query.exactTerms.every((word) => exact.includes(word));
+}
+
 function occurrenceRanges(prepared: PreparedSearchText, needle: string): SearchMatchRange[] {
   const ranges: SearchMatchRange[] = [];
   let from = 0;

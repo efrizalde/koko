@@ -52,7 +52,7 @@ import { fileParts, groupDiffRows, GroupEnvironmentRows, groupDirty, RepoHeader,
 import { openQuietly } from '../platform/os.ts'
 import { publishSurfaceReference } from '../nav/copySurface.ts'
 import { changedFileFor, clearDiffFocus, focusedOpenFiles, useDiffFocusRequest } from './diffFocus.ts'
-import { foldSearchText, prepareSearchQuery } from '../../../../packages/koko-client/src/searchText.ts'
+import { foldSearchText, matchFoldedSearchText, prepareSearchQuery } from '../../../../packages/koko-client/src/searchText.ts'
 import { toast } from '../shell/toasts.tsx'
 import { aheadLabel, batchVerbLabel, beginGitWrite, defaultIncludeUnstaged, discardBatchWarning, discardWarning, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, nextFileSelection, pruneFileSelection, selectedBatchPaths, selectionBlockerLine, stagedFiles, stagingBlocker, subscribeGitWrites, type FileSelectionClick } from '../environment/commitActions.ts'
 import { copyText } from '../transcript/store.ts'
@@ -132,8 +132,9 @@ export function DiffBaseMenu({ bases, base, automatic, onPick }: { bases: Branch
     const exact = []
     const folded = []
     for (const entry of index) {
-      if (!entry.folded.includes(needle.folded)) continue
-      if (entry.exact.includes(needle.exact)) exact.push(entry.branch)
+      const match = matchFoldedSearchText(entry.folded, entry.exact, needle)
+      if (match === null) continue
+      if (match) exact.push(entry.branch)
       else folded.push(entry.branch)
     }
     return exact.concat(folded)
