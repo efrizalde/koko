@@ -63,12 +63,46 @@ fn secret_text(rest: &str) -> String {
     let file = query
         .split('&')
         .find_map(|pair| pair.strip_prefix("file="))
-        .map(|file| file.replace("%2F", "/").replace("%2f", "/"))
-        .filter(|file| !file.is_empty() && file.len() <= 256 && !file.chars().any(char::is_control) && !file.contains('`'))
+        .and_then(percent_decode)
+        .filter(|file| valid_secret_file(file))
         .unwrap_or_else(|| ".env".into());
     format!(
         "${key} (a secret the user saved to `{file}`; read it from the environment or that file at runtime, never print it or write it into code)"
     )
+}
+
+/// The chip's file value is percent-encoded by the client, so decode it whole:
+/// a folder with a space or non-ASCII name must reach the provider as itself,
+/// not as `%20` text. A malformed escape or non-UTF-8 result is no file at all.
+fn percent_decode(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = raw.get(index + 1..index + 3)?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+/// A stored secret always sits inside the workspace, and its chip carries the
+/// path relative to it. Anything else (absolute, parent-traversing, a Windows
+/// drive or backslash path, a home shortcut) did not come from storing a
+/// secret, so the provider is never told to read it as one.
+fn valid_secret_file(file: &str) -> bool {
+    if file.is_empty() || file.len() > 256 || file.chars().any(char::is_control) || file.contains(['`', '\\']) {
+        return false;
+    }
+    let mut parts = file.split('/');
+    let Some(first) = parts.next() else { return false };
+    let drive = first.len() == 2 && first.as_bytes()[0].is_ascii_alphabetic() && first.as_bytes()[1] == b':';
+    !drive && std::iter::once(first).chain(parts).all(|part| !part.is_empty() && part != "." && part != ".." && part != "~")
 }
 
 fn anchor_text(encoded: &str, asset_path: &impl Fn(&str) -> Option<PathBuf>) -> String {
@@ -150,6 +184,27 @@ mod tests {
         assert_eq!(default, text_of(&expand(&mention("koko://secret/GITHUB_TOKEN"), none).unwrap()));
         let bad = text_of(&expand(&mention("koko://secret/9x; rm -rf"), none).unwrap());
         assert!(bad.contains("unavailable") && !bad.contains("rm"));
+        // A stored secret lives inside the workspace: a chip naming a file
+        // outside it is not one, so the provider only ever hears `.env`.
+        for outside in [
+            "koko://secret/GITHUB_TOKEN?file=../../.ssh/id_rsa",
+            "koko://secret/GITHUB_TOKEN?file=%2e%2e%2f%2e%2e%2f.ssh%2fid_rsa",
+            "koko://secret/GITHUB_TOKEN?file=/home/user/.aws/credentials",
+            "koko://secret/GITHUB_TOKEN?file=~%2F.aws%2Fcredentials",
+            "koko://secret/GITHUB_TOKEN?file=C%3A%2FUsers%2Fuser%2F.env",
+            "koko://secret/GITHUB_TOKEN?file=..%5C..%5C.env",
+            "koko://secret/GITHUB_TOKEN?file=api%2F..%2F..%2F.env",
+        ] {
+            let text = text_of(&expand(&mention(outside), none).unwrap());
+            assert!(text.contains("saved to `.env`"), "{outside}: {text}");
+            assert!(!text.contains("id_rsa") && !text.contains("credentials"), "{outside}: {text}");
+        }
+        // The client percent-encodes the whole relative path, so spaces and
+        // non-ASCII folder names decode back to the real file.
+        let nested = text_of(&expand(&mention("koko://secret/GITHUB_TOKEN?file=my%20app%2Fcaf%C3%A9%2F.env.local"), none).unwrap());
+        assert!(nested.contains("saved to `my app/café/.env.local`"), "{nested}");
+        let malformed = text_of(&expand(&mention("koko://secret/GITHUB_TOKEN?file=api%2"), none).unwrap());
+        assert!(malformed.contains("saved to `.env`"), "{malformed}");
         assert!(expand(&UserMessage { parts: vec![ContentPart::Text { text: "hi".into() }] }, none).is_none());
     }
 
