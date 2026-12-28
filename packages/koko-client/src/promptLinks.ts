@@ -110,6 +110,9 @@ export function promptLinkRepoRemote(value: string | undefined): string | undefi
     // A plain `owner/repo` or folder path has no dotted host segment.
     if (!host.includes(".")) return undefined
   }
+  // A query or fragment on a bare or scp-like value is not part of the
+  // origin, and can carry a credential that must never match or show.
+  path = path.split(/[?#]/)[0]!
   host = host.toLowerCase().split(":")[0]!.replace(/^www\./, "")
   host = HOST_ALIASES[host] ?? host
   if (!/^[a-z0-9.-]+$/.test(host) || host.startsWith(".") || host.endsWith(".")) return undefined
@@ -132,7 +135,7 @@ export function promptLinkRepoRemote(value: string | undefined): string | undefi
 /** How a named repo reads in a refusal: its origin, never a credential. */
 export function promptLinkRepoLabel(value: string): string {
   return promptLinkRepoRemote(value)
-    ?? value.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]+@/i, "$1").replace(/^[^/@]+@/, "")
+    ?? value.split(/[?#]/)[0]!.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]+@/i, "$1").replace(/^[^/@]+@/, "")
 }
 
 export interface PromptLinkProjectLike {
