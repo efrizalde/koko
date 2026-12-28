@@ -196,7 +196,8 @@ function Browser({
           )}
         </View>
       </View>
-      {shown ? <View style={{ flexGrow: 1 }} /> : null}
+      {/* A tall page or an open keyboard takes the spare room, never the home indicator's. */}
+      {shown ? <View style={{ flexGrow: 1, minHeight: insets.bottom }} /> : null}
     </>
   );
 }
