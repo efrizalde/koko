@@ -261,6 +261,10 @@ function terminalOwns(event: EventPayload): boolean {
     const split = commandChord(id)
     if (split && isCustomized(id) && chordMatches(split, event)) return false
   }
+  for (let n = 1; n <= 9; n++) {
+    const tab = commandChord(`tab-${n}`)
+    if (tab && isCustomized(`tab-${n}`) && chordMatches(tab, event)) return false
+  }
   for (const id of ['zoom-in', 'zoom-out', 'actual-size']) {
     const zoom = commandChord(id)
     if (zoom && isCustomized(id) && chordMatches(zoom, event)) return false
@@ -268,6 +272,22 @@ function terminalOwns(event: EventPayload): boolean {
   if (isMacKeys() || !terminalHasFocus()) return false
   const m = event.modifiers
   return (isPrimaryChord(m) && event.key !== 'tab' && !shippedZoomId(event)) || isAltOnly(m)
+}
+
+/** Tab numbers (#35): mod+1 to mod+9 by default, rebindable in Settings.
+ *  They act exactly where the fixed chords did, on the home page outside
+ *  Settings and the palette, and a bare hand-edited chord does not steal
+ *  typing. Consumed only when a tab actually opens. */
+function numberTabShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  for (let n = 1; n <= 9; n++) {
+    const chord = commandChord(`tab-${n}`)
+    if (!chord || !chordMatches(chord, event)) continue
+    if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+    return numberTab(n)
+  }
+  return false
 }
 
 function shortcut(event: EventPayload): boolean {
@@ -279,7 +299,6 @@ function shortcut(event: EventPayload): boolean {
   const notes = notesTabsInView()
   if (m?.shift) return false
   if (notes && key && /^[1-9]$/.test(key)) return numberNoteTab(Number(key))
-  if (home && !nav.paletteOpen && key && /^[1-9]$/.test(key)) return numberTab(Number(key))
   return false
 }
 
@@ -532,12 +551,12 @@ export function onWindowKeyDown(event: EventPayload) {
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
-  if (!shortcut(event) && !historyShortcut(event) && !parentShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
+  if (!numberTabShortcut(event) && !shortcut(event) && !historyShortcut(event) && !parentShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
 }
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['reset-color-theme', 'next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'go-back', 'go-forward', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-tab', 'close-pane', 'copy-surface', 'open-parent-thread', 'zoom-in', 'zoom-out', 'actual-size']) {
+  for (const id of ['reset-color-theme', 'next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'go-back', 'go-forward', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-tab', 'close-pane', 'copy-surface', 'open-parent-thread', 'zoom-in', 'zoom-out', 'actual-size', 'tab-1', 'tab-2', 'tab-3', 'tab-4', 'tab-5', 'tab-6', 'tab-7', 'tab-8', 'tab-9']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }

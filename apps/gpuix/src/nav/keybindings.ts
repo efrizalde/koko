@@ -143,6 +143,12 @@ export const TAB_COMMANDS: readonly BindableCommand[] = [
   // recorded chord is the explicit override (`nav/keys.ts`).
   { id: 'split-right', label: 'Split right', defaultChord: 'mod+\\', context: 'Thread tabs' },
   { id: 'split-down', label: 'Split down', defaultChord: 'mod+shift+\\', context: 'Thread tabs' },
+  // Tab numbers (#35): mod+1 to mod+9 ship as defaults (the first is the
+  // chat, the ninth is the last tab), so a person whose window manager owns
+  // them can move or unassign each one. Off macOS a focused terminal keeps
+  // a shipped Ctrl+number for its shell; a recorded chord is the explicit
+  // override (`nav/keys.ts`).
+  ...Array.from({ length: 9 }, (_, i) => ({ id: `tab-${i + 1}`, label: `Tab ${i + 1}`, defaultChord: `mod+${i + 1}`, context: 'Thread tabs' })),
 ]
 
 /** Cycling focus areas (#35): F6 and Shift+F6 ship as defaults, so a person
@@ -314,7 +320,6 @@ export function chordCaps(chord: Chord): string[] {
  */
 export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+enter', label: 'Steer or send and advance' },
-  ...Array.from({ length: 9 }, (_, i) => ({ chord: `mod+${i + 1}`, label: `Tab ${i + 1}` })),
 ]
 
 /** The built-in a chord collides with, if any. */

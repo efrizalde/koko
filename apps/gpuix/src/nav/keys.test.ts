@@ -399,6 +399,81 @@ describe('bindable reopen tab', () => {
   })
 })
 
+describe('bindable tab numbers', () => {
+  const setup = () => {
+    startSplitView()
+    setPane(getFocusedPaneId(), { selectedId: 'tab-number-a' })
+    openTab('tab-number-a', { kind: 'preview' })
+    const leaf = getFocusedPaneId()
+    expect(getGroup(leaf).active).toBe('preview')
+    return leaf
+  }
+  test('the shipped chords open by number, a recorded chord moves one, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    const leaf = setup()
+    press('1', { cmd: true })
+    expect(getGroup(leaf).active).toBe('chat')
+    expect(getNav().keyboardNav).toBe(true)
+    press('2', { cmd: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    press('1', { cmd: true })
+    press('9', { cmd: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    setCommandBinding('tab-1', 'mod+shift+y')
+    press('1', { cmd: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    setNav({ paletteOpen: false, settingsOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    setNav({ settingsOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('chat')
+    press('2', { cmd: true })
+    setCommandBinding('tab-1', null)
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    resetAllBindings()
+    press('1', { cmd: true })
+    expect(getGroup(leaf).active).toBe('chat')
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('tab-1', '1')
+    const leaf = setup()
+    noteEditableFocus(true)
+    try {
+      press('1', {})
+      expect(getGroup(leaf).active).toBe('preview')
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('1', {})
+    expect(getGroup(leaf).active).toBe('chat')
+    resetAllBindings()
+  })
+  test('off macOS a focused terminal keeps the shipped chord; a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    const leaf = setup()
+    noteTerminalFocus(true)
+    try {
+      press('1', { ctrl: true })
+      expect(getGroup(leaf).active).toBe('preview')
+      setCommandBinding('tab-1', 'alt+1')
+      press('1', { alt: true })
+      expect(getGroup(leaf).active).toBe('chat')
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
 describe('assignable toggle thread read/unread', () => {
   beforeEach(() => { restore = setKeyPlatform('darwin') })
   test('unbound by default; a bound chord flips the open thread marker', () => {
