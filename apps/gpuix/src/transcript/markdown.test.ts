@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { codeMoreLabel, collectReferenceDefinitions, lineChunks, linkedVideos, markdownParts, referenceDefinitionText, resolveCrossBlockFootnotes, splitImages, textChunks, withReferenceDefinitions } from './markdown.tsx'
+import { codeMoreLabel, collectReferenceDefinitions, lineChunks, linkedVideos, markdownParts, referenceDefinitionText, resolveCrossBlockFootnotes, splitImages, textChunks, visibleCodeChunks, withReferenceDefinitions } from './markdown.tsx'
 import { videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 import { createStreamingSplitter, splitSpecialBlocks, splitStreamingSettledTail } from '../../../../packages/koko-client/src/specialFences.ts'
 import { releaseMermaid, renderMermaid } from './mermaid.ts'
@@ -33,7 +33,16 @@ describe('bounded transcript Markdown', () => {
     expect(codeMoreLabel(long, lineChunks(long)[0]!)).toBe('Show remaining code')
   })
 
-  test('expanded code chunks preserve the entire source and bound each native node', () => {
+  test('expanding unwrapped code keeps both sides of the preview boundary in one scroller', () => {
+    const source = ('x'.repeat(180) + '\n').repeat(70)
+    const chunks = lineChunks(source)
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(visibleCodeChunks(source, chunks, false, false, false)).toEqual([chunks[0]!])
+    expect(visibleCodeChunks(source, chunks, true, false, false)).toEqual([source])
+    expect(visibleCodeChunks(source, chunks, true, true, false)).toBe(chunks)
+    expect(visibleCodeChunks(source, chunks, true, false, true)).toBe(chunks)
+  })
+  test('wrapped code chunks preserve the entire source and bound each native node', () => {
     const source = Array.from({ length: 5000 }, (_, i) => `const value${i} = ${i};`).join('\n')
     const chunks = lineChunks(source)
     expect(chunks.join('')).toBe(source)
