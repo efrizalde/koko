@@ -71,6 +71,12 @@ export async function listSshHosts(file?: string) { return (await readSshConfigH
 export function explain(target: string, code: number | null, stderr: string) {
   const host = target.split('@').at(-1) ?? target, detail = stderr.trim()
   if (/sh.*(not found|not recognized)|not recognized.*sh/i.test(detail)) return 'This SSH account uses a Windows shell. Install Koko from a release archive after verifying its detached signature with a separately trusted key, configure a persistent Windows service, then add its pairing invitation. Automatic Windows SSH installation is not supported.'
+  // The port never connecting and the handshake stalling after it connected need different fixes, so they read differently.
+  const connect = /connect to host (\S+) port (\d+): (.+)/.exec(detail)
+  if (connect && /timed out|No route to host|Network is unreachable/i.test(connect[3]!)) return `${connect[1]} port ${connect[2]} never answered. Check the address, and that no firewall or security group blocks that port`
+  if (connect && /refused/i.test(connect[3]!)) return `${connect[1]} refused the connection on port ${connect[2]}. Check that SSH runs there and listens on that port`
+  if (/timed out during banner exchange/i.test(detail)) return `${target} accepted the connection, but its SSH service did not answer in time. The service may be down or overloaded`
+  if (/kex_exchange_identification|Connection closed by .* port \d+|Connection reset by/i.test(detail)) return `${target} closed the connection before SSH could start. Its SSH service may be restarting, or it does not accept this address`
   if (detail.includes('Permission denied')) return `SSH could not sign in to ${target} without a password. Copy your key there with \`ssh-copy-id ${target}\` or load it in ssh-agent, then try again`
   if (/Could not resolve hostname|Name or service not known/.test(detail)) return `Unable to resolve ${host}. Check the address`
   if (/REVOKED HOST KEY/.test(detail)) return `The SSH host key for ${host} is revoked. Koko will not connect to it`
