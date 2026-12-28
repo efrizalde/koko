@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import {
+  clipConstellationEdge,
   computeConstellationLayout,
   deriveSwarmEdges,
   deriveWorkstreamProgress,
@@ -159,7 +160,7 @@ describe("swarm helpers", () => {
     expect(handoff?.recent).toBe(true)
   })
 
-  test("computeConstellationLayout centers coordinator and respects bounds", () => {
+  test("computeConstellationLayout arranges 2 workers in a triangle and keeps 3+ centered", () => {
     const members = [
       member({ name: "coordinator", role: "coordinator", status: "waiting" }),
       member({ name: "backend", status: "working" }),
@@ -169,8 +170,14 @@ describe("swarm helpers", () => {
     const hidden = computeConstellationLayout(members, 360, 180, { padX: 60, padY: 30 })
     expect(hidden.nodes.map((n) => n.member.name)).toEqual(["coordinator", "backend", "ui"])
     const hub = hidden.nodes.find((n) => n.isHub)!
+    const backend = hidden.nodes.find((n) => n.member.name === "backend")!
+    const ui = hidden.nodes.find((n) => n.member.name === "ui")!
     expect(hub.x).toBe(180)
-    expect(hub.y).toBe(90)
+    expect(hub.y).toBeLessThan(90)
+    expect(backend.x).toBeLessThan(hub.x)
+    expect(ui.x).toBeGreaterThan(hub.x)
+    expect(backend.y).toBeGreaterThan(hub.y)
+    expect(ui.y).toBeGreaterThan(hub.y)
     for (const node of hidden.nodes) {
       expect(node.x).toBeGreaterThanOrEqual(60 - 0.01)
       expect(node.x).toBeLessThanOrEqual(300 + 0.01)
@@ -180,6 +187,47 @@ describe("swarm helpers", () => {
 
     const shown = computeConstellationLayout(members, 360, 180, { showKilled: true, padX: 60, padY: 30 })
     expect(shown.nodes).toHaveLength(4)
+    const shownHub = shown.nodes.find((n) => n.isHub)!
+    expect(shownHub.x).toBe(180)
+    expect(shownHub.y).toBe(90)
+  })
+
+  test("clipConstellationEdge keeps endpoints strictly outside both node pills", () => {
+    const pillWidth = 104
+    const pillHeight = 30
+    const gap = 5
+    const halfW = pillWidth / 2 + gap
+    const halfH = pillHeight / 2 + gap
+    const from = { x: 100, y: 120, isHub: false }
+    const to = { x: 260, y: 120, isHub: false }
+    const clipped = clipConstellationEdge(from, to, {
+      cx: 180,
+      cy: 80,
+      pillWidth,
+      pillHeight,
+      gap,
+      betweenWorkers: true,
+    })
+    expect(Math.abs(clipped.start.x - from.x) >= halfW - 0.1 || Math.abs(clipped.start.y - from.y) >= halfH - 0.1).toBe(true)
+    expect(Math.abs(clipped.end.x - to.x) >= halfW - 0.1 || Math.abs(clipped.end.y - to.y) >= halfH - 0.1).toBe(true)
+    expect(clipped.start.x).toBeLessThan(clipped.end.x)
+    expect(clipped.ctrl.y).toBeGreaterThan(from.y)
+
+    const diag = clipConstellationEdge(
+      { x: 200, y: 50, isHub: true },
+      { x: 100, y: 140, isHub: false },
+      { cx: 200, cy: 95, pillWidth: 142, pillHeight: 40, gap: 6 },
+    )
+    expect(Math.abs(diag.start.x - 200) >= 76.9 || Math.abs(diag.start.y - 50) >= 25.9).toBe(true)
+    expect(Math.abs(diag.end.x - 100) >= 76.9 || Math.abs(diag.end.y - 140) >= 25.9).toBe(true)
+
+    const asym = clipConstellationEdge(
+      { x: 80, y: 100, isHub: false },
+      { x: 260, y: 100, isHub: false },
+      { cx: 170, cy: 60, pillWidth: 116, fromWidth: 60, toWidth: 112, pillHeight: 34, gap: 5, betweenWorkers: true },
+    )
+    expect(Math.abs(asym.start.x - 80)).toBeCloseTo(35, 1)
+    expect(Math.abs(asym.end.y - 100)).toBeCloseTo(22, 1)
   })
 
   test("deriveWorkstreamProgress and formatSwarmSteerPrompt handle all states", () => {

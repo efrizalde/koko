@@ -17,8 +17,9 @@ import Animated, {
   withRepeat,
   withTiming,
 } from "react-native-reanimated";
-import Svg, { Circle, Ellipse, Path } from "react-native-svg";
+import Svg, { Circle, Ellipse, Path, Rect } from "react-native-svg";
 import {
+  clipConstellationEdge,
   computeConstellationLayout,
   deriveSwarmEdges,
   deriveWorkstreamProgress,
@@ -43,7 +44,7 @@ import { Segmented } from "../ui/Segmented";
 import { StatusGlyph } from "../ui/TaskGlyphs";
 import { radius, space, useTheme } from "../ui/theme";
 
-const AnimatedCircle = Animated.createAnimatedComponent(Circle);
+const AnimatedRect = Animated.createAnimatedComponent(Rect);
 
 // Scroll room under the last card so it clears the steer bar at scroll end,
 // whichever caller padded the content.
@@ -283,16 +284,20 @@ export function SwarmBoard({
   );
 }
 
-function PulseRing({
+function PulseAura({
   cx,
   cy,
-  baseR,
+  width,
+  height,
+  rx,
   color,
   delayMs = 0,
 }: {
   cx: number;
   cy: number;
-  baseR: number;
+  width: number;
+  height: number;
+  rx: number;
   color: string;
   delayMs?: number;
 }) {
@@ -319,19 +324,30 @@ function PulseRing({
     };
   }, [moving, progress, delayMs]);
 
-  const animatedProps = useAnimatedProps(() => ({
-    r: baseR + progress.value * 14,
-    strokeOpacity: moving ? (1 - progress.value) * 0.55 : 0.35,
-  }));
+  const animatedProps = useAnimatedProps(() => {
+    const pad = 3 + progress.value * 9;
+    return {
+      x: cx - width / 2 - pad,
+      y: cy - height / 2 - pad,
+      width: width + pad * 2,
+      height: height + pad * 2,
+      rx: rx + pad,
+      ry: rx + pad,
+      strokeOpacity: moving ? (1 - progress.value) * 0.55 : 0.35,
+    };
+  });
 
   return (
-    <AnimatedCircle
-      cx={cx}
-      cy={cy}
-      r={baseR}
+    <AnimatedRect
+      x={cx - width / 2 - 3}
+      y={cy - height / 2 - 3}
+      width={width + 6}
+      height={height + 6}
+      rx={rx + 3}
+      ry={rx + 3}
       fill="none"
       stroke={color}
-      strokeWidth={1.5}
+      strokeWidth={1.4}
       animatedProps={animatedProps}
     />
   );
@@ -353,6 +369,7 @@ function SwarmConstellationCard({
   const height = 196;
   const pillW = 116;
   const pillH = 34;
+  const mobilePillWidth = (name: string) => Math.round(Math.min(pillW, Math.max(58, name.length * 7.5 + 40)));
 
   const onLayout = (event: LayoutChangeEvent) => {
     const next = Math.max(240, Math.round(event.nativeEvent.layout.width));
@@ -420,37 +437,67 @@ function SwarmConstellationCard({
           const from = nodeMap.get(edge.from);
           const to = nodeMap.get(edge.to);
           if (!from || !to) return null;
-          const mx = (from.x + to.x) / 2;
-          const my = (from.y + to.y) / 2;
-          const dx = to.x - from.x;
-          const dy = to.y - from.y;
-          const len = Math.hypot(dx, dy) || 1;
-          const sign = idx % 2 === 0 ? 1 : -1;
-          const bend = Math.min(18, len * 0.14) * sign;
-          const cx = mx + (-dy / len) * bend;
-          const cy = my + (dx / len) * bend;
+          const clipped = clipConstellationEdge(from, to, {
+            cx: layout.cx,
+            cy: layout.cy,
+            pillWidth: pillW,
+            fromWidth: mobilePillWidth(edge.from),
+            toWidth: mobilePillWidth(edge.to),
+            pillHeight: pillH,
+            gap: 5,
+            index: idx,
+            betweenWorkers: !from.isHub && !to.isHub,
+          });
           const focused =
             (selectedMember && (edge.from === selectedMember || edge.to === selectedMember)) ||
             (!selectedMember && (edge.recent || edge.kind === "handoff"));
+          const strokeColor = focused ? colors.accent : colors.line;
           return (
             <Path
               key={edge.id}
-              d={`M${from.x.toFixed(1)} ${from.y.toFixed(1)} Q${cx.toFixed(1)} ${cy.toFixed(1)} ${to.x.toFixed(1)} ${to.y.toFixed(1)}`}
+              d={`M${clipped.start.x.toFixed(1)} ${clipped.start.y.toFixed(1)} Q${clipped.ctrl.x.toFixed(1)} ${clipped.ctrl.y.toFixed(1)} ${clipped.end.x.toFixed(1)} ${clipped.end.y.toFixed(1)}`}
               fill="none"
-              stroke={focused ? colors.accent : colors.line}
-              strokeOpacity={focused ? 0.6 : 0.9}
+              stroke={strokeColor}
+              strokeOpacity={focused ? 0.65 : 0.9}
               strokeWidth={focused ? 1.6 : 1.1}
+              strokeLinecap="round"
             />
           );
+        })}
+        {edges.map((edge, idx) => {
+          const from = nodeMap.get(edge.from);
+          const to = nodeMap.get(edge.to);
+          if (!from || !to) return null;
+          const focused =
+            (selectedMember && (edge.from === selectedMember || edge.to === selectedMember)) ||
+            (!selectedMember && (edge.recent || edge.kind === "handoff"));
+          if (!focused) return null;
+          const clipped = clipConstellationEdge(from, to, {
+            cx: layout.cx,
+            cy: layout.cy,
+            pillWidth: pillW,
+            fromWidth: mobilePillWidth(edge.from),
+            toWidth: mobilePillWidth(edge.to),
+            pillHeight: pillH,
+            gap: 5,
+            index: idx,
+            betweenWorkers: !from.isHub && !to.isHub,
+          });
+          return [
+            <Circle key={`${edge.id}-s`} cx={clipped.start.x} cy={clipped.start.y} r={2} fill={colors.accent} fillOpacity={0.75} />,
+            <Circle key={`${edge.id}-e`} cx={clipped.end.x} cy={clipped.end.y} r={2} fill={colors.accent} fillOpacity={0.75} />,
+          ];
         })}
         {layout.nodes
           .filter((node) => node.member.status === "working")
           .map((node) => (
-            <PulseRing
+            <PulseAura
               key={`pulse-${node.member.name}`}
               cx={node.x}
               cy={node.y}
-              baseR={19}
+              width={mobilePillWidth(node.member.name)}
+              height={pillH}
+              rx={pillH / 2}
               color={colors.accent}
             />
           ))}
@@ -459,7 +506,7 @@ function SwarmConstellationCard({
       {layout.nodes.map((node) => {
         const selected = selectedMember === node.member.name;
         const dimmed = !!selectedMember && !neighbors.has(node.member.name);
-        const nodePillW = Math.round(Math.min(pillW, Math.max(58, node.member.name.length * 7.5 + 40)));
+        const nodePillW = mobilePillWidth(node.member.name);
         return (
           <Tap
             key={node.member.conversation_id || node.member.name}

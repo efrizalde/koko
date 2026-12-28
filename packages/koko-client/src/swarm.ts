@@ -294,30 +294,52 @@ export function computeConstellationLayout(
     };
   }
 
+  const clamp = (x: number, y: number) => ({
+    x: Math.min(width - padX, Math.max(padX, x)),
+    y: Math.min(height - padY, Math.max(padY, y)),
+  });
+
   const nodes: SwarmConstellationNode[] = [];
   if (hubIndex >= 0) {
     const hub = sorted[hubIndex]!;
-    nodes.push({ member: hub, x: cx, y: cy, isHub: true, angle: 0 });
     const ring = sorted.filter((_, idx) => idx !== hubIndex);
-    const startAngle = ring.length >= 2 && ring.length <= 6 && ring.length !== 3 ? -Math.PI * 0.75 : -Math.PI / 2;
-    ring.forEach((member, idx) => {
-      const angle = startAngle + (idx * 2 * Math.PI) / ring.length;
-      nodes.push({
-        member,
-        x: cx + rx * Math.cos(angle),
-        y: cy + ry * Math.sin(angle),
-        isHub: false,
-        angle,
+    if (ring.length === 1) {
+      const left = clamp(cx - rx * 0.56, cy);
+      const right = clamp(cx + rx * 0.56, cy);
+      nodes.push({ member: hub, x: left.x, y: left.y, isHub: true, angle: 0 });
+      nodes.push({ member: ring[0]!, x: right.x, y: right.y, isHub: false, angle: 0 });
+    } else if (ring.length === 2) {
+      // Balanced triangle so coordinator never sits on the edge between the two workers.
+      const top = clamp(cx, cy - ry * 0.62);
+      const bottomLeft = clamp(cx - rx * 0.78, cy + ry * 0.58);
+      const bottomRight = clamp(cx + rx * 0.78, cy + ry * 0.58);
+      nodes.push({ member: hub, x: top.x, y: top.y, isHub: true, angle: 0 });
+      nodes.push({ member: ring[0]!, x: bottomLeft.x, y: bottomLeft.y, isHub: false, angle: Math.PI * 0.75 });
+      nodes.push({ member: ring[1]!, x: bottomRight.x, y: bottomRight.y, isHub: false, angle: Math.PI * 0.25 });
+    } else {
+      nodes.push({ member: hub, x: cx, y: cy, isHub: true, angle: 0 });
+      const startAngle = ring.length === 3 ? -Math.PI / 2 : -Math.PI * 0.75;
+      ring.forEach((member, idx) => {
+        const angle = startAngle + (idx * 2 * Math.PI) / ring.length;
+        const pos = clamp(cx + rx * Math.cos(angle), cy + ry * Math.sin(angle));
+        nodes.push({
+          member,
+          x: pos.x,
+          y: pos.y,
+          isHub: false,
+          angle,
+        });
       });
-    });
+    }
   } else {
     const startAngle = sorted.length >= 2 && sorted.length <= 6 && sorted.length !== 3 ? -Math.PI * 0.75 : -Math.PI / 2;
     sorted.forEach((member, idx) => {
       const angle = startAngle + (idx * 2 * Math.PI) / sorted.length;
+      const pos = clamp(cx + rx * Math.cos(angle), cy + ry * Math.sin(angle));
       nodes.push({
         member,
-        x: cx + rx * Math.cos(angle),
-        y: cy + ry * Math.sin(angle),
+        x: pos.x,
+        y: pos.y,
         isHub: false,
         angle,
       });
@@ -325,6 +347,95 @@ export function computeConstellationLayout(
   }
 
   return { width, height, cx, cy, rx, ry, nodes };
+}
+
+export interface ClippedConstellationEdge {
+  start: { x: number; y: number };
+  ctrl: { x: number; y: number };
+  end: { x: number; y: number };
+}
+
+/**
+ * Compute a quadratic Bezier edge whose endpoints stop cleanly outside both node pills.
+ */
+export function clipConstellationEdge(
+  from: { x: number; y: number; isHub?: boolean },
+  to: { x: number; y: number; isHub?: boolean },
+  options: {
+    cx: number;
+    cy: number;
+    pillWidth: number;
+    pillHeight: number;
+    fromWidth?: number;
+    toWidth?: number;
+    gap?: number;
+    index?: number;
+    betweenWorkers?: boolean;
+  },
+): ClippedConstellationEdge {
+  const gap = options.gap ?? 5;
+  const index = options.index ?? 0;
+  const fromHalfW = (options.fromWidth ?? options.pillWidth) / 2 + gap;
+  const toHalfW = (options.toWidth ?? options.pillWidth) / 2 + gap;
+  const halfH = options.pillHeight / 2 + gap;
+
+  const mx = (from.x + to.x) / 2;
+  const my = (from.y + to.y) / 2;
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len;
+  const ny = dx / len;
+  const sign = index % 2 === 0 ? 1 : -1;
+
+  let bendX = 0;
+  let bendY = 0;
+  if (options.betweenWorkers) {
+    const outX = mx - options.cx;
+    const outY = my - options.cy;
+    const outLen = Math.hypot(outX, outY);
+    const arc = Math.min(36, len * 0.22);
+    if (outLen > 10) {
+      bendX = (outX / outLen) * arc;
+      bendY = (outY / outLen) * arc;
+    } else {
+      const dirSign = ny >= 0 ? 1 : -1;
+      bendX = nx * dirSign * arc;
+      bendY = ny * dirSign * arc;
+    }
+  } else {
+    const outX = mx - options.cx;
+    const outY = my - options.cy;
+    const outLen = Math.hypot(outX, outY);
+    const arc = Math.min(18, len * 0.12);
+    if (outLen > 10) {
+      bendX = (outX / outLen) * arc * 0.7;
+      bendY = (outY / outLen) * arc * 0.7;
+    } else {
+      bendX = nx * sign * arc;
+      bendY = ny * sign * arc;
+    }
+  }
+
+  const rawCtrl = { x: mx + bendX, y: my + bendY };
+  const intersect = (origin: { x: number; y: number }, target: { x: number; y: number }, boxHalfW: number) => {
+    const vx = target.x - origin.x;
+    const vy = target.y - origin.y;
+    const denom = Math.max(Math.abs(vx) / boxHalfW, Math.abs(vy) / halfH, 1e-6);
+    const t = Math.min(1 / denom, 0.98);
+    return { x: origin.x + vx * t, y: origin.y + vy * t };
+  };
+
+  const start = intersect(from, rawCtrl, fromHalfW);
+  const end = intersect(to, rawCtrl, toHalfW);
+  const clippedLen = Math.hypot(end.x - start.x, end.y - start.y);
+  const ratio = Math.min(1, clippedLen / len);
+  const ctrl = {
+    x: (start.x + end.x) / 2 + bendX * Math.max(0.35, ratio) * 0.85,
+    y: (start.y + end.y) / 2 + bendY * Math.max(0.35, ratio) * 0.85,
+  };
+
+  return { start, ctrl, end };
 }
 
 export interface SwarmWorkstreamProgress {

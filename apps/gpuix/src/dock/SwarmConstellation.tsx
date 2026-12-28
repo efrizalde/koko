@@ -1,5 +1,6 @@
 import { useMemo, useRef } from 'react'
 import {
+  clipConstellationEdge,
   computeConstellationLayout,
   deriveSwarmEdges,
   type SwarmEdge,
@@ -9,7 +10,7 @@ import { Icon } from '../icons.tsx'
 import { useControls } from '../kit/controls.ts'
 import { popAnimation, useCountPop } from '../kit/Pop.tsx'
 import { WorkingGlyph } from '../kit/Working.tsx'
-import { ISLAND, NATIVE_PAINT_ANIMATIONS } from '../MatrixLoader.tsx'
+import { NATIVE_PAINT_ANIMATIONS } from '../MatrixLoader.tsx'
 import { useLoopRunning } from '../native/loop-visibility.ts'
 import { N } from '../nav/glyphs.ts'
 import { muted } from '../nav/overlay.tsx'
@@ -25,49 +26,6 @@ const PULSE_STEPS = [0.2, 0.4, 0.6, 0.8] as const
 
 function fmt(n: number): string {
   return n.toFixed(1)
-}
-
-function edgeCurve(
-  a: Point,
-  b: Point,
-  cx: number,
-  cy: number,
-  index: number,
-  betweenWorkers = false,
-): { d: string; ctrl: Point } {
-  const mx = (a.x + b.x) / 2
-  const my = (a.y + b.y) / 2
-  const dx = b.x - a.x
-  const dy = b.y - a.y
-  const len = Math.hypot(dx, dy) || 1
-  const nx = -dy / len
-  const ny = dx / len
-  const sign = index % 2 === 0 ? 1 : -1
-  if (betweenWorkers) {
-    const outX = mx - cx
-    const outY = my - cy
-    const outLen = Math.hypot(outX, outY)
-    const arc = Math.min(46, len * 0.28)
-    const dirX = outLen > 12 ? outX / outLen : nx * sign
-    const dirY = outLen > 12 ? outY / outLen : ny * sign
-    const ctrl = { x: mx + dirX * arc, y: my + dirY * arc }
-    return {
-      d: `M${fmt(a.x)} ${fmt(a.y)} Q${fmt(ctrl.x)} ${fmt(ctrl.y)} ${fmt(b.x)} ${fmt(b.y)}`,
-      ctrl,
-    }
-  }
-  const toCenterX = cx - mx
-  const toCenterY = cy - my
-  const curveScale = Math.min(24, len * 0.16)
-  // Bend gently outward or perpendicular to avoid overlapping straight spokes.
-  const hasCenterBias = Math.hypot(toCenterX, toCenterY) > 12
-  const bendX = hasCenterBias ? (-toCenterX / Math.hypot(toCenterX, toCenterY)) * curveScale * 0.55 : nx * curveScale * 0.65 * sign
-  const bendY = hasCenterBias ? (-toCenterY / Math.hypot(toCenterX, toCenterY)) * curveScale * 0.55 : ny * curveScale * 0.65 * sign
-  const ctrl = { x: mx + bendX, y: my + bendY }
-  return {
-    d: `M${fmt(a.x)} ${fmt(a.y)} Q${fmt(ctrl.x)} ${fmt(ctrl.y)} ${fmt(b.x)} ${fmt(b.y)}`,
-    ctrl,
-  }
 }
 
 function quadPoint(a: Point, ctrl: Point, b: Point, t: number): Point {
@@ -139,6 +97,10 @@ export function SwarmConstellation({
   )
 
   const nodeMap = useMemo(() => new Map(layout.nodes.map((node) => [node.member.name, node])), [layout.nodes])
+  const widthByName = useMemo(
+    () => new Map(layout.nodes.map((node) => [node.member.name, nodePillWidth(node.member, pillW, compact)])),
+    [layout.nodes, pillW, compact],
+  )
   const visibleNames = useMemo(() => new Set(layout.nodes.map((node) => node.member.name)), [layout.nodes])
   const edges = useMemo(() => deriveSwarmEdges(swarm, visibleNames), [swarm, visibleNames])
 
@@ -153,6 +115,9 @@ export function SwarmConstellation({
     return neighbors
   }, [edges, selectedMember])
 
+  const pillRadius = compact ? 15 : 11
+  const edgeGap = compact ? 5 : 6
+
   const geometry = useMemo(() => {
     const dimPaths: string[] = []
     const activePaths: string[] = []
@@ -163,46 +128,84 @@ export function SwarmConstellation({
       const from = nodeMap.get(edge.from)
       const to = nodeMap.get(edge.to)
       if (!from || !to) return
-      const curve = edgeCurve(from, to, layout.cx, layout.cy, idx, !from.isHub && !to.isHub)
+      const fromW = widthByName.get(edge.from) ?? pillW
+      const toW = widthByName.get(edge.to) ?? pillW
+      const clipped = clipConstellationEdge(from, to, {
+        cx: layout.cx,
+        cy: layout.cy,
+        pillWidth: pillW,
+        fromWidth: fromW,
+        toWidth: toW,
+        pillHeight: pillH,
+        gap: edgeGap,
+        index: idx,
+        betweenWorkers: !from.isHub && !to.isHub,
+      })
+      const d = `M${fmt(clipped.start.x)} ${fmt(clipped.start.y)} Q${fmt(clipped.ctrl.x)} ${fmt(clipped.ctrl.y)} ${fmt(clipped.end.x)} ${fmt(clipped.end.y)}`
       const touchesSelection = !!selectedMember && (edge.from === selectedMember || edge.to === selectedMember)
       const emphasized = touchesSelection || (!selectedMember && (edge.recent || edge.kind === 'handoff'))
 
       if (emphasized) {
         const strokeWidth = edge.kind === 'handoff' ? (compact ? 1.5 : 1.8) : 1.3
-        activePaths.push(`<path d="${curve.d}" fill="none" stroke="currentColor" stroke-width="${strokeWidth}" stroke-linecap="round"/>`)
+        activePaths.push(
+          `<path d="${d}" fill="none" stroke="currentColor" stroke-width="${strokeWidth}" stroke-opacity="0.52" stroke-linecap="round"/>` +
+          `<circle cx="${fmt(clipped.start.x)}" cy="${fmt(clipped.start.y)}" r="1.8" fill="currentColor" fill-opacity="0.65"/>` +
+          `<circle cx="${fmt(clipped.end.x)}" cy="${fmt(clipped.end.y)}" r="1.8" fill="currentColor" fill-opacity="0.65"/>`,
+        )
       } else {
         const dash = edge.kind === 'hierarchy' ? '' : ' stroke-dasharray="3 3"'
-        dimPaths.push(`<path d="${curve.d}" fill="none" stroke="currentColor" stroke-width="1.1"${dash}/>`)
+        dimPaths.push(`<path d="${d}" fill="none" stroke="currentColor" stroke-width="1.1"${dash}/>`)
       }
 
       if (edge.recent || touchesSelection) {
-        const radius = compact ? 2.4 : 3.0
+        const radius = compact ? 2.2 : 2.8
         PULSE_STEPS.forEach((step, stepIdx) => {
-          const pt = quadPoint(from, curve.ctrl, to, step)
-          pulseLayers[stepIdx]!.push(`<circle cx="${fmt(pt.x)}" cy="${fmt(pt.y)}" r="${radius}" fill="currentColor"/>`)
+          const pt = quadPoint(clipped.start, clipped.ctrl, clipped.end, step)
+          pulseLayers[stepIdx]!.push(`<circle cx="${fmt(pt.x)}" cy="${fmt(pt.y)}" r="${radius}" fill="currentColor" fill-opacity="0.92"/>`)
         })
-        const mid = quadPoint(from, curve.ctrl, to, 0.5)
-        staticDots.push(`<circle cx="${fmt(mid.x)}" cy="${fmt(mid.y)}" r="${radius}" fill="currentColor"/>`)
+        const mid = quadPoint(clipped.start, clipped.ctrl, clipped.end, 0.5)
+        staticDots.push(`<circle cx="${fmt(mid.x)}" cy="${fmt(mid.y)}" r="${radius}" fill="currentColor" fill-opacity="0.78"/>`)
       }
     })
 
+    const cutouts = layout.nodes
+      .map((node) => {
+        const wNode = widthByName.get(node.member.name) ?? pillW
+        const x = node.x - wNode / 2 - 5
+        const y = node.y - pillH / 2 - 5
+        const w = wNode + 10
+        const h = pillH + 10
+        const rx = pillRadius + 5
+        return `<rect x="${fmt(x)}" y="${fmt(y)}" width="${fmt(w)}" height="${fmt(h)}" rx="${fmt(rx)}" fill="black"/>`
+      })
+      .join('')
+
+    const maskDef = `<defs><mask id="pill-cutout"><rect x="0" y="0" width="${stageWidth}" height="${height}" fill="white"/>${cutouts}</mask></defs>`
     const innerRx = Math.max(24, layout.rx * 0.54)
     const innerRy = Math.max(18, layout.ry * 0.54)
-    const orbitals = [
-      `<ellipse cx="${fmt(layout.cx)}" cy="${fmt(layout.cy)}" rx="${fmt(layout.rx)}" ry="${fmt(layout.ry)}" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="2 5"/>`,
-      `<ellipse cx="${fmt(layout.cx)}" cy="${fmt(layout.cy)}" rx="${fmt(innerRx)}" ry="${fmt(innerRy)}" fill="none" stroke="currentColor" stroke-width="0.9"/>`,
-    ].join('')
+    const orbitals = `<g mask="url(#pill-cutout)">` +
+      `<ellipse cx="${fmt(layout.cx)}" cy="${fmt(layout.cy)}" rx="${fmt(layout.rx)}" ry="${fmt(layout.ry)}" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="2 5"/>` +
+      `<ellipse cx="${fmt(layout.cx)}" cy="${fmt(layout.cy)}" rx="${fmt(innerRx)}" ry="${fmt(innerRy)}" fill="none" stroke="currentColor" stroke-width="0.9"/>` +
+      `</g>`
 
     const workingNodes = layout.nodes.filter((node) => node.member.status === 'working')
     const haloInner = workingNodes
-      .map((node) => `<circle cx="${fmt(node.x)}" cy="${fmt(node.y)}" r="${compact ? 22 : 28}" fill="none" stroke="currentColor" stroke-width="1.2"/>`)
+      .map((node) => {
+        const pad = 4
+        const wNode = widthByName.get(node.member.name) ?? pillW
+        return `<rect x="${fmt(node.x - wNode / 2 - pad)}" y="${fmt(node.y - pillH / 2 - pad)}" width="${fmt(wNode + pad * 2)}" height="${fmt(pillH + pad * 2)}" rx="${fmt(pillRadius + pad)}" fill="none" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.55"/>`
+      })
       .join('')
     const haloOuter = workingNodes
-      .map((node) => `<circle cx="${fmt(node.x)}" cy="${fmt(node.y)}" r="${compact ? 30 : 38}" fill="none" stroke="currentColor" stroke-width="1"/>`)
+      .map((node) => {
+        const pad = 9
+        const wNode = widthByName.get(node.member.name) ?? pillW
+        return `<rect x="${fmt(node.x - wNode / 2 - pad)}" y="${fmt(node.y - pillH / 2 - pad)}" width="${fmt(wNode + pad * 2)}" height="${fmt(pillH + pad * 2)}" rx="${fmt(pillRadius + pad)}" fill="none" stroke="currentColor" stroke-width="1" stroke-opacity="0.3"/>`
+      })
       .join('')
 
     return {
-      baseSvg: wrapSvg(stageWidth, height, `${orbitals}${dimPaths.join('')}`),
+      baseSvg: wrapSvg(stageWidth, height, `${maskDef}${orbitals}${dimPaths.join('')}`),
       activeSvg: activePaths.length ? wrapSvg(stageWidth, height, activePaths.join('')) : null,
       pulseSvgs: pulseLayers.map((dots) => (dots.length ? wrapSvg(stageWidth, height, dots.join('')) : null)),
       staticDotsSvg: staticDots.length ? wrapSvg(stageWidth, height, staticDots.join('')) : null,
@@ -211,7 +214,7 @@ export function SwarmConstellation({
         haloOuter ? wrapSvg(stageWidth, height, haloOuter) : null,
       ],
     }
-  }, [edges, nodeMap, layout, stageWidth, height, selectedMember, compact])
+  }, [edges, nodeMap, widthByName, layout, stageWidth, height, selectedMember, compact, pillW, pillH, pillRadius, edgeGap])
 
   const animate = NATIVE_PAINT_ANIMATIONS && loop.running
   const layerStyle = {
@@ -245,10 +248,10 @@ export function SwarmConstellation({
         flexShrink: 0,
       }}
     >
-      <div {...ISLAND} style={layerStyle}>
+      <div style={layerStyle}>
         <svg source={geometry.baseSvg} style={{ ...layerStyle, color: ink(t, 0.14) }} />
         {geometry.activeSvg && (
-          <svg source={geometry.activeSvg} style={{ ...layerStyle, color: c.accent, opacity: 0.45 }} />
+          <svg source={geometry.activeSvg} style={{ ...layerStyle, color: c.accent }} />
         )}
         {animate
           ? geometry.pulseSvgs.map((src, idx) =>
@@ -257,12 +260,12 @@ export function SwarmConstellation({
                   key={`pulse-${idx}`}
                   source={src}
                   {...svgAnim(1480, idx * 210)}
-                  style={{ ...layerStyle, color: c.accent, opacity: 0.9 }}
+                  style={{ ...layerStyle, color: c.accent }}
                 />
               ) : null,
             )
           : geometry.staticDotsSvg && (
-              <svg source={geometry.staticDotsSvg} style={{ ...layerStyle, color: c.accent, opacity: 0.72 }} />
+              <svg source={geometry.staticDotsSvg} style={{ ...layerStyle, color: c.accent }} />
             )}
         {geometry.haloSvgs.map((src, idx) =>
           src ? (
@@ -270,7 +273,7 @@ export function SwarmConstellation({
               key={`halo-${idx}`}
               source={src}
               {...svgAnim(1850, idx * 320)}
-              style={{ ...layerStyle, color: c.accent, opacity: idx === 0 ? 0.5 : 0.28 }}
+              style={{ ...layerStyle, color: c.accent }}
             />
           ) : null,
         )}
@@ -283,7 +286,7 @@ export function SwarmConstellation({
           x={node.x}
           y={node.y}
           isHub={node.isHub}
-          width={nodePillWidth(node.member, pillW, compact)}
+          width={widthByName.get(node.member.name) ?? pillW}
           height={pillH}
           compact={compact}
           selected={selectedMember === node.member.name}
