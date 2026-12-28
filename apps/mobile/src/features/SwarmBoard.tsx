@@ -323,7 +323,7 @@ function SwarmConstellationCard({
   const { colors } = useTheme();
   const [width, setWidth] = useState(340);
   const height = 196;
-  const pillW = 98;
+  const pillW = 116;
   const pillH = 34;
 
   const onLayout = (event: LayoutChangeEvent) => {
@@ -431,7 +431,7 @@ function SwarmConstellationCard({
       {layout.nodes.map((node) => {
         const selected = selectedMember === node.member.name;
         const dimmed = !!selectedMember && !neighbors.has(node.member.name);
-        const nodePillW = Math.round(Math.min(pillW, Math.max(58, node.member.name.length * 7 + 38)));
+        const nodePillW = Math.round(Math.min(pillW, Math.max(58, node.member.name.length * 7.5 + 40)));
         const phase = node.member.failure
           ? "failed"
           : node.member.status === "working"
