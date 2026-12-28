@@ -41,7 +41,7 @@ import {
 import { pairingQrSvg } from './qr.ts'
 import { glyph, Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
-import { listSshHosts, type BootstrapProgress, type BootstrapStep } from './ssh.ts'
+import { readSshConfigHosts, type BootstrapProgress, type BootstrapStep } from './ssh.ts'
 import { sshHostSpoken } from './sshHostSpoken.ts'
 import { addMachineSpoken } from './addMachineSpoken.ts'
 import { FONT_MONO } from '../theme.ts'
@@ -96,7 +96,8 @@ function SshForm({ close, chooser, busy, setBusy, initialTarget, initialName }: 
   const [steps, setSteps] = useState<Partial<Record<BootstrapStep, BootstrapProgress>>>({})
   const [error, setError] = useState<Error | null>(null)
   const [submitted, setSubmitted] = useState<string | null>(null)
-  useEffect(() => { let live = true; void listSshHosts(process.env.KOKO_SSH_CONFIG).then(found => { if (live) setHosts(found) }); return () => { live = false } }, [])
+  const [unreadIncludes, setUnreadIncludes] = useState<string[]>([])
+  useEffect(() => { let live = true; void readSshConfigHosts(process.env.KOKO_SSH_CONFIG).then(found => { if (live) { setHosts(found.hosts); setUnreadIncludes(found.skipped) } }); return () => { live = false } }, [])
   const ready = !!name.trim() && !!target.trim()
   const submit = async () => {
     if (busy || !ready) return
@@ -120,6 +121,7 @@ function SshForm({ close, chooser, busy, setBusy, initialTarget, initialName }: 
         <div testId="ssh-host-announcer" role="status" aria-live="polite" aria-label={sshHostSpoken(target, hostMatches.length, suggestions.length)} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         {suggestions.length > 0 && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>{suggestions.map(item => <Button key={item} variant="ghost" size="sm" testId={`ssh-host-${item}`} onClick={() => setTarget(item)}>{item}</Button>)}</div>}
       </Field>
+      {unreadIncludes.length > 0 && <div testId="ssh-unread-includes"><Hint>{`Hosts from ${unreadIncludes.length === 1 ? 'this file are' : 'these files are'} missing because your SSH config includes ${unreadIncludes.length === 1 ? 'it' : 'them'} but Koko could not read ${unreadIncludes.length === 1 ? 'it' : 'them'}: ${unreadIncludes.join(', ')}`}</Hint></div>}
       <Hint>Koko signs in with your SSH keys, never a password, installs and starts the daemon there, and pairs this device through a tunnel it keeps open. Aliases from ~/.ssh/config and host:port work too.</Hint>
       <Disclosure testId="environment-advanced" label="Advanced" open={advanced} toggle={() => setAdvanced(!advanced)} />
       {advanced && <Field label="Data directory on that machine (optional)"><TextField size="lg" width="100%" testId="environment-data-dir" label="Data directory on that machine (optional)" value={dataDir} onChange={setDataDir} disabled={busy} placeholder="~/.koko" onSubmit={() => void submit()} /></Field>}

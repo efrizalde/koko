@@ -34,13 +34,32 @@ export function parseSshTarget(input: string): SshTarget {
   return { target, ...(port ? { port } : {}) }
 }
 
+/** One ssh_config line as ssh splits it: `Key value`, `Key=value`, double-quoted values kept whole (a path with
+ * spaces), a `#` outside quotes ends the line. Keywords compare case-insensitively, so they come back lowercase. */
+export function sshConfigLine(line: string): { key: string; values: string[] } | null {
+  const tokens: string[] = []
+  let current = '', quoted = false, open = false, equals = false
+  for (const char of line) {
+    if (char === '"') { quoted = !quoted; open = true; continue }
+    if (!quoted && char === '#') break
+    // The one `=` between keyword and value is a separator, with or without spaces around it.
+    const separator = char === '=' && !equals && tokens.length + (open ? 1 : 0) === 1
+    if (separator) equals = true
+    if (!quoted && (/\s/.test(char) || separator)) { if (open) tokens.push(current); current = ''; open = false; continue }
+    current += char; open = true
+  }
+  if (open) tokens.push(current)
+  const [key, ...values] = tokens
+  return key ? { key: key.toLowerCase(), values } : null
+}
+/** Host aliases a person can pick. Wildcard and negated patterns are not choices. */
 export function sshConfigHosts(text: string): string[] {
   const hosts = new Set<string>()
   for (const line of text.split('\n')) {
-    const match = /^\s*Host\s+(.+)$/.exec(line)
-    if (!match) continue
-    for (const host of match[1]!.split('#')[0]!.trim().split(/\s+/)) {
-      try { hosts.add(parseSshTarget(host).target) } catch { /* Wildcard and negated patterns are not choices. */ }
+    const parsed = sshConfigLine(line)
+    if (parsed?.key !== 'host') continue
+    for (const host of parsed.values) {
+      try { hosts.add(parseSshTarget(host).target) } catch { /* A pattern, not a host. */ }
     }
   }
   return [...hosts]
