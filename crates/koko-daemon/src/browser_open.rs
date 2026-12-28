@@ -68,7 +68,7 @@ pub fn session_env(dir: &Path, endpoint: &str, token: &str, path: Option<&str>) 
     env
 }
 
-/// The page and its host, when `url` is one a row may show: `http` or `https`, with a host, bounded,
+/// The page and its host, when `url` is one a row may show: `http` or `https`, with a host on a real port, bounded,
 /// and no credentials in the address. A row is a stored event shown on every client, so a password
 /// written into the address would outlive the turn in the thread history.
 pub fn page(url: &str) -> Option<(String, String)> {
@@ -77,7 +77,11 @@ pub fn page(url: &str) -> Option<(String, String)> {
         return None;
     }
     let parsed = reqwest::Url::parse(url).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") || !parsed.username().is_empty() || parsed.password().is_some() {
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.port() == Some(0)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
         return None;
     }
     let host = parsed.host_str().filter(|host| !host.is_empty())?.to_string();
@@ -105,6 +109,8 @@ mod tests {
             "",
             "https://user:secret@a.test/",
             "https://user@a.test/",
+            "http://localhost:0/",
+            "https://a.test:0/",
         ] {
             assert!(page(refused).is_none(), "{refused}");
         }
