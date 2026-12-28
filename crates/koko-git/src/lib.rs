@@ -2622,22 +2622,37 @@ impl Repo {
         self.checkout(&args, CHECKOUT_TIMEOUT).await
     }
 
+    /// The cleanup override for a commit whose message was written out in
+    /// full, or `None` to leave the configured mode in effect. `strip` is
+    /// meant for editor commits and would drop every line starting with
+    /// `#`, so it gives way to `whitespace`, the mode Git itself defaults
+    /// to for a message given with `-m`. Every other value stays.
+    pub async fn commit_message_cleanup(&self) -> Option<&'static str> {
+        (self.config_get("commit.cleanup").await.as_deref() == Some("strip")).then_some("--cleanup=whitespace")
+    }
+
     /// Stage and commit. With `paths`, only those paths are committed (a new
     /// file is added first); otherwise every tracked and untracked change is.
     /// Uses the configured identity and returns the new commit.
     pub async fn commit(&self, message: &str, paths: Option<&[String]>) -> Result<String> {
+        let cleanup = self.commit_message_cleanup().await;
         match paths {
             Some(paths) if !paths.is_empty() => {
                 let mut add = vec!["add", "-A", "--"];
                 add.extend(paths.iter().map(String::as_str));
                 self.git(&add).await?;
-                let mut commit = vec!["commit", "-q", "-m", message, "--"];
+                let mut commit = vec!["commit", "-q"];
+                commit.extend(cleanup);
+                commit.extend(["-m", message, "--"]);
                 commit.extend(paths.iter().map(String::as_str));
                 self.git(&commit).await?;
             }
             _ => {
                 self.git(&["add", "-A", "--", "."]).await?;
-                self.git(&["commit", "-q", "-m", message]).await?;
+                let mut commit = vec!["commit", "-q"];
+                commit.extend(cleanup);
+                commit.extend(["-m", message]);
+                self.git(&commit).await?;
             }
         }
         self.git(&["rev-parse", "HEAD"]).await
@@ -2691,7 +2706,11 @@ impl Repo {
     /// Merge `branch` into the current branch with a merge commit. A merge that
     /// conflicts is aborted and reports the conflicting paths.
     pub async fn merge_no_ff(&self, branch: &str, message: &str) -> Result<MergeOutcome> {
-        let out = self.output(&["merge", "--no-ff", "--no-edit", "-m", message, branch]).await?;
+        let cleanup = self.commit_message_cleanup().await;
+        let mut merge = vec!["merge", "--no-ff", "--no-edit"];
+        merge.extend(cleanup);
+        merge.extend(["-m", message, branch]);
+        let out = self.output(&merge).await?;
         if out.success {
             if out.stdout.contains("Already up to date") {
                 return Ok(MergeOutcome::AlreadyUpToDate);
@@ -4234,6 +4253,18 @@ mod tests {
         repo.commit("everything else", None).await.unwrap();
         assert!(repo.status_entries().await.unwrap().is_empty());
         assert!(repo.commit("nothing", None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn commit_keeps_hash_lines_when_cleanup_is_strip() {
+        let (dir, repo) = committed_repo().await;
+        repo.git(&["config", "commit.cleanup", "strip"]).await.unwrap();
+        std::fs::write(dir.path().join("b.txt"), "new\n").unwrap();
+        repo.commit("#123 Fix startup\n\n# note\nBody.", Some(&["b.txt".to_string()])).await.unwrap();
+        assert_eq!(repo.git(&["log", "-1", "--format=%B"]).await.unwrap(), "#123 Fix startup\n\n# note\nBody.");
+        std::fs::write(dir.path().join("c.txt"), "other\n").unwrap();
+        repo.commit("#456 Whole tree\n\nBody.", None).await.unwrap();
+        assert_eq!(repo.git(&["log", "-1", "--format=%B"]).await.unwrap(), "#456 Whole tree\n\nBody.");
     }
 
     #[tokio::test]

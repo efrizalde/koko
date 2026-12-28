@@ -1072,7 +1072,11 @@ pub async fn commit_all_excluding(cwd: &Path, message: &str, exclude: &[String])
     let mut add = vec!["add", "-A", "--", "."];
     add.extend(excludes.iter().map(String::as_str));
     run(cwd, "git", &add).await?;
-    run(cwd, "git", &["commit", "-q", "-m", message]).await?;
+    let cleanup = Repo::new(cwd).commit_message_cleanup().await;
+    let mut commit = vec!["commit", "-q"];
+    commit.extend(cleanup);
+    commit.extend(["-m", message]);
+    run(cwd, "git", &commit).await?;
     run(cwd, "git", &["rev-parse", "HEAD"]).await
 }
 
@@ -1328,7 +1332,11 @@ pub async fn commit_changes(cwd: &Path, message: &str, include_unstaged: bool, e
     if !has_staged(cwd).await {
         bail!("Nothing is staged. Stage files first, or include unstaged changes.");
     }
-    run(cwd, "git", &["commit", "-q", "-m", message]).await?;
+    let cleanup = Repo::new(cwd).commit_message_cleanup().await;
+    let mut commit = vec!["commit", "-q"];
+    commit.extend(cleanup);
+    commit.extend(["-m", message]);
+    run(cwd, "git", &commit).await?;
     run(cwd, "git", &["rev-parse", "HEAD"]).await
 }
 
@@ -2642,6 +2650,20 @@ mod commit_push_tests {
         // Nothing staged now: named, not silent.
         let error = commit_changes(&dir, "Nope", false, &[]).await.unwrap_err().to_string();
         assert!(error.contains("Nothing is staged"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn commit_keeps_hash_lines_when_cleanup_is_strip() {
+        let dir = repo("cleanup-strip");
+        git(&dir, &["config", "commit.cleanup", "strip"]);
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        commit_changes(&dir, "#123 Staged\n\nBody.", false, &[]).await.unwrap();
+        assert_eq!(git(&dir, &["log", "-1", "--format=%B"]), "#123 Staged\n\nBody.");
+        std::fs::write(dir.join("b.txt"), "new\n").unwrap();
+        commit_changes(&dir, "#456 Everything\n\nBody.", true, &[]).await.unwrap();
+        assert_eq!(git(&dir, &["log", "-1", "--format=%B"]), "#456 Everything\n\nBody.");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
