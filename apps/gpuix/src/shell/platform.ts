@@ -4,6 +4,7 @@
 import { lstat, mkdir, readlink, realpath, symlink, unlink } from 'node:fs/promises'
 import { isIP } from 'node:net'
 import path from 'node:path'
+import { desktopConfigDir } from '../platform/os.ts'
 import remoteInstaller from '../../../../scripts/install-remote.sh' with { type: 'text' }
 
 export interface SshTarget { target: string; port?: number }
@@ -84,10 +85,17 @@ function sshReleaseTag(version: string, tag = `v${version}`) {
   }
   return tag
 }
+/** Koko's own SSH host keys (#214). The person's ~/.ssh/known_hosts stays read-only to Koko. */
+export const sshHostKeyStore = () => process.env.KOKO_SSH_KNOWN_HOSTS ?? path.join(desktopConfigDir(), 'ssh_known_hosts')
+/** A path inside an ssh `-o` value: quoted for spaces, forward slashes for Windows OpenSSH. */
+export const sshOptionPath = (file: string) => `"${file.replaceAll('\\', '/')}"`
+/** ssh checks Koko's store beside the system lists and the person's own file; a match in any of them is trusted. */
+const knownHostsFiles = () => [sshOptionPath(sshHostKeyStore()), ...(process.platform === 'win32' ? [] : ['/etc/ssh/ssh_known_hosts', '/etc/ssh/ssh_known_hosts2'])].join(' ')
+/** Strict host-key checking everywhere: a first-seen or changed key is refused and the person confirms it in the app. */
 export function sshArguments(config: SshTarget): string[] {
   const parsed = parseSshTarget(config.target)
   if (parsed.port) throw Error('Pass the SSH port separately')
-  return ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', '-o', 'LogLevel=ERROR', ...(config.port !== undefined ? ['-p', String(portNumber(config.port))] : [])]
+  return ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', `GlobalKnownHostsFile=${knownHostsFiles()}`, '-o', 'UpdateHostKeys=no', '-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3', '-o', 'LogLevel=ERROR', ...(config.port !== undefined ? ['-p', String(portNumber(config.port))] : [])]
 }
 export function remoteScript(config: SshConfig, script: string, timeoutMs: number): CommandPlan {
   const data = config.dataDir ? shellQuote(config.dataDir) : '"$HOME/.koko"'
@@ -103,14 +111,13 @@ export function tunnelPlan(config: SshConfig): CommandPlan {
 }
 
 /** Trusted network setup embeds the verified installer and pins it to the desktop release.
- * Automatic probes require a previously verified SSH host key; no first-contact trust prompt. */
+ * Like every SSH command, its probes require a previously trusted host key and never prompt. */
 export function networkBootstrapPlan(config: SshConfig, version: string, releaseTag?: string) {
   const tag = sshReleaseTag(version, releaseTag)
-  const strict = (plan: CommandPlan): CommandPlan => ({ ...plan, args: plan.args.map(arg => arg === 'StrictHostKeyChecking=accept-new' ? 'StrictHostKeyChecking=yes' : arg) })
   return {
-    probe: strict(remoteScript(config, PROBE_SCRIPT, 45000)),
-    installIfMissingOrOlder: strict(remoteScript(config, `set -- --version ${shellQuote(tag)}\n${remoteInstaller}`, 600000)),
-    startIfUnreachable: strict(remoteScript(config, `set -- --service-only --port ${portNumber(config.remotePort)}\n${remoteInstaller}`, 60000)),
+    probe: remoteScript(config, PROBE_SCRIPT, 45000),
+    installIfMissingOrOlder: remoteScript(config, `set -- --version ${shellQuote(tag)}\n${remoteInstaller}`, 600000),
+    startIfUnreachable: remoteScript(config, `set -- --service-only --port ${portNumber(config.remotePort)}\n${remoteInstaller}`, 60000),
   }
 }
 
