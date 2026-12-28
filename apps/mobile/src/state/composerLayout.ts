@@ -99,6 +99,18 @@ export function draftPartIcon(part: PartLike, stale = false): IconName {
   }
 }
 
+/**
+ * How a draft chip's one-line label gives up space. A file name or path
+ * keeps both ends, so a long name still shows its extension and two files
+ * that differ only there stay tellable apart. Titles and names read from
+ * the start, so they keep the tail cut.
+ */
+export function draftChipEllipsizeMode(part: PartLike): "middle" | "tail" {
+  return part.type === "attachment" || part.type === "file_mention"
+    ? "middle"
+    : "tail";
+}
+
 /** The small corner glyph on an attachment chip. */
 export function draftPartOverlayIcon(
   part: PartLike,

@@ -227,6 +227,7 @@ import {
   attachmentChipMaxWidth,
   composerHeightCaps,
   composerInputLabel,
+  draftChipEllipsizeMode,
   draftPartIcon,
   draftPartOverlayIcon,
   showAttachmentBudget,
@@ -409,7 +410,7 @@ function UploadChip({
                 size={15}
                 color={entry.state === "failed" ? colors.negative : colors.secondary}
               />
-              <T variant="footnote" numberOfLines={1} tone={entry.state === "failed" ? "negative" : undefined} style={{ flexShrink: 1 }}>
+              <T variant="footnote" numberOfLines={1} ellipsizeMode="middle" tone={entry.state === "failed" ? "negative" : undefined} style={{ flexShrink: 1 }}>
                 {entry.meta.name}
               </T>
               <T variant="footnote" tone="secondary">
@@ -2649,6 +2650,7 @@ export const Composer = memo(function Composer({
                             <T
                               variant="footnote"
                               numberOfLines={1}
+                              ellipsizeMode={draftChipEllipsizeMode(part)}
                               style={{ flexShrink: 1 }}
                             >
                               {contextLabel(part)}
@@ -2759,7 +2761,7 @@ export const Composer = memo(function Composer({
                     >
                       <View style={styles.line}>
                         <Icon name="doc.plaintext" size={15} color={colors.secondary} />
-                        <T variant="footnote" numberOfLines={1} style={{ flexShrink: 1 }}>
+                        <T variant="footnote" numberOfLines={1} ellipsizeMode="middle" style={{ flexShrink: 1 }}>
                           {paste.name}
                         </T>
                         <T variant="footnote" tone="secondary">

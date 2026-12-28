@@ -5,6 +5,7 @@ import {
   attachmentChipMaxWidth,
   composerHeightCaps,
   composerInputLabel,
+  draftChipEllipsizeMode,
   draftPartIcon,
   draftPartOverlayIcon,
   showAttachmentBudget,
@@ -50,6 +51,23 @@ test("named attachment chips stay inside a narrow phone row", () => {
   assert.equal(attachmentChipMaxWidth(320), 248);
   assert.equal(attachmentChipMaxWidth(430), 300);
   assert.equal(attachmentChipMaxWidth(0), 288);
+});
+
+test("a long file name on a chip keeps its extension, titles keep their start", () => {
+  // Middle ellipsis keeps both ends of a name or path, so the extension
+  // survives the cut. A pull request title or skill name reads from the
+  // start and keeps the tail cut.
+  assert.equal(draftChipEllipsizeMode({ type: "attachment" }), "middle");
+  assert.equal(draftChipEllipsizeMode({ type: "file_mention" }), "middle");
+  assert.equal(draftChipEllipsizeMode({ type: "pull_request_reference" }), "tail");
+  assert.equal(draftChipEllipsizeMode({ type: "skill" }), "tail");
+  assert.equal(draftChipEllipsizeMode({ type: "thread_reference" }), "tail");
+  assert.equal(draftChipEllipsizeMode({ type: "mention" }), "tail");
+  // The upload and folded paste chips carry file names too.
+  const composer = read("../src/features/Composer.tsx");
+  assert.match(composer, /ellipsizeMode="middle"[^>]*>\s*\{entry\.meta\.name\}/);
+  assert.match(composer, /ellipsizeMode="middle"[^>]*>\s*\{paste\.name\}/);
+  assert.match(composer, /ellipsizeMode=\{draftChipEllipsizeMode\(part\)\}/);
 });
 
 test("folded pastes alone never show the attachment budget", () => {
