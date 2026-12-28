@@ -37,6 +37,10 @@ export function serializeFileSorts(sorts: Record<string, FileSort>): string {
 const byName = (a: FileEntry, b: FileEntry) =>
   a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
 
+// A missing or nonsensical size reads as unknown, below even an empty file.
+const readableSize = (entry: FileEntry): number =>
+  entry.size != null && Number.isFinite(entry.size) && entry.size >= 0 ? entry.size : -1;
+
 const changedAt = (entry: FileEntry): number | null => {
   if (!entry.modified_at) return null;
   const at = Date.parse(entry.modified_at);
@@ -49,8 +53,9 @@ export const hasChangeTimes = (entries: readonly FileEntry[]) =>
 
 /**
  * One folder's entries in the chosen order. Folders stay grouped first;
- * missing size or change time sorts last within its group, never as zero or
- * epoch. Recency with no change times at all degrades to name order.
+ * a missing or nonsensical size, or a missing change time, sorts last
+ * within its group, never as zero or epoch. Recency with no change times
+ * at all degrades to name order.
  */
 export function sortFileEntries(entries: readonly FileEntry[], sort: FileSort): FileEntry[] {
   const effective = sort === "recent" && !hasChangeTimes(entries) ? "name" : sort;
@@ -58,7 +63,7 @@ export function sortFileEntries(entries: readonly FileEntry[], sort: FileSort): 
     const folder = Number(b.kind === "directory") - Number(a.kind === "directory");
     if (folder) return folder;
     if (effective === "size") {
-      const size = (b.size ?? -1) - (a.size ?? -1);
+      const size = readableSize(b) - readableSize(a);
       if (size) return size;
     } else if (effective === "recent") {
       const recent = (changedAt(b) ?? -Infinity) - (changedAt(a) ?? -Infinity);
