@@ -13,7 +13,7 @@ import { noteEditableFocus } from '../platform/editableFocus.ts'
 import { cancelSwitcher, getSwitcherSession, recordThreadUse } from './threadSwitcher.ts'
 import { getDock, setDock } from '../dock/store.ts'
 import { currentDialogInstance, dialogOpen, showDialog } from '../dialogs/store.ts'
-import { getUiZoom, installUiZoom, resetUiZoomForTests } from '../shell/uiZoom.ts'
+import { getUiZoom, installUiZoom, resetUiZoomForTests, setUiZoom } from '../shell/uiZoom.ts'
 
 const press = (key: string, modifiers: Partial<NonNullable<EventPayload['modifiers']>>) => onWindowKeyDown({ key, modifiers: { cmd: false, ctrl: false, alt: false, shift: false, ...modifiers } } as unknown as EventPayload)
 
@@ -1115,6 +1115,7 @@ describe('bindable zoom trio', () => {
     let zoom = 1
     const report = () => ({ zoom, scale: 2, displayWidth: 4000, displayHeight: 3000 })
     installUiZoom({ getUiZoom: report, setUiZoom: (next: number) => { zoom = next; return report() }, setMenuCommandCallback: () => {} })
+    setUiZoom(1)
   }
   test('the shipped trio zooms, the plus alias stands, a recorded chord moves it, unassign stops it', () => {
     restore = setKeyPlatform('darwin')
