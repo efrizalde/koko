@@ -10,6 +10,7 @@ import { ScrollView, View } from "react-native";
 import { threadAgeLabel, threadAgentLabel, threadReferencePart } from "../../../../packages/koko-client/src/threadReferences";
 import { modelMentionPart, noteMentionPart, projectMentionPart, taskMentionPart } from "../../../../packages/koko-client/src/userInput";
 import { pullReferencePart } from "../../../../packages/koko-client/src/composerTokens";
+import { pullPickerLabels, pullPickerRow } from "../../../../packages/koko-client/src/pullRequests";
 import { attachmentMentionRows, type AttachmentMention } from "../state/attachmentMentions";
 import { isFreeChatProject, type PullRequest } from "../../../../packages/koko-client/src/types";
 import { isChildThread } from "../../../../packages/koko-client/src/subagents";
@@ -135,12 +136,14 @@ export function ComposerSuggestions({
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [files, setFiles] = useState<string[]>([]);
   const [pulls, setPulls] = useState<PullRequest[]>([]);
-  const [pullsError, setPullsError] = useState("");
+  const [pullsError, setPullsError] = useState<unknown>(null);
   const [pullsLoading, setPullsLoading] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const mention = trigger.marker === "@";
   const hash = trigger.marker === "#";
+  const pullLabels = pullPickerLabels(hash ? projectLists.projects.find(project => project.id === projectId) : undefined);
+  const pullNoun = pullLabels.title.toLowerCase();
   const parsed = mention ? parseQuery(trigger.query) : { kind: null, term: trigger.query };
   const kind = parsed.kind ?? (filter === "all" ? null : filter);
   const wantsCatalog = !hash && (!mention || kind === null || kind === "plugin");
@@ -206,7 +209,8 @@ export function ComposerSuggestions({
     if (!hash) return;
     let alive = true;
     setPullsLoading(true);
-    setPullsError("");
+    setPulls([]);
+    setPullsError(null);
     if (!projectId) {
       setPullsLoading(false);
       return;
@@ -216,7 +220,7 @@ export function ComposerSuggestions({
         if (alive) setPulls(r.pull_requests);
       })
       .catch((e) => {
-        if (alive) setPullsError(errorText(e, "load pull requests"));
+        if (alive) setPullsError(e);
       })
       .finally(() => {
         if (alive) setPullsLoading(false);
@@ -247,13 +251,16 @@ export function ComposerSuggestions({
       return scored
         .sort((a, b) => Number(b.pr.head === branch) - Number(a.pr.head === branch) || a.score - b.score || b.pr.updated_at.localeCompare(a.pr.updated_at))
         .slice(0, LIMIT)
-        .map(({ pr }): Row => ({
-          id: `pull:${pr.number}:${pr.url}`,
-          kind: "pull",
-          title: pr.title || `Pull request #${pr.number}`,
-          detail: `#${pr.number}${pr.author ? ` · ${pr.author}` : ""}${pr.head === branch ? " · Linked" : pr.is_draft ? " · Draft" : ""}`,
-          part: pullReferencePart(pr, projectId),
-        }));
+        .map(({ pr }): Row => {
+          const { title, number } = pullPickerRow(pr);
+          return {
+            id: `pull:${pr.number}:${pr.url}`,
+            kind: "pull",
+            title,
+            detail: `${number}${pr.author ? ` · ${pr.author}` : ""}${pr.head === branch ? " · Linked" : pr.is_draft ? " · Draft" : ""}`,
+            part: pullReferencePart(pr, projectId),
+          };
+        });
     }
     if (!mention)
       return [
@@ -403,7 +410,7 @@ export function ComposerSuggestions({
             />
           ) : (
             <T variant="sectionHeader" tone="secondary">
-              {hash ? "Pull requests" : mention ? `Mention a ${parsed.kind}` : trigger.marker === "/" ? "Commands and skills" : "Skills"}
+              {hash ? pullLabels.title : mention ? `Mention a ${parsed.kind}` : trigger.marker === "/" ? "Commands and skills" : "Skills"}
             </T>
           )}
         </View>
@@ -435,8 +442,9 @@ export function ComposerSuggestions({
           <T variant="footnote" tone="secondary" style={{ padding: space.md }}>
             {hash
               ? pullsLoading
-                ? "Fetching pull requests from GitHub…"
-                : pullsError || (!projectId ? "Open a project chat to mention pull requests." : "No pull requests match. Try a number or another word.")
+                ? `${pullLabels.loading}…`
+                : pullsError != null ? errorText(pullsError, `load ${pullNoun}`)
+                : !projectId ? "Open a project chat to mention pull or merge requests." : `No ${pullNoun} match. Try a number or another word.`
               : error ||
                 (skillsLoading && mention && provider === "codex"
                   ? "Checking Codex plugins and online apps…"

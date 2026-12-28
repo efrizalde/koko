@@ -9,6 +9,8 @@ import {
   emptyPrTitle,
   linkedRepairThread,
   matchesPrQuery,
+  pullPickerLabels,
+  pullPickerRow,
   repairBlocked,
   repairChoices,
   resolvePrStateKind,
@@ -17,6 +19,30 @@ import {
 import { emptyReviewDraft, repairReviewPrompt, toggleReviewFinding } from "../src/prReview.ts";
 
 const pr = { number: 42, title: "Fix login redirect", head: "fix/login", state: "OPEN", is_draft: false, mergeable: "MERGEABLE" };
+
+test("mixed projects label each result using its own URL", () => {
+  const row = url => pullPickerRow({ url, title: "", number: 42 });
+  assert.deepEqual(row("https://code.example.org/group/repo/-/merge_requests/42"), {
+    title: "Merge request !42", number: "!42", section: "Merge requests",
+  });
+  assert.deepEqual(row("https://bitbucket.org/team/repo/pull-requests/42"), {
+    title: "Pull request #42", number: "#42", section: "Pull requests",
+  });
+});
+
+test("the composer names the repository host while # results are pending", () => {
+  const labels = remote => pullPickerLabels({ repo: { remote } });
+  for (const host of ["gitlab.com", "gitlab.example.org", "gitlab.example.org:8443"]) {
+    assert.deepEqual(labels(`${host}/team/sub/repo`), { title: "Merge requests", loading: "Fetching merge requests from GitLab" });
+  }
+  assert.equal(labels("github.com/team/repo").loading, "Fetching pull requests from GitHub");
+  assert.equal(labels("ssh.github.com/team/repo").loading, "Fetching pull requests from GitHub");
+  assert.equal(labels("bitbucket.org/team/repo").loading, "Fetching pull requests from Bitbucket");
+  const fallback = "Fetching pull and merge requests";
+  assert.equal(pullPickerLabels().loading, fallback);
+  assert.equal(labels("github.com.example.org/gitlab.com/repo").loading, fallback);
+  assert.equal(pullPickerLabels({ kind: "group", repo: { remote: "github.com/team/repo" } }).loading, fallback);
+});
 
 test("a pull request reads as one state word", () => {
   assert.equal(PR_STATE_WORDS[resolvePrStateKind(pr)], "Open");

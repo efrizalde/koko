@@ -11,6 +11,7 @@ import { useTasks, refreshTasks } from '../tasks/store.ts'
 //
 // Completion uses the native UTF-16 selection and one undoable edit.
 import { inlineTokenLabel, mentionTokenKind } from '@/lib/inlineTokenLabel'
+import { pullPickerLabels, pullPickerRow } from '../../../../packages/koko-client/src/pullRequests.ts'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   fuzzyScore,
@@ -115,7 +116,7 @@ type Item =
   | { id: string; type: 'folder'; path: string; browse?: 'use' | 'open' | 'parent'; label?: string }
   | { id: string; type: 'project'; project: Project }
   | { id: string; type: 'model'; model: MentionModel; ambiguous: boolean }
-  | { id: string; type: 'pull'; pr: PullRequest; linked: boolean }
+  | { id: string; type: 'pull'; pr: PullRequest; linked: boolean; labels: ReturnType<typeof pullPickerRow> }
   | { id: string; type: 'attachment'; label: string; name: string; mediaType: string; title: string; preview: string | null }
   | { id: string; type: 'command'; command: SlashCommand }
   | { id: string; type: 'skill'; skill: SkillInfo }
@@ -298,6 +299,9 @@ export function useCompletion({
   const [pullList, setPullList] = useState<{ key: string; pulls: PullRequest[]; error: string | null }>({ key: '', pulls: [], error: null })
   const pullKey = `${listMachine ?? ''}:${listProject ?? ''}`
   const hashOpen = !!hash
+  const pullProject = useApp(s => hashOpen ? s.projects.find(project => project.id === listProject) : undefined)
+  const pullLabels = pullPickerLabels(pullProject)
+  const pullNoun = pullLabels.title.toLowerCase()
   useEffect(() => {
     if (!hashOpen || !listProject) return
     let live = true
@@ -306,7 +310,7 @@ export function useCompletion({
     void client
       .call('github.pr.list', { project_id: listProject, state: 'all', limit: 30 })
       .then((r) => live && setPullList({ key: pullKey, pulls: r.pull_requests, error: null }))
-      .catch((error) => live && setPullList({ key: pullKey, pulls: [], error: problemLine(error, { action: 'load pull requests' }) }))
+      .catch((error) => live && setPullList({ key: pullKey, pulls: [], error: problemLine(error, { action: `load ${pullNoun}` }) }))
     return () => {
       live = false
     }
@@ -338,7 +342,10 @@ export function useCompletion({
     const branch = ownThread?.worktree?.branch
     const linked = new Set(linkedPulls)
     if (branch) for (const pr of pulls) if (pr.head === branch) linked.add(pullReferenceIdentity(pullReferencePart(pr)))
-    return rankPullRequests(pulls, hash.query, linked).map((pr) => ({ id: `pull:${pullReferenceIdentity(pullReferencePart(pr))}`, type: 'pull' as const, pr, linked: linked.has(pullReferenceIdentity(pullReferencePart(pr))) }))
+    return rankPullRequests(pulls, hash.query, linked).map((pr) => {
+      const key = pullReferenceIdentity(pullReferencePart(pr))
+      return { id: `pull:${key}`, type: 'pull' as const, pr, linked: linked.has(key), labels: pullPickerRow(pr) }
+    })
   }, [hash, pullList, pullKey, linkedPulls, ownThread])
   // Projects on the thread's machine other than its own: a reference names the folder, never moves the workspace.
   const mentionProjects = useMemo(() => {
@@ -572,12 +579,12 @@ export function useCompletion({
       : (!!skill || !!slash) && catalog.key !== catalogKey
   const empty = hash
     ? pullsLoading
-      ? 'Fetching pull requests from GitHub'
+      ? pullLabels.loading
       : pullList.error
-        ? 'Pull requests could not be loaded from this machine'
+        ? `${pullLabels.title} could not be loaded from this machine`
         : hash.query.trim()
-          ? `No pull requests match “${hash.query.trim()}”`
-          : 'No pull requests in this repository'
+          ? `No ${pullNoun} match “${hash.query.trim()}”`
+          : `No ${pullNoun} in this repository`
     : mention && term !== null
       ? loading
         ? pluginStatus ?? 'Searching'
@@ -921,7 +928,7 @@ export function useCompletion({
       filter={filter}
       onFilter={selectFilter}
       empty={empty}
-      spoken={completionSpoken(hash ? hash.query : mention ? term ?? '' : skill ? skill.query : slash ? slash.query : '', items.length, empty, loading, hash ? 'pull requests' : 'suggestions')}
+      spoken={completionSpoken(hash ? hash.query : mention ? term ?? '' : skill ? skill.query : slash ? slash.query : '', items.length, empty, loading, hash ? pullNoun : 'suggestions')}
       loading={loading}
       pluginStatus={pluginStatus}
       projects={projects}
@@ -990,7 +997,7 @@ function sectionOf(item: Item | undefined): string | null {
     case 'folder': return 'Folders'
     case 'project': return 'Projects'
     case 'model': return 'Models'
-    case 'pull': return 'Pull requests'
+    case 'pull': return item.labels.section
     case 'command': return 'Commands'
     case 'plugin': return 'Plugins'
     case 'elsewhere': return `On ${item.skill.source.name}`
@@ -1032,7 +1039,7 @@ function itemTitle(item: Item): string {
     case 'note': return noteTitle(item.note)
     case 'task': return item.task.title.trim() || 'Untitled task'
     case 'thread': return item.thread.title || 'Untitled thread'
-    case 'pull': return item.pr.title || `Pull request #${item.pr.number}`
+    case 'pull': return item.labels.title
     case 'project': return item.project.name
     case 'model': return item.model.displayName
     case 'attachment': return item.title
@@ -1148,7 +1155,7 @@ function CompletionList({
           const title = itemTitle(item)
           const description =
             item.type === 'thread' ? item.snippet ?? (isFreeChatProject(item.thread.project_id) ? 'Free chat' : projectName(item.thread.project_id) ?? null)
-              : item.type === 'pull' ? `#${item.pr.number}${item.pr.author ? ` · ${item.pr.author}` : ''}`
+              : item.type === 'pull' ? `${item.labels.number}${item.pr.author ? ` · ${item.pr.author}` : ''}`
                 : item.type === 'project' ? item.project.path
                   : item.type === 'model' ? (item.model.model !== item.model.displayName ? item.model.model : item.model.description ?? null)
                     : item.type === 'note' ? item.snippet ?? item.note.preview
