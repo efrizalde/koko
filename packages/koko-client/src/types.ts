@@ -2266,6 +2266,11 @@ export interface EventNotification {
 /** Params of the `events.lagged` notification. */
 export interface EventsLaggedNotification {
   dropped: number;
+  /**
+   * The one subscription that missed a stream chunk because this socket's queue was full (#860); it gets no more
+   * live events until it resubscribes from its cursor. Absent: every subscription on the socket fell behind.
+   */
+  subscription_id?: SubscriptionId;
 }
 
 // ---- methods ----

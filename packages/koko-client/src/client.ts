@@ -5,6 +5,7 @@ import {
   EVENT_NOTIFICATION,
   EVENTS_LAGGED_NOTIFICATION,
   EVENTS_READY_NOTIFICATION,
+  type EventsLaggedNotification,
   type EventsReadyNotification,
   codes,
   type DaemonInfo,
@@ -1148,7 +1149,10 @@ export class KokoClient {
           sub.onReady?.(ready.head_seq, resumed);
         }
       } else if (frame.method === EVENTS_LAGGED_NOTIFICATION) {
-        for (const sub of this.subscriptions) {
+        const named = (frame.params as EventsLaggedNotification | null)?.subscription_id;
+        // A named subscription resyncs alone; one that is already gone has nothing to resync.
+        const scoped = named ? this.byRemoteId.get(named) : undefined;
+        for (const sub of named ? (scoped ? [scoped] : []) : this.subscriptions) {
           if (sub.lagged) continue;
           sub.lagged = true;
           // Batch a synchronous burst. A pending subscribe drains the flag on reply
