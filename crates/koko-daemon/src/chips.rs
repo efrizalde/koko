@@ -102,7 +102,9 @@ fn valid_secret_file(file: &str) -> bool {
     let mut parts = file.split('/');
     let Some(first) = parts.next() else { return false };
     let drive = matches!(first.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
-    !first.starts_with('~') && !drive && std::iter::once(first).chain(parts).all(|part| !part.is_empty() && part != "." && part != ".." && part != "~")
+    !first.starts_with('~')
+        && !drive
+        && std::iter::once(first).chain(parts).all(|part| !part.is_empty() && part != "." && part != ".." && part != "~")
 }
 
 fn anchor_text(encoded: &str, asset_path: &impl Fn(&str) -> Option<PathBuf>) -> String {
