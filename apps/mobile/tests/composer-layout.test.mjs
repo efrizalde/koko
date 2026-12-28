@@ -80,6 +80,34 @@ test("chip file names keep their extension when the stem truncates", () => {
   assert.match(composer, /<ChipFileName name=\{paste\.name\} \/>/);
 });
 
+test("a stale chip on a narrow phone shrinks its mention and label, not the extension", () => {
+  // Worst case the split allows: a 12 character extension beside a mention
+  // and the stale label inside the 248 wide chip a 320 phone gets. The stem
+  // alone cannot absorb that, so the mention and label must truncate too.
+  assert.equal(attachmentChipMaxWidth(320), 248);
+  assert.deepEqual(chipFileName("quarterly-report-final.abcdefghijk"), {
+    stem: "quarterly-report-final",
+    extension: ".abcdefghijk",
+  });
+  const composer = read("../src/features/Composer.tsx");
+  // The extension never shrinks; the stem beside it does.
+  assert.match(
+    composer,
+    /numberOfLines=\{1\} tone=\{tone\} style=\{\{ flexShrink: 0 \}\}>\s*\{extension\}/,
+  );
+  // Both chip mentions (upload and attachment) and the stale label shrink
+  // and truncate on one line instead of pushing past the chip width.
+  const shrinkable = composer.match(
+    /tone="secondary" numberOfLines=\{1\} style=\{\{ flexShrink: 1, minWidth: 0 \}\}/g,
+  );
+  assert.equal(shrinkable?.length, 3);
+  assert.match(composer, /flexShrink: 1, minWidth: 0 \}\}>\s*Upload expired/);
+  // Truncation is visual only: the tap labels keep the full name, mention,
+  // and expired state, and the failed upload keeps its negative tone.
+  assert.match(composer, /Re-attach \$\{part\.name\}.*Its upload has expired/);
+  assert.match(composer, /tone=\{entry\.state === "failed" \? "negative" : undefined\}/);
+});
+
 test("folded pastes alone never show the attachment budget", () => {
   assert.equal(showAttachmentBudget(0, 0), false);
   assert.equal(showAttachmentBudget(1, 0), true);
