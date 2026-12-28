@@ -87,7 +87,7 @@ fn state_name(value: &Value, kind: &str) -> &'static str {
         "merged"
     } else if value["state"] == "open" {
         if value["draft"] == true { "draft" } else { "open" }
-    } else if value["state_reason"] == "not_planned" || kind == "pulls" {
+    } else if matches!(value["state_reason"].as_str(), Some("not_planned" | "duplicate")) || kind == "pulls" {
         "not_planned"
     } else {
         "completed"
@@ -120,5 +120,6 @@ mod tests {
         assert_eq!(state_name(&json!({"state": "open"}), "issues"), "open");
         assert_eq!(state_name(&json!({"state": "closed", "state_reason": "completed"}), "issues"), "completed");
         assert_eq!(state_name(&json!({"state": "closed", "state_reason": "not_planned"}), "issues"), "not_planned");
+        assert_eq!(state_name(&json!({"state": "closed", "state_reason": "duplicate"}), "issues"), "not_planned", "a duplicate was not completed");
     }
 }
