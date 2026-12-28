@@ -277,7 +277,7 @@ function ChipFileName({ name, tone }: { name: string; tone?: Tone }) {
       <T variant="footnote" numberOfLines={1} tone={tone} style={{ flexShrink: 1 }}>
         {stem}
       </T>
-      <T variant="footnote" numberOfLines={1} tone={tone}>
+      <T variant="footnote" numberOfLines={1} tone={tone} style={{ flexShrink: 0 }}>
         {extension}
       </T>
     </View>
@@ -437,7 +437,7 @@ function UploadChip({
                 color={entry.state === "failed" ? colors.negative : colors.secondary}
               />
               <ChipFileName name={entry.meta.name} tone={entry.state === "failed" ? "negative" : undefined} />
-              <T variant="footnote" tone="secondary">
+              <T variant="footnote" tone="secondary" numberOfLines={1} style={{ flexShrink: 1, minWidth: 0 }}>
                 {mention}
               </T>
             </View>
@@ -2687,12 +2687,12 @@ export const Composer = memo(function Composer({
                               </T>
                             )}
                             {mention && (
-                              <T variant="footnote" tone="secondary">
+                              <T variant="footnote" tone="secondary" numberOfLines={1} style={{ flexShrink: 1, minWidth: 0 }}>
                                 {mention}
                               </T>
                             )}
                             {stale && (
-                              <T variant="footnote" tone="secondary" numberOfLines={1}>
+                              <T variant="footnote" tone="secondary" numberOfLines={1} style={{ flexShrink: 1, minWidth: 0 }}>
                                 Upload expired
                               </T>
                             )}
