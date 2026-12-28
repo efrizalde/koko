@@ -1,22 +1,49 @@
 import { router } from "expo-router";
-import { useMemo, useState } from "react";
-import { ScrollView, TextInput, View, type StyleProp, type ViewStyle } from "react-native";
+import { useEffect, useMemo, useState } from "react";
 import {
+  ActivityIndicator,
+  ScrollView,
+  TextInput,
+  View,
+  type LayoutChangeEvent,
+  type StyleProp,
+  type ViewStyle,
+} from "react-native";
+import Animated, {
+  cancelAnimation,
+  Easing,
+  useAnimatedProps,
+  useSharedValue,
+  withRepeat,
+  withTiming,
+} from "react-native-reanimated";
+import Svg, { Circle, Ellipse, Path } from "react-native-svg";
+import {
+  computeConstellationLayout,
+  deriveSwarmEdges,
+  deriveWorkstreamProgress,
   filterSwarmMessages,
+  formatAttentionKind,
+  formatSwarmSteerPrompt,
+  pluralizeSwarmUnit,
   sortSwarmMembers,
   swarmMemberCounts,
   swarmStatusSummary,
 } from "../../../../packages/koko-client/src/swarm";
+import { sendFollowUp } from "../state/followUp";
 import type { SwarmMember, SwarmMessage, ThreadSwarmSnapshot } from "../state/protocol";
-import { useSwarm } from "../state/useSwarm";
 import { useListedThread, useThreadValue } from "../state/runtime";
 import type { ThreadState } from "../state/transcript";
+import { useSwarm } from "../state/useSwarm";
 import { InsetGroup, InsetGroupItem, ListRow, SectionHeader } from "../ui/List";
+import { useLoadingMotion } from "../ui/MagicLoading";
 import { Markdown } from "../ui/Markdown";
 import { Empty, ErrorBanner, Icon, IconButton, T, Tap } from "../ui/primitives";
 import { Segmented } from "../ui/Segmented";
 import { StatusGlyph } from "../ui/TaskGlyphs";
 import { radius, space, useTheme } from "../ui/theme";
+
+const AnimatedCircle = Animated.createAnimatedComponent(Circle);
 
 export type SwarmSegment = "overview" | "members" | "board";
 
@@ -49,11 +76,11 @@ export function SwarmCapsule({
         minHeight: 36,
         paddingHorizontal: space.md,
         borderRadius: radius.full,
-        backgroundColor: colors.raised,
+        backgroundColor: working ? colors.accentSoft : colors.raised,
       }}
     >
       <View>
-        <Icon name="person.3" size={16} color={colors.secondary} />
+        <Icon name="person.3" size={16} color={working ? colors.accent : colors.secondary} />
         {working && (
           <View
             accessible={false}
@@ -65,13 +92,17 @@ export function SwarmCapsule({
               height: 8,
               borderRadius: 4,
               borderWidth: 1.5,
-              borderColor: colors.raised,
+              borderColor: colors.accentSoft,
               backgroundColor: colors.positive,
             }}
           />
         )}
       </View>
-      <T variant="label" numberOfLines={1} style={{ fontVariant: ["tabular-nums"] }}>
+      <T
+        variant="label"
+        numberOfLines={1}
+        style={{ fontVariant: ["tabular-nums"], color: working ? colors.accent : colors.ink }}
+      >
         {label}
       </T>
     </Tap>
@@ -99,7 +130,7 @@ export function SwarmBoard({
   const [segment, setSegment] = useState<SwarmSegment>("overview");
   const [showKilled, setShowKilled] = useState(false);
   const [channel, setChannel] = useState("");
-  const [memberFilter, setMemberFilter] = useState("");
+  const [selectedMember, setSelectedMember] = useState<string | null>(null);
   const [query, setQuery] = useState("");
 
   const counts = useMemo(() => swarmMemberCounts(swarm), [swarm]);
@@ -110,78 +141,443 @@ export function SwarmBoard({
     router.push({ pathname: "/thread/[id]", params: { id: targetId } });
   };
 
+  const chosenMember = selectedMember
+    ? (swarm?.members ?? []).find((member) => member.name === selectedMember) ?? null
+    : null;
+
   return (
-    <ScrollView
-      style={[{ flex: 1 }, style]}
-      contentContainerStyle={contentContainerStyle}
-      contentInsetAdjustmentBehavior={contentInsetAdjustmentBehavior}
-      keyboardShouldPersistTaps="handled"
-    >
-      {error ? <ErrorBanner error={error} onRetry={refresh} /> : null}
-      {!supported ? (
-        <Empty
-          icon="person.3"
-          title="Swarm unavailable"
-          detail="Update this machine's daemon to inspect Antigravity swarms on mobile."
-        />
-      ) : !loaded && !swarm ? (
-        <Empty icon="person.3" title="Loading swarm" detail="Reading the latest board state." />
-      ) : !swarm ? (
-        <Empty
-          icon="person.3"
-          title="No swarm yet"
-          detail="Run /swarm in this Antigravity thread to coordinate workers and view the live board here."
-        />
-      ) : (
-        <View style={{ gap: space.md }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-            <View style={{ flex: 1, gap: 2 }}>
-              <T variant="headline" numberOfLines={1}>
-                {swarm.title || "Swarm"}
-              </T>
-              <T variant="footnote" tone="secondary" style={{ fontVariant: ["tabular-nums"] }}>
-                {summary}
-              </T>
-            </View>
-            <IconButton name="arrow.clockwise" label="Refresh swarm board" onPress={refresh} />
-          </View>
-          <Segmented
-            label="Swarm view"
-            value={segment}
-            onChange={setSegment}
-            options={[
-              { value: "overview", label: "Overview" },
-              { value: "members", label: counts.live ? `Members · ${counts.live}` : "Members" },
-              { value: "board", label: swarm.messages?.length ? `Board · ${swarm.messages.length}` : "Board" },
-            ]}
+    <View style={[{ flex: 1 }, style]}>
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={contentContainerStyle}
+        contentInsetAdjustmentBehavior={contentInsetAdjustmentBehavior}
+        keyboardShouldPersistTaps="handled"
+      >
+        {error ? <ErrorBanner error={error} onRetry={refresh} /> : null}
+        {!supported ? (
+          <Empty
+            icon="person.3"
+            title="Swarm unavailable"
+            detail="Update this machine's daemon to inspect Antigravity swarms on mobile."
           />
-          {segment === "overview" && (
-            <OverviewSection ownerId={threadId} swarm={swarm} onOpenThread={openThread} />
-          )}
-          {segment === "members" && (
-            <MembersSection
-              ownerId={threadId}
-              members={swarm.members ?? []}
-              showKilled={showKilled}
-              onToggleKilled={() => setShowKilled((prev) => !prev)}
-              onOpenThread={openThread}
-            />
-          )}
-          {segment === "board" && (
-            <BoardSection
+        ) : !loaded && !swarm ? (
+          <Empty icon="person.3" title="Loading swarm" detail="Reading the latest board state." />
+        ) : !swarm ? (
+          <Empty
+            icon="person.3"
+            title="No swarm yet"
+            detail="Run /swarm in this Antigravity thread to coordinate workers and view the live board here."
+          />
+        ) : (
+          <View style={{ gap: space.md, paddingBottom: space.md }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+              <View style={{ flex: 1, gap: 2 }}>
+                <T variant="headline" numberOfLines={1}>
+                  {swarm.title || "Swarm"}
+                </T>
+                <T variant="footnote" tone="secondary" style={{ fontVariant: ["tabular-nums"] }}>
+                  {summary}
+                </T>
+              </View>
+              <IconButton name="arrow.clockwise" label="Refresh swarm board" onPress={refresh} />
+            </View>
+
+            <SwarmConstellationCard
               swarm={swarm}
-              channel={channel}
-              memberFilter={memberFilter}
-              query={query}
-              onChannel={setChannel}
-              onMember={setMemberFilter}
-              onQuery={setQuery}
-              tintColor={colors.raised}
+              showKilled={showKilled}
+              selectedMember={selectedMember}
+              onSelectMember={setSelectedMember}
             />
-          )}
-        </View>
-      )}
-    </ScrollView>
+
+            {chosenMember ? (
+              <SelectedMemberCard
+                ownerId={threadId}
+                member={chosenMember}
+                onClear={() => setSelectedMember(null)}
+                onOpenThread={openThread}
+                onFilterBoard={() => setSegment("board")}
+              />
+            ) : null}
+
+            <Segmented
+              label="Swarm view"
+              value={segment}
+              onChange={setSegment}
+              options={[
+                { value: "overview", label: "Overview" },
+                { value: "members", label: counts.live ? `Members · ${counts.live}` : "Members" },
+                { value: "board", label: swarm.messages?.length ? `Board · ${swarm.messages.length}` : "Board" },
+              ]}
+            />
+            {segment === "overview" && (
+              <OverviewSection
+                ownerId={threadId}
+                swarm={swarm}
+                onOpenThread={openThread}
+                onSelectMember={setSelectedMember}
+              />
+            )}
+            {segment === "members" && (
+              <MembersSection
+                ownerId={threadId}
+                members={swarm.members ?? []}
+                showKilled={showKilled}
+                selectedMember={selectedMember}
+                onSelectMember={setSelectedMember}
+                onToggleKilled={() => setShowKilled((prev) => !prev)}
+                onOpenThread={openThread}
+              />
+            )}
+            {segment === "board" && (
+              <BoardSection
+                swarm={swarm}
+                channel={channel}
+                memberFilter={selectedMember ?? ""}
+                query={query}
+                onChannel={setChannel}
+                onMember={(name) => setSelectedMember(name || null)}
+                onQuery={setQuery}
+                tintColor={colors.raised}
+              />
+            )}
+          </View>
+        )}
+      </ScrollView>
+      {supported && swarm ? (
+        <QuickSteerBar
+          ownerId={threadId}
+          targetMember={selectedMember}
+          onClearTarget={() => setSelectedMember(null)}
+          onSent={refresh}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+function PulseRing({
+  cx,
+  cy,
+  baseR,
+  color,
+  delayMs = 0,
+}: {
+  cx: number;
+  cy: number;
+  baseR: number;
+  color: string;
+  delayMs?: number;
+}) {
+  const moving = useLoadingMotion(true);
+  const progress = useSharedValue(0);
+
+  useEffect(() => {
+    if (!moving) {
+      progress.set(0);
+      return;
+    }
+    const start = () => {
+      progress.value = withRepeat(
+        withTiming(1, { duration: 1650, easing: Easing.out(Easing.quad) }),
+        -1,
+        false,
+      );
+    };
+    const timer = delayMs > 0 ? setTimeout(start, delayMs) : null;
+    if (delayMs === 0) start();
+    return () => {
+      if (timer) clearTimeout(timer);
+      cancelAnimation(progress);
+    };
+  }, [moving, progress, delayMs]);
+
+  const animatedProps = useAnimatedProps(() => ({
+    r: baseR + progress.value * 14,
+    strokeOpacity: moving ? (1 - progress.value) * 0.55 : 0.35,
+  }));
+
+  return (
+    <AnimatedCircle
+      cx={cx}
+      cy={cy}
+      r={baseR}
+      fill="none"
+      stroke={color}
+      strokeWidth={1.5}
+      animatedProps={animatedProps}
+    />
+  );
+}
+
+function SwarmConstellationCard({
+  swarm,
+  showKilled,
+  selectedMember,
+  onSelectMember,
+}: {
+  swarm: ThreadSwarmSnapshot;
+  showKilled: boolean;
+  selectedMember: string | null;
+  onSelectMember: (name: string | null) => void;
+}) {
+  const { colors } = useTheme();
+  const [width, setWidth] = useState(340);
+  const height = 196;
+  const pillW = 98;
+  const pillH = 34;
+
+  const onLayout = (event: LayoutChangeEvent) => {
+    const next = Math.max(240, Math.round(event.nativeEvent.layout.width));
+    if (Math.abs(next - width) >= 2) setWidth(next);
+  };
+
+  const layout = useMemo(
+    () =>
+      computeConstellationLayout(swarm.members ?? [], width, height, {
+        showKilled,
+        padX: Math.ceil(pillW / 2) + 8,
+        padY: Math.ceil(pillH / 2) + 10,
+      }),
+    [swarm.members, width, showKilled],
+  );
+  const nodeMap = useMemo(() => new Map(layout.nodes.map((node) => [node.member.name, node])), [layout.nodes]);
+  const visibleNames = useMemo(() => new Set(layout.nodes.map((node) => node.member.name)), [layout.nodes]);
+  const edges = useMemo(() => deriveSwarmEdges(swarm, visibleNames), [swarm, visibleNames]);
+
+  const neighbors = useMemo(() => {
+    const set = new Set<string>();
+    if (!selectedMember) return set;
+    set.add(selectedMember);
+    for (const edge of edges) {
+      if (edge.from === selectedMember) set.add(edge.to);
+      if (edge.to === selectedMember) set.add(edge.from);
+    }
+    return set;
+  }, [edges, selectedMember]);
+
+  return (
+    <View
+      onLayout={onLayout}
+      style={{
+        width: "100%",
+        height,
+        borderRadius: radius.md,
+        backgroundColor: colors.surface,
+        borderWidth: 1,
+        borderColor: colors.line,
+        overflow: "hidden",
+      }}
+    >
+      <Svg width={width} height={height} style={{ position: "absolute", top: 0, left: 0 }}>
+        <Ellipse
+          cx={layout.cx}
+          cy={layout.cy}
+          rx={layout.rx}
+          ry={layout.ry}
+          fill="none"
+          stroke={colors.line}
+          strokeWidth={1}
+          strokeDasharray="2 5"
+        />
+        <Ellipse
+          cx={layout.cx}
+          cy={layout.cy}
+          rx={Math.max(24, layout.rx * 0.54)}
+          ry={Math.max(18, layout.ry * 0.54)}
+          fill="none"
+          stroke={colors.line}
+          strokeWidth={0.8}
+        />
+        {edges.map((edge, idx) => {
+          const from = nodeMap.get(edge.from);
+          const to = nodeMap.get(edge.to);
+          if (!from || !to) return null;
+          const mx = (from.x + to.x) / 2;
+          const my = (from.y + to.y) / 2;
+          const dx = to.x - from.x;
+          const dy = to.y - from.y;
+          const len = Math.hypot(dx, dy) || 1;
+          const sign = idx % 2 === 0 ? 1 : -1;
+          const bend = Math.min(18, len * 0.14) * sign;
+          const cx = mx + (-dy / len) * bend;
+          const cy = my + (dx / len) * bend;
+          const focused =
+            (selectedMember && (edge.from === selectedMember || edge.to === selectedMember)) ||
+            (!selectedMember && (edge.recent || edge.kind === "handoff"));
+          return (
+            <Path
+              key={edge.id}
+              d={`M${from.x.toFixed(1)} ${from.y.toFixed(1)} Q${cx.toFixed(1)} ${cy.toFixed(1)} ${to.x.toFixed(1)} ${to.y.toFixed(1)}`}
+              fill="none"
+              stroke={focused ? colors.accent : colors.line}
+              strokeOpacity={focused ? 0.6 : 0.9}
+              strokeWidth={focused ? 1.6 : 1.1}
+            />
+          );
+        })}
+        {layout.nodes
+          .filter((node) => node.member.status === "working")
+          .map((node) => (
+            <PulseRing
+              key={`pulse-${node.member.name}`}
+              cx={node.x}
+              cy={node.y}
+              baseR={19}
+              color={colors.accent}
+            />
+          ))}
+      </Svg>
+
+      {layout.nodes.map((node) => {
+        const selected = selectedMember === node.member.name;
+        const dimmed = !!selectedMember && !neighbors.has(node.member.name);
+        const phase = node.member.failure
+          ? "failed"
+          : node.member.status === "working"
+            ? "working"
+            : node.member.status === "killed"
+              ? "stopped"
+              : "waiting";
+        return (
+          <Tap
+            key={node.member.conversation_id || node.member.name}
+            label={`${node.member.name}, ${node.member.status}`}
+            selected={selected}
+            hitSlop={{ top: 5, bottom: 5, left: 4, right: 4 }}
+            onPress={() => onSelectMember(selected ? null : node.member.name)}
+            style={{
+              position: "absolute",
+              left: Math.round(node.x - pillW / 2),
+              top: Math.round(node.y - pillH / 2),
+              width: pillW,
+              height: pillH,
+              paddingHorizontal: 8,
+              borderRadius: radius.full,
+              borderWidth: 1,
+              borderColor: node.member.failure
+                ? colors.negative
+                : selected || node.member.status === "working"
+                  ? colors.accent
+                  : colors.line,
+              backgroundColor: selected
+                ? colors.accentSoft
+                : node.isHub
+                  ? colors.raised
+                  : colors.surface,
+              opacity: dimmed ? 0.55 : node.member.status === "killed" ? 0.65 : 1,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            <StatusGlyph phase={phase} size={14} animated={node.member.status === "working"} />
+            <T
+              variant="footnote"
+              numberOfLines={1}
+              style={{ flex: 1, fontWeight: "600", color: selected ? colors.accent : colors.ink }}
+            >
+              {node.member.name}
+            </T>
+          </Tap>
+        );
+      })}
+    </View>
+  );
+}
+
+function SelectedMemberCard({
+  ownerId,
+  member,
+  onClear,
+  onOpenThread,
+  onFilterBoard,
+}: {
+  ownerId: string;
+  member: SwarmMember;
+  onClear: () => void;
+  onOpenThread: (threadId: string) => void;
+  onFilterBoard: () => void;
+}) {
+  const { colors } = useTheme();
+  const target = member.thread_id && member.thread_id !== ownerId ? member.thread_id : null;
+  const meta = [
+    member.role,
+    member.model,
+    member.steps ? pluralizeSwarmUnit(member.steps, "step") : null,
+    member.posts ? pluralizeSwarmUnit(member.posts, "post") : null,
+    member.unread ? `${member.unread} unread` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <View
+      style={{
+        borderRadius: radius.md,
+        padding: space.md,
+        gap: space.xs,
+        backgroundColor: colors.surface,
+        borderWidth: 1,
+        borderColor: member.failure ? colors.negative : colors.accent,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <T variant="label" numberOfLines={1} style={{ flex: 1 }}>
+          {member.name}
+        </T>
+        <T variant="footnote" tone="secondary">
+          {member.failure ? member.failure.kind : member.status}
+        </T>
+        <IconButton name="xmark" label="Clear selected member" onPress={onClear} />
+      </View>
+      {meta ? (
+        <T variant="footnote" tone="secondary" style={{ fontVariant: ["tabular-nums"] }}>
+          {meta}
+        </T>
+      ) : null}
+      {member.activity ? <T variant="footnote">{member.activity}</T> : null}
+      {member.failure ? (
+        <T variant="footnote" style={{ color: colors.negative }}>
+          {member.failure.text}
+        </T>
+      ) : null}
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm, paddingTop: 4 }}>
+        {target ? (
+          <Tap
+            label={`Open ${member.name} thread`}
+            onPress={() => onOpenThread(target)}
+            style={{
+              height: 32,
+              paddingHorizontal: space.md,
+              borderRadius: radius.full,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: colors.accentSoft,
+            }}
+          >
+            <T variant="footnote" tone="accent" style={{ fontWeight: "600" }}>
+              Open thread
+            </T>
+          </Tap>
+        ) : null}
+        <Tap
+          label={`Filter board by ${member.name}`}
+          onPress={onFilterBoard}
+          style={{
+            height: 32,
+            paddingHorizontal: space.md,
+            borderRadius: radius.full,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: colors.raised,
+          }}
+        >
+          <T variant="footnote" tone="secondary">
+            Filter board
+          </T>
+        </Tap>
+      </View>
+    </View>
   );
 }
 
@@ -189,11 +585,14 @@ function OverviewSection({
   ownerId,
   swarm,
   onOpenThread,
+  onSelectMember,
 }: {
   ownerId: string;
   swarm: ThreadSwarmSnapshot;
   onOpenThread: (threadId: string) => void;
+  onSelectMember: (name: string) => void;
 }) {
+  const { colors } = useTheme();
   const attention = swarm.attention ?? [];
   const goal = swarm.plan?.goal;
   const overview = swarm.overview;
@@ -225,17 +624,17 @@ function OverviewSection({
                 <InsetGroupItem key={item.id} first={index === 0} last={index === attention.length - 1}>
                   <ListRow
                     title={item.text}
-                    subtitle={[item.kind.toUpperCase(), item.member, item.detail].filter(Boolean).join(" · ")}
+                    subtitle={[formatAttentionKind(item.kind), item.member, item.detail].filter(Boolean).join(" · ")}
                     subtitleLines={2}
                     leading={
                       <Icon
                         name={severe ? "exclamationmark.circle" : "exclamationmark.triangle"}
                         size={18}
-                        color={severe ? "#d9534f" : "#d98c00"}
+                        color={severe ? colors.negative : colors.warning}
                       />
                     }
                     chevron={!!target}
-                    onPress={target ? () => onOpenThread(target) : undefined}
+                    onPress={target ? () => onOpenThread(target) : item.member ? () => onSelectMember(item.member!) : undefined}
                   />
                 </InsetGroupItem>
               );
@@ -261,15 +660,59 @@ function OverviewSection({
         <View>
           <SectionHeader title="Workstreams" count={workstreams.length} inset />
           <InsetGroup>
-            {workstreams.map((stream, index) => (
-              <InsetGroupItem key={stream.id} first={index === 0} last={index === workstreams.length - 1}>
-                <ListRow
-                  title={stream.title}
-                  subtitle={[stream.state, stream.owners?.join(", "), stream.note].filter(Boolean).join(" · ")}
-                  subtitleLines={2}
-                />
-              </InsetGroupItem>
-            ))}
+            {workstreams.map((stream, index) => {
+              const progress = deriveWorkstreamProgress(stream, swarm.members ?? []);
+              const fill =
+                progress.tone === "done"
+                  ? colors.positive
+                  : progress.tone === "blocked"
+                    ? colors.warning
+                    : progress.tone === "active"
+                      ? colors.accent
+                      : colors.muted;
+              return (
+                <InsetGroupItem key={stream.id} first={index === 0} last={index === workstreams.length - 1}>
+                  <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm + 2, gap: 6 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+                      <T variant="label" numberOfLines={1} style={{ flex: 1 }}>
+                        {stream.title}
+                      </T>
+                      <T variant="footnote" tone="secondary">
+                        {progress.label}
+                      </T>
+                    </View>
+                    <View style={{ height: 4, borderRadius: 2, backgroundColor: colors.raised, overflow: "hidden" }}>
+                      <View style={{ width: `${Math.round(progress.ratio * 100)}%`, height: 4, borderRadius: 2, backgroundColor: fill }} />
+                    </View>
+                    {stream.note ? (
+                      <T variant="footnote" tone="secondary" numberOfLines={2}>
+                        {stream.note}
+                      </T>
+                    ) : null}
+                    {stream.owners?.length ? (
+                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                        {stream.owners.map((owner) => (
+                          <Tap
+                            key={owner}
+                            label={`Focus ${owner}`}
+                            onPress={() => onSelectMember(owner)}
+                            style={{
+                              height: 24,
+                              paddingHorizontal: 8,
+                              borderRadius: radius.full,
+                              backgroundColor: colors.raised,
+                              justifyContent: "center",
+                            }}
+                          >
+                            <T variant="footnote" tone="secondary">{`@${owner}`}</T>
+                          </Tap>
+                        ))}
+                      </View>
+                    ) : null}
+                  </View>
+                </InsetGroupItem>
+              );
+            })}
           </InsetGroup>
         </View>
       )}
@@ -297,7 +740,7 @@ function OverviewSection({
               <InsetGroupItem key={item.id} first={index === 0} last={index === milestones.length - 1}>
                 <ListRow
                   title={item.text}
-                  leading={<Icon name="checkmark.circle.fill" size={16} color="#2f9e44" />}
+                  leading={<Icon name="checkmark.circle.fill" size={16} color={colors.positive} />}
                 />
               </InsetGroupItem>
             ))}
@@ -312,7 +755,7 @@ function OverviewSection({
               <InsetGroupItem key={item.id} first={index === 0} last={index === risks.length - 1}>
                 <ListRow
                   title={item.text}
-                  leading={<Icon name="exclamationmark.triangle" size={16} color="#d98c00" />}
+                  leading={<Icon name="exclamationmark.triangle" size={16} color={colors.warning} />}
                 />
               </InsetGroupItem>
             ))}
@@ -327,12 +770,16 @@ function MembersSection({
   ownerId,
   members,
   showKilled,
+  selectedMember,
+  onSelectMember,
   onToggleKilled,
   onOpenThread,
 }: {
   ownerId: string;
   members: readonly SwarmMember[];
   showKilled: boolean;
+  selectedMember: string | null;
+  onSelectMember: (name: string | null) => void;
   onToggleKilled: () => void;
   onOpenThread: (threadId: string) => void;
 }) {
@@ -344,12 +791,12 @@ function MembersSection({
     <View style={{ gap: space.sm }}>
       {killedCount > 0 && (
         <Tap
-          label={showKilled ? "Hide killed members" : "Show killed members"}
+          label={showKilled ? "Hide stopped members" : "Show stopped members"}
           onPress={onToggleKilled}
           style={{ alignSelf: "flex-end", paddingHorizontal: space.sm, paddingVertical: 6 }}
         >
           <T variant="footnote" tone="accent">
-            {showKilled ? `Hide killed (${killedCount})` : `Show killed (${killedCount})`}
+            {showKilled ? `Hide stopped (${killedCount})` : `Show stopped (${killedCount})`}
           </T>
         </Tap>
       )}
@@ -357,7 +804,7 @@ function MembersSection({
         <Empty
           icon="person.2"
           title="No active members"
-          detail={killedCount > 0 ? "Show killed to inspect stopped workers." : "Workers appear here once added to the swarm."}
+          detail={killedCount > 0 ? "Show stopped workers to inspect finished members." : "Workers appear here once added to the swarm."}
         />
       ) : (
         <InsetGroup>
@@ -374,8 +821,8 @@ function MembersSection({
               member.role,
               member.model,
               member.workspace_mode,
-              member.steps ? `${member.steps} steps` : null,
-              member.posts ? `${member.posts} posts` : null,
+              member.steps ? pluralizeSwarmUnit(member.steps, "step") : null,
+              member.posts ? pluralizeSwarmUnit(member.posts, "post") : null,
               member.unread ? `${member.unread} unread` : null,
               member.activity,
               member.failure?.text,
@@ -390,7 +837,11 @@ function MembersSection({
                   subtitleLines={2}
                   leading={<StatusGlyph phase={phase} size={18} animated={member.status === "working"} />}
                   chevron={!!target}
-                  onPress={target ? () => onOpenThread(target) : undefined}
+                  onPress={
+                    target
+                      ? () => onOpenThread(target)
+                      : () => onSelectMember(selectedMember === member.name ? null : member.name)
+                  }
                 />
               </InsetGroupItem>
             );
@@ -486,7 +937,11 @@ function BoardSection({
       ) : (
         <View style={{ gap: space.sm }}>
           {messages.map((message) => (
-            <MessageCard key={message.seq} message={message} />
+            <MessageCard
+              key={message.seq}
+              message={message}
+              onSelectMember={(name) => onMember(memberFilter === name ? "" : name)}
+            />
           ))}
         </View>
       )}
@@ -517,11 +972,19 @@ function FilterChip({ label, active, onPress }: { label: string; active: boolean
   );
 }
 
-function MessageCard({ message }: { message: SwarmMessage }) {
+function MessageCard({
+  message,
+  onSelectMember,
+}: {
+  message: SwarmMessage;
+  onSelectMember: (name: string) => void;
+}) {
   const { colors } = useTheme();
   const isLong = message.text.length > 420 || message.text.split("\n").length > 10;
   const [expanded, setExpanded] = useState(!isLong);
   const shownText = isLong && !expanded ? `${message.text.slice(0, 320)}…` : message.text;
+  const mentions = message.mentions ?? [];
+
   return (
     <View
       style={{
@@ -532,9 +995,11 @@ function MessageCard({ message }: { message: SwarmMessage }) {
       }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-        <T variant="label" numberOfLines={1}>
-          {message.agent}
-        </T>
+        <Tap label={`Filter by ${message.agent}`} onPress={() => onSelectMember(message.agent)}>
+          <T variant="label" numberOfLines={1}>
+            {message.agent}
+          </T>
+        </Tap>
         <T variant="footnote" tone="secondary">
           {`#${message.channel}`}
         </T>
@@ -560,11 +1025,146 @@ function MessageCard({ message }: { message: SwarmMessage }) {
           </T>
         </Tap>
       )}
-      {message.time ? (
-        <T variant="footnote" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
-          {message.time}
-        </T>
-      ) : null}
+      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+        {mentions.map((mention) => (
+          <Tap
+            key={mention}
+            label={`Filter by ${mention}`}
+            onPress={() => onSelectMember(mention)}
+            style={{
+              height: 22,
+              paddingHorizontal: 8,
+              borderRadius: radius.full,
+              backgroundColor: colors.raised,
+              justifyContent: "center",
+            }}
+          >
+            <T variant="footnote" tone="secondary">{`@${mention}`}</T>
+          </Tap>
+        ))}
+        <View style={{ flex: 1 }} />
+        {message.time ? (
+          <T variant="footnote" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
+            {message.time}
+          </T>
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function QuickSteerBar({
+  ownerId,
+  targetMember,
+  onClearTarget,
+  onSent,
+}: {
+  ownerId: string;
+  targetMember: string | null;
+  onClearTarget: () => void;
+  onSent: () => void;
+}) {
+  const { colors } = useTheme();
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<Error | null>(null);
+
+  const label = targetMember && targetMember.toLowerCase() !== "coordinator" ? `@${targetMember}` : "@coordinator";
+  const placeholder = targetMember && targetMember.toLowerCase() !== "coordinator"
+    ? `Steer about @${targetMember}…`
+    : "Steer swarm coordinator…";
+
+  const submit = async () => {
+    const prompt = formatSwarmSteerPrompt(targetMember, draft);
+    if (!prompt || sending) return;
+    setSending(true);
+    setError(null);
+    try {
+      await sendFollowUp(ownerId, prompt);
+      setDraft("");
+      onSent();
+    } catch (e) {
+      setError(e instanceof Error ? e : new Error(String(e)));
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <View
+      style={{
+        paddingHorizontal: space.md,
+        paddingTop: space.sm,
+        paddingBottom: space.sm,
+        borderTopWidth: 1,
+        borderTopColor: colors.line,
+        backgroundColor: colors.surface,
+        gap: space.xs,
+      }}
+    >
+      {error ? <ErrorBanner error={error.message} onRetry={() => void submit()} /> : null}
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <Tap
+          label={`Target ${label}. Reset to coordinator`}
+          onPress={onClearTarget}
+          style={{
+            height: 30,
+            paddingHorizontal: 10,
+            borderRadius: radius.full,
+            backgroundColor: targetMember && targetMember !== "coordinator" ? colors.accentSoft : colors.raised,
+            justifyContent: "center",
+          }}
+        >
+          <T
+            variant="footnote"
+            style={{
+              fontWeight: "600",
+              color: targetMember && targetMember !== "coordinator" ? colors.accent : colors.secondary,
+            }}
+          >
+            {label}
+          </T>
+        </Tap>
+        <View
+          style={{
+            flex: 1,
+            minHeight: 36,
+            justifyContent: "center",
+            paddingHorizontal: space.md,
+            borderRadius: radius.full,
+            backgroundColor: colors.raised,
+          }}
+        >
+          <TextInput
+            value={draft}
+            onChangeText={setDraft}
+            placeholder={placeholder}
+            placeholderTextColor={colors.muted}
+            returnKeyType="send"
+            onSubmitEditing={() => void submit()}
+            style={{ color: colors.ink, fontSize: 15, paddingVertical: 6 }}
+          />
+        </View>
+        <Tap
+          label="Send steer message"
+          disabled={!draft.trim() || sending}
+          onPress={() => void submit()}
+          style={{
+            width: 36,
+            height: 36,
+            borderRadius: 18,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: draft.trim() && !sending ? colors.accent : colors.raised,
+          }}
+        >
+          {sending ? (
+            <ActivityIndicator size="small" color={colors.onAccent} />
+          ) : (
+            <Icon name="arrow.up" size={16} color={draft.trim() ? colors.onAccent : colors.muted} />
+          )}
+        </Tap>
+      </View>
     </View>
   );
 }

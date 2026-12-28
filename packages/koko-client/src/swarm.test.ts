@@ -1,9 +1,15 @@
 import { describe, expect, test } from "bun:test"
 import {
+  computeConstellationLayout,
+  deriveSwarmEdges,
+  deriveWorkstreamProgress,
   filterSwarmMessages,
+  formatAttentionKind,
+  formatSwarmSteerPrompt,
   isSwarmRoleWorker,
   isSwarmToolName,
   parseSwarmBoardCommand,
+  pluralizeSwarmUnit,
   sortSwarmMembers,
   supportsThreadSwarm,
   swarmChipLabel,
@@ -109,5 +115,86 @@ describe("swarm helpers", () => {
     expect(parseSwarmBoardCommand("/swarm")).toBe(false)
     expect(parseSwarmBoardCommand("/swarm audit the parser")).toBe(false)
     expect(parseSwarmBoardCommand("/swarm board please")).toBe(false)
+  })
+
+  test("pluralizeSwarmUnit and formatAttentionKind produce clean copy", () => {
+    expect(pluralizeSwarmUnit(1, "post")).toBe("1 post")
+    expect(pluralizeSwarmUnit(3, "post")).toBe("3 posts")
+    expect(pluralizeSwarmUnit(1, "step")).toBe("1 step")
+    expect(pluralizeSwarmUnit(0, "step")).toBe("0 steps")
+    expect(formatAttentionKind("error")).toBe("Error")
+    expect(formatAttentionKind("quota")).toBe("Quota")
+    expect(formatAttentionKind("custom_alert")).toBe("Custom_alert")
+    expect(formatAttentionKind("")).toBe("Alert")
+  })
+
+  test("deriveSwarmEdges builds hierarchy and directed mention handoffs", () => {
+    const swarm: ThreadSwarmSnapshot = {
+      id: "swarm-edges",
+      title: "Edges",
+      provider: "antigravity",
+      members: [
+        member({ name: "coordinator", role: "coordinator", status: "waiting" }),
+        member({ name: "backend", status: "working" }),
+        member({ name: "ui", status: "waiting" }),
+        member({ name: "old", status: "killed" }),
+      ],
+      messages: [
+        message({ seq: 1, agent: "coordinator", text: "@backend start", mentions: ["backend"] }),
+        message({ seq: 2, agent: "backend", text: "@ui contract ready", mentions: ["ui"] }),
+        message({ seq: 3, agent: "backend", text: "@ui updated field", mentions: ["ui"] }),
+        message({ seq: 4, agent: "ui", text: "Sync note", all: true }),
+      ],
+    }
+
+    const visible = new Set(["coordinator", "backend", "ui"])
+    const edges = deriveSwarmEdges(swarm, visible)
+    expect(edges.some((e) => e.kind === "hierarchy" && e.from === "coordinator" && e.to === "backend" && e.recent)).toBe(true)
+    expect(edges.some((e) => e.kind === "hierarchy" && e.from === "coordinator" && e.to === "ui" && !e.recent)).toBe(true)
+    expect(edges.some((e) => e.to === "old" || e.from === "old")).toBe(false)
+
+    const handoff = edges.find((e) => e.kind === "handoff" && e.from === "backend" && e.to === "ui")
+    expect(handoff?.weight).toBe(2)
+    expect(handoff?.lastSeq).toBe(3)
+    expect(handoff?.recent).toBe(true)
+  })
+
+  test("computeConstellationLayout centers coordinator and respects bounds", () => {
+    const members = [
+      member({ name: "coordinator", role: "coordinator", status: "waiting" }),
+      member({ name: "backend", status: "working" }),
+      member({ name: "ui", status: "waiting" }),
+      member({ name: "legacy", status: "killed" }),
+    ]
+    const hidden = computeConstellationLayout(members, 360, 180, { padX: 60, padY: 30 })
+    expect(hidden.nodes.map((n) => n.member.name)).toEqual(["coordinator", "backend", "ui"])
+    const hub = hidden.nodes.find((n) => n.isHub)!
+    expect(hub.x).toBe(180)
+    expect(hub.y).toBe(90)
+    for (const node of hidden.nodes) {
+      expect(node.x).toBeGreaterThanOrEqual(60 - 0.01)
+      expect(node.x).toBeLessThanOrEqual(300 + 0.01)
+      expect(node.y).toBeGreaterThanOrEqual(30 - 0.01)
+      expect(node.y).toBeLessThanOrEqual(150 + 0.01)
+    }
+
+    const shown = computeConstellationLayout(members, 360, 180, { showKilled: true, padX: 60, padY: 30 })
+    expect(shown.nodes).toHaveLength(4)
+  })
+
+  test("deriveWorkstreamProgress and formatSwarmSteerPrompt handle all states", () => {
+    const members = [member({ name: "backend", status: "working" })]
+    expect(deriveWorkstreamProgress({ state: "Done", owners: [] }, members).tone).toBe("done")
+    expect(deriveWorkstreamProgress({ state: "Done", owners: [] }, members).ratio).toBe(1)
+    expect(deriveWorkstreamProgress({ state: "Blocked", owners: [] }, members).tone).toBe("blocked")
+    expect(deriveWorkstreamProgress({ state: "In review", owners: [] }, members).ratio).toBe(0.8)
+    expect(deriveWorkstreamProgress({ state: "Queued", owners: ["backend"] }, members).tone).toBe("active")
+    expect(deriveWorkstreamProgress({ state: "Planned", owners: [] }, members).tone).toBe("idle")
+
+    expect(formatSwarmSteerPrompt(null, "  Check retries  ")).toBe("Check retries")
+    expect(formatSwarmSteerPrompt("coordinator", "Pause ui")).toBe("Pause ui")
+    expect(formatSwarmSteerPrompt("backend", "Focus on replay window")).toBe("Regarding @backend in the active swarm: Focus on replay window")
+    expect(formatSwarmSteerPrompt("backend", "Ask @backend to rerun")).toBe("Ask @backend to rerun")
+    expect(formatSwarmSteerPrompt("backend", "   ")).toBe("")
   })
 })

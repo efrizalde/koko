@@ -157,6 +157,7 @@ const ALLOWED: Record<string, string[]> = {
   'moon-02': ['Toggle theme', 'snooze'],
   'cancel-circle': ['Close terminal', 'Close active terminal tab'],
   'history': ['recap', 'Recap'],
+  'grid-table': ['panelSwarm', 'Swarm'],
   'calendar-setting-01': ['Manage schedule', 'Manage schedules'],
   'sidebar-right': ['toggleDock', 'Toggle right sidebar', 'openChangesTab', 'returnTab'],
   'plus-sign': ['add'],

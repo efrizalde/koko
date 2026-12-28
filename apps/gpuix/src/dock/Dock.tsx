@@ -230,7 +230,7 @@ function ThreadDock({ thread, width }: { thread: Thread; width: number }) {
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0, overflow: 'hidden', borderBottomRightRadius: 12 }}>
       {tab === null ? <NoPanels threadId={thread.id} coordinator={!!thread.coordinator_project_id} hasSwarm={hasSwarm} instant={dock.instant || keyboard} /> : <PaneEnter key={tab} tab={tab} play={entering.current === tab}>
         {tab === 'agents' ? <Agents thread={thread} runtime={tasks} />
-        : tab === 'swarm' ? <SwarmPane thread={thread} />
+        : tab === 'swarm' ? <SwarmPane thread={thread} width={width} />
         : tab === 'links' ? <LinkedItems thread={thread} width={width} />
         : tab === 'devices' ? <DevicePanel threadId={thread.id} />
         : tab === 'side' ? <StartSideChat thread={thread} />

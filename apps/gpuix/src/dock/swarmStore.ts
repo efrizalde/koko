@@ -1,10 +1,16 @@
-import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
-import { isSwarmToolName, supportsThreadSwarm, swarmHasWorking } from '../../../../packages/koko-client/src/swarm.ts'
-import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
+import {
+  formatSwarmSteerPrompt,
+  isSwarmToolName,
+  supportsThreadSwarm,
+  swarmHasWorking,
+} from '../../../../packages/koko-client/src/swarm.ts'
+import { toolLine } from '../../../../packages/koko-client/src/toolActivity.ts'
+import { seedFromGet, type Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { Thread, ThreadSwarmSnapshot } from '../../../../packages/koko-client/src/types.ts'
 import { activeEnvironment } from '../shell/environment.ts'
-import { getState, threadClientOrNull, threadSyncKey, useApp } from '../state.ts'
+import { getState, getThreadOpen, threadClientOrNull, threadSyncKey, useApp } from '../state.ts'
 
 export interface SwarmEntry {
   swarm: ThreadSwarmSnapshot | null
@@ -243,3 +249,173 @@ export function useSwarm(thread: Thread | null | undefined, { open = false }: { 
 }
 
 const EMPTY_BLOCKS: readonly Block[] = []
+
+export interface SwarmPeekStep {
+  id: string
+  kind: 'tool' | 'text' | 'error'
+  text: string
+  active: boolean
+}
+
+interface PeekCacheEntry {
+  steps: SwarmPeekStep[]
+  error: Error | null
+  nonce?: number
+}
+
+const peekCache = new Map<string, PeekCacheEntry>()
+const MAX_PEEK_CACHE = 48
+
+function trimPeekCache() {
+  while (peekCache.size > MAX_PEEK_CACHE) {
+    const oldest = peekCache.keys().next().value
+    if (oldest === undefined) break
+    peekCache.delete(oldest)
+  }
+}
+
+function snippet(value: string, max = 120): string {
+  const line = value.split('\n').map((part) => part.trim()).find(Boolean) ?? ''
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line
+}
+
+function extractPeekSteps(blocks: readonly Block[]): SwarmPeekStep[] {
+  const collected: SwarmPeekStep[] = []
+  for (let i = blocks.length - 1; i >= 0 && collected.length < 4; i--) {
+    const block = blocks[i]!
+    if (block.kind === 'tool') {
+      const line = toolLine(block.call, block.complete)
+      const text = snippet(line.detail ? `${line.verb} ${line.detail}` : line.verb)
+      if (!text) continue
+      collected.push({
+        id: block.id,
+        kind: block.isError ? 'error' : 'tool',
+        text,
+        active: !block.complete,
+      })
+    } else if (block.kind === 'assistant') {
+      const text = snippet(block.text)
+      if (!text) continue
+      collected.push({
+        id: block.id,
+        kind: 'text',
+        text,
+        active: !block.complete,
+      })
+    } else if (block.kind === 'notice' && block.level === 'error') {
+      const text = snippet(block.text)
+      if (!text) continue
+      collected.push({
+        id: block.id,
+        kind: 'error',
+        text,
+        active: false,
+      })
+    }
+  }
+  return collected.reverse()
+}
+
+export function useWorkerPeek(
+  threadId: string | null | undefined,
+  machineId?: string,
+  refreshNonce?: number,
+): { steps: SwarmPeekStep[]; loading: boolean; error: Error | null } {
+  const key = threadId ? threadSyncKey(threadId, machineId) : null
+  const [state, setState] = useState<{ key: string | null; steps: SwarmPeekStep[]; loading: boolean; error: Error | null }>(() => {
+    if (!key) return { key: null, steps: [], loading: false, error: null }
+    const cached = peekCache.get(key)
+    return cached
+      ? { key, steps: cached.steps, loading: false, error: cached.error }
+      : { key, steps: [], loading: true, error: null }
+  })
+
+  useEffect(() => {
+    if (!threadId || !key) {
+      setState({ key: null, steps: [], loading: false, error: null })
+      return
+    }
+    const open = getThreadOpen(threadId)
+    if (open?.thread?.id === threadId && open.blocks.length > 0) {
+      const steps = extractPeekSteps(open.blocks)
+      peekCache.set(key, { steps, error: null, nonce: refreshNonce })
+      trimPeekCache()
+      setState({ key, steps, loading: false, error: null })
+      return
+    }
+
+    const client = threadClientOrNull(threadId, machineId)
+    if (!client) {
+      const cached = peekCache.get(key)
+      setState({ key, steps: cached?.steps ?? [], loading: false, error: null })
+      return
+    }
+
+    let cancelled = false
+    const cached = peekCache.get(key)
+    setState({
+      key,
+      steps: cached?.steps ?? [],
+      loading: !cached,
+      error: null,
+    })
+
+    void client
+      .call('threads.get', {
+        thread_id: threadId,
+        transcript_limit: 24,
+        include_tool_output: false,
+      })
+      .then((res) => {
+        if (cancelled) return
+        const seeded = seedFromGet(res)
+        const steps = extractPeekSteps(seeded.blocks)
+        peekCache.set(key, { steps, error: null, nonce: refreshNonce })
+        trimPeekCache()
+        setState({ key, steps, loading: false, error: null })
+      })
+      .catch((e) => {
+        if (cancelled) return
+        const error = asError(e)
+        const prev = peekCache.get(key)?.steps ?? []
+        peekCache.set(key, { steps: prev, error, nonce: refreshNonce })
+        trimPeekCache()
+        setState({ key, steps: prev, loading: false, error })
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [threadId, key, machineId, refreshNonce])
+
+  if (!key || state.key !== key) {
+    const cached = key ? peekCache.get(key) : undefined
+    return cached
+      ? { steps: cached.steps, loading: false, error: cached.error }
+      : { steps: [], loading: !!key, error: null }
+  }
+  return { steps: state.steps, loading: state.loading, error: state.error }
+}
+
+export async function sendSwarmSteer(
+  ownerId: string,
+  targetMember: string | null | undefined,
+  rawText: string,
+  machineId?: string,
+): Promise<{ sent: boolean; queued: boolean }> {
+  const body = formatSwarmSteerPrompt(targetMember, rawText)
+  if (!body) return { sent: false, queued: false }
+  const client = threadClientOrNull(ownerId, machineId)
+  if (!client) throw new Error('This thread machine is disconnected.')
+  const message = { parts: [{ type: 'text' as const, text: body }] }
+  const current = getState().threads.find((t) => t.id === ownerId && t.machineId === machineId)
+    ?? (getThreadOpen(ownerId)?.thread?.id === ownerId ? getThreadOpen(ownerId)?.thread : undefined)
+  const queued = current?.status === 'running' || current?.status === 'awaiting-approval'
+  if (queued) {
+    await client.call('queue.add', { id: crypto.randomUUID(), thread_id: ownerId, message })
+  } else {
+    await client.call('threads.send', { thread_id: ownerId, message })
+  }
+  refreshSwarm(ownerId, machineId)
+  return { sent: true, queued }
+}

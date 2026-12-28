@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  computeConstellationLayout,
+  deriveSwarmEdges,
+  deriveWorkstreamProgress,
   filterSwarmMessages,
+  formatAttentionKind,
+  formatSwarmSteerPrompt,
   parseSwarmBoardCommand,
+  pluralizeSwarmUnit,
   sortSwarmMembers,
   supportsThreadSwarm,
   swarmChipLabel,
@@ -54,4 +60,12 @@ test("mobile swarm helpers summarize members, status, and attention", () => {
     ).length,
     1,
   );
+  assert.equal(pluralizeSwarmUnit(1, "post"), "1 post");
+  assert.equal(formatAttentionKind("quota"), "Quota");
+  const layout = computeConstellationLayout(swarm.members, 320, 180, { padX: 56, padY: 28 });
+  assert.equal(layout.nodes.length, 2);
+  const edges = deriveSwarmEdges(swarm, new Set(layout.nodes.map((n) => n.member.name)));
+  assert.equal(edges.length, 1);
+  assert.equal(deriveWorkstreamProgress({ state: "Active", owners: ["ui"] }, swarm.members).tone, "active");
+  assert.equal(formatSwarmSteerPrompt("ui", "Check header spacing"), "Regarding @ui in the active swarm: Check header spacing");
 });

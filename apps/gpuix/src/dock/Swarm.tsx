@@ -1,15 +1,12 @@
 import { useMemo, useState } from 'react'
 import {
-  filterSwarmMessages,
+  pluralizeSwarmUnit,
   sortSwarmMembers,
   swarmMemberCounts,
   swarmStatusSummary,
 } from '../../../../packages/koko-client/src/swarm.ts'
 import type {
-  SwarmAttentionItem,
   SwarmMember,
-  SwarmMessage,
-  SwarmOverviewWorkstream,
   Thread,
   ThreadSwarmSnapshot,
 } from '../../../../packages/koko-client/src/types.ts'
@@ -19,19 +16,30 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { WorkingGlyph } from '../kit/Working.tsx'
 import { FILL_ISLAND } from '../MatrixLoader.tsx'
-import { Collapse } from '../motion/kit.tsx'
+import { A } from '../motion/actionGlyphs.ts'
+import { Collapse, SwapOnChange } from '../motion/kit.tsx'
 import { N } from '../nav/glyphs.ts'
 import { openThreadInMain } from '../nav/history.ts'
 import { muted } from '../nav/overlay.tsx'
 import { getState, useApp } from '../state.ts'
 import { pinChildThread } from '../tabs/Body.tsx'
-import { cachedMarkdownTheme } from '../transcript/kit.tsx'
-import { FencedMarkdown } from '../transcript/markdown.tsx'
+import { openTab } from '../tabs/open.ts'
+import { Shimmer } from '../transcript/motion.tsx'
 import { ink, Label, modelLabel, useTheme } from '../ui.tsx'
 import { DOCK_ICONS } from './icons.ts'
 import { LoadingLines } from './loading.tsx'
 import { DockEmpty, ErrorLine, Section } from './parts.tsx'
-import { openSideThread } from './store.ts'
+import { openSideThread, setDock } from './store.ts'
+import { SwarmConstellation } from './SwarmConstellation.tsx'
+import {
+  AttentionRow,
+  BoardFeed,
+  QuickSteerBar,
+  SelectedMemberSpotlight,
+  SwarmLiveTicker,
+  WorkerPeekSteps,
+  WorkstreamRailRow,
+} from './SwarmDeckParts.tsx'
 import { useSwarm } from './swarmStore.ts'
 
 type SwarmTab = 'overview' | 'members' | 'board'
@@ -42,18 +50,21 @@ const VIEWS = [
   { label: 'Board', value: 'board' },
 ]
 
-export function SwarmPane({ thread }: { thread: Thread }) {
+export function SwarmPane({ thread, width }: { thread: Thread; width?: number }) {
   const t = useTheme()
   const machineId = useApp((s) => (s.selectedId === thread.id ? s.selectedMachineId : undefined))
   const { swarm, loaded, error, supported, refresh } = useSwarm(thread, { open: true })
   const [tab, setTab] = useState<SwarmTab>('overview')
   const [showKilled, setShowKilled] = useState(false)
   const [channel, setChannel] = useState<string>('')
-  const [memberFilter, setMemberFilter] = useState<string>('')
+  const [selectedMember, setSelectedMember] = useState<string | null>(null)
   const [query, setQuery] = useState('')
 
   const counts = useMemo(() => swarmMemberCounts(swarm), [swarm])
   const summary = useMemo(() => swarmStatusSummary(swarm), [swarm])
+  const panelWidth = Math.max(260, Math.round(width ?? 392))
+  const constellationWidth = Math.max(220, panelWidth - 20)
+  const railWidth = Math.max(140, panelWidth - 42)
 
   if (!supported) {
     return <DockEmpty icon={N.info} title="Swarm unavailable" body="Update this machine's daemon to inspect Antigravity swarms here." />
@@ -68,17 +79,68 @@ export function SwarmPane({ thread }: { thread: Thread }) {
     )
   }
 
+  const chosenMember = selectedMember ? (swarm.members ?? []).find((m) => m.name === selectedMember) ?? null : null
+
   return (
-    <div {...FILL_ISLAND} testId="dock-swarm" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 12, paddingRight: 8, paddingTop: 10, paddingBottom: 8, borderBottomWidth: 1, borderColor: t.surfaceDivider, flexShrink: 0 }}>
-        <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, gap: 2 }}>
+    <div {...FILL_ISLAND} testId="dock-swarm" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0, width: '100%', overflow: 'hidden' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', minWidth: 0, paddingLeft: 12, paddingRight: 8, paddingTop: 10, paddingBottom: 8, borderBottomWidth: 1, borderColor: t.surfaceDivider, flexShrink: 0 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 2 }}>
           <Label color={t.text} size={13} weight={600} truncate>{swarm.title || 'Swarm'}</Label>
           <Label color={muted(t, 0.72)} size={11} truncate>{summary}</Label>
         </div>
-        <IconButton testId="dock-swarm-refresh" icon={DOCK_ICONS.refresh} motion="refreshLinks" label="Refresh swarm board" size="sm" onClick={refresh} />
+        <IconButton
+          testId="dock-swarm-expand"
+          icon={A.openDiagram}
+          label="Open swarm in a tab"
+          size="sm"
+          onClick={() => {
+            openTab(thread.id, { kind: 'swarm' })
+            setDock(thread.id, { open: false }, machineId)
+          }}
+          style={{ flexShrink: 0 }}
+        />
+        <IconButton
+          testId="dock-swarm-refresh"
+          icon={DOCK_ICONS.refresh}
+          motion="refreshLinks"
+          label="Refresh swarm board"
+          size="sm"
+          onClick={refresh}
+          style={{ flexShrink: 0 }}
+        />
       </div>
       <ErrorLine error={error} action="refresh the swarm board" retry={refresh} testId="dock-swarm-problem" />
-      <div style={{ display: 'flex', paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 6, flexShrink: 0 }}>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%', minWidth: 0, paddingLeft: 10, paddingRight: 10, paddingTop: 8, paddingBottom: 4, flexShrink: 0 }}>
+        <SwarmConstellation
+          swarm={swarm}
+          width={constellationWidth}
+          height={158}
+          compact
+          showKilled={showKilled}
+          selectedMember={selectedMember}
+          onSelectMember={setSelectedMember}
+          onOpenSide={(targetId) => openSideThread(thread.id, targetId, machineId)}
+          testIdPrefix="dock-swarm-map"
+        />
+        <SwarmLiveTicker swarm={swarm} onSelectMember={setSelectedMember} />
+        {chosenMember && (
+          <SelectedMemberSpotlight
+            ownerId={thread.id}
+            machineId={machineId}
+            member={chosenMember}
+            swarmHead={swarm.head}
+            onClear={() => setSelectedMember(null)}
+            onFilterBoard={(name) => {
+              setSelectedMember(name)
+              setTab('board')
+            }}
+            testId="dock-swarm-spotlight"
+          />
+        )}
+      </div>
+
+      <div style={{ display: 'flex', width: '100%', minWidth: 0, paddingLeft: 12, paddingRight: 12, paddingTop: 4, paddingBottom: 6, flexShrink: 0 }}>
         <Segmented
           options={VIEWS.map((view) => ({
             ...view,
@@ -93,35 +155,68 @@ export function SwarmPane({ thread }: { thread: Thread }) {
           onChange={(value) => setTab(value as SwarmTab)}
         />
       </div>
-      <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-        {tab === 'overview' && <OverviewView ownerId={thread.id} machineId={machineId} swarm={swarm} />}
+
+      <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0, width: '100%', overflow: 'hidden' }}>
+        {tab === 'overview' && (
+          <OverviewView
+            ownerId={thread.id}
+            machineId={machineId}
+            swarm={swarm}
+            railWidth={railWidth}
+            onSelectMember={setSelectedMember}
+          />
+        )}
         {tab === 'members' && (
           <MembersView
             ownerId={thread.id}
             machineId={machineId}
+            swarmHead={swarm.head}
             members={swarm.members ?? []}
+            selectedMember={selectedMember}
+            onSelectMember={setSelectedMember}
             showKilled={showKilled}
             onToggleKilled={() => setShowKilled((prev) => !prev)}
           />
         )}
         {tab === 'board' && (
-          <BoardView
+          <BoardFeed
             ownerId={thread.id}
             swarm={swarm}
             channel={channel}
-            memberFilter={memberFilter}
+            memberFilter={selectedMember ?? ''}
             query={query}
             onChannel={setChannel}
-            onMember={setMemberFilter}
+            onMember={(name) => setSelectedMember(name || null)}
             onQuery={setQuery}
+            listTestId="dock-swarm-board"
           />
         )}
       </div>
+
+      <QuickSteerBar
+        ownerId={thread.id}
+        machineId={machineId}
+        targetMember={selectedMember}
+        onClearTarget={() => setSelectedMember(null)}
+        testId="dock-swarm-steer"
+      />
     </div>
   )
 }
 
-function OverviewView({ ownerId, machineId, swarm }: { ownerId: string; machineId?: string; swarm: ThreadSwarmSnapshot }) {
+function OverviewView({
+  ownerId,
+  machineId,
+  swarm,
+  railWidth,
+  onSelectMember,
+}: {
+  ownerId: string
+  machineId?: string
+  swarm: ThreadSwarmSnapshot
+  railWidth: number
+  onSelectMember: (name: string) => void
+}) {
   const t = useTheme()
   const attention = swarm.attention ?? []
   const goal = swarm.plan?.goal
@@ -138,10 +233,14 @@ function OverviewView({ ownerId, machineId, swarm }: { ownerId: string; machineI
   return (
     <virtual-list testId="dock-swarm-overview" style={{ width: '100%', height: '100%' }}>
       {attention.length > 0 && <Section label={`Attention · ${attention.length}`} />}
-      {attention.map((item) => <AttentionCard key={item.id} ownerId={ownerId} machineId={machineId} item={item} />)}
+      {attention.map((item) => (
+        <div key={item.id} style={{ marginLeft: 10, marginRight: 10, marginBottom: 6 }}>
+          <AttentionRow ownerId={ownerId} machineId={machineId} item={item} onSelectMember={onSelectMember} />
+        </div>
+      ))}
       {(goal || overview?.headline) && <Section label="Goal" />}
       {(goal || overview?.headline) && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginLeft: 12, marginRight: 12, marginBottom: 8, padding: 10, borderRadius: 10, backgroundColor: t.buttonSecondary }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginLeft: 10, marginRight: 10, marginBottom: 8, padding: 10, borderRadius: 10, backgroundColor: t.buttonSecondary }}>
           <Label color={t.text} size={13} weight={600} style={{ whiteSpace: 'normal' }}>{goal?.title || overview?.headline || ''}</Label>
           {(goal?.line || (goal?.title && overview?.headline)) && (
             <Label color={muted(t, 0.78)} size={12} lineHeight={17} style={{ whiteSpace: 'normal' }}>{goal?.line || overview?.headline}</Label>
@@ -150,10 +249,14 @@ function OverviewView({ ownerId, machineId, swarm }: { ownerId: string; machineI
         </div>
       )}
       {workstreams.length > 0 && <Section label={`Workstreams · ${workstreams.length}`} />}
-      {workstreams.map((stream) => <WorkstreamRow key={stream.id} stream={stream} />)}
+      {workstreams.map((stream) => (
+        <div key={stream.id} style={{ marginLeft: 10, marginRight: 10, marginBottom: 6 }}>
+          <WorkstreamRailRow stream={stream} members={swarm.members ?? []} railWidth={railWidth} onSelectOwner={onSelectMember} />
+        </div>
+      ))}
       {(swarm.plan?.threads?.length ?? 0) > 0 && workstreams.length === 0 && <Section label={`Tracks · ${swarm.plan!.threads!.length}`} />}
       {workstreams.length === 0 && (swarm.plan?.threads ?? []).map((track) => (
-        <div key={track.id} style={{ display: 'flex', flexDirection: 'column', gap: 3, marginLeft: 12, marginRight: 12, marginBottom: 6, padding: 10, borderRadius: 8, backgroundColor: t.surface }}>
+        <div key={track.id} style={{ display: 'flex', flexDirection: 'column', gap: 3, marginLeft: 10, marginRight: 10, marginBottom: 6, padding: 10, borderRadius: 8, backgroundColor: t.surface, borderWidth: 1, borderColor: t.borderLight }}>
           <Label color={t.text} size={12} weight={500}>{track.title}</Label>
           {track.goal && <Label color={muted(t, 0.75)} size={11} style={{ whiteSpace: 'normal' }}>{track.goal}</Label>}
           {!!track.tasks?.length && <Label color={muted(t, 0.62)} size={10}>{track.tasks.join(', ')}</Label>}
@@ -178,46 +281,24 @@ function OverviewView({ ownerId, machineId, swarm }: { ownerId: string; machineI
   )
 }
 
-function AttentionCard({ ownerId, machineId, item }: { ownerId: string; machineId?: string; item: SwarmAttentionItem }) {
-  const t = useTheme()
-  const severe = item.kind === 'error' || item.kind === 'quota' || item.kind === 'failure'
-  const tone = severe ? t.red : item.kind === 'stuck' || item.kind === 'decision' || item.kind === 'review' ? t.warning : t.textSecondary
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginLeft: 12, marginRight: 12, marginBottom: 6, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: severe ? t.red : t.borderLight, backgroundColor: t.surface }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <Icon source={severe ? N.info : N.alert} size={13} color={tone} />
-        <Label color={tone} size={11} weight={600}>{item.kind.toUpperCase()}</Label>
-        {item.member && <Label color={muted(t, 0.72)} size={11}>{item.member}</Label>}
-      </div>
-      <Label color={t.text} size={12} lineHeight={17} style={{ whiteSpace: 'normal' }}>{item.text}</Label>
-      {item.detail && <Label color={muted(t, 0.7)} size={11} lineHeight={16} style={{ whiteSpace: 'normal' }}>{item.detail}</Label>}
-      {item.thread_id && item.thread_id !== ownerId && (
-        <div style={{ display: 'flex', gap: 4, paddingTop: 2 }}>
-          <Button size="sm" variant="ghost" onClick={() => openSideThread(ownerId, item.thread_id!, machineId)}>Open on side</Button>
-          <Button size="sm" variant="ghost" onClick={() => openThreadInMain(item.thread_id!, machineId)}>Open in main</Button>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function WorkstreamRow({ stream }: { stream: SwarmOverviewWorkstream }) {
-  const t = useTheme()
-  const done = /done|complete/i.test(stream.state)
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginLeft: 12, marginRight: 12, marginBottom: 6, padding: 10, borderRadius: 8, backgroundColor: t.surface }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <Label color={t.text} size={12} weight={500} style={{ flexGrow: 1 }} truncate>{stream.title}</Label>
-        <Label color={done ? t.green : muted(t, 0.72)} size={10} weight={500}>{stream.state}</Label>
-      </div>
-      {stream.note && <Label color={muted(t, 0.75)} size={11} lineHeight={16} style={{ whiteSpace: 'normal' }}>{stream.note}</Label>}
-      {!!stream.owners?.length && <Label color={muted(t, 0.62)} size={10}>{stream.owners.join(', ')}</Label>}
-    </div>
-  )
-}
-
-function MembersView({ ownerId, machineId, members, showKilled, onToggleKilled }: {
-  ownerId: string; machineId?: string; members: readonly SwarmMember[]; showKilled: boolean; onToggleKilled: () => void
+function MembersView({
+  ownerId,
+  machineId,
+  swarmHead,
+  members,
+  selectedMember,
+  onSelectMember,
+  showKilled,
+  onToggleKilled,
+}: {
+  ownerId: string
+  machineId?: string
+  swarmHead?: number
+  members: readonly SwarmMember[]
+  selectedMember: string | null
+  onSelectMember: (name: string | null) => void
+  showKilled: boolean
+  onToggleKilled: () => void
 }) {
   const t = useTheme()
   const sorted = useMemo(() => sortSwarmMembers(members), [members])
@@ -229,16 +310,24 @@ function MembersView({ ownerId, machineId, members, showKilled, onToggleKilled }
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 14, paddingRight: 10, paddingBottom: 6, flexShrink: 0 }}>
           <Label color={muted(t, 0.7)} size={11}>{`${visible.length} shown`}</Label>
           <Button size="sm" variant="ghost" testId="dock-swarm-toggle-killed" onClick={onToggleKilled}>
-            {showKilled ? `Hide killed (${killedCount})` : `Show killed (${killedCount})`}
+            {showKilled ? `Hide stopped (${killedCount})` : `Show stopped (${killedCount})`}
           </Button>
         </div>
       )}
       {visible.length === 0 ? (
-        <DockEmpty icon={N.users} title="No active members" body={killedCount > 0 ? 'Toggle Show killed to inspect stopped workers.' : 'Workers appear here once added to the swarm.'} />
+        <DockEmpty icon={N.users} title="No active members" body={killedCount > 0 ? 'Show stopped workers to inspect finished members.' : 'Workers appear here once added to the swarm.'} />
       ) : (
         <virtual-list testId="dock-swarm-members" style={{ width: '100%', height: '100%' }}>
           {visible.map((member) => (
-            <MemberRow key={member.conversation_id || member.name} ownerId={ownerId} machineId={machineId} member={member} />
+            <MemberRow
+              key={member.conversation_id || member.name}
+              ownerId={ownerId}
+              machineId={machineId}
+              swarmHead={swarmHead}
+              member={member}
+              selected={selectedMember === member.name}
+              onToggleSelect={() => onSelectMember(selectedMember === member.name ? null : member.name)}
+            />
           ))}
         </virtual-list>
       )}
@@ -246,40 +335,96 @@ function MembersView({ ownerId, machineId, members, showKilled, onToggleKilled }
   )
 }
 
-function MemberRow({ ownerId, machineId, member }: { ownerId: string; machineId?: string; member: SwarmMember }) {
+function MemberRow({
+  ownerId,
+  machineId,
+  swarmHead,
+  member,
+  selected,
+  onToggleSelect,
+}: {
+  ownerId: string
+  machineId?: string
+  swarmHead?: number
+  member: SwarmMember
+  selected: boolean
+  onToggleSelect: () => void
+}) {
   const t = useTheme()
   const targetId = member.thread_id && member.thread_id !== ownerId ? member.thread_id : null
   const linkedThread = useApp((s) => {
     if (!targetId) return null
     return s.threads.find((item) => item.id === targetId && item.machineId === machineId) ?? null
   })
+  const [expanded, setExpanded] = useState(false)
   const canOpen = !!targetId
+  const statusWord = member.failure ? member.failure.kind : member.status
   const statusColor = member.failure ? t.red : member.status === 'working' ? t.text : muted(t, 0.68)
   const metaParts = [
     member.role,
     member.model ? modelLabel(member.model) : null,
     member.workspace_mode,
-    member.steps ? `${member.steps} steps` : null,
-    member.posts ? `${member.posts} posts` : null,
+    member.steps ? pluralizeSwarmUnit(member.steps, 'step') : null,
+    member.posts ? pluralizeSwarmUnit(member.posts, 'post') : null,
     member.unread ? `${member.unread} unread` : null,
   ].filter(Boolean)
 
   return (
-    <div testId={`dock-swarm-member-${member.name}`} style={{ display: 'flex', flexDirection: 'column', gap: 4, marginLeft: 10, marginRight: 10, marginBottom: 6, padding: 10, borderRadius: 10, backgroundColor: t.surface, borderWidth: 1, borderColor: member.failure ? t.red : t.borderLight }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+    <div
+      testId={`dock-swarm-member-${member.name}`}
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 4,
+        marginLeft: 10,
+        marginRight: 10,
+        marginBottom: 6,
+        padding: 10,
+        borderRadius: 10,
+        backgroundColor: selected ? ink(t, 0.05) : t.surface,
+        borderWidth: 1,
+        borderColor: member.failure ? t.red : selected ? t.border : t.borderLight,
+      }}
+    >
+      <div
+        role="button"
+        tabIndex={0}
+        onClick={onToggleSelect}
+        onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onToggleSelect() }}
+        style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, cursor: 'pointer' }}
+      >
         {member.status === 'working'
           ? <WorkingGlyph size={12} />
           : <Icon source={member.failure ? N.info : member.status === 'killed' ? N.x : N.clock} size={12} color={statusColor} />}
         <Label color={t.text} size={13} weight={600} truncate style={{ flexGrow: 1 }}>{member.name}</Label>
-        <Label color={statusColor} size={11} weight={500}>{member.failure ? member.failure.kind : member.status}</Label>
+        <SwapOnChange active={statusWord}>
+          <Label color={statusColor} size={11} weight={500}>{statusWord}</Label>
+        </SwapOnChange>
       </div>
       <Label color={muted(t, 0.72)} size={11} truncate>{metaParts.join(' · ')}</Label>
-      {member.activity && <Label color={ink(t, 0.85)} size={12} lineHeight={16} truncate>{member.activity}</Label>}
+      {member.activity && (
+        member.status === 'working'
+          ? <Shimmer text={member.activity} color={ink(t, 0.85)} size={12} lineHeight={16} />
+          : <Label color={ink(t, 0.85)} size={12} lineHeight={16} truncate>{member.activity}</Label>
+      )}
       {member.failure && <Label color={t.red} size={11} lineHeight={16} style={{ whiteSpace: 'normal' }}>{member.failure.text}</Label>}
-      {canOpen && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, paddingTop: 2 }}>
+      <Collapse open={expanded}>
+        {expanded && (
+          <WorkerPeekSteps
+            threadId={targetId}
+            machineId={machineId}
+            refreshNonce={(member.steps ?? 0) * 1000 + (swarmHead ?? 0)}
+          />
+        )}
+      </Collapse>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, paddingTop: 2 }}>
+        {canOpen && (
           <Button size="sm" testId={`dock-swarm-side-${member.name}`} onClick={() => openSideThread(ownerId, targetId, machineId)}>Open on side</Button>
+        )}
+        {canOpen && (
           <Button size="sm" variant="ghost" testId={`dock-swarm-main-${member.name}`} onClick={() => openThreadInMain(targetId, machineId)}>Open in main</Button>
+        )}
+        {canOpen && (
           <Button
             size="sm"
             variant="ghost"
@@ -292,124 +437,13 @@ function MemberRow({ ownerId, machineId, member }: { ownerId: string; machineId?
           >
             Pin as tab
           </Button>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function BoardView({ ownerId, swarm, channel, memberFilter, query, onChannel, onMember, onQuery }: {
-  ownerId: string
-  swarm: ThreadSwarmSnapshot
-  channel: string
-  memberFilter: string
-  query: string
-  onChannel: (value: string) => void
-  onMember: (value: string) => void
-  onQuery: (value: string) => void
-}) {
-  const t = useTheme()
-  const channels = swarm.channels ?? []
-  const members = swarm.members ?? []
-  const messages = useMemo(
-    () => filterSwarmMessages(swarm.messages ?? [], { channel, member: memberFilter, query }).slice().reverse(),
-    [swarm.messages, channel, memberFilter, query],
-  )
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 12, paddingRight: 12, paddingBottom: 8, flexShrink: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, paddingLeft: 8, paddingRight: 8, borderRadius: 8, backgroundColor: t.buttonSecondary }}>
-          <Icon source={N.search} size={13} color={muted(t, 0.7)} />
-          <input
-            value={query}
-            placeholder="Search board messages"
-            testId="dock-swarm-search"
-            onChange={(e) => onQuery(e.value ?? '')}
-            style={{ flexGrow: 1, minWidth: 0, height: 24, fontSize: 12, color: t.text, backgroundColor: 'transparent', borderWidth: 0 }}
-          />
-          {query && <IconButton icon={N.x} label="Clear search" size="sm" onClick={() => onQuery('')} />}
-        </div>
-        {channels.length > 0 && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-            <FilterChip label="All channels" active={!channel} onClick={() => onChannel('')} />
-            {channels.map((ch) => (
-              <FilterChip key={ch.name} label={`#${ch.name}`} active={channel === ch.name} onClick={() => onChannel(channel === ch.name ? '' : ch.name)} />
-            ))}
-          </div>
         )}
-        {members.length > 1 && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-            <FilterChip label="Anyone" active={!memberFilter} onClick={() => onMember('')} />
-            {members.map((m) => (
-              <FilterChip key={m.name} label={`@${m.name}`} active={memberFilter === m.name} onClick={() => onMember(memberFilter === m.name ? '' : m.name)} />
-            ))}
-          </div>
+        {canOpen && (
+          <Button size="sm" variant="ghost" onClick={() => setExpanded((prev) => !prev)}>
+            {expanded ? 'Hide steps' : 'Steps'}
+          </Button>
         )}
       </div>
-      {messages.length === 0 ? (
-        <DockEmpty icon={N.info} title="No matching posts" body="Adjust the filters or wait for workers to post to the board." />
-      ) : (
-        <virtual-list testId="dock-swarm-board" style={{ width: '100%', height: '100%' }}>
-          {messages.map((message) => <BoardMessageRow key={message.seq} ownerId={ownerId} message={message} />)}
-        </virtual-list>
-      )}
-    </div>
-  )
-}
-
-function FilterChip({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
-  const t = useTheme()
-  return (
-    <div
-      role="button"
-      tabIndex={0}
-      onClick={onClick}
-      onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onClick() }}
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        height: 22,
-        paddingLeft: 8,
-        paddingRight: 8,
-        borderRadius: 999,
-        cursor: 'pointer',
-        backgroundColor: active ? t.selected : t.buttonSecondary,
-      }}
-    >
-      <Label color={active ? t.text : t.textSecondary} size={11} weight={active ? 600 : 500}>{label}</Label>
-    </div>
-  )
-}
-
-function BoardMessageRow({ ownerId, message }: { ownerId: string; message: SwarmMessage }) {
-  const t = useTheme()
-  const isLong = message.text.length > 420 || message.text.split('\n').length > 10
-  const [expanded, setExpanded] = useState(!isLong)
-  const preview = useMemo(
-    () => (isLong && !expanded ? message.text.split('\n').slice(0, 6).join('\n').slice(0, 320) : message.text),
-    [expanded, isLong, message.text],
-  )
-  return (
-    <div testId={`dock-swarm-msg-${message.seq}`} style={{ display: 'flex', flexDirection: 'column', gap: 4, marginLeft: 10, marginRight: 10, marginBottom: 6, padding: 10, borderRadius: 10, backgroundColor: t.surface, borderWidth: 1, borderColor: t.borderLight }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-        <Label color={t.text} size={12} weight={600} truncate>{message.agent}</Label>
-        <Label color={muted(t, 0.65)} size={11}>{`#${message.channel}`}</Label>
-        {message.kind && <Label color={muted(t, 0.6)} size={10}>{message.kind}</Label>}
-        <div style={{ flexGrow: 1 }} />
-        <Label color={muted(t, 0.58)} size={10}>{`#${message.seq}`}</Label>
-      </div>
-      <Collapse open={expanded || !isLong}>
-        <FencedMarkdown threadId={ownerId} source={preview} theme={cachedMarkdownTheme(t)} style={{ userSelect: 'text' }} />
-      </Collapse>
-      {!expanded && isLong && (
-        <Label color={ink(t, 0.85)} size={12} lineHeight={16} style={{ whiteSpace: 'normal' }}>{`${preview}…`}</Label>
-      )}
-      {isLong && (
-        <Button size="sm" variant="ghost" style={{ alignSelf: 'flex-start' }} onClick={() => setExpanded((prev) => !prev)}>
-          {expanded ? 'Show less' : 'Show more'}
-        </Button>
-      )}
-      {message.time && <Label color={muted(t, 0.55)} size={10}>{message.time}</Label>}
     </div>
   )
 }

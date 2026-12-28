@@ -88,6 +88,7 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
       case 'preview': return { ...common, label: page || 'Browser', icon: ICONS.browser, ...(recording ? { detail: 'Recording', tooltip: 'Browser · recording this tab' } : { tooltip: page ? `Browser · ${page}` : 'Browser' }) }
       case 'review': return { ...common, label: 'Review', icon: A.panelReview }
       case 'recap': return { ...common, label: 'Recap', icon: N.recap, tooltip: 'Recap · a generated summary of this thread' }
+      case 'swarm': return { ...common, label: 'Swarm', icon: A.panelSwarm, tooltip: 'Swarm · live constellation and coordination board' }
       case 'pr': return { ...common, label: `#${tab.number}${tab.title ? ` ${tab.title}` : ''}`, icon: N.pullRequest, tooltip: `${tab.repo ? `${tab.repo} · ` : ''}#${tab.number}${tab.title ? ` ${tab.title}` : ''}` }
       case 'note': return { ...common, label: notes.find((n) => n.id === tab.id)?.title || tab.title || 'Note', icon: N.note }
       case 'task': { const task = tasks[tab.id]; return { ...common, label: task ? `${task.key} ${task.title}` : tab.title || 'Task', icon: N.tasks } }
@@ -180,6 +181,9 @@ function AddMenu({ leafId, threadId, size }: { leafId: string; threadId: string;
       <MenuItem id="pull-request" testId="tabs-add-pr" icon={N.pullRequest} label="Open pull request…" onSelect={() => setPullPicker(true)} />
       <MenuItem id="review" testId="tabs-add-review" icon={A.panelReview} label="Review" onSelect={() => openTab(threadId, { kind: 'review' }, { leaf: leafId })} />
       <MenuItem id="recap" testId="tabs-add-recap" icon={N.recap} label="Recap" onSelect={() => openTab(threadId, { kind: 'recap' }, { leaf: leafId })} />
+      {thread?.provider.kind === 'antigravity' && (
+        <MenuItem id="swarm" testId="tabs-add-swarm" icon={A.panelSwarm} label="Swarm" onSelect={() => openTab(threadId, { kind: 'swarm' }, { leaf: leafId })} />
+      )}
     </Menu>
     {pullPicker && <OpenPullRequest onClose={() => setPullPicker(false)} onOpen={target => openTab(threadId, { kind: 'pr', ...target }, { leaf: leafId })} />}
     </>
