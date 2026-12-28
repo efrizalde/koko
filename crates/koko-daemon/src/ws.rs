@@ -809,7 +809,7 @@ impl ConnectionCtx {
         let out = self.out.clone();
         if replay {
             for data in replay_chunks {
-                let params = koko_protocol::methods::TerminalOutputNotification { terminal_id: id, data };
+                let params = koko_protocol::methods::TerminalOutputNotification { terminal_id: id, data, replay: true };
                 if out.notify(koko_protocol::methods::TERMINAL_OUTPUT_NOTIFICATION, params).await.is_err() {
                     break;
                 }
@@ -828,6 +828,7 @@ impl ConnectionCtx {
                             let params = koko_protocol::methods::TerminalOutputNotification {
                                 terminal_id: id,
                                 data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                                replay: false,
                             };
                             if out.notify(koko_protocol::methods::TERMINAL_OUTPUT_NOTIFICATION, params).await.is_err() {
                                 break;
@@ -2199,7 +2200,7 @@ mod typed_notification_memory_tests {
         assert_typed_wire(EVENTS_READY_NOTIFICATION, EventsReadyNotification { subscription_id: SubscriptionId::nil(), head_seq: 123 });
         assert_typed_wire(
             TERMINAL_OUTPUT_NOTIFICATION,
-            TerminalOutputNotification { terminal_id: TerminalId::nil(), data: "AAECAw==".into() },
+            TerminalOutputNotification { terminal_id: TerminalId::nil(), data: "AAECAw==".into(), replay: false },
         );
         assert_typed_wire(TERMINAL_EXITED_NOTIFICATION, TerminalExitedNotification { terminal_id: TerminalId::nil(), exit_code: None });
         assert_typed_wire(TERMINAL_EXITED_NOTIFICATION, TerminalExitedNotification { terminal_id: TerminalId::nil(), exit_code: Some(2) });
@@ -2241,7 +2242,7 @@ mod typed_notification_memory_tests {
         };
         out.notify(
             TERMINAL_OUTPUT_NOTIFICATION,
-            TerminalOutputNotification { terminal_id: TerminalId::nil(), data: "x".repeat(OUTBOX_BYTES + 1) },
+            TerminalOutputNotification { terminal_id: TerminalId::nil(), data: "x".repeat(OUTBOX_BYTES + 1), replay: false },
         )
         .await
         .unwrap();
@@ -2251,8 +2252,11 @@ mod typed_notification_memory_tests {
         let waiting = {
             let out = out.clone();
             tokio::spawn(async move {
-                out.notify(TERMINAL_OUTPUT_NOTIFICATION, TerminalOutputNotification { terminal_id: TerminalId::nil(), data: "next".into() })
-                    .await
+                out.notify(
+                    TERMINAL_OUTPUT_NOTIFICATION,
+                    TerminalOutputNotification { terminal_id: TerminalId::nil(), data: "next".into(), replay: false },
+                )
+                .await
             })
         };
         tokio::task::yield_now().await;

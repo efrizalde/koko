@@ -4176,6 +4176,8 @@ export const TERMINALS_ACTIVITY_FEATURE = "terminals.activity.v1";
 export interface TerminalOutputNotification {
   terminal_id: TerminalId;
   data: string;
+  /** Retained scrollback sent on subscribe, not live output. Never answer queries in it. */
+  replay?: boolean;
 }
 
 export interface TerminalExitedNotification {
