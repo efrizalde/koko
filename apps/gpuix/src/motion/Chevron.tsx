@@ -18,13 +18,13 @@ import { DISCLOSURE, EASE } from './tokens.ts'
  */
 export function Chevron({ open, size = 14, color, turn = 90, source = N.chevronRight, duration = DISCLOSURE, testId }: { open: boolean; size?: number; color: string; turn?: number; source?: string; duration?: number; testId?: string }) {
   if (!PATCHED_NATIVE) return <div testId={testId} style={{ display: 'flex', width: size, height: size, flexShrink: 0 }}><Icon source={turn === 90 && source === N.chevronRight && open ? N.chevronDown : source} size={size} color={color} /></div>
+  // The rotation rides the glyph itself: native paint rotation applies to
+  // the SVG, and a wrapping div carrying it paints unrotated, which left
+  // every open chevron pointing right in captures.
   return (
-    <div
-      testId={testId}
-      paintTransform={{ initial: false, animate: { rotate: open ? turn : 0 }, transition: { duration: REDUCED_MOTION ? 0 : duration, ease: [...EASE.out] } }}
-      style={{ display: 'flex', width: size, height: size, flexShrink: 0 }}
-    >
-      <Icon source={source} size={size} color={color} />
+    <div testId={testId} style={{ display: 'flex', width: size, height: size, flexShrink: 0 }}>
+      <Icon source={source} size={size} color={color}
+        paintTransform={{ initial: false, animate: { rotate: open ? turn : 0 }, transition: { duration: REDUCED_MOTION ? 0 : duration, ease: [...EASE.out] } }} />
     </div>
   )
 }
