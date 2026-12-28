@@ -22,7 +22,10 @@ const END_KINDS: Record<string, ApprovalEndKind> = {
 /** How a deny ended without the user, or null when the user declined (or there is no deny). */
 export function approvalEndKind(decision: ApprovalDecision | null): ApprovalEndKind | null {
   if (decision?.decision !== "deny") return null;
-  return END_KINDS[(decision.reason ?? "").trim()] ?? null;
+  const reason = (decision.reason ?? "").trim();
+  // Own keys only: a decline note like "constructor" is the user's words,
+  // not a fixed end reason inherited from Object.prototype.
+  return Object.hasOwn(END_KINDS, reason) ? END_KINDS[reason]! : null;
 }
 
 /** The row prefix for a card that ended without the user ("Timed out waiting to approve"), or null for a decline. */
