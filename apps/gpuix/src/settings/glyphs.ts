@@ -40,6 +40,8 @@ export const S = {
   computer: glyph('laptop'),
   /** Paired devices: a phone, distinct from Accounts' people. */
   devices: glyph('smart-phone-01'),
+  /** Remote control: a mouse, used from elsewhere. */
+  remote: glyph('mouse-01'),
   /** Add account. */
   userAdd: glyph('user-add-01'),
   /** Check Tailscale status. */

@@ -9,7 +9,7 @@ import { foldSearchText, matchSearchText, prepareSearchQuery, prepareSearchText 
 
 export type SettingsTabId =
   | 'general' | 'appearance' | 'notifications' | 'keyboard' | 'memory' | 'agents' | 'accounts' | 'integrations' | 'tools'
-  | 'skills' | 'plugins' | 'projects' | 'computer' | 'machines' | 'devices'
+  | 'skills' | 'plugins' | 'projects' | 'computer' | 'machines' | 'devices' | 'remote'
   | 'background' | 'storage' | 'about'
 
 export interface SettingsSectionEntry {
@@ -107,6 +107,10 @@ export const SETTINGS_SECTIONS = [
   section('machine-updates', 'machines', 'Updates', 'update all machines version follow updates'),
   // Paired devices
   section('paired-devices', 'devices', 'Pair a device', 'phone pair qr code ipad iphone android invitation devices paired revoke'),
+  // Remote control
+  section('remote-access', 'remote', 'Access', 'remote control desktop screen share see use this computer mouse keyboard watch only vnc rdp tailscale network permissions'),
+  section('remote-devices', 'remote', 'Devices', 'remote control allowed devices always allow ask again forget'),
+  section('remote-history', 'remote', 'Recent connections', 'remote control history who connected visits'),
   // Background activity
   section('background', 'background', 'Background', 'idle agents terminals power memory warm shells daemon battery keep awake sleep save power release idle'),
   // Storage
@@ -205,6 +209,9 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('pull-quiet-until', 'notifications', 'pull-requests', 'Quiet until', 'quiet hours end morning pull request notices'),
   control('harness-updates', 'agents', 'agent-updates', 'Update harnesses automatically', 'daily install agent update'),
   control('harness-version-notice', 'agents', 'agent-updates', 'Show when a harness has a new version', 'release feed check versions'),
+  control('remote-enabled', 'remote', 'remote-access', 'Let your devices control this computer', 'remote control desktop screen mouse keyboard phone share vnc rdp teamviewer'),
+  control('remote-watch-only', 'remote', 'remote-access', 'Only let them watch', 'remote control view only screen share no mouse keyboard'),
+  control('remote-open-routes', 'remote', 'remote-access', 'Allow less private connections', 'remote control local network lan public relay tailscale encrypted'),
   control('update-track', 'about', 'about-app', 'Update track', 'dev stable channel beta early'),
   control('setup-again', 'about', 'about-app', 'Setup Again', 'onboarding welcome walkthrough restart setup first run'),
   control('clean-on-settle', 'projects', 'project-settle', 'Clean build output when it settles', 'clean build output settle settled target node_modules folders disk space'),

@@ -1,3 +1,4 @@
+import { hostname } from 'node:os'
 import { ensureSshTunnel, stopSshTunnel, bootstrapSsh, runSsh, type BootstrapInput, type BootstrapProgress, type SavedSsh } from './ssh.ts'
 import { KokoClient, type Endpoint } from '../../../../packages/koko-client/src/client.ts'
 import { httpBase, normalizeDaemonUrl, parsePairingInvitation } from '../../../../packages/koko-client/src/address.ts'
@@ -29,6 +30,9 @@ export async function verifyEndpoint(endpoint: Endpoint) {
   } finally { client.close() }
 }
 
+/** What the other machine lists this computer as, and names when it asks someone there about it. */
+const ownLabel = () => `Koko desktop · ${hostname().replace(/\.local$/, '')}`
+
 /** A machine added by address, pairing code, invitation or SSH setup: where it lives and what the machine set calls it. */
 export interface SavedMachine { machineId: string; name: string }
 
@@ -57,7 +61,7 @@ export async function saveMachine(input: { id?: string; name: string; address: s
   if (duplicate(expected)) throw Error('This machine is already in your list.')
   if (code) {
     // The other machine may hold this device until someone there approves it; `onAwaitingApproval` says so.
-    const result = await pairWithCode({ base: httpBase(url), code, deviceName: `Koko desktop · ${name}`, expectedEnvironmentId: expected, onAwaitingApproval: input.onAwaitingApproval, signal: input.signal })
+    const result = await pairWithCode({ base: httpBase(url), code, deviceName: ownLabel(), expectedEnvironmentId: expected, onAwaitingApproval: input.onAwaitingApproval, signal: input.signal })
       .catch((e: unknown) => { throw desktopPairingProblem(e) })
     token = result.token; expected = result.environment_id
     if (duplicate(expected)) throw Error('This machine is already in your list.')
@@ -132,7 +136,7 @@ export async function setupSshEnvironment(input: BootstrapInput, report: (progre
         return { machineId: identity, name: existing?.record.name ?? next.name, networkEnabled: network?.enabled }
       }
       signal?.throwIfAborted()
-      const invitation = await withClient(port, token, client => client.call('access.pairing.create', { label: `Koko desktop · ${next.name}` }))
+      const invitation = await withClient(port, token, client => client.call('access.pairing.create', { label: ownLabel() }))
       const saved = await saveMachine({ id: next.id, name: next.name, address: `ws://127.0.0.1:${port}/ws`, code: invitation.code, expectedIdentity: identity, ssh })
       return { ...saved, networkEnabled: network?.enabled }
     }),

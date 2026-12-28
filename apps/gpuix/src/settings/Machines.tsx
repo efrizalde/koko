@@ -20,6 +20,7 @@ import { addFound, doctor, joinByCode, cancelOutbox, loadMachineInfo, mergeFound
 import { showEnvironmentDialog } from '../environments/Dialogs.tsx'
 import { stopSshTunnel } from '../environments/ssh.ts'
 import { MachineBadge } from '../sidebar/MachineBadge.tsx'
+import { canShowScreen, openScreen } from '../screen/store.ts'
 import { StatusDot } from '../sidebar/MachineFilter.tsx'
 import { DialogBody, DialogFooter, DialogHeader, ErrorText, Field, Hint } from '../environments/kit.tsx'
 import { ink, Label, ProviderMark, useTheme } from '../ui.tsx'
@@ -287,6 +288,7 @@ export function MachineCardRow({ card, busy, infoPending = false, onRemove }: { 
   const nameLabel = <Label color={t.text} size={14} lineHeight={21} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{card.name}</Label>
   const actions = <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
     {card.canRetry && <Button testId={`machine-retry-${card.machineId}`} size="sm" busy={retrying} onClick={() => { setRetrying(true); void machineHub().set.retry(card.machineId).catch((e) => toastProblem(e, { action: 'reach the machine' })).finally(() => setRetrying(false)) }}>Try again</Button>}
+    {canShowScreen(row) && <Button testId={`machine-screen-${card.machineId}`} size="sm" onClick={() => openScreen(card.machineId)}>Remote control</Button>}
     {card.canPause && <Button testId={`machine-pause-${card.machineId}`} size="sm" busy={busy} onClick={() => void pauseMachine(card.machineId, !row.paused).catch((e) => toastProblem(e, { action: 'change the machine' }))}>{row.paused ? 'Resume' : 'Pause'}</Button>}
     {!row.isLocal && <Button testId={`machine-remove-${card.machineId}`} size="sm" variant="secondary" danger onClick={onRemove}>Remove</Button>}
   </div>

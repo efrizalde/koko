@@ -37,6 +37,8 @@ export const CONTROL_METHODS: readonly string[] = [
   "previews.close",
   "ports.stop",
   "ports.keep",
+  "screen.answer",
+  "screen.stop",
 ];
 
 /** Methods that run a subprocess, probe the network or wait on another machine. */
@@ -95,6 +97,11 @@ export const SLOW_METHODS: readonly string[] = [
   "acp.agents.set_secret",
   "computer.status",
   "computer.setup",
+  "screen.status",
+  "screen.allow",
+  "screen.grant",
+  "screen.start",
+  "screen.clipboard",
   "network.doctor",
   "network.update_all",
   "network.join",

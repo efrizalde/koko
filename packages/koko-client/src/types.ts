@@ -4676,6 +4676,146 @@ export interface ComputerFrameResult {
   paused?: string | null;
 }
 
+// ---- remote control (`crates/koko-protocol/src/screen.rs`) ----
+
+/** What this device may do with a computer's screen right now. */
+export type ScreenAccess = "own" | "allowed" | "ask" | "refused";
+export type ScreenEnd = "left" | "stopped" | "denied" | "unanswered" | "lost" | "idle" | "revoked" | "failed";
+
+/** A device that asked for this computer's screen, as the computer's own settings list it. */
+export interface ScreenDevice {
+  id: string;
+  name: string;
+  /** It connects without being asked about. */
+  always: boolean;
+  last_at: string;
+}
+
+export interface ScreenVisit {
+  name: string;
+  started_at: string;
+  ended_at: string;
+  control: boolean;
+  ended: ScreenEnd;
+}
+
+/** The connection there is now. A computer has one at a time. */
+export interface ScreenSession {
+  id: string;
+  name: string;
+  state: "asking" | "live";
+  /** The device can use the mouse and keyboard. */
+  control: boolean;
+  started_at: string;
+  yours: boolean;
+}
+
+export interface ScreenStatus {
+  supported: boolean;
+  enabled: boolean;
+  access: ScreenAccess;
+  /** Why this device cannot connect, or why this computer cannot be controlled, in one sentence. */
+  reason?: string | null;
+  watch_only: boolean;
+  /** Devices reaching the computer through another one, or over a network without encryption, may connect. */
+  open_routes: boolean;
+  screen_recording: ComputerPermission;
+  accessibility: ComputerPermission;
+  /** `macos`, `windows` or `linux`. */
+  platform: string;
+  session?: ScreenSession | null;
+  /** For the computer's own desktop app only. */
+  devices?: ScreenDevice[];
+  /** For the computer's own desktop app only, newest first. */
+  visits?: ScreenVisit[];
+}
+
+export interface ScreenAllowParams {
+  enabled?: boolean;
+  watch_only?: boolean;
+  open_routes?: boolean;
+  /** Ask about this device again from now on. */
+  forget?: string;
+}
+
+export type ScreenAnswer = "once" | "always" | "deny";
+
+export interface ScreenDisplay {
+  id: number;
+  name: string;
+  width: number;
+  height: number;
+  primary: boolean;
+}
+
+/** `auto` follows the connection; `sharp` is full detail however long it takes; `light` is small and few. */
+export type ScreenQuality = "auto" | "sharp" | "light";
+
+export interface ScreenFrameParams {
+  session_id: string;
+  /** The last picture this device has. Left out, the whole screen is sent. */
+  after?: number | null;
+  display?: number | null;
+  /** The room for the picture, in this device's pixels. */
+  width: number;
+  height: number;
+  quality?: ScreenQuality;
+}
+
+export interface ScreenTile {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  /** Base64 JPEG. */
+  data: string;
+}
+
+export type ScreenPointerShape =
+  | "arrow" | "text" | "hand" | "cross" | "move" | "resize_left_right" | "resize_up_down" | "wait" | "blocked" | "hidden" | "other";
+
+/** Where the pointer is on the picture's display, from 0 to 1 each way. */
+export interface ScreenPointer {
+  x: number;
+  y: number;
+  shape: ScreenPointerShape;
+}
+
+export interface ScreenPicture {
+  seq: number;
+  display: number;
+  width: number;
+  height: number;
+  /** The tiles are the whole picture: drop what was there. */
+  whole: boolean;
+  tiles: ScreenTile[];
+}
+
+export interface ScreenFrameResult {
+  /** Absent once the connection has ended. */
+  state?: "asking" | "live" | null;
+  ended?: ScreenEnd | null;
+  control: boolean;
+  displays?: ScreenDisplay[];
+  picture?: ScreenPicture | null;
+  pointer?: ScreenPointer | null;
+  /** The computer shows its lock or permission screen, which Koko can't see. */
+  covered?: boolean;
+  problem?: string | null;
+}
+
+export type ScreenButton = "left" | "middle" | "right";
+export type ScreenModifier = "ctrl" | "alt" | "shift" | "meta";
+
+/** One thing a person did. Places are on the display being shown, from 0 to 1 each way. */
+export type ScreenInput =
+  | { type: "move"; x: number; y: number }
+  | { type: "press"; x: number; y: number; button?: ScreenButton; count?: number; modifiers?: ScreenModifier[] }
+  | { type: "release"; x: number; y: number; button?: ScreenButton }
+  | { type: "wheel"; x: number; y: number; dx: number; dy: number; modifiers?: ScreenModifier[] }
+  | { type: "key"; key: string; modifiers?: ScreenModifier[] }
+  | { type: "text"; text: string };
+
 export type ComputerSetupAction = "install" | "grant_permissions";
 
 export interface ComputerSetupParams {
@@ -5071,6 +5211,8 @@ export const SESSION_CLEAR_FEATURE = "session.clear.v1";
 export const THREAD_ASIDE_FEATURE = "thread.aside.v1";
 /** The daemon has `threads.goal.*` and the `thread_goal_updated` event (#114). */
 export const THREAD_GOAL_FEATURE = "thread.goal.v1";
+/** `screen.*`: seeing and using a computer's screen from a paired device. */
+export const SCREEN_CONTROL_FEATURE = "screen.control.v1";
 /** The daemon holds a queued follow-up against dispatch while it is edited (`queue.edit_lock`). */
 export const QUEUE_EDIT_LOCK_FEATURE = "queue.edit_lock.v1";
 /** The daemon pauses queued follow-ups after a stopped, failed, or usage-limited turn (`queue.resume`, `queue.list` holds). */
@@ -8377,6 +8519,16 @@ export interface Methods {
   "settings.update": [SettingsUpdateParams, Settings];
   "computer.status": [Empty, ComputerStatus];
   "computer.setup": [ComputerSetupParams, ComputerStatus];
+  /** Remote control. Daemons with `screen.control.v1`. */
+  "screen.status": [Empty, ScreenStatus];
+  "screen.allow": [ScreenAllowParams, ScreenStatus];
+  "screen.answer": [{ session_id: string; answer: ScreenAnswer }, ScreenStatus];
+  "screen.grant": [Empty, ScreenStatus];
+  "screen.start": [Empty, ScreenSession];
+  "screen.frame": [ScreenFrameParams, ScreenFrameResult];
+  "screen.input": [{ session_id: string; events: ScreenInput[] }, Empty];
+  "screen.clipboard": [{ session_id: string; text?: string }, { text?: string | null }];
+  "screen.stop": [{ session_id: string }, Empty];
   "cursor.status": [Empty, CursorSetupStatus];
   "cursor.setup": [CursorSetupParams, CursorSetupStatus];
   "acp.registry.list": [AcpRegistryListParams, AcpRegistryList];
