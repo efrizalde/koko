@@ -28,11 +28,23 @@ const TRAILING_TRIM = /\s*(?:2>&1\s*)?\|\s*(?:tail|head)\b[^|;&]*$/;
 // The same tail cut off mid-way by the driver (`… 2>&1 | ta`).
 const TRAILING_TRIM_PARTIAL = /\s*2>&1\s*\|?\s*(?:t|ta|tai|h|he|hea)?$/;
 
+// The driver limit counts characters (`chars()`), not UTF-16 units: a
+// command full of emoji reaches 120 units long before it reaches the cut,
+// and counting units would mark a whole command as truncated.
+function reachesCharLimit(source: string, limit: number): boolean {
+  let taken = 0;
+  for (const _char of source) {
+    taken += 1;
+    if (taken >= limit) return true;
+  }
+  return limit <= 0;
+}
+
 /** The command a row names: wrappers, `rtk`, a leading `cd … &&` and a trailing `2>&1 | tail …` removed, whitespace collapsed. */
 export function displayCommand(source: string, options: DisplayCommandOptions = {}): DisplayCommand {
   const { max, sourceLimit = COMMAND_TITLE_LIMIT } = options;
   const flat = unwrapShellCommand(source).replace(/\s+/g, " ").trim();
-  const cutBySource = source.length >= sourceLimit;
+  const cutBySource = reachesCharLimit(source, sourceLimit);
   let text = flat;
   for (let pass = 0; pass < 4; pass += 1) {
     if (LEADING_CD.test(text)) {
