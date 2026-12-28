@@ -86,11 +86,7 @@ fn state_name(value: &Value, kind: &str) -> &'static str {
     if value["merged_at"].is_string() {
         "merged"
     } else if value["state"] == "open" {
-        if value["draft"] == true {
-            "draft"
-        } else {
-            "open"
-        }
+        if value["draft"] == true { "draft" } else { "open" }
     } else if value["state_reason"] == "not_planned" || kind == "pulls" {
         "not_planned"
     } else {
