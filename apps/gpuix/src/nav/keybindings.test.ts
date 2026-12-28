@@ -253,7 +253,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
   expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
   expect(searchCommands('theme').map((command) => command.id)).toEqual(['reset-color-theme'])
-  expect(searchCommands('')).toHaveLength(37)
+  expect(searchCommands('')).toHaveLength(38)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -501,7 +501,7 @@ test('a shipped effort default yields to an explicit binding on the same chord',
 
 test('the tab pair ships on Control+Tab and rebinds like the rest', () => {
   resetAllBindings()
-  expect(TAB_COMMANDS.map(command => command.id)).toEqual(['next-tab', 'previous-tab', 'reopen-tab', 'close-pane', 'split-right', 'split-down'])
+  expect(TAB_COMMANDS.map(command => command.id)).toEqual(['next-tab', 'previous-tab', 'reopen-tab', 'close-tab', 'close-pane', 'split-right', 'split-down'])
   expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
   expect(formatChord(commandChord('previous-tab')!)).toBe('ctrl+shift+tab')
   expect(searchCommands('next tab').map(command => command.id)).toEqual(['next-tab'])
@@ -512,6 +512,25 @@ test('the tab pair ships on Control+Tab and rebinds like the rest', () => {
   expect(commandChord('next-tab')).toBeNull()
   resetAllBindings()
   expect(formatChord(commandChord('next-tab')!)).toBe('ctrl+tab')
+})
+
+test('close tab ships on mod+w, listed and rebindable, no longer a built-in', () => {
+  resetAllBindings()
+  const close = TAB_COMMANDS.find(command => command.id === 'close-tab')!
+  expect(close.label).toBe('Close tab')
+  expect(close.defaultChord).toBe('mod+w')
+  expect(close.context).toBe('Thread tabs')
+  expect(formatChord(commandChord('close-tab')!)).toBe('mod+w')
+  expect(builtinCollision(parseChord('mod+w')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+w')!).commands.map((owner) => owner.command.id)).toEqual(['close-tab'])
+  expect(searchCommands('close tab').map(command => command.id)).toContain('close-tab')
+  expect(searchCommands('mod+w').map(command => command.id)).toContain('close-tab')
+  setCommandBinding('close-tab', 'alt+w')
+  expect(formatChord(commandChord('close-tab')!)).toBe('alt+w')
+  setCommandBinding('close-tab', null)
+  expect(commandChord('close-tab')).toBeNull()
+  resetAllBindings()
+  expect(formatChord(commandChord('close-tab')!)).toBe('mod+w')
 })
 
 test('close pane ships on mod+shift+w, listed and rebindable', () => {
