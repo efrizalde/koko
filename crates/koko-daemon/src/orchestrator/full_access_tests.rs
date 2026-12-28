@@ -467,6 +467,13 @@ async fn a_catastrophic_delete_card_approves_once_and_only_on_this_computer() {
     let outcome = fixture.orchestrator.respond_approval_from(card.id, ApprovalDecision::AllowAlways, true).await.unwrap();
     assert_eq!(outcome, ApprovalOutcome::Settled);
     assert_eq!(*responses.lock().await, vec![ApprovalDecision::AllowOnce]);
+
+    // Nothing was remembered: the next catastrophic delete asks again.
+    fixture.orchestrator.handle_driver_event(thread.id, &live, delete_request("home-again", "rm -rf ~")).await.unwrap();
+    assert_eq!(*responses.lock().await, vec![ApprovalDecision::AllowOnce], "the next delete is not answered for the person");
+    let waiting = fixture.store.approvals_pending(Some(thread.id)).unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].input["koko_local_confirm"], json!(true));
 }
 
 #[tokio::test]

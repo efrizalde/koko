@@ -160,6 +160,37 @@ async fn a_command_runs_in_a_terminal_after_an_approval_and_returns_its_tail() {
 }
 
 #[tokio::test]
+async fn a_catastrophic_delete_in_a_terminal_asks_even_in_full_access() {
+    // This tool runs the command itself, so no harness permission request
+    // would hold it: the card is raised here, marked like the harness card.
+    let fixture = Fixture::on_disk();
+    let (thread, live) = fixture.tool_thread(PermissionMode::FullAccess).await;
+    let args = json!({"command":"rm -rf ~","reason":"Clean up"});
+    let call = start_tool_call(&fixture, &thread, &live, "wipe", "koko_run_in_terminal", args);
+    let card = secret_card(&live).await;
+    let (request, _) = fixture.store.approval_get(card).unwrap().unwrap();
+    assert_eq!(request.input["koko_local_confirm"], json!(true), "marked for local confirmation");
+    assert_eq!(request.input["koko_plan_read_once"], json!(true), "approves once");
+    assert!(request.summary.contains("recursively deletes"), "{}", request.summary);
+
+    // A paired phone may not approve it, and the card still waits.
+    let error = fixture.orchestrator.respond_approval_from(card, ApprovalDecision::AllowAlways, false).await.unwrap_err().to_string();
+    assert!(error.contains("only be approved on the computer it runs on"), "{error}");
+    assert!(!fixture.store.approval_get(card).unwrap().unwrap().1, "the card still waits");
+
+    // Declining from the phone settles it and runs nothing.
+    fixture.orchestrator.respond_approval_from(card, ApprovalDecision::Deny { reason: None }, false).await.unwrap();
+    assert_eq!(call.await.unwrap().unwrap()["status"], "declined");
+
+    // An ambiguous spelling is refused outright, with no card waiting.
+    let args = json!({"command":"rm -rf /mnt/c/","reason":"Clean up"});
+    let result = fixture.tool(&thread, &live, "mnt", "koko_run_in_terminal", args).await.unwrap();
+    assert_eq!(result["status"], "declined");
+    assert!(result["reason"].as_str().unwrap().contains("explicit native path"), "{result}");
+    assert!(fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty(), "no card waits");
+}
+
+#[tokio::test]
 async fn a_custom_sign_in_runs_in_a_terminal_and_finishes_when_the_check_passes() {
     let fixture = Fixture::on_disk();
     let (thread, live) = fixture.tool_thread(PermissionMode::Supervised).await;

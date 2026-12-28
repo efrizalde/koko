@@ -400,14 +400,26 @@ fn scan(
         let Some((first, args)) = words.split_first() else { continue };
         let name = program(first);
         match name.as_str() {
+            // `popd` returns to a folder this scan never saw, and `cd -` to the
+            // previous one: the folder is unknown from here, so a bare
+            // wildcard after either is refused instead of read against the
+            // folder before it.
+            "popd" => {
+                cwd = None;
+                cwd_ambiguous = None;
+            }
             "cd" | "chdir" | "pushd" | "set-location" | "sl" => {
+                let back = args.contains(&"-");
                 let target = args.iter().find(|arg| !arg.starts_with('-') && !arg.eq_ignore_ascii_case("/d"));
                 // Changing into a cross-platform drive spelling leaves the folder ambiguous:
                 // a wildcard delete there is refused below, not resolved onto the drive.
                 cwd_ambiguous = target.and_then(|target| compat_drive_spelling(target, platform).map(|_| (*target).to_string()));
-                cwd = match target {
-                    None => resolve("~", cwd.as_ref(), scope, platform),
-                    Some(target) => match compat_drive_spelling(target, platform) {
+                cwd = match (back, target) {
+                    (true, _) => None,
+                    // `pushd` with no folder swaps with the stack top, which is unknown here.
+                    (false, None) if name == "pushd" => None,
+                    (false, None) => resolve("~", cwd.as_ref(), scope, platform),
+                    (false, Some(target)) => match compat_drive_spelling(target, platform) {
                         Some(mapped) => resolve(&mapped, cwd.as_ref(), scope, platform),
                         None => resolve(target, cwd.as_ref(), scope, platform),
                     },
@@ -449,8 +461,12 @@ fn scan(
             }
             _ => {
                 for target in recursive_targets(&name, args) {
-                    if let Some(verdict) = classify(target, cwd.as_ref(), cwd_ambiguous.as_deref(), scope, guard, platform) {
-                        return Some(verdict);
+                    // Brace expansion names several targets at once: `rm -rf {/}` and
+                    // `rm -rf /{etc,usr}` delete each alternative.
+                    for expanded in expand_braces(target) {
+                        if let Some(verdict) = classify(&expanded, cwd.as_ref(), cwd_ambiguous.as_deref(), scope, guard, platform) {
+                            return Some(verdict);
+                        }
                     }
                 }
             }
@@ -474,10 +490,83 @@ fn rejoin(words: &[&str]) -> String {
         .join(" ")
 }
 
-/// A program's name without its folder, `.exe` or case.
+/// One brace group expanded into its alternatives (`/{etc,usr}` is `/etc`
+/// and `/usr`), capped so a crafted word cannot fan out. A group with no
+/// comma is a literal name and stays as written.
+fn expand_braces(target: &str) -> Vec<String> {
+    fn expand(text: &str, out: &mut Vec<String>) {
+        if out.len() >= 16 {
+            return;
+        }
+        let group = text.find('{').and_then(|open| text[open..].find('}').map(|close| (open, open + close)));
+        match group {
+            Some((open, close)) if text[open + 1..close].contains(',') && !text[open + 1..close].contains('{') => {
+                for alternative in text[open + 1..close].split(',') {
+                    expand(&format!("{}{}{}", &text[..open], alternative, &text[close + 1..]), out);
+                }
+            }
+            _ => out.push(text.to_string()),
+        }
+    }
+    let mut out = Vec::new();
+    expand(target, &mut out);
+    out
+}
+
+/// A program's name without its folder, `.exe` or case. A backslash-escaped
+/// spelling (`r\m`) is the same program to the shell, so that reading wins
+/// when it names a program this module knows.
 fn program(word: &str) -> String {
-    let base = word.rsplit(['/', '\\']).next().unwrap_or(word).to_lowercase();
-    base.strip_suffix(".exe").map(str::to_string).unwrap_or(base)
+    let plain = |base: &str| {
+        let base = base.to_lowercase();
+        base.strip_suffix(".exe").map(str::to_string).unwrap_or(base)
+    };
+    let unescaped = plain(&word.rsplit('/').next().unwrap_or(word).replace('\\', ""));
+    const KNOWN: &[&str] = &[
+        "rm",
+        "del",
+        "erase",
+        "rd",
+        "rmdir",
+        "find",
+        "cd",
+        "chdir",
+        "pushd",
+        "popd",
+        "sh",
+        "bash",
+        "zsh",
+        "dash",
+        "ksh",
+        "fish",
+        "cmd",
+        "powershell",
+        "pwsh",
+        "eval",
+        "remove-item",
+        "ri",
+        "set-location",
+        "sl",
+        "sudo",
+        "doas",
+        "env",
+        "nohup",
+        "time",
+        "timeout",
+        "xargs",
+        "command",
+        "builtin",
+        "exec",
+        "nice",
+        "stdbuf",
+        "ionice",
+        "invoke-expression",
+        "iex",
+    ];
+    if KNOWN.contains(&unescaped.as_str()) {
+        return unescaped;
+    }
+    plain(word.rsplit(['/', '\\']).next().unwrap_or(word))
 }
 
 /// The command once leading assignments and wrappers (`sudo`, `env`, `nohup`, `time`, `timeout`, `xargs` and
@@ -496,7 +585,10 @@ fn strip_prefixes<'a>(words: &[&'a str]) -> Vec<&'a str> {
             "env" => &["-u", "-C", "-S"],
             "nice" => &["-n"],
             "xargs" => &["-I", "-n", "-L", "-P", "-d", "-E", "-s"],
-            "command" | "builtin" | "exec" | "nohup" | "time" | "timeout" | "stdbuf" | "ionice" => &[],
+            "ionice" => &["-c", "-n", "-p"],
+            "stdbuf" => &["-i", "-o", "-e"],
+            "timeout" => &["-s", "-k", "--signal", "--kill-after"],
+            "command" | "builtin" | "exec" | "nohup" | "time" => &[],
             _ => return rest.to_vec(),
         };
         let mut index = 0;
@@ -546,6 +638,14 @@ fn recursive_targets<'a>(name: &str, args: &[&'a str]) -> Vec<&'a str> {
         _ => return Vec::new(),
     }
     let windows_flags = matches!(name, "rmdir" | "rd" | "del" | "erase");
+    // PowerShell takes a comma list as several paths: `Remove-Item -Recurse C:\, D:\`.
+    fn push_targets<'a>(targets: &mut Vec<&'a str>, name: &str, value: &'a str) {
+        if matches!(name, "remove-item" | "ri") && value.contains(',') {
+            targets.extend(value.split(',').filter(|part| !part.is_empty()));
+        } else {
+            targets.push(value);
+        }
+    }
     let mut recursive = false;
     let mut targets = Vec::new();
     let mut options_done = false;
@@ -553,7 +653,7 @@ fn recursive_targets<'a>(name: &str, args: &[&'a str]) -> Vec<&'a str> {
     while let Some(arg) = args.get(index).copied() {
         index += 1;
         if options_done {
-            targets.push(arg);
+            push_targets(&mut targets, name, arg);
             continue;
         }
         if arg == "--" {
@@ -570,6 +670,19 @@ fn recursive_targets<'a>(name: &str, args: &[&'a str]) -> Vec<&'a str> {
             continue;
         }
         if lower.starts_with('-') && lower.len() > 1 {
+            // A PowerShell parameter with its value attached (`-LiteralPath:C:\`, `-Recurse:$true`).
+            if let Some((param, value)) = arg.split_once(':')
+                && param.len() >= 3
+                && let Some((full, _)) = POWERSHELL_PARAMETERS.iter().find(|(full, _)| full.starts_with(&param.to_lowercase()))
+            {
+                if *full == "-recurse" {
+                    recursive |= !matches!(value.to_lowercase().as_str(), "$false" | "false" | "0");
+                }
+                if matches!(*full, "-path" | "-literalpath") {
+                    push_targets(&mut targets, name, value);
+                }
+                continue;
+            }
             // A PowerShell parameter, by any unambiguous prefix of three letters or more (`-Rec`, `-Recurse`).
             let parameter = (lower.len() >= 3).then(|| POWERSHELL_PARAMETERS.iter().find(|(full, _)| full.starts_with(&lower))).flatten();
             match parameter {
@@ -579,7 +692,7 @@ fn recursive_targets<'a>(name: &str, args: &[&'a str]) -> Vec<&'a str> {
                         if matches!(*full, "-path" | "-literalpath")
                             && let Some(path) = args.get(index)
                         {
-                            targets.push(*path);
+                            push_targets(&mut targets, name, path);
                         }
                         index += 1;
                     }
@@ -589,7 +702,7 @@ fn recursive_targets<'a>(name: &str, args: &[&'a str]) -> Vec<&'a str> {
             }
             continue;
         }
-        targets.push(arg);
+        push_targets(&mut targets, name, arg);
     }
     if recursive { targets } else { Vec::new() }
 }
@@ -642,7 +755,19 @@ fn classify(
     if cwd.is_none() && unresolved_wildcard(target) {
         return Some(DeleteVerdict::Reject(target.to_string()));
     }
-    if scope.home.is_none() && (target == "~" || target.starts_with("~/") || target.starts_with("~\\")) {
+    if scope.home.is_none() && target.starts_with('~') && !target.starts_with("~+") && !target.starts_with("~-") {
+        return Some(DeleteVerdict::Reject(target.to_string()));
+    }
+    // The previous folder is never known here: `~-` and `$OLDPWD` could be a
+    // protected root, and a current-folder spelling with no known folder is
+    // the bare wildcard case above.
+    let lower = target.to_lowercase();
+    if target.starts_with("~-")
+        || lower.starts_with("$oldpwd")
+        || lower.starts_with("${oldpwd}")
+        || (cwd.is_none()
+            && (target.starts_with("~+") || lower.starts_with("$pwd") || lower.starts_with("${pwd}") || lower.starts_with("%cd%")))
+    {
         return Some(DeleteVerdict::Reject(target.to_string()));
     }
     // A cross-platform drive spelling is never resolved onto the drive and held. When the drive
@@ -686,16 +811,58 @@ fn unresolved_wildcard(target: &str) -> bool {
 fn resolve(word: &str, cwd: Option<&Abs>, scope: &DeleteScope, platform: Platform) -> Option<Abs> {
     let home = scope.home.as_deref();
     let mut text = word.to_string();
-    for (prefix, rest_at) in [("~", 1), ("$HOME", 5), ("${HOME}", 7), ("%USERPROFILE%", 13), ("$env:USERPROFILE", 16), ("$env:HOME", 9)] {
+    // Spellings whose folder is fixed by the scope itself: the home, the
+    // current folder (`~+`, `$PWD`, `%CD%`), another user's home (`~ana`,
+    // beside this user's home), and the Windows system drive and folder.
+    let drive = cwd.and_then(|cwd| cwd.drive.clone()).or_else(|| {
+        [home, scope.workspace.as_deref()].into_iter().flatten().find(|raw| looks_like_drive(raw)).map(|raw| raw[..2].to_lowercase())
+    });
+    let mut substituted = false;
+    for (prefix, replacement) in [
+        ("~", home.map(str::to_string)),
+        ("$HOME", home.map(str::to_string)),
+        ("${HOME}", home.map(str::to_string)),
+        ("%USERPROFILE%", home.map(str::to_string)),
+        ("$env:USERPROFILE", home.map(str::to_string)),
+        ("$env:HOME", home.map(str::to_string)),
+        ("~+", cwd.map(|cwd| cwd.display())),
+        ("$PWD", cwd.map(|cwd| cwd.display())),
+        ("${PWD}", cwd.map(|cwd| cwd.display())),
+        ("%CD%", cwd.map(|cwd| cwd.display())),
+        ("%SystemDrive%", drive.as_ref().map(|drive| format!("{drive}\\"))),
+        ("$env:SystemDrive", drive.as_ref().map(|drive| format!("{drive}\\"))),
+        ("%windir%", drive.as_ref().map(|drive| format!("{drive}\\Windows"))),
+        ("%SystemRoot%", drive.as_ref().map(|drive| format!("{drive}\\Windows"))),
+        ("$env:windir", drive.as_ref().map(|drive| format!("{drive}\\Windows"))),
+        ("$env:SystemRoot", drive.as_ref().map(|drive| format!("{drive}\\Windows"))),
+    ] {
+        let rest_at = prefix.len();
         let head = text.get(..rest_at);
         let rest = text.get(rest_at..);
         if let (Some(head), Some(rest)) = (head, rest)
             && head.eq_ignore_ascii_case(prefix)
             && rest.chars().next().is_none_or(|c| c == '/' || c == '\\')
         {
-            let home = home?;
-            text = format!("{home}{rest}");
+            text = format!("{}{rest}", replacement?);
+            substituted = true;
             break;
+        }
+    }
+    if !substituted && text.starts_with('~') && text.len() > 1 {
+        // `~ana` is ana's home: beside this user's home, except root's.
+        let user_end = text.find(['/', '\\']).unwrap_or(text.len());
+        let user = &text[1..user_end];
+        if !user.is_empty() && user.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
+            let home = home?;
+            let base = if user.eq_ignore_ascii_case("root") && platform == Platform::Posix {
+                "/root".to_string()
+            } else {
+                let separator = if home.contains('\\') { '\\' } else { '/' };
+                let parent = home.trim_end_matches(['/', '\\']).rsplit_once(separator).map_or("", |(parent, _)| parent);
+                // Root's own home (`/root`) sits beside no one: other homes are under `/home`.
+                if parent.is_empty() { format!("/home/{user}") } else { format!("{parent}{separator}{user}") }
+            };
+            text = format!("{base}{}", &text[user_end..]);
         }
     }
     // Any other variable is unknown here.
@@ -1012,6 +1179,49 @@ mod tests {
                 .is_some_and(|t| t.to_lowercase().contains("program files")),
             "a path with a space stays one target through the nested shell"
         );
+    }
+
+    #[test]
+    fn deterministic_spellings_do_not_bypass_the_hold() {
+        let scope = unix();
+        for (command, target) in [
+            ("rm -rf ~ana", "/home/ana"),
+            ("rm -rf ~bob", "/home/bob"),
+            ("rm -rf ~root", "/root"),
+            ("rm -rf ~+", "/home/ana/code/app"),
+            ("rm -rf $PWD", "/home/ana/code/app"),
+            ("rm -rf ${PWD}/*", "/home/ana/code/app"),
+            ("rm -rf {/}", "/"),
+            ("rm -rf /{etc,usr}", "/etc"),
+            (r"r\m -rf /", "/"),
+            ("timeout -s KILL 5 rm -rf /etc", "/etc"),
+            ("ionice -c 3 rm -rf /etc", "/etc"),
+            ("cd /tmp && popd && rm -rf *", "*"),
+            ("cd /tmp && cd - && rm -rf *", "*"),
+        ] {
+            let verdict = verdict(command, &scope);
+            assert!(
+                matches!(&verdict, Some(DeleteVerdict::Hold(held)) if held == target)
+                    || matches!(&verdict, Some(DeleteVerdict::Reject(spelling)) if spelling == target),
+                "{command}: {verdict:?}"
+            );
+        }
+        assert_eq!(hit("rm -rf ~ana/code/old", &scope), None, "a subfolder of a home stays ordinary");
+        assert!(matches!(verdict("rm -rf ~-", &scope), Some(DeleteVerdict::Reject(_))));
+        assert!(matches!(verdict("rm -rf $OLDPWD", &scope), Some(DeleteVerdict::Reject(_))));
+        let windows = windows();
+        for command in [
+            r"Remove-Item -Recurse -LiteralPath:C:\Users\ana",
+            r"Remove-Item -Recurse:$true -Path:'C:\Program Files'",
+            r"Remove-Item -Recurse C:\Users\ana, C:\Windows",
+            r"del /s /q %SystemDrive%\Users\ana\*",
+            r"rd /s /q %windir%",
+            r"Remove-Item -Recurse $env:SystemRoot",
+            r"del /s /q %CD%\*",
+        ] {
+            assert!(hit(command, &windows).is_some(), "{command}: {:?}", verdict(command, &windows));
+        }
+        assert_eq!(hit(r"Remove-Item -Recurse:$false C:\Users\ana", &windows), None, "not recursive");
     }
 
     #[test]
