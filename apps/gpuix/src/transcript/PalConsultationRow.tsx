@@ -355,6 +355,7 @@ export const PalConsultationRow = memo(function PalConsultationRow({
             trigger={(open) => (
               <IconButton
                 icon={A.threadActions}
+                motion="threadActions"
                 label={`More actions for ${displayName}`}
                 size="sm"
                 glyph={13.5}
@@ -369,6 +370,7 @@ export const PalConsultationRow = memo(function PalConsultationRow({
                 id="view-pal"
                 testId={`pal-consultation-details:${block.consultationId}`}
                 icon={N.settings}
+                motion="settings"
                 label="View Pal details"
                 onSelect={openDetails}
               />
@@ -379,6 +381,7 @@ export const PalConsultationRow = memo(function PalConsultationRow({
                 id="retry"
                 testId={`pal-consultation-menu-retry:${block.consultationId}`}
                 icon={T.rotateCcw}
+                motion="regenerate"
                 label="Retry"
                 disabled={retrying}
                 onSelect={handleRetry}
@@ -388,6 +391,7 @@ export const PalConsultationRow = memo(function PalConsultationRow({
               id="copy"
               testId={`pal-consultation-menu-copy:${block.consultationId}`}
               icon={T.copy}
+              motion="copyMessage"
               label="Copy"
               disabled={!block.text.trim()}
               onSelect={() => copyText(block.text)}
