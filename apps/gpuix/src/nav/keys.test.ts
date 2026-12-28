@@ -13,7 +13,7 @@ import { noteEditableFocus } from '../platform/editableFocus.ts'
 import { cancelSwitcher, getSwitcherSession, recordThreadUse } from './threadSwitcher.ts'
 import { getDock, setDock } from '../dock/store.ts'
 import { currentDialogInstance, dialogOpen, showDialog } from '../dialogs/store.ts'
-import { getUiZoom, resetUiZoomForTests } from '../shell/uiZoom.ts'
+import { getUiZoom, installUiZoom, resetUiZoomForTests } from '../shell/uiZoom.ts'
 
 const press = (key: string, modifiers: Partial<NonNullable<EventPayload['modifiers']>>) => onWindowKeyDown({ key, modifiers: { cmd: false, ctrl: false, alt: false, shift: false, ...modifiers } } as unknown as EventPayload)
 
@@ -1110,10 +1110,16 @@ describe('bindable back and forward', () => {
 })
 
 describe('bindable zoom trio', () => {
+  const installZoom = () => {
+    resetUiZoomForTests()
+    let zoom = 1
+    const report = () => ({ zoom, scale: 2, displayWidth: 4000, displayHeight: 3000 })
+    installUiZoom({ getUiZoom: report, setUiZoom: (next: number) => { zoom = next; return report() }, setMenuCommandCallback: () => {} })
+  }
   test('the shipped trio zooms, the plus alias stands, a recorded chord moves it, unassign stops it', () => {
     restore = setKeyPlatform('darwin')
     resetAllBindings()
-    resetUiZoomForTests()
+    installZoom()
     press('=', { cmd: true })
     expect(getUiZoom()).toBe(1.1)
     expect(getNav().keyboardNav).toBe(true)
@@ -1141,7 +1147,7 @@ describe('bindable zoom trio', () => {
   test('a bare hand-edited chord does not steal typing', () => {
     restore = setKeyPlatform('darwin')
     resetAllBindings()
-    resetUiZoomForTests()
+    installZoom()
     setCommandBinding('zoom-in', 'y')
     noteEditableFocus(true)
     try {
@@ -1158,7 +1164,7 @@ describe('bindable zoom trio', () => {
   test('off macOS the shipped chord reaches the app from a terminal, a freed chord stays with the shell, a recorded chord reaches the app', () => {
     restore = setKeyPlatform('linux')
     resetAllBindings()
-    resetUiZoomForTests()
+    installZoom()
     noteTerminalFocus(true)
     try {
       press('=', { ctrl: true })

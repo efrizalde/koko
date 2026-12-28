@@ -259,7 +259,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
   expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
-  expect(searchCommands('')).toHaveLength(36)
+  expect(searchCommands('')).toHaveLength(39)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
