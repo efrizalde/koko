@@ -3,6 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { NO_STICKY_HEADER, SidebarWindow, STICKY_HEADER_HEIGHT, type SidebarWindowEntry, type StickyHeaderState } from './sidebar/Window.tsx'
+import { observeElementBounds } from './native/layout.ts'
+import { PATCHED_NATIVE } from './native/local-build.ts'
+import { WIDE_SIDEBAR_PX } from './sidebar/threadRowCue.ts'
 import { iconGap, markSlot, rowIndent } from './sidebar/marks.tsx'
 import { Icon } from './icons.tsx'
 import { N } from './nav/glyphs.ts'
@@ -36,6 +39,7 @@ import {
   accent,
   ActivityHeader,
   SidebarMachines,
+  SidebarWide,
   toggleActivitySection,
   accentActive,
   ChildRow,
@@ -234,11 +238,18 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
   )
   const [listNode, setListNode] = useState<PublicInstance | null>(null)
   const [boxNode, setBoxNode] = useState<PublicInstance | null>(null)
+  const [sidebarWide, setSidebarWide] = useState(false)
   setReorderContext(rows, listNode, boxNode)
   // The keyboard cursor (F6 lands here; ↑/↓ move without opening, Enter opens,
   // ←/→ fold and unfold, F2 and Shift+F10 live on the rows). The focused row
   // leases itself mounted, so the windowed list never drops it mid-navigation.
   const { renderer } = useGpuix()
+  useEffect(() => {
+    if (!PATCHED_NATIVE || !boxNode || !renderer) return
+    return observeElementBounds(renderer, boxNode.id, ({ rect }) => {
+      if (rect) setSidebarWide(rect.width >= WIDE_SIDEBAR_PX)
+    })
+  }, [renderer, boxNode])
   const [cursorKey, setCursorKey] = useState<string | null>(null)
   const rowRefs = useRef(new Map<string, PublicInstance>())
   const cursorKeys = useMemo(() => focusableRowKeys(rows), [rows])
@@ -564,7 +575,9 @@ export function Sidebar({ returning = false }: { returning?: boolean }) {
       <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
         <div testId="sidebar-filter-announcer" role="status" aria-live="polite" aria-label={filterSpoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         <SidebarMachines.Provider value={machineNames}>
-          <StickyViewport key={sidebarView} returning={returning} entries={entries} list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} rowForKey={rowForKey} onReturn={returnToHeader} />
+          <SidebarWide.Provider value={sidebarWide}>
+            <StickyViewport key={sidebarView} returning={returning} entries={entries} list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} rowForKey={rowForKey} onReturn={returnToHeader} />
+          </SidebarWide.Provider>
         </SidebarMachines.Provider>
         <Presence show={!!belowFold} exit={pillLeave} style={{ position: 'absolute', bottom: 10, alignSelf: 'center' }}>
         {belowFold && (

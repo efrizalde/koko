@@ -21,3 +21,9 @@ test("a long title truncates to one bounded line", () => {
   assert.equal(archiveTitleLine("  spaced   out  "), "spaced out");
   assert.equal(archiveConfirmMessage("", 0), "You can find it in the Archived filter in Threads.");
 });
+
+test("a long title never splits a character at the cut", () => {
+  const family = "👨‍👩‍👧‍👦";
+  assert.equal(archiveTitleLine(`${"a".repeat(78)}${family}bc`), `${"a".repeat(78)}${family}…`);
+  assert.equal(archiveTitleLine(family.repeat(40)), family.repeat(40));
+});

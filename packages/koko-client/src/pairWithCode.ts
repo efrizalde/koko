@@ -89,10 +89,13 @@ export async function pairWithCode(input: PairWithCodeInput): Promise<PairRespon
   const waiting = (await response.json()) as PairAwaitingApproval;
   checkIdentity(waiting?.environment_id);
   const claim = waiting.claim;
-  if (!claim) throw new PairingError("incomplete", "The pairing response was incomplete.");
+  const expires = Date.parse(waiting.expires_at);
+  // Without a readable expiry the wait has no deadline: dropped requests and
+  // server errors would retry forever, so the answer counts as incomplete.
+  if (!claim || !Number.isFinite(expires)) throw new PairingError("incomplete", "The pairing response was incomplete.");
   input.onAwaitingApproval?.(waiting.expires_at);
   // A little past the host's own deadline, so its final answer (401) is what ends the wait.
-  let deadline = Date.parse(waiting.expires_at) + 30000;
+  let deadline = expires + 30000;
   for (;;) {
     if (input.signal?.aborted) throw new PairingError("aborted", "Stopped waiting for approval.");
     if (now() > deadline) throw new PairingError("lapsed", "The other machine did not approve this device in time.");

@@ -14,6 +14,7 @@ type Session = ReturnType<typeof useNoteSession>;
 export function editedLabel(updatedAt?: string) {
   if (!updatedAt) return "";
   const ago = relativeTime(updatedAt);
+  if (!ago) return "";
   return ago === "Now" ? "Edited just now" : `Edited ${ago} ago`;
 }
 

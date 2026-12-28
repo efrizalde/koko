@@ -35,6 +35,14 @@ use sha2::{Digest, Sha256};
 
 use client::{ClientError, Connection, Endpoint, ServerFailure, ServerTool};
 
+/// The thread notice for servers a session started without, naming each one; None when none failed.
+pub(crate) fn left_out_notice(failed: &[String]) -> Option<String> {
+    let (last, rest) = failed.split_last()?;
+    let names = if rest.is_empty() { last.clone() } else { format!("{} and {last}", rest.join(", ")) };
+    let (their, them) = if rest.is_empty() { ("its", "it") } else { ("their", "them") };
+    Some(format!("{names} didn't start, so this session runs without {their} tools. Check {them} in Settings, Tools."))
+}
+
 const FILE_NAME: &str = "mcp_gateway.json";
 /// How long a session start waits for one server (it is tried twice).
 const SESSION_START_TIMEOUT: Duration = Duration::from_secs(10);
@@ -491,10 +499,18 @@ impl McpGateway {
     /// The tools a new session of `thread` lists, at most `room` of them. A server that does not
     /// start is tried once more, then left out: the session starts without it. While a stdio
     /// server is cooling down after repeated failures neither try spawns it.
+    #[cfg(test)]
     pub(crate) async fn session_tools(&self, thread: &Thread, room: usize) -> Vec<NativeToolDefinition> {
+        self.session_start(thread, room).await.0
+    }
+
+    /// [`Self::session_tools`], plus the names of the servers that failed both tries, so the turn
+    /// can say which servers it started without (#1178). A server removed, turned off or edited
+    /// while it was starting is not a failure and is not named.
+    pub(crate) async fn session_start(&self, thread: &Thread, room: usize) -> (Vec<NativeToolDefinition>, Vec<String>) {
         let servers = self.servers_for(thread);
         if servers.is_empty() || room == 0 {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let started = futures::future::join_all(servers.iter().map(|server| async move {
             let thread_id = server.per_thread().then_some(thread.id);
@@ -507,7 +523,11 @@ impl McpGateway {
         // A server removed, disabled or narrowed away while it was starting is not listed either.
         let current: HashMap<String, String> = self.servers_for(thread).iter().map(|s| (s.name.clone(), self.fingerprint(s))).collect();
         let mut tools = Vec::new();
+        let mut failed = Vec::new();
         for (server, running) in servers.iter().zip(started) {
+            if running.is_none() && current.contains_key(&server.name) {
+                failed.push(server.name.clone());
+            }
             let Some(running) = running.filter(|running| current.get(&server.name) == Some(&running.fingerprint)) else {
                 tracing::info!(server = %server.name, thread_id = %thread.id, "an MCP gateway server did not start; the session starts without it");
                 continue;
@@ -521,7 +541,7 @@ impl McpGateway {
                 tools.push(definition);
             }
         }
-        tools
+        (tools, failed)
     }
 
     /// Run one tool call for `thread`'s session. Journaled before it is sent; a call id this session

@@ -196,6 +196,28 @@ test("a turn comment goes stale when a later turn changed its added lines", () =
   );
   // The quoted line surviving in another file does not keep this comment current.
   assert.equal(staleAgainstThreadPatch(turn, changedPatch + other).stale, true);
+  // A rename in the cumulative patch keeps the file: the comment follows it
+  // to the new path, and a line changed under the new name still goes stale.
+  const renamed = PATCH
+    .replace(
+      "diff --git a/src/a.ts b/src/a.ts",
+      "diff --git a/src/a.ts b/src/b.ts\nsimilarity index 80%\nrename from src/a.ts\nrename to src/b.ts",
+    )
+    .replace("+++ b/src/a.ts", "+++ b/src/b.ts");
+  const followed = staleAgainstThreadPatch(turn, renamed);
+  assert.equal(followed.path, "src/b.ts");
+  assert.equal(followed.stale, false);
+  const renamedChanged = staleAgainstThreadPatch(
+    turn,
+    renamed.replace("+const x = 2", "+const x = 3"),
+  );
+  assert.equal(renamedChanged.path, "src/b.ts");
+  assert.equal(renamedChanged.stale, true);
+  // The rename is found inside a multi-file cumulative patch too.
+  assert.equal(
+    staleAgainstThreadPatch(turn, other + renamed.replace("+const x = 2", "+const x = 3")).stale,
+    true,
+  );
 });
 
 test("the queue rechecks turn comments against the thread patch only", () => {

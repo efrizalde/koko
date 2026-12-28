@@ -140,3 +140,35 @@ fn after_finish_counts_from_the_previous_runs_end_and_never_coalesces() {
     assert_eq!(catch_up(&timing, &tz("UTC"), utc("2026-11-29T09:30:00Z"), utc("2026-11-30T09:30:00Z"), 10_000).unwrap(), (1, None));
     assert!(validate(&ScheduleTiming::AfterFinish { minutes: 0 }).is_err());
 }
+
+#[test]
+fn a_due_time_written_under_an_ahead_clock_is_recalculated() {
+    let now = utc("2026-11-29T10:00:00Z");
+    let recalculated = |timing: &ScheduleTiming, stored: &str| recalculated_next(timing, &tz("UTC"), utc(stored), now).unwrap();
+    // A daily schedule whose stored time sits a month out, as written while
+    // the clock was ahead, comes back to tomorrow's occurrence.
+    assert_eq!(recalculated(&daily("09:00"), "2026-12-29T09:00:00Z"), Some(utc("2026-11-30T09:00:00Z")));
+    // The stored time the timing itself produces, and one only a little past
+    // it, stay put: a small gap self-heals at the next firing.
+    assert_eq!(recalculated(&daily("09:00"), "2026-11-30T09:00:00Z"), None);
+    assert_eq!(recalculated(&daily("09:00"), "2026-11-30T09:30:00Z"), None);
+    // The grace edge itself: exactly one hour past the expected time stays,
+    // one second further pulls back to it.
+    assert_eq!(recalculated(&daily("09:00"), "2026-11-30T10:00:00Z"), None);
+    assert_eq!(recalculated(&daily("09:00"), "2026-11-30T10:00:01Z"), Some(utc("2026-11-30T09:00:00Z")));
+    // A due or past time is the firing path's business, never recalculated.
+    assert_eq!(recalculated(&daily("09:00"), "2026-11-29T09:00:00Z"), None);
+    // A one-time schedule keeps its picked time however far out it is.
+    assert_eq!(recalculated(&ScheduleTiming::Once { at: utc("2027-06-01T09:00:00Z") }, "2027-06-01T09:00:00Z"), None);
+    // A finish-relative wait longer than its interval comes back to one
+    // interval from now; a wait inside the interval stays.
+    let after_finish = ScheduleTiming::AfterFinish { minutes: 30 };
+    assert_eq!(recalculated(&after_finish, "2026-12-29T10:30:00Z"), Some(utc("2026-11-29T10:30:00Z")));
+    assert_eq!(recalculated(&after_finish, "2026-11-29T10:20:00Z"), None);
+    // A cron occurrence years out that the line itself produces stays: the
+    // stored time equals the timing's own next occurrence.
+    assert_eq!(recalculated(&cron("0 0 29 2 *"), "2028-02-29T00:00:00Z"), None);
+    // An every-hours grid point skipped by the stored time comes back.
+    let every = ScheduleTiming::EveryHours { hours: 6, from: utc("2026-11-29T00:00:00Z") };
+    assert_eq!(recalculated(&every, "2026-12-29T12:00:00Z"), Some(utc("2026-11-29T12:00:00Z")));
+}

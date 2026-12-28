@@ -32,6 +32,8 @@ const GENERATED_FILE_NAMES: &[&str] = &[
     "pubspec.lock",
     "MODULE.bazel.lock",
     "pixi.lock",
+    "verification-metadata.xml",
+    "lint-baseline.xml",
 ];
 
 /// Generated outputs whose names follow a fixed pattern rather than one
@@ -62,9 +64,20 @@ fn basename(path: &str) -> &str {
 /// fixed generated-output suffix, or a `.generated.` infix.
 pub fn is_generated_path(path: &str) -> bool {
     let name = basename(path);
-    GENERATED_FILE_NAMES.contains(&name)
+    if GENERATED_FILE_NAMES.contains(&name)
         || GENERATED_FILE_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
         || name.contains(".generated.")
+    {
+        return true;
+    }
+    // Yarn ships its release, plugins and editor SDKs under `.yarn/`; the
+    // patches beside them are hand-written. Android baseline profile rules
+    // live under a `baselineProfiles` folder. Both match whole path
+    // segments, so lookalike folders stay normal.
+    let segments: Vec<&str> = path.split(['/', '\\']).collect();
+    let yarn_output = segments.windows(2).any(|pair| pair[0] == ".yarn" && matches!(pair[1], "releases" | "plugins" | "sdks"));
+    let baseline_profile = name.ends_with(".txt") && segments[..segments.len().saturating_sub(1)].contains(&"baselineProfiles");
+    yarn_output || baseline_profile
 }
 
 /// Whether one line carries a generated-code marker.
@@ -237,6 +250,36 @@ mod tests {
         ] {
             assert!(!is_generated_path(path), "{path}");
             assert!(!is_generated(path, None, Some("int user;")), "{path}");
+        }
+    }
+
+    #[test]
+    fn yarn_and_gradle_outputs_classify_but_hand_written_neighbours_stay_normal() {
+        for path in [
+            ".yarn/releases/yarn-4.5.0.cjs",
+            "web/.yarn/plugins/@yarnpkg/plugin-typescript.cjs",
+            ".yarn/sdks/typescript/lib/typescript.js",
+            "gradle/verification-metadata.xml",
+            "app/lint-baseline.xml",
+            "app/src/main/baselineProfiles/startup-prof.txt",
+        ] {
+            assert!(is_generated_path(path), "{path}");
+        }
+        for path in [
+            ".yarn/patches/lodash-npm-4.17.21.patch",
+            "yarn/releases/notes.md",
+            ".yarn/releases-notes.md",
+            "gradle/verification-metadata.xml.bak",
+            "docs/specs/login.md",
+            "specs/api.md",
+            "t/basic.t",
+            "xt/author.t",
+            ".sqlx/query-abc.json",
+            "app/src/main/baseline-prof.txt",
+            "baselineProfiles.md",
+            "docs/baselineProfiles/notes.md",
+        ] {
+            assert!(!is_generated_path(path), "{path}");
         }
     }
 

@@ -1752,6 +1752,21 @@ fn turn_order(events: &[ThreadEvent]) -> Vec<TurnId> {
     order
 }
 
+/// Whether a native fork can cut between the last kept turn and the first
+/// dropped turn. Each harness cuts by a different anchor: Claude Code
+/// resumes at the kept turn's last entry, Muse Code cuts after the kept
+/// turn it can name, and the rest fork before the dropped turn. A kept
+/// `/compact` or failed turn records no Claude end anchor, so forking
+/// there would resume the whole session and keep the dropped turns; the
+/// portable handoff carries the kept turns instead.
+fn fork_cut_anchor(kind: ProviderKind, keep: Option<&Checkpoint>, drop: Option<&Checkpoint>) -> bool {
+    match kind {
+        ProviderKind::ClaudeCode => keep.is_some_and(|c| c.provider_turn_end.is_some()),
+        ProviderKind::Muse => keep.is_some_and(|c| c.provider_turn_id.is_some()),
+        _ => drop.is_some_and(|c| c.provider_turn_id.is_some()),
+    }
+}
+
 /// Whether two thread folders are the same directory, resolving symlinks
 /// where the filesystem allows.
 fn same_folder(a: &str, b: &str) -> bool {
@@ -3732,7 +3747,7 @@ impl Orchestrator {
         if let Some(tags) = params.tags {
             self.inner.store.thread_set_tags(t.id, &normalize_thread_tags(&tags))?;
         }
-        self.update_snooze_fields(&t, params.snoozed_until, params.snooze_indefinitely)?;
+        self.update_snooze_fields(&t, params.snoozed_until, params.snooze_indefinitely, params.snooze_client_now)?;
         if let Some(mode) = params.interaction_mode {
             self.inner.store.thread_set_interaction_mode(t.id, mode)?;
             t.interaction_mode = mode;
@@ -4325,13 +4340,16 @@ impl Orchestrator {
         self.older_turn_started(&mut thread)?;
         self.schedule_turn_starting(&thread, turn_id, message_id)?;
         let thread = self.update_thread(thread)?;
-        let startup_started = std::time::Instant::now();
         // The turn's interaction mode (#111): a per-turn override wins over
         // the thread's persisted mode and does not change it. Pinned in meta
         // so a mode change mid-turn steers the next turn, not this one; the
         // approval gate and the provider copy both read it from here.
         let interaction_mode = interaction_override.unwrap_or(thread.interaction_mode);
         self.inner.store.meta_set(&format!("turn_interaction:{turn_id}"), interaction_mode.as_str())?;
+        // Register the starting turn before clients can see it running: Stop
+        // before the provider spawns, or before the message is delivered,
+        // ends it here instead of finding no session to interrupt (`resend.rs`).
+        let starting = self.begin_resend(thread.id, turn_id, resend::ResendReason::Starting);
         self.emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id, message: message.clone(), interaction_mode })?;
         // This send used the pending next-turn pick, so its record is spent
         // (#496); a newer pick made while the message waited stays stored.
@@ -4357,7 +4375,7 @@ impl Orchestrator {
         // more; that runs in the background and reports failures as events.
         let this = self.clone();
         tokio::spawn(async move {
-            if let Err(e) = this.start_turn(thread, turn_id, message_id, message, startup_started, recover_oversized).await {
+            if let Err(e) = this.start_turn(thread, turn_id, message_id, message, recover_oversized, starting).await {
                 tracing::warn!(turn_id = %turn_id, error = %e, "failed to start turn");
             }
         });
@@ -4417,6 +4435,7 @@ impl Orchestrator {
             // even after a re-enable, until another target releases it.
             (&format!("queue_revoked:{}", message.id), &Self::encode_stamp(self.revocation_stamp(&target.provider))),
         ])?;
+        self.schedule_message_queued(&stored, message.id);
         self.emit(message.thread_id, None, EventPayload::MessageQueued { message })?;
         Ok(())
     }
@@ -5509,14 +5528,15 @@ impl Orchestrator {
         turn_id: TurnId,
         message_id: MessageId,
         message: UserMessage,
-        startup_started: std::time::Instant,
         recover_oversized: bool,
+        starting: resend::ResendGuard,
     ) -> Result<()> {
         // A compact request is not an ordinary message: it works on the
         // session that holds the history, oversized or not.
         let thread =
             if recover_oversized && !is_compact_message(&message) { self.recover_oversized_history(thread, turn_id).await } else { thread };
-        self.start_turn_with(thread, turn_id, message_id, message, startup_started, None).await
+        let entry = starting.entry().clone();
+        self.start_turn_with(thread, turn_id, message_id, message, std::time::Instant::now(), Some(entry)).await
     }
 
     /// [`Self::start_turn`], for a turn sent again on a new session when `resend` is set: the turn is only sent
@@ -5568,6 +5588,13 @@ impl Orchestrator {
         };
         // Stop came while the new session started: the turn already ended, nothing is sent.
         if resend_ended() {
+            // A cancelled agent's started session is still interrupted, so it
+            // does not sit live under a cancelled delegation.
+            if self.delegation_cancelled(thread.id)
+                && let Err(error) = self.interrupt_with_grace(thread.id, Duration::from_secs(5)).await
+            {
+                tracing::debug!(thread_id = %thread.id, %error, "could not interrupt an agent cancelled while starting");
+            }
             return Ok(());
         }
         live.touch();
@@ -5867,13 +5894,18 @@ impl Orchestrator {
         if let Some(entry) = &resend
             && self.resend_delivered(thread.id, entry, delivery.is_ok())
         {
-            // Stop came while the message was on its way: there is a turn to interrupt now.
-            let (this, thread_id) = (self.clone(), thread.id);
-            tokio::spawn(async move {
-                if let Err(error) = this.interrupt_turn(thread_id, "Stop came while the resent message was delivered").await {
-                    tracing::debug!(%thread_id, %error, "the resent turn had nothing left to stop");
-                }
-            });
+            // Stop came while the message was on its way: there is a turn to
+            // interrupt now. Scoped to this turn's response, so a turn that
+            // already settled and a newer one that started are left alone.
+            let response_id = live.turn.lock().await.as_ref().filter(|turn| turn.id == turn_id).map(|turn| turn.response_id);
+            if let Some(response_id) = response_id {
+                let (this, thread_id) = (self.clone(), thread.id);
+                tokio::spawn(async move {
+                    if let Err(error) = this.interrupt_response_with_grace(thread_id, Duration::from_secs(5), Some(response_id)).await {
+                        tracing::debug!(%thread_id, %error, "the delivered turn had nothing left to stop");
+                    }
+                });
+            }
         }
         if let Err(e) = delivery {
             if live.stop_cleanup.load(Ordering::Relaxed) {
@@ -6080,9 +6112,26 @@ impl Orchestrator {
         }
         // A turn moving to a new session (`resend.rs`) ends here, whether or not the new session is up yet.
         // A response-scoped interrupt skips these: they belong to a turn that
-        // already settled, not to the response it named.
-        if expected.is_none() && self.stop_resend(thread_id) {
-            return Ok(());
+        // already settled, not to the response it named. A starting turn that
+        // already holds its place in a live session is interrupted normally
+        // instead, with a retry on delivery if this interrupt is lost.
+        if expected.is_none() {
+            let registered = match self.inner.resends.get(thread_id) {
+                Some(entry) if entry.reason() == resend::ResendReason::Starting && entry.is_pending() => {
+                    let live = self.inner.sessions.lock().await.get(&thread_id).cloned();
+                    match live {
+                        Some(live) if live.turn.lock().await.as_ref().is_some_and(|turn| turn.id == entry.turn_id()) => {
+                            entry.request_stop();
+                            true
+                        }
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+            if !registered && self.stop_resend(thread_id) {
+                return Ok(());
+            }
         }
         // A turn waiting for its login to refresh (`expired_login.rs`) ends here too, settling the
         // failed attempt's retained usage and cost.
@@ -6262,13 +6311,9 @@ impl Orchestrator {
             &live,
             DriverRuntimeTaskUpdate {
                 id: task.id.clone(),
-                status: None,
-                detail: None,
                 backgrounded: Some(true),
-                last_tool_name: None,
-                usage: None,
-                stats: None,
                 capabilities: Some(RuntimeTaskCapabilities { stop: task.capabilities.stop, background: false }),
+                ..Default::default()
             },
             RuntimeTaskUpdateKind::Progress,
         )
@@ -7810,9 +7855,7 @@ impl Orchestrator {
         let driver_supports_fork = self.inner.drivers.get(t.provider.kind).is_some_and(|d| d.supports_fork());
         let anchors = |c: &Checkpoint| TurnAnchors { turn_id: c.provider_turn_id.clone(), previous_end: c.provider_turn_end.clone() };
         let fork_point = match (&target, &previous) {
-            // Muse cuts after a turn it can name. A failed turn or a `/compact` has no name, so the handoff below carries on.
-            (Some(_), Some(p)) if t.provider.kind == ProviderKind::Muse && p.provider_turn_id.is_none() => None,
-            (Some(c), Some(p)) if driver_supports_fork && (c.provider_turn_id.is_some() || p.provider_turn_end.is_some()) => {
+            (Some(c), Some(p)) if driver_supports_fork && fork_cut_anchor(t.provider.kind, Some(p), Some(c)) => {
                 Some(RewindPoint { drop_from: anchors(c), keep_through: Some(anchors(p)) })
             }
             _ => None,
@@ -8405,7 +8448,20 @@ impl Orchestrator {
         // MCP gateway servers in this thread's scope (#201), started now. Their tools follow Koko's own
         // in the session's list; a server that does not start is left out rather than delaying the turn.
         let gateway_tools = if self.inner.native_tools.is_some() && thread.provider.kind != ProviderKind::Antigravity {
-            self.inner.mcp_gateway.session_tools(thread, crate::mcp_gateway::MAX_SESSION_TOOLS).await
+            let (tools, failed) = self.inner.mcp_gateway.session_start(thread, crate::mcp_gateway::MAX_SESSION_TOOLS).await;
+            // Say which servers the session started without, in the thread, instead of only in the
+            // log. A prewarm has no thread row to carry it; the real first turn starts again and says it.
+            if announce
+                && let Some(text) = crate::mcp_gateway::left_out_notice(&failed)
+                && let Err(error) = self.emit(
+                    thread.id,
+                    None,
+                    EventPayload::ProviderNotice { level: NoticeLevel::Warning, text, data: None, problem: None },
+                )
+            {
+                tracing::warn!(thread_id = %thread.id, %error, "could not record which MCP servers a session started without");
+            }
+            tools
         } else {
             Vec::new()
         };
@@ -8979,6 +9035,12 @@ impl Orchestrator {
         if resumed || task.status.is_active() || !next_status.is_active() {
             task.status = next_status;
         }
+        if let Some(model) = update.model {
+            task.model = Some(model);
+        }
+        if let Some(effort) = update.effort {
+            task.effort = Some(effort);
+        }
         if let Some(detail) = update.detail {
             task.detail = Some(detail);
         }
@@ -9052,16 +9114,7 @@ impl Orchestrator {
                 .apply_runtime_task_update(
                     thread_id,
                     live,
-                    DriverRuntimeTaskUpdate {
-                        id,
-                        status: Some(status),
-                        detail: Some(detail.into()),
-                        backgrounded: None,
-                        last_tool_name: None,
-                        usage: None,
-                        stats: None,
-                        capabilities: None,
-                    },
+                    DriverRuntimeTaskUpdate { id, status: Some(status), detail: Some(detail.into()), ..Default::default() },
                     RuntimeTaskUpdateKind::Complete,
                 )
                 .await;
@@ -9871,12 +9924,8 @@ impl Orchestrator {
                             DriverRuntimeTaskUpdate {
                                 id: task.id,
                                 status: Some(RuntimeTaskStatus::Running),
-                                detail: None,
-                                backgrounded: None,
                                 last_tool_name: Some(call.name.clone()),
-                                usage: None,
-                                stats: None,
-                                capabilities: None,
+                                ..Default::default()
                             },
                             RuntimeTaskUpdateKind::Progress,
                         )
@@ -9978,10 +10027,7 @@ impl Orchestrator {
                                     status: Some(status),
                                     detail,
                                     backgrounded: detached.then_some(true),
-                                    last_tool_name: None,
-                                    usage: None,
-                                    stats: None,
-                                    capabilities: None,
+                                    ..Default::default()
                                 },
                                 RuntimeTaskUpdateKind::Complete,
                             )
@@ -14580,12 +14626,8 @@ mod tests {
                 DriverEvent::RuntimeTaskResumed(DriverRuntimeTaskUpdate {
                     id: "agent-1".into(),
                     status: Some(RuntimeTaskStatus::Running),
-                    detail: None,
-                    backgrounded: None,
-                    last_tool_name: None,
-                    usage: None,
-                    stats: None,
                     capabilities: Some(RuntimeTaskCapabilities { stop: true, background: false }),
+                    ..Default::default()
                 }),
             )
             .await
@@ -18089,6 +18131,7 @@ for line in sys.stdin:
                 tags: None,
                 snoozed_until: None,
                 snooze_indefinitely: None,
+                snooze_client_now: None,
                 move_out_of_older: false,
                 settle: false,
                 interaction_mode: None,
@@ -18144,7 +18187,17 @@ for line in sys.stdin:
         let mut task = agent_task("child-thread", None, None);
         task.provider_thread_id = Some("child-thread".into());
         o.handle_driver_event(thread.id, &live, DriverEvent::RuntimeTaskStarted(task)).await.unwrap();
+        // Codex can report the resolved settings after the first child event.
+        for update in [
+            DriverRuntimeTaskUpdate { id: "child-thread".into(), model: Some("resolved".into()), ..Default::default() },
+            DriverRuntimeTaskUpdate { id: "child-thread".into(), effort: Some("medium".into()), ..Default::default() },
+        ] {
+            o.handle_driver_event(thread.id, &live, DriverEvent::RuntimeTaskUpdated(update)).await.unwrap();
+        }
         let child = child_of(&fixture, thread.id, "child-thread");
+        assert_eq!(child.model.as_deref(), Some("resolved"));
+        assert_eq!(child.effort.as_deref(), Some("medium"));
+        assert_eq!(child.subagent.as_ref().unwrap().status, RuntimeTaskStatus::Running);
         let wrap = |event| DriverEvent::SubagentOnly { task_id: "child-thread".into(), event: Box::new(event) };
         // The turn has not started: its first message is still unknown.
         assert!(
@@ -18224,6 +18277,8 @@ for line in sys.stdin:
             kinds,
             [
                 "thread_created",
+                "thread_updated", // model
+                "thread_updated", // effort
                 "turn_started",
                 "tool_call_started",
                 "tool_call_output_delta",

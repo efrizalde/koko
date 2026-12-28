@@ -200,6 +200,12 @@ test("the preview names the prompt or its files", () => {
   });
   assert.equal(stashPreview(files), "log.txt");
   assert.equal(stashPreview(entry("c", { text: "x".repeat(100) })).length, 80);
+  const family = "👨‍👩‍👧‍👦";
+  assert.equal(stashPreview(entry("d", { text: family.repeat(40) })), family.repeat(40));
+  assert.equal(
+    stashPreview(entry("e", { text: `${"a".repeat(78)}${family}bc` })),
+    `${"a".repeat(78)}${family}…`,
+  );
 });
 
 test("attachments verify in place on the same machine and transfer across machines", () => {

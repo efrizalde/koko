@@ -101,6 +101,25 @@ fn adding(node: &Node) -> bool {
     !node.state.network.group_sync.busy.lock().unwrap().is_empty()
 }
 
+/// The recorded add failures on both machines, for a [`rounds_until`] panic: a lasting failure (passing 0,
+/// retry far ahead) burns the remaining rounds without trying again, and the hint says why it failed.
+fn failures(p: &Pair) -> String {
+    let mut out = Vec::new();
+    for (name, node) in [("a", &p.a), ("b", &p.b)] {
+        if let Ok(locals) = load_local(&node.state) {
+            for local in locals.values() {
+                for f in &local.failed {
+                    out.push(format!(
+                        "{name}: passing={} retry_at={:?} hint={:?} detail={:?}",
+                        f.passing, f.retry_at, f.problem.hint, f.problem.detail
+                    ));
+                }
+            }
+        }
+    }
+    if out.is_empty() { "none recorded".to_string() } else { out.join("; ") }
+}
+
 /// Run [`round`]s, each to the end of the adds it starts, until `done` holds; panics with `what` after [`ROUNDS`].
 /// Bounded by rounds, not a clock: a busy computer makes each round slower, never fewer. An add that failed for a
 /// passing reason (the link dropped under load) is tried again in the next round by itself: the harness's
@@ -114,7 +133,7 @@ async fn rounds_until(p: &Pair, what: &str, mut done: impl FnMut() -> bool) {
             return;
         }
     }
-    panic!("not after {ROUNDS} rounds: {what}");
+    panic!("not after {ROUNDS} rounds: {what}; failures: {}", failures(p));
 }
 
 #[test]
@@ -375,6 +394,25 @@ async fn a_busy_machine_once_only_delays_the_copy() {
     set_members(&t.p.a, t.on_a, &["api", "web", "notes"]);
     rounds_until(&t.p, "fedora's group has notes", || member_paths(&t.p.b, t.on_b).contains(&"notes".to_string())).await;
     assert_eq!(t.p.a.state.network.group_sync.refuse_bundles.load(Ordering::Relaxed), 0, "the first try was turned away");
+    assert!(pending(&t.p.b.state, t.on_b).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_that_does_not_know_the_repository_yet_only_delays_the_copy() {
+    let Some(t) = shop("group-sync-unknown-yet").await else { return };
+    // The Mac answers fedora's first bundle request as not having the repository, as one that has not
+    // reconciled the group yet does. The clone refusal by itself would not pass, so the copy answer
+    // decides: it must stay passing, or the add waits out the long retry and no round tries again.
+    t.p.a.state.network.group_sync.refuse_bundles_missing.store(1, Ordering::Relaxed);
+    let evil = t.mac.join("evil");
+    local_repo(&evil);
+    let ran = t.work.path().join("ran");
+    git(&evil, &["remote", "add", "origin", &format!("ext::sh -c touch% {}", ran.display())]);
+    set_members(&t.p.a, t.on_a, &["api", "web", "evil"]);
+    rounds_until(&t.p, "fedora's group has the repository, copied", || member_paths(&t.p.b, t.on_b).contains(&"evil".to_string())).await;
+    assert_eq!(t.p.a.state.network.group_sync.refuse_bundles_missing.load(Ordering::Relaxed), 0, "the first try was answered as unknown");
+    assert!(!ran.exists(), "the helper never ran");
+    assert_eq!(origin(&t.fedora.join("evil")), None, "the helper URL is not set as origin here");
     assert!(pending(&t.p.b.state, t.on_b).is_empty());
 }
 

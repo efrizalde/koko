@@ -171,6 +171,66 @@ async fn ordinary_cleanup_protects_shared_owners_running_turns_and_ignored_files
     assert_eq!(std::fs::read_to_string(path.join("important-ignored.txt")).unwrap(), "must not disappear");
 }
 
+// Inspection requires the lsof or /proc process-ownership backend.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_paused_operation_blocks_main_and_folder_cleanup_without_dirtying_the_source() {
+    let (fixture, mut thread) = ordinary_worktree_fixture().await;
+    let path = PathBuf::from(&thread.cwd);
+    let params = methods::WorktreeRemoveParams { thread_id: thread.id, force: true, delete_branch: false };
+
+    // Main worktree: a paused rebase on a clean tree is a blocker only, so
+    // the dialog reads clean and force cannot bypass it.
+    let git_dir = PathBuf::from(run_git(&path, &["rev-parse", "--absolute-git-dir"]));
+    std::fs::create_dir_all(git_dir.join("rebase-merge")).unwrap();
+    let inspected = fixture.orchestrator.worktree_inspect(thread.id).await.unwrap();
+    assert!(inspected.clean, "the source is clean: {:?}", inspected.blockers);
+    assert!(
+        inspected.blockers.iter().any(|b| b.contains("finish or abort the rebase")),
+        "{:?}",
+        inspected.blockers
+    );
+    assert!(!inspected.eligible);
+    let error = fixture.orchestrator.worktree_remove(params.clone()).await.unwrap_err();
+    assert!(error.to_string().contains("finish or abort the rebase"), "{error}");
+    assert!(path.exists(), "force does not bypass the blocker");
+    std::fs::remove_dir_all(git_dir.join("rebase-merge")).unwrap();
+
+    // Additional folder worktree: same blocker-only shape, and a bisect is
+    // ended with reset, never finish or abort.
+    let folder_source = fixture.root.join("folder-source");
+    init_project_repo(&folder_source);
+    let folder_tree = fixture.root.join("folder-tree");
+    run_git(&folder_source, &["worktree", "add", "-q", "-b", "folder-work", folder_tree.to_str().unwrap()]);
+    thread.roots = vec![koko_protocol::ThreadRoot {
+        root_id: Uuid::new_v4(),
+        alias: "docs".into(),
+        source_path: folder_source.to_string_lossy().into_owned(),
+        effective_path: folder_tree.to_string_lossy().into_owned(),
+        access: koko_protocol::RootAccess::ReadWrite,
+        is_git: true,
+        worktree: Some(WorktreeInfo { path: folder_tree.to_string_lossy().into_owned(), branch: "folder-work".into() }),
+        base_branch: None,
+    }];
+    fixture.store.thread_upsert(&thread).unwrap();
+    let folder_git_dir = PathBuf::from(run_git(&folder_tree, &["rev-parse", "--absolute-git-dir"]));
+    std::fs::write(folder_git_dir.join("BISECT_LOG"), "").unwrap();
+    let inspected = fixture.orchestrator.worktree_inspect(thread.id).await.unwrap();
+    assert!(inspected.clean, "both sources are clean: {:?}", inspected.blockers);
+    assert!(
+        inspected.blockers.iter().any(|b| b.contains("docs: reset the bisect")),
+        "{:?}",
+        inspected.blockers
+    );
+    assert!(!inspected.blockers.iter().any(|b| b.contains("finish or abort the bisect")), "{:?}", inspected.blockers);
+    let error = fixture.orchestrator.worktree_remove(params).await.unwrap_err();
+    assert!(error.to_string().contains("reset the bisect"), "{error}");
+    assert!(path.exists() && folder_tree.exists(), "force does not bypass the folder blocker");
+
+    std::fs::remove_file(folder_git_dir.join("BISECT_LOG")).unwrap();
+    assert!(fixture.orchestrator.worktree_inspect(thread.id).await.unwrap().eligible);
+}
+
 // Successful cleanup requires the lsof or /proc process-ownership backend.
 #[cfg(unix)]
 #[tokio::test]

@@ -237,6 +237,12 @@ export function toolPreview(
         results: [{ url, title: string(field(output, ["title"])) || url, ...(text ? { snippet: text } : {}) }],
       }
   }
+  // The transcript tries a diff first. When only edit metadata remains,
+  // keep it behind View raw instead of presenting a JSON tree as the edit.
+  if (complete && (activity.kind === "edit" || activity.kind === "write")) {
+    if (text.trim() && typeof structured !== "object") return { kind: "text", text }
+    return { kind: "text", text: "No line diff is available for this edit." }
+  }
   if (structured && typeof structured === "object") return { kind: "json", value: imageSafeOutput(structured) as JsonValue }
   if (output !== null && typeof output === "object") {
     const r = record(output)

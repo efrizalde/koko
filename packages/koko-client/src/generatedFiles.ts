@@ -33,6 +33,8 @@ export const GENERATED_FILE_NAMES: ReadonlySet<string> = new Set([
   "pubspec.lock",
   "MODULE.bazel.lock",
   "pixi.lock",
+  "verification-metadata.xml",
+  "lint-baseline.xml",
 ]);
 
 /**
@@ -80,7 +82,19 @@ export function basenameOf(path: string): string {
 export function isGeneratedPath(path: string | null | undefined): boolean {
   if (!path) return false;
   const name = basenameOf(path);
-  return GENERATED_FILE_NAMES.has(name) || GENERATED_FILE_SUFFIXES.some((suffix) => name.endsWith(suffix)) || name.includes(".generated.");
+  if (GENERATED_FILE_NAMES.has(name) || GENERATED_FILE_SUFFIXES.some((suffix) => name.endsWith(suffix)) || name.includes(".generated.")) {
+    return true;
+  }
+  // Yarn ships its release, plugins and editor SDKs under `.yarn/`; the
+  // patches beside them are hand-written. Android baseline profile rules
+  // live under a `baselineProfiles` folder. Both match whole path
+  // segments, so lookalike folders stay normal.
+  const segments = path.split(/[\\/]/);
+  const yarnOutput = segments.some(
+    (segment, at) => segment === ".yarn" && ["releases", "plugins", "sdks"].includes(segments[at + 1] ?? ""),
+  );
+  const baselineProfile = name.endsWith(".txt") && segments.slice(0, -1).includes("baselineProfiles");
+  return yarnOutput || baselineProfile;
 }
 
 /** Whether one of the file's first lines carries a generated-code marker. */

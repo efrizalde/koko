@@ -2,7 +2,8 @@
 // whole stored history on the thread's own machine and returns one page plus
 // the honest total; these helpers label hits, step through them, and say
 // which visible row holds a hit or which fold must open first. Kept free of
-// runtime imports so it is unit-testable, like `pinsModel`.
+// native imports so it is unit-testable, like `pinsModel`.
+import { graphemePrefix } from "../../../../packages/koko-client/src/text.ts";
 import type { ContentPart } from "../../../../packages/koko-client/src/types.ts";
 import type { QueuedMessage, ThreadFindHit, ThreadMessageRecord } from "./protocol";
 import type { TurnRow } from "./turnRows";
@@ -147,7 +148,7 @@ const previewOf = (parts: readonly ContentPart[]): string => {
     else if (part.type === "file_mention") bits.push(part.path);
     else if (part.type === "skill") bits.push(`$${part.name}`);
   }
-  return bits.join(" ").replace(/\s+/g, " ").trim().slice(0, 160);
+  return graphemePrefix(bits.join(" ").replace(/\s+/g, " ").trim(), 160);
 };
 
 /**
@@ -208,7 +209,7 @@ export function pendingSentEntries(
     };
   });
   for (const message of held) {
-    const preview = message.body.replace(/\s+/g, " ").trim().slice(0, 160);
+    const preview = graphemePrefix(message.body.replace(/\s+/g, " ").trim(), 160);
     entries.push({
       id: `held:${message.id}`, rowIndex: -1, at: message.created_at, preview,
       source: `${senderName(message)} · waiting for you`, mine: false, pending: "held",

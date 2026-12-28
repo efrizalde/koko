@@ -3180,6 +3180,7 @@ fn claude_task_update(value: &Value) -> Option<DriverRuntimeTaskUpdate> {
         stats: usage_value.map(|usage| claude_task_stats(Some(usage))),
         capabilities: (backgrounded == Some(true))
             .then_some(RuntimeTaskCapabilities { stop: status.is_none_or(RuntimeTaskStatus::is_active), background: false }),
+        ..Default::default()
     })
 }
 

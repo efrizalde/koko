@@ -13,6 +13,7 @@ import { noteEditableFocus } from '../platform/editableFocus.ts'
 import { cancelSwitcher, getSwitcherSession, recordThreadUse } from './threadSwitcher.ts'
 import { getDock, setDock } from '../dock/store.ts'
 import { currentDialogInstance, dialogOpen, showDialog } from '../dialogs/store.ts'
+import { getUiZoom, installUiZoom, resetUiZoomForTests, setUiZoom } from '../shell/uiZoom.ts'
 
 const press = (key: string, modifiers: Partial<NonNullable<EventPayload['modifiers']>>) => onWindowKeyDown({ key, modifiers: { cmd: false, ctrl: false, alt: false, shift: false, ...modifiers } } as unknown as EventPayload)
 
@@ -724,6 +725,79 @@ describe('rebindable tab cycling', () => {
   })
 })
 
+describe('bindable close tab', () => {
+  const setup = () => {
+    startSplitView()
+    setPane(getFocusedPaneId(), { selectedId: 'close-tab-a' })
+    openTab('close-tab-a', { kind: 'preview' })
+    const leaf = getFocusedPaneId()
+    expect(getGroup(leaf).active).toBe('preview')
+    return leaf
+  }
+  test('the shipped chord closes, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    let leaf = setup()
+    press('w', { cmd: true })
+    expect(getGroup(leaf).active).toBe('chat')
+    expect(getNav().keyboardNav).toBe(true)
+    leaf = setup()
+    setCommandBinding('close-tab', 'mod+shift+y')
+    press('w', { cmd: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    setNav({ paletteOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    setNav({ paletteOpen: false, settingsOpen: true })
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    setNav({ settingsOpen: false })
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('chat')
+    leaf = setup()
+    setCommandBinding('close-tab', null)
+    press('y', { cmd: true, shift: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    press('w', { cmd: true })
+    expect(getGroup(leaf).active).toBe('preview')
+    resetAllBindings()
+    press('w', { cmd: true })
+    expect(getGroup(leaf).active).toBe('chat')
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    setCommandBinding('close-tab', 'w')
+    const leaf = setup()
+    noteEditableFocus(true)
+    try {
+      press('w', {})
+      expect(getGroup(leaf).active).toBe('preview')
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('w', {})
+    expect(getGroup(leaf).active).toBe('chat')
+    resetAllBindings()
+  })
+  test('off macOS a focused terminal keeps the shipped chord; a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    const leaf = setup()
+    noteTerminalFocus(true)
+    try {
+      press('w', { ctrl: true })
+      expect(getGroup(leaf).active).toBe('preview')
+      setCommandBinding('close-tab', 'ctrl+shift+w')
+      press('w', { ctrl: true, shift: true })
+      expect(getGroup(leaf).active).toBe('chat')
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+})
+
 describe('bindable close pane', () => {
   const split = () => {
     startSplitView()
@@ -1180,5 +1254,80 @@ describe('bindable back and forward', () => {
     }
     press('[', { cmd: true })
     expect(getNav().settingsOpen).toBe(false)
+  })
+})
+
+describe('bindable zoom trio', () => {
+  const installZoom = () => {
+    resetUiZoomForTests()
+    let zoom = 1
+    const report = () => ({ zoom, scale: 2, displayWidth: 4000, displayHeight: 3000 })
+    installUiZoom({ getUiZoom: report, setUiZoom: (next: number) => { zoom = next; return report() }, setMenuCommandCallback: () => {} })
+    setUiZoom(1)
+  }
+  test('the shipped trio zooms, the plus alias stands, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    installZoom()
+    press('=', { cmd: true })
+    expect(getUiZoom()).toBe(1.1)
+    expect(getNav().keyboardNav).toBe(true)
+    press('+', { cmd: true, shift: true })
+    expect(getUiZoom()).toBe(1.25)
+    press('-', { cmd: true })
+    expect(getUiZoom()).toBe(1.1)
+    press('0', { cmd: true })
+    expect(getUiZoom()).toBe(1)
+    setCommandBinding('zoom-in', 'mod+shift+y')
+    press('=', { cmd: true })
+    expect(getUiZoom()).toBe(1)
+    press('+', { cmd: true, shift: true })
+    expect(getUiZoom()).toBe(1)
+    press('y', { cmd: true, shift: true })
+    expect(getUiZoom()).toBe(1.1)
+    setCommandBinding('zoom-out', null)
+    press('-', { cmd: true })
+    expect(getUiZoom()).toBe(1.1)
+    resetAllBindings()
+    press('-', { cmd: true })
+    expect(getUiZoom()).toBe(1)
+    resetUiZoomForTests()
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    installZoom()
+    setCommandBinding('zoom-in', 'y')
+    noteEditableFocus(true)
+    try {
+      press('y', {})
+      expect(getUiZoom()).toBe(1)
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('y', {})
+    expect(getUiZoom()).toBe(1.1)
+    resetAllBindings()
+    resetUiZoomForTests()
+  })
+  test('off macOS the shipped chord reaches the app from a terminal, a freed chord stays with the shell, a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    installZoom()
+    noteTerminalFocus(true)
+    try {
+      press('=', { ctrl: true })
+      expect(getUiZoom()).toBe(1.1)
+      setCommandBinding('zoom-in', null)
+      press('=', { ctrl: true })
+      expect(getUiZoom()).toBe(1.1)
+      setCommandBinding('zoom-in', 'ctrl+shift+y')
+      press('y', { ctrl: true, shift: true })
+      expect(getUiZoom()).toBe(1.25)
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+      resetUiZoomForTests()
+    }
   })
 })
