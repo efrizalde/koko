@@ -93,6 +93,8 @@ test("chip names avoid collisions with the rest of the draft", () => {
 test("the preview shows the first lines, clipped", () => {
   assert.equal(pastePreview("one\ntwo\nthree"), "one ⏎ two");
   assert.equal(pastePreview("a".repeat(100)), `${"a".repeat(71)}…`);
+  const family = "👨‍👩‍👧‍👦";
+  assert.equal(pastePreview(family.repeat(80)), `${family.repeat(71)}…`);
 });
 
 test("a folded paste sends as pasted text content at the paste point", () => {

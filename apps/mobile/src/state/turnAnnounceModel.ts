@@ -66,24 +66,30 @@ const MESSAGE_CHARS = 240;
  */
 export class TurnAnnouncer {
   private held = new Map<string, string>();
-  private pendingStep: string | null = null;
+  private pendingSteps = new Map<string, string>();
   private readonly getLevel: () => SpokenStatusLevel;
 
   constructor(getLevel: () => SpokenStatusLevel) {
     this.getLevel = getLevel;
   }
 
-  /** The coalesced step, once. Null when none is pending. */
-  flushStep(): string | null {
-    const step = this.pendingStep;
-    this.pendingStep = null;
-    return step;
+  /** One thread's coalesced step, once. Null when none is pending for it. */
+  flushStep(threadId: string): string | null {
+    const step = this.pendingSteps.get(threadId) ?? null;
+    this.pendingSteps.delete(threadId);
+    // A level lowered while the step waited means it no longer speaks.
+    return this.getLevel() === "everything" ? step : null;
   }
 
   /** Lines to speak now for one event. Steps return none; they coalesce. */
   handle(event: SpokenStatusEvent, ctx: SpokenStatusContext): string[] {
     const level = this.getLevel();
-    if (level === "off" || ctx.silenced) return [];
+    if (ctx.silenced) {
+      this.held.delete(event.thread_id);
+      this.pendingSteps.delete(event.thread_id);
+      return [];
+    }
+    if (level === "off") return [];
     const prefix = ctx.background ? `${ctx.title || "Thread"}: ` : "";
     const lines: string[] = [];
     // Later work proves a held message was intermediate, so it can speak.
@@ -97,23 +103,23 @@ export class TurnAnnouncer {
     switch (event.kind) {
       case "turn_started":
         this.held.delete(event.thread_id);
-        this.pendingStep = null;
+        this.pendingSteps.delete(event.thread_id);
         lines.push(`${prefix}Agent started.`);
         break;
       case "approval_requested":
         releaseHeld();
-        this.pendingStep = null;
+        this.pendingSteps.delete(event.thread_id);
         lines.push(`${prefix}Needs approval.`);
         break;
       case "user_input_requested":
         releaseHeld();
-        this.pendingStep = null;
+        this.pendingSteps.delete(event.thread_id);
         lines.push(`${prefix}Needs your input.`);
         break;
       case "turn_completed":
         // The held message, if any, was the final reply: never read it.
         this.held.delete(event.thread_id);
-        this.pendingStep = null;
+        this.pendingSteps.delete(event.thread_id);
         if (event.quiet) break;
         lines.push(
           event.stop_reason === "interrupted"
@@ -123,7 +129,7 @@ export class TurnAnnouncer {
         break;
       case "turn_failed":
         this.held.delete(event.thread_id);
-        this.pendingStep = null;
+        this.pendingSteps.delete(event.thread_id);
         lines.push(`${prefix}Agent failed.`);
         break;
       case "assistant_message_completed": {
@@ -139,7 +145,7 @@ export class TurnAnnouncer {
         if (level === "everything") {
           const line = toolLine(event.call, false);
           const step = `${line.verb} ${line.detail}`.trim();
-          if (step) this.pendingStep = `${prefix}${step}.`;
+          if (step) this.pendingSteps.set(event.thread_id, `${prefix}${step}.`);
         }
         break;
       }

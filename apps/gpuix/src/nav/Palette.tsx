@@ -97,7 +97,7 @@ import { canMarkUnread } from '../../../../packages/koko-client/src/threadAttent
 import { copyActiveSurface } from './copySurfaceAction.ts'
 import { Dialog, muted } from './overlay.tsx'
 import { Kbd } from '../kit/Kbd.tsx'
-import { isEmacsCtrl, SHORTCUT, shortcutCaps } from '../platform/keys.ts'
+import { isEmacsCtrl, shortcutCaps } from '../platform/keys.ts'
 import { getNav, setNav, useNav } from './store.ts'
 import { openCurrentSessions } from './sessionSource.ts'
 import { A } from '../motion/actionGlyphs.ts'
@@ -275,7 +275,7 @@ function PaletteDialog() {
         </div>
       )
     }
-    // Every other space, then "New space…" (§7.11): ⌃1–⌃8 and ⌃9 for the last (Alt off macOS), as on the rail.
+    // Every other space, then "New space…" (§7.11): Space 1 to Space 8 and Space 9 for the last, hints reading the chords in force, as on the rail.
     const spaceCommands = (): Item[] => [
       ...spaces.flatMap((space, index): Item[] => space.id === spaceId ? [] : [{
         id: `space:${space.id}`,
@@ -283,7 +283,7 @@ function PaletteDialog() {
         keywords: `switch space ${space.name}`,
         group: 'Suggested',
         icon: <SpaceLogo space={space} size={16} />,
-        meta: spaces.length >= 2 && (index < 8 || (index === spaces.length - 1 && spaces.length > 8)) ? kbd([SHORTCUT.space, index === spaces.length - 1 && spaces.length > 8 ? '9' : String(index + 1)]) : undefined,
+        meta: spaces.length >= 2 && (index < 8 || (index === spaces.length - 1 && spaces.length > 8)) && commandChord(`space-${index === spaces.length - 1 && spaces.length > 8 ? 9 : index + 1}`) ? kbd(chordCaps(commandChord(`space-${index === spaces.length - 1 && spaces.length > 8 ? 9 : index + 1}`)!)) : undefined,
         run: () => { switchSpace(space.id, 'pointer') },
       }]),
       ...(current ? [{ id: 'space-rename', label: SPACE_COPY.paletteRename, keywords: 'rename edit space name color icon', group: 'Suggested' as const, icon: <Icon source={A.renameSpace} size={15} color={muted(t, 1)} />, run: () => openSpaceEditor({ anchor: current.id, mode: 'edit', still: true }) }] : []),

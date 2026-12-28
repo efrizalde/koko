@@ -11,6 +11,14 @@ test('bookmarks parse, drop damaged rows, and find by address', () => {
   expect(parseBookmarks('broken')).toEqual([])
 })
 
+test('a capped title or address never splits a grapheme', () => {
+  const title = `${'a'.repeat(199)}\u{1F600} tail`
+  const address = `${'a'.repeat(2047)}\u{1F600}`
+  const [parsed] = parseBookmarks(JSON.stringify([{ id: 'x', title, address, at: 1 }]))
+  expect(parsed?.title).toBe('a'.repeat(199))
+  expect(parsed?.address).toBe('a'.repeat(2047))
+})
+
 test('concurrent edits merge without losing writes, and a removal stays removed', () => {
   const merged = mergeBookmarks([row('a', 3), row('b', 1)], [row('c', 2), row('b', 4, { deleted: true })])
   expect(visibleBookmarks(merged).map(r => r.id)).toEqual(['a', 'c'])

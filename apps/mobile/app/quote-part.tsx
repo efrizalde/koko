@@ -12,7 +12,7 @@ import {
   quoteIntoThread,
   quotePart,
 } from "../src/state/quote";
-import { selectedCodeLanguage, selectedQuoteText } from "../src/state/quoteChipsModel";
+import { savedExcerptSelection, selectedQuoteText } from "../src/state/quoteChipsModel";
 import { errorText, getState, useListedThread } from "../src/state/runtime";
 import { sideChatRefusal } from "../src/state/sideChatModel";
 import { failedToast } from "../src/ui/failedToast";
@@ -70,8 +70,8 @@ export default function QuotePart() {
     setSaving(true);
     try {
       const thread = getState().threads.find((candidate) => candidate.id === pending.source.threadId);
-      const codeLanguage = selectedCodeLanguage(pending.text, selection) ?? undefined;
-      const body = savedMessageMarkdown(selected, thread?.title ?? "", pending.source.threadId, pending.source.seq, { codeLanguage, comment });
+      const excerpt = savedExcerptSelection(pending.text, selection);
+      const body = savedMessageMarkdown(excerpt.text, thread?.title ?? "", pending.source.threadId, pending.source.seq, { codeLanguage: excerpt.codeLanguage, comment });
       const note = await createNote({ projectId: thread?.project_id ?? null, body });
       clearPendingQuotePart();
       router.back();

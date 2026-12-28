@@ -13,7 +13,8 @@ export interface PendingSend {
   threadId: ThreadId;
   message: UserMessage;
   at: string;
-  delivery: "send" | "steer";
+  /** `queue`: a follow-up whose background `queue.add` failed (or waits in the outbox); Retry queues it again. */
+  delivery: "send" | "steer" | "queue";
   /** A steer that names the turn it means to join (`expected_turn_id`): a refusal
    * (`steer_turn_ended`) requeues it behind the follow-ups instead of sending it ahead. */
   expectedTurnId?: TurnId;

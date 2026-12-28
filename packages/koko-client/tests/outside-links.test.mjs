@@ -23,3 +23,18 @@ test("links to files a client cannot open show as plain text", () => {
   assert.equal(out.split("\n")[3], "[example](/tmp/in-code.md)");
   assert.equal(unlinkFileLinks(text, new Set()), text);
 });
+
+test("links written inside inline code are source text, not file links", () => {
+  const inline = "Use `[plan](/tmp/plan.md)` and ``a ` [draft](/tmp/draft.md)`` here, but [real](/tmp/real.md) counts.";
+  assert.deepEqual(absoluteFileLinks(inline), ["/tmp/real.md"]);
+  assert.equal(
+    unlinkFileLinks(inline, new Set(["/tmp/plan.md", "/tmp/draft.md", "/tmp/real.md"])),
+    "Use `[plan](/tmp/plan.md)` and ``a ` [draft](/tmp/draft.md)`` here, but real counts.",
+  );
+  assert.deepEqual(absoluteFileLinks("a stray ` tick, then [real](/tmp/real.md)"), ["/tmp/real.md"]);
+});
+
+test("a fence line with words after it does not close the block", () => {
+  const fenced = ["```md", "[a](/tmp/a.md)", "```md", "[b](/tmp/b.md)", "```", "[real](/tmp/real.md)"].join("\n");
+  assert.deepEqual(absoluteFileLinks(fenced), ["/tmp/real.md"]);
+});

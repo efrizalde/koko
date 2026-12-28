@@ -31,7 +31,9 @@ export function limitPace(limit: PaceLimit, now: number): LimitPace | null {
   if (used === null || !limit.window_minutes || limit.resets_at == null) return null;
   const windowMs = limit.window_minutes * 60_000;
   const remainingMs = limit.resets_at * 1000 - now;
-  if (remainingMs <= 0 || remainingMs > windowMs) return null;
+  // An unreadable window or reset time has no pace to mark: NaN slips past
+  // every comparison below, and an endless window reads as fully elapsed.
+  if (!Number.isFinite(windowMs) || windowMs <= 0 || !Number.isFinite(remainingMs) || remainingMs <= 0 || remainingMs > windowMs) return null;
   const elapsed = 1 - remainingMs / windowMs;
   if (elapsed < 0.05) return null;
   const evenLeft = (1 - elapsed) * 100;

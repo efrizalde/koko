@@ -4,6 +4,15 @@ import { toolPreview, rawToolOutput } from "../src/toolPreview.ts"
 import { failureParts, previewTitle, fileTree, numberedSource, previewText } from "../src/toolPreviewDisplay.ts"
 const call = (name, input) => ({ id: "1", name, input })
 
+test("an edit without a reliable patch keeps metadata behind View raw", () => {
+  const edit = call("edit", { path: "a" })
+  const result = { status: "completed", metadata: { files: [{ path: "a" }] } }
+  assert.deepEqual(toolPreview(edit, result, "", false, true), { kind: "text", text: "No line diff is available for this edit." })
+  assert.deepEqual(JSON.parse(rawToolOutput(result, "")), result)
+  assert.equal(toolPreview(edit, { content: "Edited one file" }, "", false, true).text, "Edited one file")
+  assert.equal(toolPreview(edit, { error: "Conflict" }, "", true, true).kind, "error")
+})
+
 test("PowerShell previews number a contiguous slice without reinterpreting compound commands", () => {
   const cmd = "Get-Content -LiteralPath 'src/my file.ts' | Select-Object -Skip 1846 -First 20"
   const read = (cmd) => toolPreview(call("exec_command", { cmd }), { content: "const a = 1" }, "", false, true)

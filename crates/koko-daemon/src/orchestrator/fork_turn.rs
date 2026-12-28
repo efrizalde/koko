@@ -215,8 +215,7 @@ impl Orchestrator {
         let source_busy = matches!(source.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
             || self.inner.store.runtime_tasks_for_thread(source.id)?.iter().any(|task| task.status.is_active());
         let driver_supports_fork = self.inner.drivers.get(target.provider.kind).is_some_and(|d| d.supports_fork());
-        let anchors_present = chosen_checkpoint.as_ref().is_some_and(|c| c.provider_turn_end.is_some())
-            || next_checkpoint.as_ref().is_some_and(|c| c.provider_turn_id.is_some());
+        let anchors_present = fork_cut_anchor(target.provider.kind, chosen_checkpoint.as_ref(), next_checkpoint.as_ref());
         let pi_ok = chosen_checkpoint.as_ref().is_none_or(|_| {
             let position = checkpoints.iter().position(|c| c.turn_id == chosen).unwrap_or(0);
             crate::pi_sessions::ensure_rewindable(&self.inner.store, source.id, &checkpoints, position).is_ok()

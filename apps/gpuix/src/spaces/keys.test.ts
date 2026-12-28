@@ -5,6 +5,8 @@ import { getNav, setNav } from '../nav/store.ts'
 import { set } from '../state.ts'
 import { noteTerminalFocus } from '../terminal/focus.ts'
 import { setKeyPlatform } from '../platform/keys.ts'
+import { noteEditableFocus } from '../platform/editableFocus.ts'
+import { resetAllBindings, setCommandBinding } from '../nav/keybindings.ts'
 import { spaceForDigit, spaceKey } from './keys.ts'
 import { startSpaces } from './current.ts'
 import { setSpacesState } from './store.ts'
@@ -22,6 +24,7 @@ const press = (key: string, modifiers: Partial<NonNullable<EventPayload['modifie
 startSpaces()
 
 beforeEach(() => {
+  resetAllBindings()
   setSpacesState({ supported: true, spaces: [space('s1', 0), space('s2', 1), space('s3', 2)] })
   set({ projects: [project('a', 's1'), project('b', 's2'), project('c', 's3')], selectedId: null, draft: {} })
   setNav({ spaceId: 's1', keyboardNav: false, spaceViews: {} })
@@ -87,5 +90,53 @@ describe('spaceKey off macOS', () => {
       expect(spaceKey(press('3', { alt: true }))).toBe(false)
       noteTerminalFocus(false)
     } finally { restore() }
+  })
+})
+
+describe('rebindable space numbers', () => {
+  test('a recorded chord moves one, unassign stops it, reset restores it', () => {
+    setCommandBinding('space-2', 'mod+shift+2')
+    expect(spaceKey(press('2'))).toBe(false)
+    expect(spaceKey(press('2', { cmd: true, shift: true }))).toBe(true)
+    expect(getNav().spaceId).toBe('s2')
+    spaceKey(press('1'))
+    setCommandBinding('space-2', null)
+    expect(spaceKey(press('2', { cmd: true, shift: true }))).toBe(false)
+    expect(getNav().spaceId).toBe('s1')
+    resetAllBindings()
+    expect(spaceKey(press('2'))).toBe(true)
+    expect(getNav().spaceId).toBe('s2')
+  })
+  test('a recorded chord reaches the app from a focused terminal; the shipped one does not', () => {
+    noteTerminalFocus(true)
+    try {
+      expect(spaceKey(press('2'))).toBe(false)
+      setCommandBinding('space-2', 'mod+shift+2')
+      expect(spaceKey(press('2', { cmd: true, shift: true }))).toBe(true)
+      expect(getNav().spaceId).toBe('s2')
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+    }
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    setCommandBinding('space-2', '2')
+    noteEditableFocus(true)
+    try {
+      expect(spaceKey(press('2', {}))).toBe(false)
+      expect(getNav().spaceId).toBe('s1')
+    } finally {
+      noteEditableFocus(false)
+    }
+    expect(spaceKey(press('2', {}))).toBe(true)
+    expect(getNav().spaceId).toBe('s2')
+    resetAllBindings()
+  })
+  test('the shipped chord yields to an explicit binding on the same chord', () => {
+    setCommandBinding('new-chat', 'ctrl+2')
+    expect(spaceKey(press('2'))).toBe(false)
+    expect(getNav().spaceId).toBe('s1')
+    resetAllBindings()
+    expect(spaceKey(press('2'))).toBe(true)
   })
 })

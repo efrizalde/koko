@@ -210,14 +210,38 @@ export function findTheme(id: string, variant: ThemeVariant, customThemes: reado
   return BUILTIN_THEMES.find((item) => item.id === DEFAULT_THEME_ID && item.variant === variant)!
 }
 
+/** A readable id from a theme name. Latin names keep their plain slug, so existing ids never change. A name with
+ * letters or digits outside the Latin script also gets a stable hash of the whole name, so two names that differ
+ * only in, say, Cyrillic or Japanese never share an id (they would otherwise both become `custom-theme`). */
 export function themeSlug(name: string): string {
   const base = name
     .toLowerCase()
     .trim()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 40)
-  return base || 'custom-theme'
+  const normalized = name.normalize('NFC').trim().toLowerCase()
+  const foreign = [...normalized].some(ch => /[\p{L}\p{N}]/u.test(ch) && !/\p{Script=Latin}/u.test(ch) && !/[0-9]/.test(ch))
+  if (!foreign) return base.slice(0, 40) || 'custom-theme'
+  // FNV-1a over UTF-16 code units: stable across runs and platforms, 8 hex digits.
+  let hash = 0x811c9dc5
+  for (let i = 0; i < normalized.length; i++) hash = Math.imul(hash ^ normalized.charCodeAt(i), 0x01000193) >>> 0
+  const suffix = hash.toString(16).padStart(8, '0')
+  const head = base.slice(0, 31).replace(/-+$/, '')
+  return head ? `${head}-${suffix}` : `theme-${suffix}`
+}
+
+/** A theme color that falls below its contrast minimum against the theme's surface. */
+export interface ContrastWarning { token: 'Text' | 'Accent' | 'Added lines' | 'Removed lines' | 'Skills'; ratio: number; minimum: number }
+/** Per-token contrast check for an imported or edited theme: body text needs 4.5:1, accents and diff colors 3:1 (WCAG AA for text and for UI parts). */
+export function themeContrastWarnings(seed: { surface: string; ink: string; accent: string; semanticColors: { diffAdded: string; diffRemoved: string; skill: string } }): ContrastWarning[] {
+  const checks: [ContrastWarning['token'], string, number][] = [
+    ['Text', seed.ink, 4.5], ['Accent', seed.accent, 3], ['Added lines', seed.semanticColors.diffAdded, 3],
+    ['Removed lines', seed.semanticColors.diffRemoved, 3], ['Skills', seed.semanticColors.skill, 3],
+  ]
+  return checks.flatMap(([token, color, minimum]) => {
+    const ratio = wcagContrast(color, seed.surface)
+    return ratio < minimum ? [{ token, ratio: Math.floor(ratio * 10) / 10, minimum }] : []
+  })
 }
 
 // Color math shared across contrast checks, palette extraction, and the color picker.

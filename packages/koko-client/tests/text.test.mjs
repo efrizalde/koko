@@ -8,6 +8,7 @@ import {
   firstGrapheme,
   graphemeCountUpTo,
   graphemePrefix,
+  graphemePrefixWithinUnits,
 } from "../src/text.ts"
 import { titleFromMessage } from "../src/newChat.ts"
 import { spaceInitials } from "../src/spaces.ts"
@@ -51,6 +52,17 @@ test("clipGraphemesWithin keeps the ellipsis inside the limit", () => {
   assert.equal(clipGraphemesWithin("abcdefghij", 5), "abcd…")
   assert.equal(clipGraphemesWithin("abcde", 5), "abcde")
   assert.equal(clipGraphemes("abcdefghij", 5), "abcde…")
+})
+
+test("a unit cap backs off to a cluster boundary", () => {
+  assert.equal(graphemePrefixWithinUnits("ab\u{1F600}cd", 3), "ab")
+  assert.equal(graphemePrefixWithinUnits("ab\u{1F600}cd", 4), "ab\u{1F600}")
+  assert.equal(graphemePrefixWithinUnits("ab\u{1F600}", 4), "ab\u{1F600}")
+  assert.equal(graphemePrefixWithinUnits("abc", 0), "")
+  for (const cluster of CLUSTERS) {
+    const cut = graphemePrefixWithinUnits(`ab${cluster}cd`, 2 + cluster.length - 1)
+    assert.equal(cut, "ab", `cluster ${JSON.stringify(cluster)} must not be split by a unit cap`)
+  }
 })
 
 test("counting stops at the cap", () => {

@@ -28,3 +28,10 @@ test("a louder label wins over the recap, so a row shows one quiet label", () =>
   assert.equal(visibleTurnRecap(recap("completed"), true, true), null, "snooze wake time wins")
   assert.equal(visibleTurnRecap(recap("completed"), true, false), "Done")
 })
+
+test("a nonsensical file count or duration stays out, like an unknown part", () => {
+  assert.equal(turnRecapLine(recap("completed", { files_changed: -1, duration_ms: -5 })), "Done")
+  assert.equal(turnRecapLine(recap("completed", { files_changed: Number.NaN, duration_ms: Number.NaN })), "Done")
+  assert.equal(turnRecapLine(recap("completed", { files_changed: Number.POSITIVE_INFINITY, duration_ms: Number.POSITIVE_INFINITY })), "Done")
+  assert.equal(turnRecapLine(recap("completed", { files_changed: 1.5, duration_ms: 9_000 })), "Done · 9s")
+})

@@ -16,6 +16,11 @@ test("an explicit decline and an approval have no end kind", () => {
   expect(approvalEndKind({ decision: "allow_once" })).toBeNull();
   expect(approvalEndKind(null)).toBeNull();
   expect(approvalEndLabel({ decision: "deny", reason: "use rg instead" })).toBeNull();
+  // A note naming an Object.prototype member is still the user's decline.
+  for (const reason of ["constructor", "toString", "hasOwnProperty", "__proto__"]) {
+    expect(approvalEndKind({ decision: "deny", reason })).toBeNull();
+    expect(approvalEndLabel({ decision: "deny", reason })).toBeNull();
+  }
 });
 
 test("the fixed denial sentence is stripped, the user's words stay", () => {
