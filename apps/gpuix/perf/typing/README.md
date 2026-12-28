@@ -7,23 +7,21 @@ Synthetic input only: no OS keyboard events, clipboard, or live provider. Timing
 ## Windows AOT comparison
 
 On Windows x64, use the same patched addon, WebView DLL, daemon and CLI for
-all three builds. From `apps/gpuix`, with the normal Windows packaging inputs:
+all four builds. From `apps/gpuix`, with the normal Windows packaging inputs:
 
 ```powershell
 # Use the release workflow's Bun for the control and all benchmark runs.
 bun scripts/package-windows.ts --no-installer --out dist/windows-control
+& C:\path\to\bun-1.5\bun.exe scripts/package-windows.ts --no-installer --out dist/windows-jit
 & C:\path\to\bun-1.5\bun.exe scripts/package-windows.ts --trim --no-installer
 & C:\path\to\bun-1.5\bun.exe scripts/package-windows.ts --aot --no-installer
-bun perf/typing/bench.ts --entry=dist/windows-control/payload/Koko.exe --out=dist/control.json
-bun perf/typing/bench.ts --entry=dist/windows-trim/payload/Koko.exe --out=dist/trim.json
-bun perf/typing/bench.ts --entry=dist/windows-aot/payload/Koko.exe --out=dist/aot.json
 ```
 
-Both Bun 1.5 builds trim the runtime. Only `--aot` enables ahead-of-time
+The plain JIT build isolates the version change. Both `--trim` and `--aot`
+trim the runtime. Only `--aot` enables ahead-of-time
 compilation and embeds the patched native addon. Keep each payload together
 and compare whole payload sizes because the JIT builds ship the addon separately.
-Repeat in reverse order and check that all keys painted and stream deliveries
-succeeded before comparing timings. Neither flag allows installer creation.
+Neither flag allows installer creation.
 
 Before timing, run the packaged smoke check from PowerShell. It loads the
 native addon and asks both workers to render an SVG, without starting a daemon.
@@ -31,7 +29,7 @@ native addon and asks both workers to render an SVG, without starting a daemon.
 ```powershell
 $env:KOKO_GPUIX_SMOKE = '1'
 try {
-  foreach ($variant in 'control', 'trim', 'aot') {
+  foreach ($variant in 'control', 'jit', 'trim', 'aot') {
     $app = Start-Process -FilePath "dist/windows-$variant/payload/Koko.exe" -WindowStyle Hidden -Wait -PassThru
     if ($app.ExitCode -ne 0) { throw "Smoke check failed for $variant" }
   }
@@ -39,6 +37,36 @@ try {
   Remove-Item Env:KOKO_GPUIX_SMOKE
 }
 ```
+
+Run each workload separately. This order puts every build in every slot once.
+Use the release Bun to drive every executable, including the 1.5 builds.
+
+```powershell
+foreach ($task in 'typing', 'scroll') {
+  $round = 0
+  foreach ($order in 'control jit aot trim', 'jit trim control aot', 'trim aot jit control', 'aot control trim jit') {
+    $round++
+    foreach ($variant in $order.Split(' ')) {
+      $entry = "dist/windows-$variant/payload/Koko.exe"
+      $out = "dist/$task-$round-$variant.json"
+      if ($task -eq 'typing') {
+        bun perf/typing/bench.ts --entry=$entry --scenarios=foreground --rate=2000 --seconds=8 --keys=120 --key-interval=60 --out=$out
+      } else {
+        bun perf/typing/scroll.ts $entry $out
+      }
+      if ($LASTEXITCODE) { throw "Failed $task round $round on $variant" }
+    }
+  }
+}
+```
+
+Check every key painted, stream deliveries succeeded and scrolling covered
+similar distances. The scroll fixture opens a 160-turn Markdown thread and
+sends 160 wheel events paced at 60 Hz. It records RPC time separately because
+a slow response can delay the next event. Compare `input.paintedMs.p95` on the
+foreground scenario and `frames.p95` on scroll, in milliseconds. Report the
+individual runs alongside their median. A regression in either blocks a rollout.
+Scene submission intervals measure CPU pacing, not physical display FPS.
 
 ## Scenarios
 
