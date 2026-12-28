@@ -207,13 +207,16 @@ export const THREAD_COMMANDS: readonly BindableCommand[] = [
 
 /**
  * Composer commands (#35): stashing the draft ships on mod+shift+s,
- * editing the newest queued follow-up on mod+shift+e, and sending the
- * oldest queued follow-up on mod+shift+enter, so a person whose editor
- * or window manager owns any of them can move or unassign it. The
- * composer handler (`Composer.tsx`) owns the surface guards; a shipped
- * default yields to an explicit binding on the same chord.
+ * editing the newest queued follow-up on mod+shift+e, sending the
+ * oldest queued follow-up on mod+shift+enter, and steering a running
+ * turn (or sending and advancing when nothing runs) on mod+enter, so a
+ * person whose editor or window manager owns any of them can move or
+ * unassign it. The composer handler (`Composer.tsx`) owns the surface
+ * guards; a shipped default yields to an explicit binding on the same
+ * chord.
  */
 export const COMPOSER_COMMANDS: readonly BindableCommand[] = [
+  { id: 'steer-or-send-and-advance', label: 'Steer or send and advance', defaultChord: 'mod+enter', context: 'Composer' },
   { id: 'stash-draft', label: 'Stash draft', defaultChord: 'mod+shift+s', context: 'Composer' },
   { id: 'edit-newest-queued', label: 'Edit newest queued follow-up', defaultChord: 'mod+shift+e', context: 'Composer' },
   { id: 'send-oldest-queued', label: 'Send oldest queued follow-up', defaultChord: 'mod+shift+enter', context: 'Composer' },
@@ -319,7 +322,6 @@ export function chordCaps(chord: Chord): string[] {
  * platform gets a warning for a chord it does not use.
  */
 export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
-  { chord: 'mod+enter', label: 'Steer or send and advance' },
 ]
 
 /** The built-in a chord collides with, if any. */

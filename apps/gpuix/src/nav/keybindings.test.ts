@@ -260,7 +260,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
   expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
   expect(searchCommands('theme').map((command) => command.id)).toEqual(['reset-color-theme'])
-  expect(searchCommands('')).toHaveLength(50)
+  expect(searchCommands('')).toHaveLength(51)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -617,6 +617,21 @@ test('open parent thread ships per platform and rebinds like the rest', () => {
     resetAllBindings()
     expect(formatChord(commandChord('open-parent-thread')!)).toBe('alt+up')
   } finally { restore(); resetAllBindings() }
+})
+
+test('steer or send and advance ships on mod+enter, rebinds, and unassigns', () => {
+  const chord = parseChord(COMPOSER_COMMANDS.find(command => command.id === 'steer-or-send-and-advance')?.defaultChord)!
+  expect(chord).toEqual({ key: 'enter', mod: true, ctrl: false, alt: false, shift: false })
+  expect(commandChord('steer-or-send-and-advance')).toEqual(chord)
+  expect(builtinCollision(chord)).toBeNull()
+  expect(chordOwners(chord).commands.map((owner) => owner.command.id)).toEqual(['steer-or-send-and-advance'])
+  expect(searchCommands('steer or send').map((command) => command.id)).toEqual(['steer-or-send-and-advance'])
+  setCommandBinding('steer-or-send-and-advance', 'alt+enter')
+  expect(formatChord(commandChord('steer-or-send-and-advance')!)).toBe('alt+enter')
+  setCommandBinding('steer-or-send-and-advance', null)
+  expect(commandChord('steer-or-send-and-advance')).toBeNull()
+  resetCommandBinding('steer-or-send-and-advance')
+  expect(commandChord('steer-or-send-and-advance')).toEqual(chord)
 })
 
 test('edit newest queued ships on mod+shift+e, rebinds, and unassigns', () => {
