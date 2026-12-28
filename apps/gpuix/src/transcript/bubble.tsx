@@ -46,7 +46,7 @@ import { ShareImageAction } from './ShareImageDialog.tsx'
 import { PinAction } from './PinAction.tsx'
 import { isMessagePinned } from '../../../../packages/koko-client/src/messagePins.ts'
 import { N } from '../nav/glyphs.ts'
-import { AttachmentStrip } from '../composer/AttachmentStrip.tsx'
+import { AttachmentName, AttachmentStrip } from '../composer/AttachmentStrip.tsx'
 import { inlinePreviews, TokenText, tokenSegments } from './InlineTokens.tsx'
 import { messageMenuHandlers, noteQuoteMouseUp } from './quoteSelection.ts'
 import { USER_MESSAGE_CLAMP_LINES, clampHeight, clampOverflows } from '../../../../packages/koko-client/src/messageClamp.ts'
@@ -468,9 +468,7 @@ function FileChip({ name, assetId, onPreview, durationMs, audio }: { name: strin
       style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, maxWidth: 256, paddingLeft: 8, paddingRight: 8, borderRadius: 14, borderWidth: 1, borderColor: t.border, backgroundColor: raisedFill(g, t.composer), cursor: onPreview ? 'pointer' : undefined }}
     >
       <Icon source={T.file} size={14} color={t.text} />
-      <Label color={t.text} size={13} weight={500} truncate>
-        {name}
-      </Label>
+      <AttachmentName name={name} color={t.text} size={13} weight={500} />
       {audio && durationMs != null && (
         <Label color={muted(t, 0.7)} size={12}>
           {formatDurationMs(durationMs)}

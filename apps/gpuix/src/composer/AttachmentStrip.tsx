@@ -4,6 +4,7 @@ import { N } from '../nav/glyphs.ts'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
 import { useAssetSource } from '../transcript/assetSource.ts'
 import { Label, useTheme } from '../ui.tsx'
+import { splitAttachmentName } from './attachmentName.ts'
 import { G } from './glyphs.ts'
 import { pasteInk } from './token-icons.ts'
 
@@ -29,6 +30,27 @@ function Thumbnail({ src }: { src: string }) {
   return <img src={src} objectFit="cover" style={{ width: SIDE - 2, height: SIDE - 2, borderRadius: 9, pointerEvents: 'none' }} />
 }
 
+/** A file name in a narrow place: the stem truncates, the extension stays whole. */
+export function AttachmentName({ name, color, size, lineHeight, weight, maxWidth }: {
+  name: string
+  color: string
+  size: number
+  lineHeight?: number
+  weight?: number
+  maxWidth?: number
+}) {
+  const { stem, extension } = splitAttachmentName(name)
+  if (!extension) {
+    return <Label color={color} size={size} lineHeight={lineHeight} weight={weight} truncate style={{ maxWidth }}>{name}</Label>
+  }
+  return (
+    <div style={{ display: 'flex', alignItems: 'baseline', minWidth: 0, maxWidth }}>
+      <Label color={color} size={size} lineHeight={lineHeight} weight={weight} truncate style={{ minWidth: 0 }}>{stem}</Label>
+      <Label color={color} size={size} lineHeight={lineHeight} weight={weight} style={{ flexShrink: 0 }}>{extension}</Label>
+    </div>
+  )
+}
+
 function Square({ item }: { item: AttachmentSquare }) {
   const t = useTheme()
   const [hover, setHover] = useState(false)
@@ -45,7 +67,9 @@ function Square({ item }: { item: AttachmentSquare }) {
           ...(item.open ? { cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover, borderColor: t.textTertiary } } : {}) }}>
         {item.assetPath ? <StoredThumbnail path={item.assetPath} /> : item.image ? <Thumbnail src={item.image} /> : <>
           <Icon source={G.file} color={paste ? pasteInk(t) : t.textSecondary} size={17} />
-          <Label size={10} lineHeight={13} weight={500} color={t.textSecondary} truncate style={{ maxWidth: 42 }}>{caption}</Label>
+          {paste
+            ? <Label size={10} lineHeight={13} weight={500} color={t.textSecondary} truncate style={{ maxWidth: 46 }}>{caption}</Label>
+            : <AttachmentName name={caption} size={10} lineHeight={13} weight={500} color={t.textSecondary} maxWidth={46} />}
         </>}
       </div>
       {hover && item.remove && <div role="button" tabIndex={0} testId={'remove-attachment-' + item.label}
