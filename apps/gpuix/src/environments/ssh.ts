@@ -7,6 +7,7 @@ import { createServer, connect } from 'node:net'
 import path from 'node:path'
 import { bootstrapPlan, networkBootstrapPlan, compareVersions, describeEndpoint, endpointCandidates, parseSshTarget, sshConfigHosts, tunnelPlan, type CommandPlan, type SshConfig } from '../shell/platform.ts'
 import type { EnvironmentProfile } from './registry.ts'
+import { inspectHostKey, refusedHostKey } from './hostKeys.ts'
 
 export type BootstrapStep = 'connect' | 'install' | 'start' | 'pair'
 export interface BootstrapProgress { step: BootstrapStep; state: 'running' | 'done' | 'failed'; detail?: string }
@@ -33,7 +34,9 @@ export function explain(target: string, code: number | null, stderr: string) {
   if (/sh.*(not found|not recognized)|not recognized.*sh/i.test(detail)) return 'This SSH account uses a Windows shell. Install Koko from a release archive after verifying its detached signature with a separately trusted key, configure a persistent Windows service, then add its pairing invitation. Automatic Windows SSH installation is not supported.'
   if (detail.includes('Permission denied')) return `SSH could not sign in to ${target} without a password. Copy your key there with \`ssh-copy-id ${target}\` or load it in ssh-agent, then try again`
   if (/Could not resolve hostname|Name or service not known/.test(detail)) return `Unable to resolve ${host}. Check the address`
-  if (/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/.test(detail)) return `The SSH host key for ${host} changed. Verify the machine, then remove its old entry from ~/.ssh/known_hosts`
+  if (/REVOKED HOST KEY/.test(detail)) return `The SSH host key for ${host} is revoked. Koko will not connect to it`
+  if (/REMOTE HOST IDENTIFICATION HAS CHANGED/.test(detail)) return `The SSH host key for ${host} changed. Check the machine, then add it over SSH to compare fingerprints`
+  if (/Host key verification failed/.test(detail)) return `Koko has not trusted the SSH host key for ${host} yet. Add the machine over SSH to check its fingerprint`
   if (/Connection refused|timed out|No route to host/.test(detail)) return `Unable to reach ${target} over SSH. Check that the machine is on and its SSH port is open`
   const last = detail.split('\n').reverse().find(line => line.trim())?.trim() ?? ''
   if (code === 255) return last ? `SSH to ${target} failed: ${last}` : `SSH to ${target} failed`
@@ -63,6 +66,8 @@ export function runSsh(plan: CommandPlan, signal?: AbortSignal): Promise<string>
     child.once('exit', code => {
       void Promise.race([ended, delay(500)]).then(() => {
         if (overflow) finish(Error('The SSH command returned too much output.'))
+        // A refused host key becomes a question the person answers in the app, with the fingerprint ssh was shown.
+        else if (code === 255 && refusedHostKey(detail)) void inspectHostKey(plan.args.slice(0, -2), target, signal).then(problem => finish(problem ?? Error(explain(target, code, detail))), (error: unknown) => finish(error instanceof Error ? error : Error(explain(target, code, detail))))
         else if (code !== 0) finish(Error(explain(target, code, detail)))
         else finish(null)
       })
