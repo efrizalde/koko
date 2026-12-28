@@ -14,6 +14,7 @@ import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
 import { autoFollowPull } from '../pulls/follow.ts'
 import { filterFiles } from '../pulls/changes/model.ts'
 import { diffFilesSpoken } from './diffFilesSpoken.ts'
+import { diffRepoEmptyLabel, diffRepoOptions } from './diffRepoFilter.ts'
 import { SplitDiff } from './SplitDiff.tsx'
 import { Icon } from '../icons.tsx'
 import { ISLAND } from '../MatrixLoader.tsx'
@@ -434,7 +435,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   const blocker = gitWriteBlocker(git, thread.status, group)
   const remote = hasRemote(git, group)
   const barBlocker = selectionBlockerLine(fileBlocked ?? writeHold, fileBlocked ? null : discardBlocked, git?.is_git && !group ? blocker ?? writeHold : null)
-  const repoNames = useMemo(() => [...new Set(allFiles.map((f) => f.repo ?? '').filter(Boolean))], [allFiles])
+  const repoNames = useMemo(() => diffRepoOptions(allFiles.map((f) => f.repo ?? ''), repoFilter), [allFiles, repoFilter])
   // Find in diff: patches load for the first FIND_FILE_CAP text files; matches unfold their file.
   const searching = mode === 'all' && findQuery.trim().length > 0
   useEffect(() => {
@@ -593,7 +594,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
           {historyFolders.map((folder) => <MenuItem key={folder.root_id} id={folder.root_id} testId={`diff-history-folder-${folder.alias}`} label={folder.alias} description={folder.effective_path} checked={historyFolder?.root_id === folder.root_id} onSelect={() => { setSelectedCommit(''); setSource({ kind: 'commit', commit: '' }); setHistoryRootId(folder.root_id) }} />)}
         </Menu>}
       </div>
-      {group && repoNames.length > 1 && <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+      {group && repoNames && <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
         <Label color={t.textTertiary} size={11}>Repository</Label>
         <Segmented testId="diff-repo-filter" aria-label="Repository filter" size="sm" value={repoFilter ?? ''} onChange={(value) => setRepoFilter(value || null)} options={[{ value: '', label: 'All' }, ...repoNames.map((repo) => ({ value: repo, label: repo.split('/').pop() ?? repo }))]} />
       </div>}
@@ -611,7 +612,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     </div>}
     {mode === 'all' && <DiffCommentBar threadId={thread.id} />}
     {sourceDiscarded && <div testId="diff-discarded-turn" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6, marginLeft: 8, marginRight: 8, marginTop: 6, borderRadius: 6, borderWidth: 1, borderColor: t.border, flexShrink: 0 }}><Label color={t.textSecondary} size={11}>Discarded turn, these changes were reverted and are not in the workspace. You are viewing the historical patch.</Label></div>}
-    {!files.length ? loaded && error == null ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 20, paddingRight: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center', opacity: 0.7 }}>{filtering && sourceFiles.length ? 'No files match this filter.' : source.kind === 'thread' ? 'No changes yet. Files the agent edits in this thread show up here with their diff.' : `No changes in this source. ${sourceLabel(source, diff, turns, diffSource)}.`}</Label></div> : null : <>
+    {!files.length ? loaded && error == null ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 20, paddingRight: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center', opacity: 0.7 }}>{filtering && sourceFiles.length ? 'No files match this filter.' : diffRepoEmptyLabel(repoFilter, allFiles.length) ?? (source.kind === 'thread' ? 'No changes yet. Files the agent edits in this thread show up here with their diff.' : `No changes in this source. ${sourceLabel(source, diff, turns, diffSource)}.`)}</Label></div> : null : <>
       <div style={{ display: 'flex', height: 38, flexShrink: 0, alignItems: 'center', gap: 6, paddingLeft: 14, paddingRight: 6 }}>
         <Icon source={N.pencil} size={14} color={t.text} />
         <Label color={t.text} size={14} lineHeight={21} style={{ flexGrow: group ? 0 : 1 }}>{filtering ? `${files.length} of ${sourceFiles.length} files` : `${files.length} ${files.length === 1 ? 'file' : 'files'} changed`}</Label>
