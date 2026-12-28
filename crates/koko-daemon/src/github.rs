@@ -5,7 +5,7 @@ use koko_protocol::process::{NoWindow, SpawnError};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
-use koko_git::{Repo, RepoState, scrub_git_env};
+use koko_git::{Repo, RepoState, decode_patch, scrub_git_env};
 use koko_protocol::methods::*;
 use koko_protocol::model::{ProjectRootId, Thread, ThreadId, ThreadStatus};
 use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
@@ -262,10 +262,16 @@ fn valid_gh_login(name: &str) -> bool {
 
 /// `run`, with `input` written to the program's standard input.
 pub(crate) async fn run_stdin(cwd: &Path, program: &str, args: &[&str], input: &str) -> Result<String> {
+    run_stdin_bytes(cwd, program, args, input.as_bytes()).await
+}
+
+/// `run_stdin` for input that is not text, such as a patch in a file's
+/// original encoding.
+async fn run_stdin_bytes(cwd: &Path, program: &str, args: &[&str], input: &[u8]) -> Result<String> {
     let mut child = spawn(cwd, program, args, std::process::Stdio::piped())?;
     let mut stdin = child.stdin.take().context("program stdin")?;
     // A program that fails before reading its input (signed out) closes the pipe: its exit status and stderr say why.
-    match tokio::io::AsyncWriteExt::write_all(&mut stdin, input.as_bytes()).await {
+    match tokio::io::AsyncWriteExt::write_all(&mut stdin, input).await {
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
         other => other.with_context(|| format!("write to {program}"))?,
     }
@@ -1470,6 +1476,272 @@ fn hunk_header_names(header: Option<&str>, prefix: &str, path: &str) -> bool {
     header == plain || header.strip_suffix('\t') == Some(plain.as_str()) || header == quoted_git_path(&plain)
 }
 
+/// One hunk header's position and line counts: `@@ -oldStart,oldCount
+/// +newStart,newCount @@`. The trailing context after the second `@@` is
+/// display text (a function name, or the decoded-as note) and never part
+/// of the key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HunkKey {
+    old_start: usize,
+    old_count: usize,
+    new_start: usize,
+    new_count: usize,
+}
+
+fn parse_hunk_key(line: &str) -> Option<HunkKey> {
+    if !line.starts_with("@@ ") {
+        return None;
+    }
+    let mut parts = line.split_whitespace();
+    if parts.next()? != "@@" {
+        return None;
+    }
+    let parse = |part: Option<&str>, sign: char| -> Option<(usize, usize)> {
+        let part = part?.strip_prefix(sign)?;
+        match part.split_once(',') {
+            Some((start, count)) => Some((start.parse().ok()?, count.parse().ok()?)),
+            None => Some((part.parse().ok()?, 1)),
+        }
+    };
+    let (old_start, old_count) = parse(parts.next(), '-')?;
+    let (new_start, new_count) = parse(parts.next(), '+')?;
+    if parts.next()? != "@@" {
+        return None;
+    }
+    Some(HunkKey { old_start, old_count, new_start, new_count })
+}
+
+/// The counted body lines of one display hunk, plus a trailing
+/// no-newline marker. An empty context line reads as one space, the form
+/// git writes, so the two spellings match.
+fn hunk_body<'a>(lines: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>, key: HunkKey) -> Option<Vec<String>> {
+    let (mut old_left, mut new_left) = (key.old_count, key.new_count);
+    let mut body = Vec::new();
+    while old_left > 0 || new_left > 0 {
+        let line = lines.next()?;
+        if line.starts_with('\\') {
+            body.push(line.to_string());
+            continue;
+        }
+        match line.chars().next() {
+            Some(' ') | None => {
+                old_left = old_left.checked_sub(1)?;
+                new_left = new_left.checked_sub(1)?;
+            }
+            Some('-') => old_left = old_left.checked_sub(1)?,
+            Some('+') => new_left = new_left.checked_sub(1)?,
+            _ => return None,
+        }
+        body.push(if line.is_empty() { " ".to_string() } else { line.to_string() });
+    }
+    if lines.peek().is_some_and(|line| line.starts_with('\\')) {
+        body.push(lines.next()?.to_string());
+    }
+    Some(body)
+}
+
+/// Every hunk of a decoded display patch, in order.
+fn display_hunks(patch: &str) -> Vec<(HunkKey, Vec<String>)> {
+    let mut lines = patch.lines().peekable();
+    let mut hunks = Vec::new();
+    while let Some(line) = lines.next() {
+        if let Some(key) = parse_hunk_key(line) {
+            match hunk_body(&mut lines, key) {
+                Some(body) => hunks.push((key, body)),
+                None => break,
+            }
+        }
+    }
+    hunks
+}
+
+/// The header lines, key, and body of one renderer-built hunk fragment.
+fn fragment_parts(patch: &str) -> Option<(Vec<&str>, HunkKey, Vec<String>)> {
+    let mut lines = patch.lines().peekable();
+    let mut header = Vec::new();
+    while let Some(line) = lines.next() {
+        if let Some(key) = parse_hunk_key(line) {
+            let body = hunk_body(&mut lines, key)?;
+            return Some((header, key, body));
+        }
+        header.push(line);
+    }
+    None
+}
+
+/// Every hunk of one raw patch section as bytes ready to apply: the
+/// header cut at the second `@@` so no display note or decoded trailing
+/// context rides along, then the counted body lines exactly as git
+/// wrote them, in the file's own encoding.
+fn raw_hunks(section: &[u8]) -> Vec<(HunkKey, Vec<u8>)> {
+    let lines: Vec<&[u8]> = section.split_inclusive(|byte| *byte == b'\n').collect();
+    let mut hunks = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        // The key and the kept header are the ASCII prefix up to the
+        // second `@@`; what follows it is context in the file encoding.
+        let header_end = line.windows(3).skip(3).position(|window| window == b" @@").map(|at| at + 3 + 3);
+        let key = header_end.and_then(|end| std::str::from_utf8(&line[..end]).ok()).and_then(parse_hunk_key);
+        let (Some(header_end), Some(key)) = (header_end, key) else {
+            i += 1;
+            continue;
+        };
+        let mut hunk = line[..header_end].to_vec();
+        hunk.push(b'\n');
+        i += 1;
+        let (mut old_left, mut new_left) = (key.old_count, key.new_count);
+        let mut complete = true;
+        while old_left > 0 || new_left > 0 {
+            let Some(body_line) = lines.get(i) else {
+                complete = false;
+                break;
+            };
+            i += 1;
+            if body_line.starts_with(b"\\") {
+                hunk.extend_from_slice(body_line);
+                continue;
+            }
+            let counted = match body_line.first() {
+                Some(b' ') | Some(b'\n') | Some(b'\r') | None => match (old_left.checked_sub(1), new_left.checked_sub(1)) {
+                    (Some(old), Some(new)) => {
+                        old_left = old;
+                        new_left = new;
+                        true
+                    }
+                    _ => false,
+                },
+                Some(b'-') => match old_left.checked_sub(1) {
+                    Some(old) => {
+                        old_left = old;
+                        true
+                    }
+                    None => false,
+                },
+                Some(b'+') => match new_left.checked_sub(1) {
+                    Some(new) => {
+                        new_left = new;
+                        true
+                    }
+                    None => false,
+                },
+                _ => false,
+            };
+            if !counted {
+                complete = false;
+                break;
+            }
+            hunk.extend_from_slice(body_line);
+        }
+        if !complete {
+            break;
+        }
+        if lines.get(i).is_some_and(|line| line.starts_with(b"\\")) {
+            hunk.extend_from_slice(lines[i]);
+            i += 1;
+        }
+        if !hunk.ends_with(b"\n") {
+            hunk.push(b'\n');
+        }
+        hunks.push((key, hunk));
+    }
+    hunks
+}
+
+/// The raw hunk in `raw` whose decoded display form is exactly the
+/// fragment the renderer sent, or `None` when the file moved since the
+/// diff was read. Decoding runs per file section, as it did for the
+/// display patch, so a later hunk keeps the section encoding even
+/// though only the first hunk header carries the decoded-as note.
+fn match_raw_hunk(raw: &[u8], key: HunkKey, body: &[String]) -> Option<Vec<u8>> {
+    let mut sections: Vec<&[u8]> = Vec::new();
+    let (mut start, mut pos) = (0, 0);
+    while pos < raw.len() {
+        let end = raw[pos..].iter().position(|byte| *byte == b'\n').map_or(raw.len(), |at| pos + at + 1);
+        if pos > start && raw[pos..end].starts_with(b"diff --git ") {
+            sections.push(&raw[start..pos]);
+            start = pos;
+        }
+        pos = end;
+    }
+    if start < raw.len() || sections.is_empty() {
+        sections.push(&raw[start..]);
+    }
+    for section in sections {
+        let raw_hunks = raw_hunks(section);
+        let shown = display_hunks(&decode_patch(section));
+        if raw_hunks.len() != shown.len() {
+            continue;
+        }
+        for ((raw_key, raw_hunk), (shown_key, shown_body)) in raw_hunks.into_iter().zip(shown) {
+            if raw_key == key && shown_key == key && shown_body.as_slice() == body {
+                return Some(raw_hunk);
+            }
+        }
+    }
+    None
+}
+
+/// One raw `git diff` for hunk matching. A failed read (no HEAD yet, the
+/// path is gone) is no candidate, never an error of its own. The
+/// no-index form exits 1 when the file differs, which is the answer.
+async fn git_diff_bytes(cwd: &Path, args: &[String]) -> Option<Vec<u8>> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = spawn(cwd, "git", &args, std::process::Stdio::null()).ok()?.wait_with_output().await.ok()?;
+    (out.status.success() || (out.status.code() == Some(1) && args.contains(&"--no-index"))).then_some(out.stdout)
+}
+
+/// The patch to apply for one display fragment, rebuilt from a fresh raw
+/// diff of the same file so the index receives the file's original
+/// bytes, never the decoded display text. Staging reads the index
+/// against the working tree first, then HEAD against the working tree
+/// (the uncommitted source the renderer staged from, which also covers
+/// a partly staged file), then an untracked file against nothing.
+/// Unstaging reads HEAD against the index, the staged source. `None`
+/// when no current hunk decodes to the fragment: the file moved since
+/// the diff was read, and nothing is applied.
+async fn raw_hunk_patch(cwd: &Path, path: &str, patch: &str, reverse: bool) -> Option<Vec<u8>> {
+    let (header, key, body) = fragment_parts(patch)?;
+    let spec = literal(path);
+    let base: Vec<String> =
+        ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"].iter().map(|arg| arg.to_string()).collect();
+    let mut candidates: Vec<Vec<String>> = Vec::new();
+    if reverse {
+        candidates.push([base, vec!["--cached".into(), "--".into(), spec.clone()]].concat());
+    } else {
+        candidates.push([base.clone(), vec!["--".into(), spec.clone()]].concat());
+        candidates.push([base, vec!["HEAD".into(), "--".into(), spec.clone()]].concat());
+    }
+    for args in &candidates {
+        if let Some(raw) = git_diff_bytes(cwd, args).await
+            && let Some(hunk) = match_raw_hunk(&raw, key, &body)
+        {
+            let mut applied = header.join("\n").into_bytes();
+            applied.push(b'\n');
+            applied.extend_from_slice(&hunk);
+            return Some(applied);
+        }
+    }
+    if !reverse {
+        let in_index = run(cwd, "git", &["ls-files", "-s", "--", &spec]).await.is_ok_and(|out| !out.trim().is_empty());
+        if !in_index {
+            let args: Vec<String> = ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-index", "--", "/dev/null", path]
+                .iter()
+                .map(|arg| arg.to_string())
+                .collect();
+            if let Some(raw) = git_diff_bytes(cwd, &args).await
+                && let Some(hunk) = match_raw_hunk(&raw, key, &body)
+            {
+                let mut applied = header.join("\n").into_bytes();
+                applied.push(b'\n');
+                applied.extend_from_slice(&hunk);
+                return Some(applied);
+            }
+        }
+    }
+    None
+}
+
 fn validate_hunk_patch(patch: &str, path: &str) -> Result<()> {
     if patch.len() > 1024 * 1024 {
         bail!("That hunk is too large to stage on its own. Stage the whole file instead.");
@@ -1496,23 +1768,8 @@ fn validate_hunk_patch(patch: &str, path: &str) -> Result<()> {
             }
             new_header = Some(rest);
         } else if line.starts_with("@@ ") {
-            // @@ -oldStart[,oldCount] +newStart[,newCount] @@
-            let mut parts = line.split_whitespace();
-            let _ = parts.next();
-            let parse = |part: Option<&str>, sign: char| -> Option<usize> {
-                let part = part?.strip_prefix(sign)?;
-                match part.split_once(',') {
-                    Some((_, count)) => count.parse().ok(),
-                    None => Some(1),
-                }
-            };
-            let old = parse(parts.next(), '-');
-            let new = parse(parts.next(), '+');
-            counts = match (old, new) {
-                (Some(old), Some(new)) => Some((old, new)),
-                _ => None,
-            };
-            if counts.is_none() || parts.next() != Some("@@") {
+            counts = parse_hunk_key(line).map(|key| (key.old_count, key.new_count));
+            if counts.is_none() {
                 bail!("That hunk header is not readable. Refresh the changes and try again.");
             }
             break;
@@ -1574,9 +1831,13 @@ fn validate_hunk_patch(patch: &str, path: &str) -> Result<()> {
 }
 
 /// Stage or unstage one hunk: apply its patch to the index only, leaving the
-/// working tree untouched. A hunk that no longer matches the index (part of
-/// it already staged, or the file moved since the diff was read) fails
-/// whole, with nothing applied.
+/// working tree untouched. The renderer sends the decoded display
+/// fragment, which for a legacy-encoded file is not the file bytes, so
+/// the applied patch is rebuilt from a fresh raw diff (`raw_hunk_patch`)
+/// and the display text, decoded-as note included, never reaches the
+/// index. A hunk that no longer matches (part of it already staged, or
+/// the file moved since the diff was read) fails whole, with nothing
+/// applied.
 pub async fn stage_patch(cwd: &Path, path: &str, patch: &str, reverse: bool) -> Result<GitStatus> {
     let paths = safe_paths(&[path.to_string()])?;
     let path = &paths[0];
@@ -1584,18 +1845,19 @@ pub async fn stage_patch(cwd: &Path, path: &str, patch: &str, reverse: bool) -> 
         bail!(blocker);
     }
     validate_hunk_patch(patch, path)?;
+    let mismatch = format!(
+        "That hunk does not match the {} version anymore. Refresh the changes and try again.",
+        if reverse { "staged" } else { "index" }
+    );
+    let Some(applied) = raw_hunk_patch(cwd, path, patch, reverse).await else {
+        bail!(mismatch);
+    };
     let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
     if reverse {
         args.push("--reverse");
     }
     args.push("-");
-    let text = if patch.ends_with('\n') { patch.to_string() } else { format!("{patch}\n") };
-    run_stdin(cwd, "git", &args, &text).await.map_err(|_| {
-        anyhow!(
-            "That hunk does not match the {} version anymore. Refresh the changes and try again.",
-            if reverse { "staged" } else { "index" }
-        )
-    })?;
+    run_stdin_bytes(cwd, "git", &args, &applied).await.map_err(|_| anyhow!(mismatch))?;
     status(cwd).await
 }
 
@@ -2922,6 +3184,115 @@ mod commit_push_tests {
         assert!(git(&dir, &["ls-files", "-s", "--", "new.txt"]).starts_with("100644"));
         stage_patch(&dir, "new.txt", patch, true).await.unwrap();
         assert!(git(&dir, &["ls-files", "-s", "--", "new.txt"]).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn raw_hunk_matching_strips_the_decoded_as_note() {
+        // The display fragment for a Windows-1252 added line, note and
+        // all, matches the raw hunk; what would be applied carries the
+        // original byte and no note.
+        let raw: &[u8] = b"diff --git a/a.txt b/a.txt\nindex 1234567..89abcde 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,4 @@\n one\n+caf\xE9\n two\n three\n";
+        let fragment = "diff --git a/a.txt b/a.txt\nindex 1234567..89abcde 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,4 @@ [Koko: decoded as Windows-1252]\n one\n+café\n two\n three\n";
+        let (_, key, body) = fragment_parts(fragment).unwrap();
+        let applied = match_raw_hunk(raw, key, &body).unwrap();
+        assert!(applied.windows(5).any(|window| window == b"caf\xE9\n"), "{applied:?}");
+        assert!(!String::from_utf8_lossy(&applied).contains("decoded as"), "{applied:?}");
+        assert!(!applied.windows(6).any(|window| window == "café\n".as_bytes()), "no UTF-8 re-encode: {applied:?}");
+    }
+
+    #[tokio::test]
+    async fn hunk_staging_preserves_legacy_encoding_bytes() {
+        // The fragment the renderer sends, built the way it builds it:
+        // the raw diff decoded for display, one hunk cut out of it.
+        fn display_fragment(dir: &Path, hunk_index: usize) -> String {
+            let out = std::process::Command::new("git").current_dir(dir).args(["diff", "--no-color", "--", "a.txt"]).output().unwrap();
+            assert!(out.status.success(), "git diff: {}", String::from_utf8_lossy(&out.stderr));
+            let decoded = decode_patch(&out.stdout);
+            let mut lines = decoded.lines().peekable();
+            let mut header: Vec<&str> = Vec::new();
+            let mut index = 0;
+            while let Some(line) = lines.next() {
+                if let Some(key) = parse_hunk_key(line) {
+                    let body = hunk_body(&mut lines, key).unwrap();
+                    if index == hunk_index {
+                        return format!("{}\n{line}\n{}\n", header.join("\n"), body.join("\n"));
+                    }
+                    index += 1;
+                } else if index == 0 {
+                    header.push(line);
+                }
+            }
+            panic!("hunk {hunk_index} missing from {decoded}");
+        }
+        fn index_blob(dir: &Path) -> Vec<u8> {
+            let out = std::process::Command::new("git").current_dir(dir).args(["show", ":a.txt"]).output().unwrap();
+            assert!(out.status.success(), "git show: {}", String::from_utf8_lossy(&out.stderr));
+            out.stdout
+        }
+
+        // Windows-1252, one byte per character, ASCII context: staging
+        // used to succeed and silently write UTF-8 bytes to the index.
+        let dir = repo("hunk-1252");
+        let before: &[u8] = b"one\ntwo\nthree\n";
+        std::fs::write(dir.join("a.txt"), before).unwrap();
+        git(&dir, &["commit", "-q", "-am", "plain"]);
+        let after: &[u8] = b"one\ncaf\xE9 r\xE9sum\xE9\ntwo\nthree\n";
+        std::fs::write(dir.join("a.txt"), after).unwrap();
+        let fragment = display_fragment(&dir, 0);
+        assert!(fragment.contains("café résumé") && fragment.contains("[Koko: decoded as Windows-1252]"), "{fragment}");
+        stage_patch(&dir, "a.txt", &fragment, false).await.unwrap();
+        assert_eq!(index_blob(&dir), after, "staged blob keeps the original bytes");
+        stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
+        assert_eq!(index_blob(&dir), before, "unstaging restores the prior index entry byte for byte");
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // CP949, two bytes per character, legacy context lines, and the
+        // second hunk staged: its header carries no decoded-as note, so
+        // the encoding has to come from the section, not the fragment.
+        let dir = repo("hunk-cp949");
+        let korean: &[u8] = b"\xBE\xC8\xB3\xE7\xC7\xCF\xBC\xBC\xBF\xE4 \xBC\xBC\xB0\xE8\n";
+        let mut before = korean.to_vec();
+        for n in 2..=20 {
+            before.extend_from_slice(format!("line {n}\n").as_bytes());
+        }
+        std::fs::write(dir.join("a.txt"), &before).unwrap();
+        git(&dir, &["commit", "-q", "-am", "korean"]);
+        let mut after = before.clone();
+        // Second hunk only in the staged blob: an added Korean line
+        // near the end, the first hunk left unstaged.
+        let tail = b"line 19\nline 20\n";
+        assert!(after.ends_with(tail));
+        after.truncate(after.len() - tail.len());
+        after.extend_from_slice(b"line 19\n\xBE\xC8\xB3\xE7\xC8\xF7 \xB0\xA1\xBC\xBC\xBF\xE4\nline 20\n");
+        let mut worktree = korean.to_vec();
+        worktree.extend_from_slice(b"line two\n");
+        worktree.extend_from_slice(&after[korean.len() + b"line 2\n".len()..]);
+        std::fs::write(dir.join("a.txt"), &worktree).unwrap();
+        let fragment = display_fragment(&dir, 1);
+        assert!(fragment.contains("안녕히 가세요"), "{fragment}");
+        assert!(!fragment.contains("decoded as"), "second hunk header has no note: {fragment}");
+        stage_patch(&dir, "a.txt", &fragment, false).await.unwrap();
+        assert_eq!(index_blob(&dir), after, "staged blob keeps the original bytes, first hunk unstaged");
+        stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
+        assert_eq!(index_blob(&dir), before, "unstaging restores the prior index entry byte for byte");
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // An encoding the detector cannot name still stages byte exact:
+        // the display shows replacement characters, the index gets the
+        // bytes that were always in the file.
+        let dir = repo("hunk-unknown-encoding");
+        let before: &[u8] = b"one\ntwo\nthree\n";
+        std::fs::write(dir.join("a.txt"), before).unwrap();
+        git(&dir, &["commit", "-q", "-am", "plain"]);
+        let after: &[u8] = b"one\n\x93\xFA\ntwo\nthree\n";
+        std::fs::write(dir.join("a.txt"), after).unwrap();
+        let fragment = display_fragment(&dir, 0);
+        assert!(fragment.contains("encoding could not be determined"), "{fragment}");
+        stage_patch(&dir, "a.txt", &fragment, false).await.unwrap();
+        assert_eq!(index_blob(&dir), after, "staged blob keeps the original bytes");
+        stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
+        assert_eq!(index_blob(&dir), b"one\ntwo\nthree\n", "unstaging restores the prior index entry byte for byte");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
