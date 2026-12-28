@@ -2975,12 +2975,18 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let p: PrListParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
-            if project.kind == ProjectKind::Group {
-                return ok(state.orchestrator.group_pr_list(&project, &p.state, p.limit, "gh").await);
+            let result = if project.kind == ProjectKind::Group {
+                state.orchestrator.group_pr_list(&project, &p.state, p.limit, "gh").await
+            } else {
+                let dir = std::path::Path::new(&project.path);
+                let forge = crate::forge::Forge::detect(dir).await.map_err(bad)?;
+                PrListResult { pull_requests: forge.list(dir, "gh", &p.state, p.limit).await.map_err(gh_bad)?, repos: Vec::new() }
+            };
+            // A merged or closed row ends any thread watch on it (#492).
+            for pr in &result.pull_requests {
+                state.orchestrator.observe_pull_request(pr);
             }
-            let dir = std::path::Path::new(&project.path);
-            let forge = crate::forge::Forge::detect(dir).await.map_err(bad)?;
-            ok(PrListResult { pull_requests: forge.list(dir, "gh", &p.state, p.limit).await.map_err(gh_bad)?, repos: Vec::new() })
+            ok(result)
         }
         _ => {
             *slot = Some(params);
@@ -3004,6 +3010,9 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 crate::github::background_quota_guard(&dir).await.map_err(gh_bad)?;
             }
             let mut detail = forge.detail(&dir, p.number).await.map_err(gh_bad)?;
+            // A merged or closed read ends any thread watch on it (#492). The followed
+            // pull request poll reads detail, so its ending reaches the daemon here.
+            state.orchestrator.observe_pull_request(&detail.pull_request);
             // Group calls always name their member (`pr_dir`); single projects stay untagged.
             detail.pull_request.repo = p.repo;
             ok(detail)

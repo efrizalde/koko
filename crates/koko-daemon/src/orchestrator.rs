@@ -4417,6 +4417,7 @@ impl Orchestrator {
             // even after a re-enable, until another target releases it.
             (&format!("queue_revoked:{}", message.id), &Self::encode_stamp(self.revocation_stamp(&target.provider))),
         ])?;
+        self.schedule_message_queued(&stored, message.id);
         self.emit(message.thread_id, None, EventPayload::MessageQueued { message })?;
         Ok(())
     }
