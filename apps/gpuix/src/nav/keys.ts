@@ -298,7 +298,7 @@ function shortcut(event: EventPayload): boolean {
   const home = nav.page === 'home' && !nav.settingsOpen
   const notes = notesTabsInView()
   if (m?.shift) return false
-  if (key === 'w' && home && !nav.paletteOpen) return closeFocusedTab()
+  if (notes && key && /^[1-9]$/.test(key)) return numberNoteTab(Number(key))
   return false
 }
 
