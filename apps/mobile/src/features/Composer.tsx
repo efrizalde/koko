@@ -120,6 +120,7 @@ import {
   styles,
   T,
   Tap,
+  type Tone,
 } from "../ui/primitives";
 import {
   adjustFoldedPastes,
@@ -225,6 +226,7 @@ import { claimFilePaste, releaseFilePasteFocus, type FilePasteEvent } from "../s
 import { problemText } from "../state/problems";
 import {
   attachmentChipMaxWidth,
+  chipFileName,
   composerHeightCaps,
   composerInputLabel,
   draftPartIcon,
@@ -255,6 +257,31 @@ function contextLabel(part: ContentPart) {
   if (part.type === "skill" || part.type === "attachment") return part.name;
   if (part.type === "file_mention") return part.path;
   return "Attachment";
+}
+
+/**
+ * A chip's file name: the stem truncates, the extension stays whole, so a
+ * long name still says what kind of file it is. The chip's own label
+ * carries the full name for screen readers.
+ */
+function ChipFileName({ name, tone }: { name: string; tone?: Tone }) {
+  const { stem, extension } = chipFileName(name);
+  if (!extension)
+    return (
+      <T variant="footnote" numberOfLines={1} tone={tone} style={{ flexShrink: 1 }}>
+        {name}
+      </T>
+    );
+  return (
+    <View style={{ flexDirection: "row", flexShrink: 1, minWidth: 0 }}>
+      <T variant="footnote" numberOfLines={1} tone={tone} style={{ flexShrink: 1 }}>
+        {stem}
+      </T>
+      <T variant="footnote" numberOfLines={1} tone={tone}>
+        {extension}
+      </T>
+    </View>
+  );
 }
 
 /**
@@ -409,9 +436,7 @@ function UploadChip({
                 size={15}
                 color={entry.state === "failed" ? colors.negative : colors.secondary}
               />
-              <T variant="footnote" numberOfLines={1} tone={entry.state === "failed" ? "negative" : undefined} style={{ flexShrink: 1 }}>
-                {entry.meta.name}
-              </T>
+              <ChipFileName name={entry.meta.name} tone={entry.state === "failed" ? "negative" : undefined} />
               <T variant="footnote" tone="secondary">
                 {mention}
               </T>
@@ -2646,13 +2671,17 @@ export const Composer = memo(function Composer({
                               name={draftPartIcon(part, stale)}
                               size={15}
                             />
-                            <T
-                              variant="footnote"
-                              numberOfLines={1}
-                              style={{ flexShrink: 1 }}
-                            >
-                              {contextLabel(part)}
-                            </T>
+                            {part.type === "attachment" || part.type === "file_mention" ? (
+                              <ChipFileName name={contextLabel(part)} />
+                            ) : (
+                              <T
+                                variant="footnote"
+                                numberOfLines={1}
+                                style={{ flexShrink: 1 }}
+                              >
+                                {contextLabel(part)}
+                              </T>
+                            )}
                             {mention && (
                               <T variant="footnote" tone="secondary">
                                 {mention}
@@ -2759,9 +2788,7 @@ export const Composer = memo(function Composer({
                     >
                       <View style={styles.line}>
                         <Icon name="doc.plaintext" size={15} color={colors.secondary} />
-                        <T variant="footnote" numberOfLines={1} style={{ flexShrink: 1 }}>
-                          {paste.name}
-                        </T>
+                        <ChipFileName name={paste.name} />
                         <T variant="footnote" tone="secondary">
                           {formatBytes(paste.bytes)}
                         </T>
