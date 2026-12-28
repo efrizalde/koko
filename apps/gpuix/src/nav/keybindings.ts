@@ -247,11 +247,7 @@ export const EFFORT_COMMANDS: readonly BindableCommand[] = [
 ]
 
 /** Every command Settings › Keyboard lists, unassigned ones included (#35). */
-<<<<<<< HEAD
-export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TAB_COMMANDS, ...SPACE_COMMANDS, ...FOCUS_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS, ...COMPOSER_COMMANDS, ...EFFORT_COMMANDS]
-=======
-export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TAB_COMMANDS, ...FOCUS_COMMANDS, ...VIEW_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS, ...COMPOSER_COMMANDS, ...EFFORT_COMMANDS]
->>>>>>> origin/main
+export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TAB_COMMANDS, ...SPACE_COMMANDS, ...FOCUS_COMMANDS, ...VIEW_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS, ...COMPOSER_COMMANDS, ...EFFORT_COMMANDS]
 
 const COMMANDS = new Map(BINDABLE_COMMANDS.map((command) => [command.id, command]))
 

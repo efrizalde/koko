@@ -262,17 +262,14 @@ function terminalOwns(event: EventPayload): boolean {
     if (split && isCustomized(id) && chordMatches(split, event)) return false
   }
   for (let n = 1; n <= 9; n++) {
-<<<<<<< HEAD
     const space = commandChord(`space-${n}`)
     if (space && isCustomized(`space-${n}`) && chordMatches(space, event)) return false
-=======
     const tab = commandChord(`tab-${n}`)
     if (tab && isCustomized(`tab-${n}`) && chordMatches(tab, event)) return false
   }
   for (const id of ['zoom-in', 'zoom-out', 'actual-size']) {
     const zoom = commandChord(id)
     if (zoom && isCustomized(id) && chordMatches(zoom, event)) return false
->>>>>>> origin/main
   }
   if (isMacKeys() || !terminalHasFocus()) return false
   const m = event.modifiers
