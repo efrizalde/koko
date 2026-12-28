@@ -18216,6 +18216,8 @@ for line in sys.stdin:
             kinds,
             [
                 "thread_created",
+                "thread_updated", // model
+                "thread_updated", // effort
                 "turn_started",
                 "tool_call_started",
                 "tool_call_output_delta",
