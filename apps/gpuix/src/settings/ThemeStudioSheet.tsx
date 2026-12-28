@@ -19,6 +19,7 @@ import {
   themeSlug,
   wcagContrast,
   type KokoThemeDefinition,
+  themeContrastWarnings,
 } from '../theme/catalog.ts'
 import {
   extractThemeFromGradient,
@@ -348,6 +349,7 @@ function ImportBody({ onClose }: { onClose: () => void }) {
     onClose()
   }
 
+  const warnings = parsed ? themeContrastWarnings(parsed.theme.seed) : []
   const detected = parsed ? `Detected ${parsed.format.toUpperCase()} ${parsed.theme.variant} theme${parsed.background ? ' with background' : ''}` : ''
   return (
     <>
@@ -376,6 +378,10 @@ function ImportBody({ onClose }: { onClose: () => void }) {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <Label color={t.textSecondary} size={12}>{detected}</Label>
               <MiniPreview def={{ ...parsed.theme, name: customName.trim() || parsed.theme.name }} />
+              {warnings.length > 0 && <div testId="theme-import-contrast" role="status" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                <Label color={t.warning} size={12} weight={500}>{warnings.length === 1 ? 'One color is hard to read on this background' : `${warnings.length} colors are hard to read on this background`}</Label>
+                {warnings.map(w => <Label key={w.token} color={t.textSecondary} size={12}>{`${w.token}: ${w.ratio}:1, needs ${w.minimum}:1`}</Label>)}
+              </div>}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                 <Label color={t.text} size={13} weight={500}>Name</Label>
                 <TextField

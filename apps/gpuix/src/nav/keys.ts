@@ -58,6 +58,8 @@ import { dialogOpen } from '../dialogs/store.ts'
 import { navDialogOpen, navMenuOpen } from './overlayState.ts'
 import { handleSwitcherKeyDown, handleSwitcherKeyUp, isSwitcherChord, switcherActive } from './threadSwitcher.ts'
 import { resetZoom, zoomIn, zoomKey, zoomOut } from '../shell/uiZoom.ts'
+import { resetThemesToDefault } from '../theme/store.ts'
+import { toast } from '../shell/toasts.tsx'
 
 type Handler = (event: EventPayload) => boolean | void
 const handlers = new Set<Handler>()
@@ -273,6 +275,15 @@ function searchShortcut(event: EventPayload): boolean {
   return true
 }
 
+/** Reset color theme (#270): back to the default theme in both modes, from anywhere, so a broken theme is always escapable. */
+function themeResetShortcut(event: EventPayload): boolean {
+  const chord = commandChord('reset-color-theme')
+  if (!chord || !chordMatches(chord, event)) return false
+  if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+  if (resetThemesToDefault()) toast.success('Color theme reset to the default')
+  return true
+}
+
 /** Open Settings (#35): mod+, by default, rebindable in Settings. It acts
  *  exactly where the fixed chord did (any page, and it closes the palette),
  *  surface handlers still run first so an editor keeps its own chord, and a
@@ -460,6 +471,8 @@ function copySurfaceShortcut(event: EventPayload): boolean {
 }
 
 export function onWindowKeyDown(event: EventPayload) {
+  // Before every surface handler and the terminal: nothing may shadow the escape from a broken theme.
+  if (!event.isHeld && themeResetShortcut(event)) return
   if (terminalOwns(event)) return
   // An auto-repeating switcher chord walks the preview; every other held key is one press.
   if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
@@ -474,7 +487,7 @@ export function onWindowKeyDown(event: EventPayload) {
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'go-back', 'go-forward', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-pane', 'copy-surface', 'open-parent-thread']) {
+  for (const id of ['reset-color-theme', 'next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'go-back', 'go-forward', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-pane', 'copy-surface', 'open-parent-thread']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }
