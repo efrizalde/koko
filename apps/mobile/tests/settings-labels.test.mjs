@@ -38,7 +38,17 @@ test("the route comes from the address", () => {
   assert.equal(connectionRoute("ws://192.168.1.4:4199/ws"), "Local network");
   assert.equal(connectionRoute("ws://my-mac.local:4199/ws"), "Local network");
   assert.equal(connectionRoute("ws://127.0.0.1:4199/ws"), "This computer");
+  assert.equal(connectionRoute("ws://127.0.0.2:4199/ws"), "This computer");
+  assert.equal(connectionRoute("ws://[fd00::1]:4199/ws"), "Local network");
+  assert.equal(connectionRoute("ws://[fc00::1]:4199/ws"), "Local network");
+  assert.equal(connectionRoute("ws://[fe80::1]:4199/ws"), "Local network");
+  assert.equal(connectionRoute("ws://[febf::1]:4199/ws"), "Local network");
   assert.equal(connectionRoute("wss://koko.example.com/ws"), "Internet");
+  // A public name that merely starts like an address range stays Internet.
+  assert.equal(connectionRoute("wss://fd.example.com/ws"), "Internet");
+  assert.equal(connectionRoute("wss://fe80.example.com/ws"), "Internet");
+  assert.equal(connectionRoute("wss://127.example.com/ws"), "Internet");
+  assert.equal(connectionRoute("wss://127.0.0.1.example.com/ws"), "Internet");
   assert.equal(shortAddress("ws://192.168.1.4:4199/ws"), "192.168.1.4:4199");
 });
 
