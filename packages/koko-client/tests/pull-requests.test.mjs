@@ -72,6 +72,17 @@ test("selected comments become the repair prompt", () => {
   assert.equal(prompt.split("<<<END-KOKO-UNTRUSTED-DATA>>>").length - 1, 1);
 });
 
+test("an outdated finding is marked as such, and the agent must not resolve threads", () => {
+  const outdated = { id: 8, author: "octo", body: "Rename this helper", state: "COMMENTED", path: "src/login.ts", line: null, side: "RIGHT", url: "", updated_at: "" };
+  const current = { ...outdated, id: 9, body: "Guard the empty case", line: 12 };
+  let draft = toggleReviewFinding(emptyReviewDraft(), "comments:8", outdated);
+  draft = toggleReviewFinding(draft, "comments:9", current);
+  const prompt = repairReviewPrompt(42, "Fix login redirect", "https://github.com/o/r/pull/42", "abc123", draft);
+  assert.match(prompt, /## src\/login\.ts \(outdated: refers to code that has changed since; check whether it still applies\)\nRename this helper/);
+  assert.match(prompt, /## src\/login\.ts:12 \(RIGHT\)\nGuard the empty case/);
+  assert.match(prompt, /Do not resolve review threads or reply to them; change the code and push, and leave resolving, publishing reviews, closing and merging to the human\./);
+});
+
 test("a hostile finding cannot break out, and long findings are fitted not refused", () => {
   let draft = emptyReviewDraft();
   for (let i = 0; i < 20; i++) {
