@@ -7,13 +7,16 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { affectedJobs, selectJobs, versionOnlyPush, withoutWorkspaceVersion, workspaceVersion } from './ci-paths.mjs'
 
-const all = { macos: true, rust: true, release: true, gpuix: true, mobile: true }
-const none = { macos: false, rust: false, release: false, gpuix: false, mobile: false }
+const all = { macos: true, rust: true, screen: true, release: true, gpuix: true, mobile: true }
+const none = { macos: false, rust: false, screen: false, release: false, gpuix: false, mobile: false }
 const manifest = version => `[workspace]\nmembers = []\n[workspace.package]\nversion = "${version}"\nedition = "2024"\n[workspace.dependencies]\n`
 
 test('ordinary changes run only affected jobs, including cache inputs', () => {
   assert.deepEqual(affectedJobs(['README.md', 'docs/architecture.md']), none)
   assert.deepEqual(affectedJobs(['crates/koko-daemon/src/lib.rs']), { ...none, rust: true })
+  // The screen helper has code of its own for each system.
+  assert.deepEqual(affectedJobs(['crates/koko-screen/src/mac.rs']), { ...none, rust: true, screen: true })
+  assert.deepEqual(affectedJobs(['crates/koko-protocol/src/screen.rs']), { ...none, rust: true, screen: true })
   for (const path of ['native/webview.m', 'packaging/notifications.m', 'scripts/companion-flags.ts', 'src/native/webview-support.ts']) {
     assert.deepEqual(affectedJobs(['apps/gpuix/' + path]), { ...none, gpuix: true, macos: true })
   }

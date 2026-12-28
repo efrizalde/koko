@@ -7,6 +7,7 @@ members = [
   "crates/koko-git",
   "crates/koko-daemon",
   "crates/koko-client",
+  "crates/koko-screen",
   "crates/koko-cli",
   "crates/koko",
 ]
@@ -27,6 +28,7 @@ koko-store = { path = "crates/koko-store" }
 koko-drivers = { path = "crates/koko-drivers" }
 koko-git = { path = "crates/koko-git" }
 koko-client = { path = "crates/koko-client" }
+koko-screen = { path = "crates/koko-screen" }
 keyring = { version = "=3.6.3", default-features = false, features = ["apple-native"] }
 
 koko-daemon = { path = "crates/koko-daemon" }

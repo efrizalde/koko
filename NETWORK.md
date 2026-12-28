@@ -7,6 +7,7 @@ Koko’s reviewed desktop, daemon, and mobile source contains no product analyti
 | Operation | Destination and content | What limits it |
 | :--- | :--- | :--- |
 | Client connect, pairing, API, or asset access | A selected daemon over loopback, LAN, Tailscale, SSH, or a relay. Scoped tokens or single-use tickets accompany the requested data. | Route identity, token expiry and revocation, explicit private cleartext opt-in, and relay stream limits. Public routes require TLS. |
+| Remote control | Pictures of the controlled screen go to the paired device that was allowed to see it, and its mouse and keys come back, over the same connection as everything else. | Off by default. This computer and Tailscale only, until the local network and relays are allowed on the controlled computer. |
 | Peer relay | An enabled intermediary selected for an unavailable direct route. It receives frames and the target authorization header. | The intermediary can observe application traffic. Prefer a reachable direct route where possible. |
 | Claude account quota | The installed [Claude Code CLI](crates/koko-drivers/src/claude.rs) handles its native `/usage` request. | Koko reads the command’s quota result. Provider credentials and upstream requests belong to Claude Code. |
 | Cursor account quota | `https://api2.cursor.sh` or the configured backend receives the SDK authentication and returns usage metadata. | Check the backend host before enabling a custom destination. |

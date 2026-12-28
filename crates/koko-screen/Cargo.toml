@@ -1,0 +1,61 @@
+[package]
+name = "koko-screen"
+description = "The helper that shows and drives this computer's screen for remote control"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+koko-protocol.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# SIMD JPEG with chroma subsampling: 2.7 times as fast as the `image` crate's encoder on a 1080p screen.
+jpeg-encoder = { version = "=0.7.1", features = ["simd"] }
+# Scales a large display down to the viewer's size.
+fast_image_resize = "=6.2.0"
+# Draws the notice on the controlled screen; the daemon's version, with text.
+resvg = { version = "=0.46.0", default-features = false, features = ["text", "system-fonts"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
+x11rb = { version = "=0.14.0", features = ["damage", "dpms", "randr", "screensaver", "shape", "shm", "xfixes", "xkb", "xtest"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.61.3", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Power",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_Shutdown",
+  "Win32_System_StationsAndDesktops",
+  "Win32_System_Threading",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "=0.6.2"
+dispatch2 = "=0.3.1"
+objc2 = "=0.6.4"
+objc2-app-kit = "=0.3.2"
+objc2-application-services = "=0.3.2"
+objc2-core-foundation = "=0.3.2"
+objc2-core-graphics = "=0.3.2"
+objc2-core-media = "=0.3.2"
+objc2-core-video = "=0.3.2"
+objc2-foundation = "=0.3.2"
+objc2-screen-capture-kit = "=0.3.2"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

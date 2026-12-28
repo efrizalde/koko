@@ -122,6 +122,8 @@ use these files except in compliance with the License. You may obtain a copy
 of the License at http://www.apache.org/licenses/LICENSE-2.0
 ```
 
+**[jpeg-encoder 0.7.1](https://github.com/vstroebel/jpeg-encoder).** The daemon encodes pictures for remote control with this crate, under its MIT license. Portions of it are ported from the Independent JPEG Group's software, so: this software is based in part on the work of the Independent JPEG Group.
+
 ## Icon artwork in the mobile app
 
 The mobile Anime, Kawaii, and Line icon sets bundle SVG artwork from `@withicons/static` 0.6.0, the Clay set bundles SVG artwork from `@withicons/static-plus` 0.6.0, and the Kubai set bundles SVG artwork from `kubai-icons-static` 0.28.1 (the colour set, with shadow and highlight filters stripped for the mobile SVG renderer). The artwork lives in `apps/mobile/src/ui/iconArtwork/`; only the glyphs Koko's meaning registry names are bundled.

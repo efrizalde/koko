@@ -111,6 +111,9 @@ pub mod features {
     /// persistent per-thread goal the daemon supplies on every turn.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].
     pub const THREAD_GOAL_V1: &str = "thread.goal.v1";
+    /// `screen.*`: this computer answers whether its screen can be seen and used from a paired device.
+    /// A daemon feature, not a network one, so it is not part of [`ALL`].
+    pub const SCREEN_CONTROL_V1: &str = "screen.control.v1";
     /// `queue.edit_lock` / `queue.edit_unlock`: an edit session holds a
     /// queued follow-up against dispatch until its last holder releases.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].

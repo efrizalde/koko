@@ -132,6 +132,9 @@ const CONTROL: &[&str] = &[
     "previews.close",
     "ports.stop",
     "ports.keep",
+    // Someone who sits at the computer answers or stops a remote control connection.
+    "screen.answer",
+    "screen.stop",
 ];
 
 /// Methods that run a subprocess, probe the network or wait on another machine.
@@ -190,6 +193,11 @@ const SLOW: &[&str] = &[
     "acp.agents.set_secret",
     "computer.status",
     "computer.setup",
+    "screen.status",
+    "screen.allow",
+    "screen.grant",
+    "screen.start",
+    "screen.clipboard",
     "network.doctor",
     "network.update_all",
     "network.join",
