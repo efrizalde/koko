@@ -15,11 +15,21 @@ const METHOD_WORDS: Record<MergeMethod, string> = { squash: "Squash and merge", 
 export function landAction(detail: AssessInput & { head_sha?: string }): LandAction | null {
   const assessment = assessPullRequest(detail);
   const primary = assessment.primary;
-  if (primary.kind === "ready_for_review") return { kind: "ready", label: "Ready for review" };
+  // No viewer, no offer: the assessment reads a missing viewer as permission
+  // and a missing method list as squash, which is fine for a verdict but not
+  // evidence this account may land it. The phone offers only what the host
+  // said this viewer may do, by a method the host said is allowed.
+  const viewer = detail.viewer;
+  if (primary.kind === "ready_for_review") {
+    return viewer?.can_mark_ready === true ? { kind: "ready", label: "Ready for review" } : null;
+  }
   // No reviewed head, no merge offer: the confirm must name the SHA the daemon will enforce.
-  if (primary.kind !== "merge" || !primary.method || !detail.head_sha?.trim()) return null;
+  if (
+    primary.kind !== "merge" || !primary.method || !detail.head_sha?.trim() ||
+    viewer?.can_merge !== true || !viewer.merge_methods?.includes(primary.method)
+  ) return null;
   const others = assessment.menu
-    .filter((item) => item.kind === "merge" && !item.destructive && item.method && item.method !== primary.method)
+    .filter((item) => item.kind === "merge" && !item.destructive && item.method && item.method !== primary.method && viewer.merge_methods.includes(item.method))
     .map((item) => ({ method: item.method!, label: METHOD_WORDS[item.method!] }));
   return { kind: "merge", method: primary.method, label: METHOD_WORDS[primary.method], others };
 }

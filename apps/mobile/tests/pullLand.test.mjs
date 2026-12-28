@@ -39,6 +39,16 @@ test("#438: a draft offers Ready for review, and nothing when the account may no
   assert.equal(landAction(detail({ ...draft, viewer: viewer({ can_mark_ready: false }) })), null);
 });
 
+test("#438: no viewer evidence, no offer: a missing viewer is not permission", () => {
+  // The assessment defaults a missing viewer to can-merge and squash. The
+  // phone must not turn that default into a Merge or Ready button.
+  assert.equal(landAction(detail({ viewer: undefined })), null, "mergeable, viewer absent");
+  const draft = { pr: { is_draft: true }, merge_state_status: "DRAFT" };
+  assert.equal(landAction(detail({ ...draft, viewer: undefined })), null, "draft, viewer absent");
+  // Permission without an allowed method is not a merge offer either.
+  assert.equal(landAction(detail({ viewer: viewer({ merge_methods: [] }) })), null, "empty merge_methods");
+});
+
 test("#438: no action while something blocks the merge, the account cannot merge, or it is finished", () => {
   const cases = {
     "failing check": detail({ checks: [{ name: "lint", status: "COMPLETED", conclusion: "FAILURE", url: "", is_required: true }], merge_state_status: "BLOCKED" }),
