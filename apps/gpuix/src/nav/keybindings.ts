@@ -145,6 +145,20 @@ export const FOCUS_COMMANDS: readonly BindableCommand[] = [
   { id: 'previous-area', label: 'Previous area', defaultChord: 'shift+f6', context: 'Everywhere' },
 ]
 
+/** Interface size (#35): mod+=, mod+-, and mod+0 ship as defaults, so a
+ *  person whose terminal or window manager owns them can move or unassign
+ *  them. While Zoom in is uncustomized its shipped alias (mod+shift+=, the
+ *  plus key) also zooms; a recorded or unassigned binding ends the alias.
+ *  Off macOS a focused terminal keeps a freed shipped chord for its shell,
+ *  and a recorded chord is the explicit override (`nav/keys.ts`). An open
+ *  image keeps its own fixed zoom keys, which zoom the image, not the
+ *  interface. */
+export const VIEW_COMMANDS: readonly BindableCommand[] = [
+  { id: 'zoom-in', label: 'Zoom in', defaultChord: 'mod+=', context: 'Everywhere' },
+  { id: 'zoom-out', label: 'Zoom out', defaultChord: 'mod+-', context: 'Everywhere' },
+  { id: 'actual-size', label: 'Actual size', defaultChord: 'mod+0', context: 'Everywhere' },
+]
+
 /** Stepping between user turns in the open thread: unbound until the person binds them, so no
  *  shipped chord can collide with composer editing keys. */
 export const TURN_COMMANDS: readonly BindableCommand[] = [
@@ -201,7 +215,7 @@ export const EFFORT_COMMANDS: readonly BindableCommand[] = [
 ]
 
 /** Every command Settings › Keyboard lists, unassigned ones included (#35). */
-export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TAB_COMMANDS, ...FOCUS_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS, ...COMPOSER_COMMANDS, ...EFFORT_COMMANDS]
+export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TAB_COMMANDS, ...FOCUS_COMMANDS, ...VIEW_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS, ...COMPOSER_COMMANDS, ...EFFORT_COMMANDS]
 
 const COMMANDS = new Map(BINDABLE_COMMANDS.map((command) => [command.id, command]))
 
@@ -283,7 +297,7 @@ export function chordCaps(chord: Chord): string[] {
 
 /**
  * The built-in chords a user binding can shadow (`nav/keys.ts`, the composer
- * chords, find, zoom). A binding that lands on one wins while its command's
+ * chords, find). A binding that lands on one wins while its command's
  * surface is showing and yields everywhere else; the recorder (#35) uses
  * this to warn before saving. Chords whose spelling differs per platform
  * (focus-group arrows) stay out until a row can name both spellings, so no
@@ -292,9 +306,6 @@ export function chordCaps(chord: Chord): string[] {
 export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+w', label: 'Close tab' },
   { chord: 'mod+enter', label: 'Steer or send and advance' },
-  { chord: 'mod+=', label: 'Zoom in' },
-  { chord: 'mod+-', label: 'Zoom out' },
-  { chord: 'mod+0', label: 'Actual size' },
   ...Array.from({ length: 9 }, (_, i) => ({ chord: `mod+${i + 1}`, label: `Tab ${i + 1}` })),
 ]
 

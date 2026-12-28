@@ -21,8 +21,9 @@ import { paneRects } from '../split/Workspace.tsx'
 // Alt+Shift+arrows and the Ctrl+Shift shortcuts still work there.
 //
 // Interface size (#292, `shell/uiZoom.ts`): ⌘+ (⌘= and ⌘⇧=), ⌘−, ⌘0 zoom in, out and to actual size, everywhere, also
-// with a focused terminal off macOS (Ctrl+= Ctrl+− Ctrl+0 are the window's there, as in Windows Terminal). An open image
-// takes the same chords for its own zoom first (`ImageMorph.tsx`, `motion/zoomController.ts`).
+// with a focused terminal off macOS (Ctrl+= Ctrl+− Ctrl+0 are the window's there, as in Windows Terminal), rebindable in
+// Settings. The plus alias stands only while Zoom in keeps its shipped chord. An open image
+// takes the fixed chords for its own zoom first (`ImageMorph.tsx`, `motion/zoomController.ts`).
 //
 // Composer chords (`Composer.tsx`, `composer/sendAdvance.ts`): ↵ sends (queues behind a running turn), ⌘↵ steers a
 // running turn and, with nothing running, sends and advances (#256: a new chat starts in the background and leaves
@@ -178,12 +179,32 @@ function renameShortcut(event: EventPayload): boolean {
   return !!id && renameThreadRow(id)
 }
 
+/** Interface size (#35): mod+=, mod+-, and mod+0 by default, rebindable in
+ *  Settings. It acts exactly where the fixed chords did (everywhere, a
+ *  focused terminal off macOS included while the shipped chord stands),
+ *  surface handlers still run first so an open image zooms itself, and a
+ *  bare hand-edited chord does not steal typing. The shipped plus alias
+ *  (mod+shift+=) stands only while Zoom in is uncustomized, so moving or
+ *  unassigning it frees both spellings. */
 function zoomShortcut(event: EventPayload): boolean {
+  for (const [id, run] of [['zoom-in', zoomIn], ['zoom-out', zoomOut], ['actual-size', resetZoom]] as const) {
+    const chord = commandChord(id)
+    if (!chord || !chordMatches(chord, event)) continue
+    if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+    run()
+    return true
+  }
+  if (!isCustomized('zoom-in') && zoomKey(event) === 'in') { zoomIn(); return true }
+  return false
+}
+
+/** The zoom command whose shipped chord this press is, while that command
+ *  still stands on its default, or null. A freed shipped chord belongs to
+ *  a focused terminal off macOS again. */
+function shippedZoomId(event: EventPayload): string | null {
   const key = zoomKey(event)
-  if (key === 'in') zoomIn()
-  else if (key === 'out') zoomOut()
-  else if (key === 'reset') resetZoom()
-  return key !== null
+  const id = key === 'in' ? 'zoom-in' : key === 'out' ? 'zoom-out' : key === 'reset' ? 'actual-size' : null
+  return id && !isCustomized(id) ? id : null
 }
 
 /** Off macOS, while a terminal has focus: Ctrl+key without Shift (but not Ctrl+Tab or a zoom chord) and Alt+key are the shell's. */
@@ -231,9 +252,13 @@ function terminalOwns(event: EventPayload): boolean {
     const split = commandChord(id)
     if (split && isCustomized(id) && chordMatches(split, event)) return false
   }
+  for (const id of ['zoom-in', 'zoom-out', 'actual-size']) {
+    const zoom = commandChord(id)
+    if (zoom && isCustomized(id) && chordMatches(zoom, event)) return false
+  }
   if (isMacKeys() || !terminalHasFocus()) return false
   const m = event.modifiers
-  return (isPrimaryChord(m) && event.key !== 'tab' && !zoomKey(event)) || isAltOnly(m)
+  return (isPrimaryChord(m) && event.key !== 'tab' && !shippedZoomId(event)) || isAltOnly(m)
 }
 
 function shortcut(event: EventPayload): boolean {
@@ -474,7 +499,7 @@ export function onWindowKeyDown(event: EventPayload) {
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'go-back', 'go-forward', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-pane', 'copy-surface', 'open-parent-thread']) {
+  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'go-back', 'go-forward', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-pane', 'copy-surface', 'open-parent-thread', 'zoom-in', 'zoom-out', 'actual-size']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }

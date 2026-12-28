@@ -13,6 +13,7 @@ import { noteEditableFocus } from '../platform/editableFocus.ts'
 import { cancelSwitcher, getSwitcherSession, recordThreadUse } from './threadSwitcher.ts'
 import { getDock, setDock } from '../dock/store.ts'
 import { currentDialogInstance, dialogOpen, showDialog } from '../dialogs/store.ts'
+import { getUiZoom, resetUiZoomForTests } from '../shell/uiZoom.ts'
 
 const press = (key: string, modifiers: Partial<NonNullable<EventPayload['modifiers']>>) => onWindowKeyDown({ key, modifiers: { cmd: false, ctrl: false, alt: false, shift: false, ...modifiers } } as unknown as EventPayload)
 
@@ -1105,5 +1106,73 @@ describe('bindable back and forward', () => {
     }
     press('[', { cmd: true })
     expect(getNav().settingsOpen).toBe(false)
+  })
+})
+
+describe('bindable zoom trio', () => {
+  test('the shipped trio zooms, the plus alias stands, a recorded chord moves it, unassign stops it', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    resetUiZoomForTests()
+    press('=', { cmd: true })
+    expect(getUiZoom()).toBe(1.1)
+    expect(getNav().keyboardNav).toBe(true)
+    press('+', { cmd: true, shift: true })
+    expect(getUiZoom()).toBe(1.25)
+    press('-', { cmd: true })
+    expect(getUiZoom()).toBe(1.1)
+    press('0', { cmd: true })
+    expect(getUiZoom()).toBe(1)
+    setCommandBinding('zoom-in', 'mod+shift+y')
+    press('=', { cmd: true })
+    expect(getUiZoom()).toBe(1)
+    press('+', { cmd: true, shift: true })
+    expect(getUiZoom()).toBe(1)
+    press('y', { cmd: true, shift: true })
+    expect(getUiZoom()).toBe(1.1)
+    setCommandBinding('zoom-out', null)
+    press('-', { cmd: true })
+    expect(getUiZoom()).toBe(1.1)
+    resetAllBindings()
+    press('-', { cmd: true })
+    expect(getUiZoom()).toBe(1)
+    resetUiZoomForTests()
+  })
+  test('a bare hand-edited chord does not steal typing', () => {
+    restore = setKeyPlatform('darwin')
+    resetAllBindings()
+    resetUiZoomForTests()
+    setCommandBinding('zoom-in', 'y')
+    noteEditableFocus(true)
+    try {
+      press('y', {})
+      expect(getUiZoom()).toBe(1)
+    } finally {
+      noteEditableFocus(false)
+    }
+    press('y', {})
+    expect(getUiZoom()).toBe(1.1)
+    resetAllBindings()
+    resetUiZoomForTests()
+  })
+  test('off macOS the shipped chord reaches the app from a terminal, a freed chord stays with the shell, a recorded chord reaches the app', () => {
+    restore = setKeyPlatform('linux')
+    resetAllBindings()
+    resetUiZoomForTests()
+    noteTerminalFocus(true)
+    try {
+      press('=', { ctrl: true })
+      expect(getUiZoom()).toBe(1.1)
+      setCommandBinding('zoom-in', null)
+      press('=', { ctrl: true })
+      expect(getUiZoom()).toBe(1.1)
+      setCommandBinding('zoom-in', 'ctrl+shift+y')
+      press('y', { ctrl: true, shift: true })
+      expect(getUiZoom()).toBe(1.25)
+    } finally {
+      noteTerminalFocus(false)
+      resetAllBindings()
+      resetUiZoomForTests()
+    }
   })
 })

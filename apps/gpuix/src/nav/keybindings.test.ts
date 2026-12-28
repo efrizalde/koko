@@ -78,6 +78,13 @@ test('the reference names the window chords the recorder used to miss', () => {
   // Find in thread is bindable now, not a fixed built-in.
   expect(builtinCollision(parseChord('mod+f')!)).toBeNull()
   expect(chordOwners(parseChord('mod+f')!).commands.map((owner) => owner.command.id)).toEqual(['find-in-thread'])
+  // The zoom trio is bindable now, not fixed built-ins.
+  expect(builtinCollision(parseChord('mod+=')!)).toBeNull()
+  expect(builtinCollision(parseChord('mod+-')!)).toBeNull()
+  expect(builtinCollision(parseChord('mod+0')!)).toBeNull()
+  expect(chordOwners(parseChord('mod+=')!).commands.map((owner) => owner.command.id)).toEqual(['zoom-in'])
+  expect(chordOwners(parseChord('mod+-')!).commands.map((owner) => owner.command.id)).toEqual(['zoom-out'])
+  expect(chordOwners(parseChord('mod+0')!).commands.map((owner) => owner.command.id)).toEqual(['actual-size'])
   expect(builtinCollision(parseChord('ctrl+tab')!)).toBeNull()
   expect(builtinCollision(parseChord('ctrl+shift+tab')!)).toBeNull()
   expect(chordOwners(parseChord('ctrl+tab')!).commands.map((owner) => owner.command.id)).toEqual(['next-tab'])

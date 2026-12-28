@@ -229,15 +229,19 @@ function NotesBar() {
 
 type AgentCheck = { state: 'idle' } | { state: 'checking' } | { state: 'done'; ready: number }
 
-/** Interface size (#292): Zoom in / Zoom out / Actual size, open while stepping, disabled at either end. */
+/** Interface size (#292): Zoom in / Zoom out / Actual size, open while stepping, disabled at either end.
+ *  Hints read the chords in force (#35) and hide when unassigned. */
 function ZoomMenuItems() {
   const { zoom, display } = useUiZoom()
   const steps = availableSteps(display)
+  const zoomInChord = useCommandChord('zoom-in')
+  const zoomOutChord = useCommandChord('zoom-out')
+  const actualSizeChord = useCommandChord('actual-size')
   return <>
     <MenuSeparator />
-    <MenuItem id="zoom-in" icon={N.zoomIn} motion="zoomIn" label="Zoom in" shortcut="⌘+" keepOpen disabled={zoom >= steps[steps.length - 1]} onSelect={zoomIn} />
-    <MenuItem id="zoom-out" icon={N.zoomOut} motion="zoomOut" label="Zoom out" shortcut="⌘−" keepOpen disabled={zoom <= UI_ZOOM_STEPS[0]} onSelect={zoomOut} />
-    <MenuItem id="actual-size" icon={N.actualSize} motion="actualSize" label="Actual size" shortcut="⌘0" disabled={zoom === 1} onSelect={resetZoom} />
+    <MenuItem id="zoom-in" icon={N.zoomIn} motion="zoomIn" label="Zoom in" shortcut={zoomInChord ? chordCaps(zoomInChord).join('') : undefined} keepOpen disabled={zoom >= steps[steps.length - 1]} onSelect={zoomIn} />
+    <MenuItem id="zoom-out" icon={N.zoomOut} motion="zoomOut" label="Zoom out" shortcut={zoomOutChord ? chordCaps(zoomOutChord).join('') : undefined} keepOpen disabled={zoom <= UI_ZOOM_STEPS[0]} onSelect={zoomOut} />
+    <MenuItem id="actual-size" icon={N.actualSize} motion="actualSize" label="Actual size" shortcut={actualSizeChord ? chordCaps(actualSizeChord).join('') : undefined} disabled={zoom === 1} onSelect={resetZoom} />
   </>
 }
 
