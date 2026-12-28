@@ -4325,13 +4325,16 @@ impl Orchestrator {
         self.older_turn_started(&mut thread)?;
         self.schedule_turn_starting(&thread, turn_id, message_id)?;
         let thread = self.update_thread(thread)?;
-        let startup_started = std::time::Instant::now();
         // The turn's interaction mode (#111): a per-turn override wins over
         // the thread's persisted mode and does not change it. Pinned in meta
         // so a mode change mid-turn steers the next turn, not this one; the
         // approval gate and the provider copy both read it from here.
         let interaction_mode = interaction_override.unwrap_or(thread.interaction_mode);
         self.inner.store.meta_set(&format!("turn_interaction:{turn_id}"), interaction_mode.as_str())?;
+        // Register the starting turn before clients can see it running: Stop
+        // before the provider spawns, or before the message is delivered,
+        // ends it here instead of finding no session to interrupt (`resend.rs`).
+        let starting = self.begin_resend(thread.id, turn_id, resend::ResendReason::Starting);
         self.emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id, message: message.clone(), interaction_mode })?;
         // This send used the pending next-turn pick, so its record is spent
         // (#496); a newer pick made while the message waited stays stored.
@@ -4357,7 +4360,7 @@ impl Orchestrator {
         // more; that runs in the background and reports failures as events.
         let this = self.clone();
         tokio::spawn(async move {
-            if let Err(e) = this.start_turn(thread, turn_id, message_id, message, startup_started, recover_oversized).await {
+            if let Err(e) = this.start_turn(thread, turn_id, message_id, message, recover_oversized, starting).await {
                 tracing::warn!(turn_id = %turn_id, error = %e, "failed to start turn");
             }
         });
@@ -5510,14 +5513,15 @@ impl Orchestrator {
         turn_id: TurnId,
         message_id: MessageId,
         message: UserMessage,
-        startup_started: std::time::Instant,
         recover_oversized: bool,
+        starting: resend::ResendGuard,
     ) -> Result<()> {
         // A compact request is not an ordinary message: it works on the
         // session that holds the history, oversized or not.
         let thread =
             if recover_oversized && !is_compact_message(&message) { self.recover_oversized_history(thread, turn_id).await } else { thread };
-        self.start_turn_with(thread, turn_id, message_id, message, startup_started, None).await
+        let entry = starting.entry().clone();
+        self.start_turn_with(thread, turn_id, message_id, message, std::time::Instant::now(), Some(entry)).await
     }
 
     /// [`Self::start_turn`], for a turn sent again on a new session when `resend` is set: the turn is only sent
@@ -5569,6 +5573,13 @@ impl Orchestrator {
         };
         // Stop came while the new session started: the turn already ended, nothing is sent.
         if resend_ended() {
+            // A cancelled agent's started session is still interrupted, so it
+            // does not sit live under a cancelled delegation.
+            if self.delegation_cancelled(thread.id)
+                && let Err(error) = self.interrupt_with_grace(thread.id, Duration::from_secs(5)).await
+            {
+                tracing::debug!(thread_id = %thread.id, %error, "could not interrupt an agent cancelled while starting");
+            }
             return Ok(());
         }
         live.touch();
@@ -5868,13 +5879,18 @@ impl Orchestrator {
         if let Some(entry) = &resend
             && self.resend_delivered(thread.id, entry, delivery.is_ok())
         {
-            // Stop came while the message was on its way: there is a turn to interrupt now.
-            let (this, thread_id) = (self.clone(), thread.id);
-            tokio::spawn(async move {
-                if let Err(error) = this.interrupt_turn(thread_id, "Stop came while the resent message was delivered").await {
-                    tracing::debug!(%thread_id, %error, "the resent turn had nothing left to stop");
-                }
-            });
+            // Stop came while the message was on its way: there is a turn to
+            // interrupt now. Scoped to this turn's response, so a turn that
+            // already settled and a newer one that started are left alone.
+            let response_id = live.turn.lock().await.as_ref().filter(|turn| turn.id == turn_id).map(|turn| turn.response_id);
+            if let Some(response_id) = response_id {
+                let (this, thread_id) = (self.clone(), thread.id);
+                tokio::spawn(async move {
+                    if let Err(error) = this.interrupt_response_with_grace(thread_id, Duration::from_secs(5), Some(response_id)).await {
+                        tracing::debug!(%thread_id, %error, "the delivered turn had nothing left to stop");
+                    }
+                });
+            }
         }
         if let Err(e) = delivery {
             if live.stop_cleanup.load(Ordering::Relaxed) {
@@ -6081,9 +6097,26 @@ impl Orchestrator {
         }
         // A turn moving to a new session (`resend.rs`) ends here, whether or not the new session is up yet.
         // A response-scoped interrupt skips these: they belong to a turn that
-        // already settled, not to the response it named.
-        if expected.is_none() && self.stop_resend(thread_id) {
-            return Ok(());
+        // already settled, not to the response it named. A starting turn that
+        // already holds its place in a live session is interrupted normally
+        // instead, with a retry on delivery if this interrupt is lost.
+        if expected.is_none() {
+            let registered = match self.inner.resends.get(thread_id) {
+                Some(entry) if entry.reason() == resend::ResendReason::Starting && entry.is_pending() => {
+                    let live = self.inner.sessions.lock().await.get(&thread_id).cloned();
+                    match live {
+                        Some(live) if live.turn.lock().await.as_ref().is_some_and(|turn| turn.id == entry.turn_id()) => {
+                            entry.request_stop();
+                            true
+                        }
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+            if !registered && self.stop_resend(thread_id) {
+                return Ok(());
+            }
         }
         // A turn waiting for its login to refresh (`expired_login.rs`) ends here too, settling the
         // failed attempt's retained usage and cost.
