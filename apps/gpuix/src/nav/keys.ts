@@ -262,6 +262,8 @@ function terminalOwns(event: EventPayload): boolean {
     if (split && isCustomized(id) && chordMatches(split, event)) return false
   }
   for (let n = 1; n <= 9; n++) {
+    const space = commandChord(`space-${n}`)
+    if (space && isCustomized(`space-${n}`) && chordMatches(space, event)) return false
     const tab = commandChord(`tab-${n}`)
     if (tab && isCustomized(`tab-${n}`) && chordMatches(tab, event)) return false
   }
