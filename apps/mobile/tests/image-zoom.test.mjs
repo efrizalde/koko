@@ -70,6 +70,37 @@ test("double-tap zoom clamps at the image edge instead of showing blank margin",
   assert.deepEqual(zoomed, { scale: 2.5, x: -175, y: -600 });
 });
 
+test("a nonsensical size or scale never pins or poisons the zoom", () => {
+  // An infinite natural width used to fit to a zero rect, so a zoomed
+  // image could not pan at all. Unknown size falls back to the whole view.
+  assert.deepEqual(containedImageSize({ width: Infinity, height: 900 }, view), view);
+  assert.deepEqual(containedImageSize({ width: 1600, height: NaN }, view), view);
+  assert.deepEqual(panLimits({ width: Infinity, height: 225 }, view, 2.5), { x: 0, y: 0 });
+  assert.deepEqual(panLimits(view, view, NaN), { x: 0, y: 0 });
+  assert.deepEqual(clampPanOffset({ x: 999, y: 999 }, view, view, Infinity), { x: 0, y: 0 });
+  const zoomed = doubleTapZoom({
+    tap: { x: 380, y: 400 },
+    view,
+    contained: view,
+    scale: 0,
+    offset: { x: 0, y: 0 },
+    targetScale: 2.5,
+  });
+  assert.equal(zoomed.scale, 2.5);
+  assert.ok(Number.isFinite(zoomed.x) && Number.isFinite(zoomed.y));
+  assert.deepEqual(
+    doubleTapZoom({
+      tap: { x: 380, y: 400 },
+      view,
+      contained: view,
+      scale: 1,
+      offset: { x: 0, y: 0 },
+      targetScale: Infinity,
+    }),
+    { scale: 1, x: 0, y: 0 },
+  );
+});
+
 test("double-tapping a zoomed image returns to fit, centered", () => {
   const contained = containedImageSize({ width: 1600, height: 900 }, view);
   assert.deepEqual(
