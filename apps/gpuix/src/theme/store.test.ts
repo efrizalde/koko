@@ -73,3 +73,17 @@ describe('theme studio store', () => {
     expect(store.getResolvedBackground('light')).toMatchObject({ kind: 'gradient', scope: 'draft' })
   })
 })
+
+describe('broken theme escape (#270)', () => {
+  test('reset returns both modes to the default and keeps custom themes', () => {
+    const saved = store.saveCustomTheme({ ...findTheme('koko', 'dark'), id: 'unreadable', name: 'Unreadable', builtin: false, category: 'custom' }, true)
+    store.selectTheme('light', 'koko')
+    expect(store.getResolvedThemeDef('dark').id).toBe(saved.id)
+    expect(store.resetThemesToDefault()).toBe(true)
+    expect(store.getResolvedThemeDef('dark').id).toBe('koko')
+    expect(store.getThemeStudio().customThemes.some(def => def.id === saved.id)).toBe(true)
+    store.reloadThemeStudio()
+    expect(store.getResolvedThemeDef('dark').id).toBe('koko')
+    expect(store.resetThemesToDefault()).toBe(false)
+  })
+})

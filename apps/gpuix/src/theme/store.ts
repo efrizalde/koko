@@ -125,7 +125,25 @@ function loadFromDisk(): ThemeStudioState {
   }
 }
 
+/** The recovery path for a theme that makes the window unreadable: back to the default theme in both modes. Custom
+ * themes and backgrounds are kept, so the person can fix or delete the broken one afterwards. */
+export function resetThemesToDefault() {
+  if (state.activeThemeIds.dark === DEFAULT_THEME_ID && state.activeThemeIds.light === DEFAULT_THEME_ID && !previewThemes.dark && !previewThemes.light) return false
+  snapshotBeforeThemeChange()
+  const next: ThemeStudioState = { ...state, activeThemeIds: { dark: DEFAULT_THEME_ID, light: DEFAULT_THEME_ID } }
+  persistState(next)
+  state = next
+  previewThemes = {}
+  emit()
+  return true
+}
+
 let state: ThemeStudioState = loadFromDisk()
+// Launching with `--reset-theme` (or KOKO_RESET_THEME=1) starts on the default theme, for a theme too broken to use the shortcut.
+if (process.argv.includes('--reset-theme') || process.env.KOKO_RESET_THEME === '1') {
+  state = { ...state, activeThemeIds: { dark: DEFAULT_THEME_ID, light: DEFAULT_THEME_ID } }
+  try { persistState(state) } catch (error) { console.warn('[theme] could not save the reset theme choice', error) }
+}
 let previewThemes: Partial<Record<ThemeVariant, KokoThemeDefinition>> = {}
 let previewBackgrounds: Partial<Record<ThemeVariant, BackgroundConfig>> = {}
 let snapshotVersion = 0
