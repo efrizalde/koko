@@ -70,6 +70,12 @@ describe("custom snooze parsing", () => {
     expect(parseCustomSnooze("", now)).toBeNull();
     expect(parseCustomSnooze("0m", now)).toBeNull();
     expect(parseCustomSnooze("2020-01-01", now)).toBeNull();
+    // A duration that overflows the date range, or lands past the year the
+    // wire format names plainly, is unreadable instead of a broken deadline.
+    expect(parseCustomSnooze("999999999999999999999w", now)).toBeNull();
+    expect(parseCustomSnooze("500000w", now)).toBeNull();
+    expect(parseCustomSnooze("+010000-01-01", now)).toBeNull();
+    expect(parseCustomSnooze("52w", now)).not.toBeNull();
   });
 });
 
