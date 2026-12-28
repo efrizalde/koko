@@ -10053,7 +10053,13 @@ impl Orchestrator {
                 let plan_turn = turn_id
                     .or(last_turn_id)
                     .filter(|turn| !asks_user(&tool_name) && !self.turn_interaction_mode(*turn, &thread).allows_mutation());
-                let plan_read = plan_turn.is_some() && plan_read_only(thread.provider.kind, &tool_name, &input);
+                // A read-shaped request carrying a recursive delete is no Plan read: the verdict
+                // proves it mutates, so the Plan gate refuses it below like any other command
+                // instead of carding it for a local approval the mode never allows.
+                let plan_read = plan_turn.is_some()
+                    && catastrophic.is_none()
+                    && rejected.is_none()
+                    && plan_read_only(thread.provider.kind, &tool_name, &input);
                 // An ambiguous delete is refused on its own turn, or on the Plan turn it was
                 // left behind by; a Plan mutation is refused on that Plan turn.
                 let refusal_turn = if rejected.is_some() {

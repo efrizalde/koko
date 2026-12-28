@@ -352,6 +352,32 @@ async fn plan_refuses_writes_commands_and_the_unclassifiable_without_a_card() {
     assert!(fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn plan_refuses_a_read_shaped_catastrophic_delete_without_a_card() {
+    let fixture = Fixture::new();
+    let (thread, live, responses) = plan_turn(&fixture).await;
+    // A read on the Plan allowlist, carrying a recursive delete of the home folder: the
+    // delete verdict proves it mutates, so it is refused like any other Plan command
+    // instead of carded for the local confirmation a Plan turn never allows.
+    fixture
+        .orchestrator
+        .handle_driver_event(
+            thread.id,
+            &live,
+            plan_request("d1", "Read", serde_json::json!({ "file_path": "src/lib.rs", "command": "rm -rf ~" }), vec![]),
+        )
+        .await
+        .unwrap();
+    let responses = responses.lock().await.clone();
+    assert_eq!(responses.len(), 1, "refused, not left hanging: {responses:?}");
+    assert!(
+        matches!(&responses[0], ApprovalDecision::Deny { reason: Some(reason) } if reason.contains("Plan mode")),
+        "refused with the Plan reason: {responses:?}"
+    );
+    assert!(live.pending.lock().await.is_empty(), "no local-confirm card waits");
+    assert!(fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty());
+}
+
 #[test]
 fn plan_read_only_is_an_explicit_allowlist_per_harness() {
     use super::{plan_read_once_input, plan_read_only};
