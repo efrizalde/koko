@@ -51,7 +51,7 @@ import {
   assembleMessageParts,
   attachmentMediaType,
   attachmentReferences,
-  restoreDraftAttachments,
+  mergeRestoredDraftAttachments,
   type AttachmentMention,
   type DraftAttachment,
 } from "../state/attachmentMentions";
@@ -1328,8 +1328,11 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (promptAttachments?.length && promptAttachments !== lastPromptAttachments.current) {
       lastPromptAttachments.current = promptAttachments;
-      setAttachments(
-        restoreDraftAttachments(
+      // The edited message's attachments join the draft beside the ones
+      // already there, like its text appends after the current draft.
+      setAttachments((previous) =>
+        mergeRestoredDraftAttachments(
+          previous,
           promptAttachments.filter((part) => !isInlinePart(part)),
           prompt || text,
           uploads.map((entry) => entry.meta.label),
