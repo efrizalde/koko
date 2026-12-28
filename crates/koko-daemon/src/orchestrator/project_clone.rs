@@ -46,6 +46,87 @@ fn plain_remote(url: &str) -> bool {
     !url.is_empty() && !url.contains("::") && !url.starts_with('-') && !url.chars().any(char::is_whitespace)
 }
 
+/// Pages that sit under a repository on an owner/repository host, never a repository
+/// name themselves once two segments precede them.
+const REPOSITORY_PAGES: &[&str] = &[
+    "actions",
+    "activity",
+    "archive",
+    "blame",
+    "blob",
+    "branches",
+    "commit",
+    "commits",
+    "compare",
+    "discussions",
+    "downloads",
+    "environments",
+    "forks",
+    "graphs",
+    "issues",
+    "labels",
+    "milestones",
+    "network",
+    "packages",
+    "projects",
+    "pull",
+    "pull-requests",
+    "pulls",
+    "pulse",
+    "raw",
+    "releases",
+    "security",
+    "settings",
+    "src",
+    "stargazers",
+    "tags",
+    "tree",
+    "watchers",
+    "wiki",
+];
+
+/// A pasted web page address for a repository, trimmed back to the repository itself:
+/// heading links carry a fragment, tab links a query, and pages like stargazers or a
+/// file view sit under the repository, so git handed the page address clones nothing
+/// and the folder would be named after the page. Only http(s) addresses change. A
+/// query on a `.git` address stays, since it can carry a token. Hosts with nested
+/// groups keep every segment that could be a group: only the `/-/` page marker and
+/// the `src/branch|tag|commit` file view are unambiguous there.
+fn repository_address(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://").filter(|(scheme, _)| matches!(*scheme, "http" | "https")) else {
+        return url.to_string();
+    };
+    let (authority, path) = rest.split_once('/').map_or((rest, ""), |(authority, path)| (authority, path));
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host).split(':').next().unwrap_or_default().to_ascii_lowercase();
+    let path = path.split('#').next().unwrap_or_default();
+    let (path, query) = match path.split_once('?') {
+        Some((path, query)) if path.trim_end_matches('/').ends_with(".git") => (path, Some(query)),
+        Some((path, _)) => (path, None),
+        None => (path, None),
+    };
+    let segments: Vec<&str> = path.split('/').filter(|segment| !segment.is_empty()).collect();
+    let owner_repository_host = matches!(host.as_str(), "github.com" | "www.github.com" | "bitbucket.org" | "codeberg.org");
+    let keep = if let Some(marker) = segments.iter().position(|segment| *segment == "-").filter(|marker| *marker >= 2) {
+        marker
+    } else if segments.len() > 2 && owner_repository_host && REPOSITORY_PAGES.contains(&segments[2]) {
+        2
+    } else if segments.len() > 3 && segments[2] == "src" && matches!(segments[3], "branch" | "tag" | "commit") {
+        2
+    } else {
+        segments.len()
+    };
+    let mut address = format!("{scheme}://{authority}");
+    if keep > 0 {
+        address.push('/');
+        address.push_str(&segments[..keep].join("/"));
+    }
+    if let Some(query) = query {
+        address.push('?');
+        address.push_str(query);
+    }
+    address
+}
+
 /// The repository's own name in its address: `org/api.git` and `git@host:org/api` both give `api`.
 pub(super) fn repo_name(url: &str) -> Option<String> {
     let last = url.trim_end_matches('/').rsplit(['/', ':', '\\']).next()?;
@@ -131,7 +212,7 @@ impl Orchestrator {
     }
 
     pub fn clone_start(&self, params: ProjectsCloneStartParams) -> Result<ProjectClone> {
-        let url = params.url.trim().to_string();
+        let url = repository_address(params.url.trim());
         if !plain_remote(&url) {
             return Err(anyhow!("Enter a repository address, like https://github.com/org/repo or git@github.com:org/repo."));
         }
@@ -416,5 +497,43 @@ mod tests {
         assert!(!plain_remote("--upload-pack=touch /tmp/x"));
         assert!(!plain_remote("https://host/a b"));
         assert!(plain_remote("git@github.com:org/web.git"));
+    }
+
+    #[test]
+    fn a_pasted_page_address_clones_the_repository_itself() {
+        for page in [
+            "https://github.com/org/api/stargazers",
+            "https://github.com/org/api/watchers",
+            "https://github.com/org/api/issues/12",
+            "https://github.com/org/api/tree/main/src",
+            "https://github.com/org/api/blob/main/README.md#install",
+            "https://github.com/org/api/pull/3",
+            "https://github.com/org/api#install",
+            "https://github.com/org/api?tab=readme-ov-file",
+            "https://bitbucket.org/org/api/src/main/README.md",
+            "https://bitbucket.org/org/api/pull-requests/3",
+            "https://codeberg.org/org/api/src/branch/main/README.md",
+            "https://forge.example.org/org/api/src/branch/main/README.md#install",
+            "https://gitlab.example.org/group/sub/api/-/issues/12",
+        ] {
+            let address = repository_address(page);
+            assert!(address.ends_with("/api"), "{page} gave {address}");
+            assert_eq!(repo_name(&address).as_deref(), Some("api"), "{page}");
+        }
+        assert_eq!(repository_address("https://gitlab.example.org/group/sub/api/-/issues/12"), "https://gitlab.example.org/group/sub/api");
+        // Credentials stay for git, and a token query on a .git address stays too.
+        assert_eq!(repository_address("https://user:secret@github.com/org/api/stargazers"), "https://user:secret@github.com/org/api");
+        assert_eq!(repository_address("https://host.example.org/org/api.git?token=abc"), "https://host.example.org/org/api.git?token=abc");
+        // A repository can be named like a page, and nested groups keep their segments.
+        for address in [
+            "https://github.com/org/issues",
+            "https://gitlab.example.org/group/sub/issues",
+            "https://host.example.org/group/sub/api",
+            "git@github.com:org/api.git",
+            "ssh://git@host.example.org/org/api.git",
+            "file:///srv/api.git",
+        ] {
+            assert_eq!(repository_address(address), address);
+        }
     }
 }
