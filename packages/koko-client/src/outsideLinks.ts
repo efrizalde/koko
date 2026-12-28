@@ -9,21 +9,55 @@ const LINK = /(?<!!)\[([^\]\n]*)\]\((<[^>\n]+>|[^)\s]+)\)/g;
 const ABSOLUTE = /^(?:\/|[a-z]:[\/])/i;
 const MAX_PATHS = 20;
 
-/** Rewrite each Markdown link outside fenced code whose destination is an absolute file path; `rewrite` returns the replacement or null. */
+/**
+ * Apply `rewrite` to the parts of a line outside inline code spans. A code span is source text, so a link written
+ * inside one stays as written. A backtick run with no matching run after it is literal text, and an escaped
+ * backtick opens nothing.
+ */
+function outsideInlineCode(line: string, rewrite: (part: string) => string): string {
+  let out = "";
+  let plainStart = 0;
+  let index = 0;
+  while (index < line.length) {
+    if (line[index] !== "`") { index += 1; continue; }
+    let end = index;
+    while (end < line.length && line[end] === "`") end += 1;
+    const ticks = end - index;
+    let slashes = 0;
+    for (let at = index - 1; at >= 0 && line[at] === "\\"; at -= 1) slashes += 1;
+    if (slashes % 2 === 1) { index = end; continue; }
+    let close = -1;
+    for (let at = end; at < line.length;) {
+      if (line[at] !== "`") { at += 1; continue; }
+      let runEnd = at;
+      while (runEnd < line.length && line[runEnd] === "`") runEnd += 1;
+      if (runEnd - at === ticks) { close = at; break; }
+      at = runEnd;
+    }
+    if (close === -1) { index = end; continue; }
+    out += rewrite(line.slice(plainStart, index));
+    out += line.slice(index, close + ticks);
+    index = close + ticks;
+    plainStart = index;
+  }
+  return out + rewrite(line.slice(plainStart));
+}
+
+/** Rewrite each Markdown link outside fenced and inline code whose destination is an absolute file path; `rewrite` returns the replacement or null. */
 function eachFileLink(markdown: string, rewrite: (text: string, path: string) => string | null): string {
   let fence: string | null = null;
   return markdown.split("\n").map((line) => {
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
     if (fence) {
-      if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = null;
+      if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !line.slice(marker[0].length).trim()) fence = null;
       return line;
     }
     if (marker) { fence = marker[1]!; return line; }
     if (!line.includes("](")) return line;
-    return line.replace(LINK, (whole, text: string, destination: string) => {
+    return outsideInlineCode(line, (part) => part.replace(LINK, (whole, text: string, destination: string) => {
       const link = chatLink(destination);
       return link.kind === "file" && ABSOLUTE.test(link.path) ? rewrite(text, link.path) ?? whole : whole;
-    });
+    }));
   }).join("\n");
 }
 
