@@ -685,3 +685,21 @@ test('back and forward ship per platform, listed and rebindable', () => {
     resetAllBindings()
   }
 })
+
+test('tab numbers ship on mod+1 to mod+9, listed and rebindable', () => {
+  resetAllBindings()
+  for (let n = 1; n <= 9; n++) {
+    const command = TAB_COMMANDS.find(entry => entry.id === `tab-${n}`)!
+    expect([command.label, command.defaultChord, command.context]).toEqual([`Tab ${n}`, `mod+${n}`, 'Thread tabs'])
+    expect(formatChord(commandChord(`tab-${n}`)!)).toBe(`mod+${n}`)
+    expect(builtinCollision(parseChord(`mod+${n}`)!)).toBeNull()
+    expect(chordOwners(parseChord(`mod+${n}`)!).commands.map(owner => owner.command.id)).toEqual([`tab-${n}`])
+  }
+  expect(searchCommands('tab 3').map(command => command.id)).toEqual(['tab-3'])
+  setCommandBinding('tab-3', 'alt+3')
+  expect(formatChord(commandChord('tab-3')!)).toBe('alt+3')
+  setCommandBinding('tab-3', null)
+  expect(commandChord('tab-3')).toBeNull()
+  resetCommandBinding('tab-3')
+  expect(formatChord(commandChord('tab-3')!)).toBe('mod+3')
+})

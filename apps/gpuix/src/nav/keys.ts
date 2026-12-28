@@ -8,7 +8,7 @@ import { paneRects } from '../split/Workspace.tsx'
 // needing attention (rebindable in Settings, `nav/attention.ts`), ⌘⇧C copy the active surface's link
 // or path (rebindable in Settings, #332, `nav/copySurface.ts`: a text selection wins, then the dock
 // or pulls page when they hold focus, else the focused tab). In-thread tabs (ADE-54): ⌘1 the chat, ⌘2–⌘9 the tabs (⌘9 the
-// last), ⌃Tab / ⌃⇧Tab cycle, ⌘W closes the tab (never the thread; on a split's chat
+// last, rebindable in Settings), ⌃Tab / ⌃⇧Tab cycle, ⌘W closes the tab (never the thread; on a split's chat
 // tab, the pane), ⌘⇧W closes the focused pane (rebindable in Settings), ⌘⇧T reopens the last closed one (rebindable in Settings),
 // ⌘\ / ⌘⇧\ move the tab into a new group (on the chat: a second thread pane; rebindable in Settings), ⌘⌥←/→/↑/↓ (Alt+Shift+arrows off
 // macOS, `isFocusGroupModifier`) focus the next group. They work while typing, like the desktop's
@@ -231,9 +231,29 @@ function terminalOwns(event: EventPayload): boolean {
     const split = commandChord(id)
     if (split && isCustomized(id) && chordMatches(split, event)) return false
   }
+  for (let n = 1; n <= 9; n++) {
+    const tab = commandChord(`tab-${n}`)
+    if (tab && isCustomized(`tab-${n}`) && chordMatches(tab, event)) return false
+  }
   if (isMacKeys() || !terminalHasFocus()) return false
   const m = event.modifiers
   return (isPrimaryChord(m) && event.key !== 'tab' && !zoomKey(event)) || isAltOnly(m)
+}
+
+/** Tab numbers (#35): mod+1 to mod+9 by default, rebindable in Settings.
+ *  They act exactly where the fixed chords did, on the home page outside
+ *  Settings and the palette, and a bare hand-edited chord does not steal
+ *  typing. Consumed only when a tab actually opens. */
+function numberTabShortcut(event: EventPayload): boolean {
+  const nav = getNav()
+  if (nav.page !== 'home' || nav.settingsOpen || nav.paletteOpen) return false
+  for (let n = 1; n <= 9; n++) {
+    const chord = commandChord(`tab-${n}`)
+    if (!chord || !chordMatches(chord, event)) continue
+    if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+    return numberTab(n)
+  }
+  return false
 }
 
 function shortcut(event: EventPayload): boolean {
@@ -243,7 +263,6 @@ function shortcut(event: EventPayload): boolean {
   const nav = getNav()
   const home = nav.page === 'home' && !nav.settingsOpen
   if (m?.shift) return false
-  if (home && !nav.paletteOpen && key && /^[1-9]$/.test(key)) return numberTab(Number(key))
   if (key === 'w' && home && !nav.paletteOpen) return closeFocusedTab()
   return false
 }
@@ -469,12 +488,12 @@ export function onWindowKeyDown(event: EventPayload) {
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
-  if (!shortcut(event) && !historyShortcut(event) && !parentShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
+  if (!numberTabShortcut(event) && !shortcut(event) && !historyShortcut(event) && !parentShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
 }
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
-  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'go-back', 'go-forward', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-pane', 'copy-surface', 'open-parent-thread']) {
+  for (const id of ['next-area', 'previous-area', 'rename-thread', 'new-chat', 'open-search', 'open-settings', 'toggle-thread-panel', 'toggle-dock', 'snooze-thread', 'split-right', 'split-down', 'go-back', 'go-forward', 'undo-sidebar-action', 'mark-thread-unread', 'next-attention', 'reopen-tab', 'close-pane', 'copy-surface', 'open-parent-thread', 'tab-1', 'tab-2', 'tab-3', 'tab-4', 'tab-5', 'tab-6', 'tab-7', 'tab-8', 'tab-9']) {
     const chord = commandChord(id)
     if (chord && chordMatches(chord, event)) return true
   }
