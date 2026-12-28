@@ -461,7 +461,7 @@ fn scan(
             }
             _ => {
                 for target in recursive_targets(&name, args) {
-                    // Brace expansion names several targets at once: `rm -rf {/}` and
+                    // Brace expansion names several targets at once: `rm -rf {/,/tmp}` and
                     // `rm -rf /{etc,usr}` delete each alternative.
                     for expanded in expand_braces(target) {
                         if let Some(verdict) = classify(&expanded, cwd.as_ref(), cwd_ambiguous.as_deref(), scope, guard, platform) {
@@ -1191,7 +1191,7 @@ mod tests {
             ("rm -rf ~+", "/home/ana/code/app"),
             ("rm -rf $PWD", "/home/ana/code/app"),
             ("rm -rf ${PWD}/*", "/home/ana/code/app"),
-            ("rm -rf {/}", "/"),
+            ("rm -rf {/,/tmp}", "/"),
             ("rm -rf /{etc,usr}", "/etc"),
             (r"r\m -rf /", "/"),
             ("timeout -s KILL 5 rm -rf /etc", "/etc"),
