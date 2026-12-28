@@ -145,7 +145,11 @@ export default function PullRequestScreen() {
   const markReady = () =>
     void pr.act("mark_ready").then(
       () => showToast("Ready for review"),
-      (e) => showToast(String((e as Error).message ?? e)),
+      // Already marked ready elsewhere, or no longer a draft: read the page again so it settles.
+      (e) => {
+        showToast(String((e as Error).message ?? e));
+        pr.reload();
+      },
     );
   const queue = detail?.pull_request.merge_queue;
   const removeFromQueue = () =>
