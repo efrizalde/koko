@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { splitAttachmentName } from './attachmentName.ts'
+import { fitAttachmentName, splitAttachmentName } from './attachmentName.ts'
 
 describe('splitAttachmentName', () => {
   test('a short trailing extension splits off whole', () => {
@@ -17,5 +17,25 @@ describe('splitAttachmentName', () => {
   test('a path keeps its folders in the stem', () => {
     expect(splitAttachmentName('docs.v1/report.pdf')).toEqual({ stem: 'docs.v1/report', extension: '.pdf' })
     expect(splitAttachmentName('docs\\report.pdf')).toEqual({ stem: 'docs\\report', extension: '.pdf' })
+  })
+})
+
+describe('fitAttachmentName', () => {
+  test('the square caption fits as one unit with the extension adjacent', () => {
+    expect(fitAttachmentName('quarterly-report-final.pdf', 44, 10)).toBe('qu….pdf')
+    expect(fitAttachmentName('quarterly-report-final.docx', 44, 10)).toBe('q….docx')
+    expect(fitAttachmentName('notes.txt', 44, 10)).toBe('notes.txt')
+  })
+
+  test('the sent file chip keeps more stem and the whole extension', () => {
+    const fitted = fitAttachmentName('quarterly-report-final-approved-v2.pdf', 202, 13)
+    expect(fitted.endsWith('….pdf')).toBe(true)
+    expect(fitted.length).toBeGreaterThan(15)
+    expect(fitted.length).toBeLessThan('quarterly-report-final-approved-v2.pdf'.length)
+  })
+
+  test('names without a short extension return unchanged', () => {
+    expect(fitAttachmentName('.gitignore', 44, 10)).toBe('.gitignore')
+    expect(fitAttachmentName('README', 44, 10)).toBe('README')
   })
 })

@@ -4,7 +4,7 @@ import { N } from '../nav/glyphs.ts'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
 import { useAssetSource } from '../transcript/assetSource.ts'
 import { Label, useTheme } from '../ui.tsx'
-import { splitAttachmentName } from './attachmentName.ts'
+import { fitAttachmentName } from './attachmentName.ts'
 import { G } from './glyphs.ts'
 import { pasteInk } from './token-icons.ts'
 
@@ -39,16 +39,10 @@ export function AttachmentName({ name, color, size, lineHeight, weight, maxWidth
   weight?: number
   maxWidth?: number
 }) {
-  const { stem, extension } = splitAttachmentName(name)
-  if (!extension) {
-    return <Label color={color} size={size} lineHeight={lineHeight} weight={weight} truncate style={{ maxWidth }}>{name}</Label>
-  }
-  return (
-    <div style={{ display: 'flex', alignItems: 'baseline', minWidth: 0, maxWidth }}>
-      <Label color={color} size={size} lineHeight={lineHeight} weight={weight} truncate style={{ minWidth: 0 }}>{stem}</Label>
-      <Label color={color} size={size} lineHeight={lineHeight} weight={weight} style={{ flexShrink: 0 }}>{extension}</Label>
-    </div>
-  )
+  // One fitted string, not a flex row: the ellipsis hugs the stem, the
+  // extension sits adjacent, and the whole name centers as one unit.
+  const shown = maxWidth ? fitAttachmentName(name, maxWidth, size) : name
+  return <Label color={color} size={size} lineHeight={lineHeight} weight={weight} truncate style={{ maxWidth, minWidth: 0 }}>{shown}</Label>
 }
 
 function Square({ item }: { item: AttachmentSquare }) {
@@ -68,8 +62,8 @@ function Square({ item }: { item: AttachmentSquare }) {
         {item.assetPath ? <StoredThumbnail path={item.assetPath} /> : item.image ? <Thumbnail src={item.image} /> : <>
           <Icon source={G.file} color={paste ? pasteInk(t) : t.textSecondary} size={17} />
           {paste
-            ? <Label size={10} lineHeight={13} weight={500} color={t.textSecondary} truncate style={{ maxWidth: 46 }}>{caption}</Label>
-            : <AttachmentName name={caption} size={10} lineHeight={13} weight={500} color={t.textSecondary} maxWidth={46} />}
+            ? <Label size={10} lineHeight={13} weight={500} color={t.textSecondary} truncate style={{ maxWidth: 44 }}>{caption}</Label>
+            : <AttachmentName name={caption} size={10} lineHeight={13} weight={500} color={t.textSecondary} maxWidth={44} />}
         </>}
       </div>
       {hover && item.remove && <div role="button" tabIndex={0} testId={'remove-attachment-' + item.label}

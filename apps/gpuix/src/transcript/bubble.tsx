@@ -468,7 +468,7 @@ function FileChip({ name, assetId, onPreview, durationMs, audio }: { name: strin
       style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, maxWidth: 256, paddingLeft: 8, paddingRight: 8, borderRadius: 14, borderWidth: 1, borderColor: t.border, backgroundColor: raisedFill(g, t.composer), cursor: onPreview ? 'pointer' : undefined }}
     >
       <Icon source={T.file} size={14} color={t.text} />
-      <AttachmentName name={name} color={t.text} size={13} weight={500} />
+      <AttachmentName name={name} color={t.text} size={13} weight={500} maxWidth={202} />
       {audio && durationMs != null && (
         <Label color={muted(t, 0.7)} size={12}>
           {formatDurationMs(durationMs)}
