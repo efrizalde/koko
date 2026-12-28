@@ -26,11 +26,24 @@ export function planSnoozeWakes(
   isOpen: (id: string) => boolean,
 ): { wakes: SnoozeWake[]; seen: Record<string, string> } | null {
   const wakes: SnoozeWake[] = [];
+  const planned = new Set<string>();
   let next = seen;
   for (const thread of threads) {
-    if (!thread.snooze_woke_at || next[thread.id] === thread.snooze_woke_at) continue;
+    const wokeAt = thread.snooze_woke_at;
+    if (!wokeAt) continue;
+    const recorded = next[thread.id];
+    if (recorded === wokeAt) continue;
+    // A stale copy of the thread can carry an older wake than the one
+    // already reminded about. Reminding again would also move the marker
+    // backwards, so the newer wake would remind again after it.
+    const recordedMs = recorded ? Date.parse(recorded) : NaN;
+    const wokeMs = Date.parse(wokeAt);
+    if (Number.isFinite(recordedMs) && Number.isFinite(wokeMs) && wokeMs <= recordedMs) continue;
     if (next === seen) next = { ...seen };
-    next[thread.id] = thread.snooze_woke_at;
+    next[thread.id] = wokeAt;
+    // One reminder per thread per scan, even if the list carries it twice.
+    if (planned.has(thread.id)) continue;
+    planned.add(thread.id);
     wakes.push({ thread, open: isOpen(thread.id) });
   }
   return wakes.length ? { wakes, seen: next } : null;
