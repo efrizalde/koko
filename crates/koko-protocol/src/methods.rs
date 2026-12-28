@@ -3001,6 +3001,13 @@ pub struct ThreadsUpdateParams {
     /// Setting both a deadline and `true` is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snooze_indefinitely: Option<bool>,
+    /// The client's clock reading when it computed `snoozed_until`. Presets are
+    /// picked on the client's clock, which may run ahead of or behind this
+    /// machine's, so the daemon shifts the deadline by the difference and a
+    /// 30 minute snooze stays 30 minutes. Absent keeps the deadline as sent,
+    /// which is what an Undo restoring a stored deadline wants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snooze_client_now: Option<chrono::DateTime<chrono::Utc>>,
     /// The thread's interaction mode (#111). Absent leaves it as it is;
     /// `default` returns the thread to today's behavior.
     #[serde(default, skip_serializing_if = "Option::is_none")]

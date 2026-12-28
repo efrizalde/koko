@@ -45,9 +45,17 @@ export function snoozePresetLabel(preset: SnoozePreset, now = new Date()): strin
   return `${preset.label} \u00b7 ${date}`;
 }
 
-/** The `threads.update` patch a choice sends. */
-export function snoozePatch(choice: SnoozeChoice): { snoozed_until: string } | { snooze_indefinitely: true } {
-  return "indefinitely" in choice ? { snooze_indefinitely: true } : { snoozed_until: choice.until.toISOString() };
+/** The `threads.update` patch a choice sends. A timed choice also carries
+ * the client's clock reading: the deadline was computed on that clock, and
+ * the daemon shifts it by the difference from its own, so a preset keeps its
+ * length when the two clocks disagree. */
+export function snoozePatch(
+  choice: SnoozeChoice,
+  now = new Date(),
+): { snoozed_until: string; snooze_client_now: string } | { snooze_indefinitely: true } {
+  return "indefinitely" in choice
+    ? { snooze_indefinitely: true }
+    : { snoozed_until: choice.until.toISOString(), snooze_client_now: now.toISOString() };
 }
 
 /** The patch that wakes a thread (manual Wake, Undo of a snooze, Return now). */
@@ -63,7 +71,9 @@ export function isSnoozed(thread: Pick<Thread, "snoozed_until" | "snoozed_indefi
 }
 
 /**
- * The patch that puts a thread back to the snooze it had, for Undo: archiving
+ * The patch that puts a thread back to the snooze it had, for Undo. It sends
+ * no clock reading: the stored deadline is already on the daemon's clock and
+ * must come back exactly. Archiving
  * ends a snooze, so the archive Undo reapplies it, and a Wake Undo does the
  * same. Null when there is nothing to restore, including a deadline that
  * passed while the Undo toast was up: that snooze already ended on time.

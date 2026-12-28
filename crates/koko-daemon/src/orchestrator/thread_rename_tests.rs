@@ -14,6 +14,7 @@ fn title_update(thread_id: Uuid, title: &str) -> methods::ThreadsUpdateParams {
         tags: None,
         snoozed_until: None,
         snooze_indefinitely: None,
+        snooze_client_now: None,
         move_out_of_older: false,
         settle: false,
         interaction_mode: None,
