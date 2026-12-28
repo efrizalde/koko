@@ -45,12 +45,40 @@ import { radius, space, useTheme } from "../ui/theme";
 
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
 
+// Scroll room under the last card so it clears the steer bar at scroll end,
+// whichever caller padded the content.
+const STEER_CLEARANCE = 72;
+
 export type SwarmSegment = "overview" | "members" | "board";
 
 const threadOf = (snapshot: ThreadState) => snapshot.thread;
 
 export function openSwarm(threadId: string) {
   router.push({ pathname: "/swarm", params: { threadId } });
+}
+
+/**
+ * One glyph per role and state, matching the desktop constellation: people
+ * for the coordinator hub, a clock for a waiting worker, the working star
+ * while running, and the stopped or failed marks. Waiting members never
+ * share one mark across roles.
+ */
+function SwarmMemberGlyph({
+  member,
+  hub,
+  size,
+}: {
+  member: SwarmMember;
+  hub: boolean;
+  size: number;
+}) {
+  const { colors } = useTheme();
+  if (member.failure) return <StatusGlyph phase="failed" size={size} />;
+  if (member.status === "working")
+    return <StatusGlyph phase="working" size={size} animated />;
+  if (member.status === "killed") return <StatusGlyph phase="stopped" size={size} />;
+  if (hub) return <Icon name="person.2" size={size} color={colors.ink} />;
+  return <Icon name="clock" size={size} color={colors.secondary} />;
 }
 
 export function SwarmCapsule({
@@ -149,7 +177,7 @@ export function SwarmBoard({
     <View style={[{ flex: 1 }, style]}>
       <ScrollView
         style={{ flex: 1 }}
-        contentContainerStyle={contentContainerStyle}
+        contentContainerStyle={[contentContainerStyle, { paddingBottom: STEER_CLEARANCE }]}
         contentInsetAdjustmentBehavior={contentInsetAdjustmentBehavior}
         keyboardShouldPersistTaps="handled"
       >
@@ -432,13 +460,6 @@ function SwarmConstellationCard({
         const selected = selectedMember === node.member.name;
         const dimmed = !!selectedMember && !neighbors.has(node.member.name);
         const nodePillW = Math.round(Math.min(pillW, Math.max(58, node.member.name.length * 7.5 + 40)));
-        const phase = node.member.failure
-          ? "failed"
-          : node.member.status === "working"
-            ? "working"
-            : node.member.status === "killed"
-              ? "stopped"
-              : "waiting";
         return (
           <Tap
             key={node.member.conversation_id || node.member.name}
@@ -471,7 +492,7 @@ function SwarmConstellationCard({
               gap: 6,
             }}
           >
-            <StatusGlyph phase={phase} size={14} animated={node.member.status === "working"} />
+            <SwarmMemberGlyph member={node.member} hub={node.isHub} size={14} />
             <T
               variant="footnote"
               numberOfLines={1}
@@ -811,13 +832,6 @@ function MembersSection({
         <InsetGroup>
           {visible.map((member, index) => {
             const target = member.thread_id && member.thread_id !== ownerId ? member.thread_id : null;
-            const phase = member.failure
-              ? "failed"
-              : member.status === "working"
-                ? "working"
-                : member.status === "killed"
-                  ? "stopped"
-                  : "waiting";
             const meta = [
               member.role,
               member.model,
@@ -836,7 +850,13 @@ function MembersSection({
                   title={member.name}
                   subtitle={meta}
                   subtitleLines={2}
-                  leading={<StatusGlyph phase={phase} size={18} animated={member.status === "working"} />}
+                  leading={
+                    <SwarmMemberGlyph
+                      member={member}
+                      hub={member.role.toLowerCase() === "coordinator"}
+                      size={18}
+                    />
+                  }
                   chevron={!!target}
                   onPress={
                     target
