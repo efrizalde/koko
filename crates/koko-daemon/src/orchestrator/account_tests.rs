@@ -1268,6 +1268,28 @@ async fn a_pending_next_turn_pick_is_stored_shown_and_consumed_once() {
 }
 
 #[tokio::test]
+async fn an_account_that_only_follows_the_default_is_not_a_pending_pick() {
+    let fixture = Fixture::new();
+    let mut thread = fixture.thread(ThreadStatus::Idle);
+    thread.provider_session_id = None;
+    fixture.store.thread_upsert(&thread).unwrap();
+    add_test_account(&fixture, thread.provider.kind, "work");
+    let mut settings = fixture.orchestrator.inner.settings.get();
+    settings.providers.get_mut(&thread.provider.kind).unwrap().default_account = Some("work".into());
+    fixture.orchestrator.inner.settings.set(settings).unwrap();
+
+    // An empty chat takes the pick at once, so its row and the stored pick say the same thing.
+    let pick = SessionTarget { provider: thread.provider.clone(), model: Some("sonnet".into()), effort: None };
+    let state = fixture
+        .orchestrator
+        .set_thread_target(methods::ThreadTargetParams { thread_id: thread.id, target: pick, inherit_account: true })
+        .await
+        .unwrap();
+    assert_eq!(state.target.provider.instance, "work", "the send still runs on the default account");
+    assert!(!state.pending_next_turn, "following the default account is not a pick");
+}
+
+#[tokio::test]
 async fn a_dead_pending_pick_queues_with_guidance_and_a_new_pick_releases_it() {
     let fixture = Fixture::new();
     let mut thread = fixture.thread(ThreadStatus::Idle);

@@ -613,7 +613,10 @@ announces it. An armed harness switch is one quiet row above the
 composer naming the target and its Cancel; while the send that executes
 it is in flight, that same row reads as switching with the handoff being
 written and Cancel is gone, since the delay is the handoff and there is
-nothing left to cancel. Sent user messages reuse the composer
+nothing left to cancel. A pick on the same harness uses that row to name
+only what changes ("Next message: Sonnet 5.5 → Opus 5.5"), by display
+name and never an id. A Pal's own model is a setting, so it shows no
+row. Sent user messages reuse the composer
 surface. Disabled Send always has a stated reason. The queue
 reads in send order (desktop rows top to bottom, mobile rows numbered);
 reordering is one position per action, quiet at rest and revealed on

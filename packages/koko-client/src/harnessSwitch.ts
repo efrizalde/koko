@@ -4,6 +4,7 @@
 // and the facts Koko carried, expandable on the row.
 import type { HandoffSource, JsonValue, ProviderInstance, SessionTarget, Thread, ThreadTargetState } from "./types.ts";
 import { providerName } from "./pluginSync.ts";
+import { settingsChangeParts } from "./transcript.ts";
 
 export interface HarnessSwitchNotice {
   kind: "harness_switch";
@@ -69,18 +70,35 @@ export function pendingNextTurn(
   return state.pending_next_turn ? state.target : null;
 }
 
-const targetName = (provider: ProviderInstance, model?: string | null, effort?: string | null): string => {
-  const account = provider.instance && provider.instance !== "default" ? ` · ${provider.instance}` : "";
-  const chosen = model ? ` (${model}${effort ? ` · ${effort}` : ""})` : effort ? ` (default model · ${effort})` : "";
-  return `${providerName(provider.kind)}${account}${chosen}`;
-};
+/** Turns ids into the words the client's pickers use. */
+export interface PickNames {
+  account: (provider: ProviderInstance) => string;
+  model: (model: string) => string;
+  effort: (effort: string) => string;
+}
 
-/** The composer's pending line: current and next-turn models, distinctly. */
+/** The composer's pending line: only what the next message changes, as "before → after". */
 export function pendingNextTurnLabel(
   thread: Pick<Thread, "provider" | "model" | "effort">,
   target: SessionTarget,
+  names: PickNames,
 ): string {
-  return `Next message: ${targetName(target.provider, target.model, target.effort)}. Current: ${targetName(thread.provider, thread.model, thread.effort)}.`;
+  const changes: string[] = [];
+  const change = {
+    provider: target.provider,
+    model: target.model ?? null,
+    effort: target.effort ?? null,
+    previousModel: thread.model ?? null,
+    previousEffort: thread.effort ?? null,
+  };
+  if (change.model !== change.previousModel || change.effort !== change.previousEffort) {
+    const { label, before, after } = settingsChangeParts(change, names.model, names.effort);
+    changes.push(`${label ? `${label.toLowerCase()} ` : ""}${before} → ${after}`);
+  }
+  if (target.provider.instance !== thread.provider.instance) {
+    changes.push(`${names.account(thread.provider)} → ${names.account(target.provider)}`);
+  }
+  return `Next message: ${changes.join(", ")}`;
 }
 
 /** The composer's armed line: what happens on send, and that nothing has yet. */
