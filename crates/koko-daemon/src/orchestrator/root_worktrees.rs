@@ -111,6 +111,15 @@ impl Orchestrator {
                 continue;
             }
             clean &= Repo::new(&tree.path).is_clean().await?;
+            // Blocker only, like the main path: the source can be clean, and
+            // force cannot bypass a blocker, so `clean` stays the source state.
+            if let Some(operation) = crate::github::operation_in_progress(Path::new(&tree.path)).await {
+                blockers.push(format!(
+                    "{}: {} in this folder worktree before removing it.",
+                    root.alias,
+                    crate::github::paused_operation_action(&operation)
+                ));
+            }
             let landed = Repo::new(&root.source_path).branch_landing(&tree.branch, "HEAD").await;
             merged &= matches!(landed, Ok(Some(_)));
             let ignored =

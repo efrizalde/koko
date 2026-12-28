@@ -1095,6 +1095,12 @@ pub async fn operation_in_progress(cwd: &Path) -> Option<String> {
     None
 }
 
+/// How a paused operation is ended, for cleanup copy. A bisect ends with
+/// reset; the rest finish or abort.
+pub fn paused_operation_action(operation: &str) -> String {
+    if operation == "bisect" { "reset the bisect".into() } else { format!("finish or abort the {operation}") }
+}
+
 /// Which files a commit would include, for the conflict marker check.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CommitScope {

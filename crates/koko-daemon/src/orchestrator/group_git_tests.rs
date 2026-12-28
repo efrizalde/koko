@@ -459,3 +459,38 @@ async fn a_group_removal_cut_short_is_restored_whole_before_the_next_message() {
     );
     let _ = std::fs::remove_dir_all(&group.fixture.root);
 }
+
+// Inspection requires the lsof or /proc process-ownership backend.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_paused_member_operation_blocks_group_cleanup_without_dirtying_the_source() {
+    let group = Group::new(false);
+    let thread = group.create(true, Some(&["api", "web"])).await;
+    let container = std::path::PathBuf::from(&thread.cwd);
+    let api = container.join("api");
+    let git_dir = std::path::PathBuf::from(group_git(&api, &["rev-parse", "--absolute-git-dir"]));
+    std::fs::create_dir_all(git_dir.join("rebase-merge")).unwrap();
+
+    // Blocker only, like the main path: every source is clean, so the dialog
+    // reads clean and offers no force control that cannot work.
+    let state = group.fixture.orchestrator.worktree_inspect(thread.id).await.unwrap();
+    assert!(state.clean, "the sources are clean: {:?}", state.blockers);
+    assert!(
+        state.blockers.iter().any(|b| b.contains("api: finish or abort the rebase")),
+        "{:?}",
+        state.blockers
+    );
+    assert!(!state.eligible);
+    let error = group
+        .fixture
+        .orchestrator
+        .worktree_remove(methods::WorktreeRemoveParams { thread_id: thread.id, force: true, delete_branch: false })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("finish or abort the rebase"), "{error}");
+    assert!(container.exists() && api.exists(), "force does not bypass the blocker");
+
+    std::fs::remove_dir_all(git_dir.join("rebase-merge")).unwrap();
+    assert!(group.fixture.orchestrator.worktree_inspect(thread.id).await.unwrap().eligible);
+    let _ = std::fs::remove_dir_all(&group.fixture.root);
+}
