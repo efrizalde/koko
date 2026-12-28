@@ -63,6 +63,10 @@ test('depth filter applies immediately and collapsed subtrees fold', () => {
 test('inline heading text decodes entities and escapes', () => {
   expect(inlineHeadingText('Fish &amp; Chips \\#1 &lt;tag&gt;')).toBe('Fish & Chips #1 <tag>')
   expect(inlineHeadingText('snake_case stays, _emphasis_ goes')).toBe('snake_case stays, emphasis goes')
+  expect(inlineHeadingText('A &#X41; &#65;')).toBe('A A A')
+  // Out of range, surrogate, and null references stay as written, never throw.
+  expect(inlineHeadingText('A &#x110000; &#1114112; &#xD800; &#0;')).toBe('A &#x110000; &#1114112; &#xD800; &#0;')
+  expect(outline('# A &#x110000; B')).toEqual([[1, 'A &#x110000; B']])
 })
 
 test('footnote definition labels skip fenced code', () => {
