@@ -231,6 +231,10 @@ function terminalOwns(event: EventPayload): boolean {
     const split = commandChord(id)
     if (split && isCustomized(id) && chordMatches(split, event)) return false
   }
+  for (let n = 1; n <= 9; n++) {
+    const space = commandChord(`space-${n}`)
+    if (space && isCustomized(`space-${n}`) && chordMatches(space, event)) return false
+  }
   if (isMacKeys() || !terminalHasFocus()) return false
   const m = event.modifiers
   return (isPrimaryChord(m) && event.key !== 'tab' && !zoomKey(event)) || isAltOnly(m)

@@ -136,6 +136,20 @@ export const TAB_COMMANDS: readonly BindableCommand[] = [
   { id: 'split-down', label: 'Split down', defaultChord: 'mod+shift+\\', context: 'Thread tabs' },
 ]
 
+/** Picking a space by number (#35): ctrl+1 to ctrl+9 ship on macOS and
+ *  alt+1 to alt+9 elsewhere (Ctrl+number picks tabs there), the ninth
+ *  picking the last space, so a person whose window manager owns them can
+ *  move or unassign each one. A focused terminal keeps a shipped chord
+ *  for its shell; a recorded chord is the explicit override
+ *  (`spaces/keys.ts`). */
+export const SPACE_COMMANDS: readonly BindableCommand[] = Array.from({ length: 9 }, (_, i) => ({
+  id: `space-${i + 1}`,
+  label: `Space ${i + 1}`,
+  defaultChord: `ctrl+${i + 1}`,
+  defaultChordOffMac: `alt+${i + 1}`,
+  context: 'Spaces',
+}))
+
 /** Cycling focus areas (#35): F6 and Shift+F6 ship as defaults, so a person
  *  whose terminal or window manager owns them can move or unassign them.
  *  A focused terminal keeps the shipped chords; an explicit binding is the
@@ -201,7 +215,7 @@ export const EFFORT_COMMANDS: readonly BindableCommand[] = [
 ]
 
 /** Every command Settings › Keyboard lists, unassigned ones included (#35). */
-export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TAB_COMMANDS, ...FOCUS_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS, ...COMPOSER_COMMANDS, ...EFFORT_COMMANDS]
+export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS, ...TAB_COMMANDS, ...SPACE_COMMANDS, ...FOCUS_COMMANDS, ...TURN_COMMANDS, ...THREAD_COMMANDS, ...COMPOSER_COMMANDS, ...EFFORT_COMMANDS]
 
 const COMMANDS = new Map(BINDABLE_COMMANDS.map((command) => [command.id, command]))
 

@@ -1,6 +1,6 @@
 // Bindable commands: chord parsing and matching, built-in collisions, and shipped defaults.
 import { expect, test } from 'bun:test'
-import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, customChordClaim, droppedBindingIds, COMPOSER_COMMANDS, EFFORT_COMMANDS, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, TAB_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sameChord, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
+import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, chordOwners, conflictingCommand, customChordClaim, droppedBindingIds, COMPOSER_COMMANDS, EFFORT_COMMANDS, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, SPACE_COMMANDS, TAB_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sameChord, sanitizeBindings, searchCommands, SELECTION_COMMANDS, THREAD_COMMANDS, TURN_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
 import { setKeyPlatform } from '../platform/keys.ts'
 
 test('chords parse and format round-trip', () => {
@@ -252,7 +252,7 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('new chat').map((command) => command.id)).toEqual(['new-chat'])
   expect(searchCommands('search').map((command) => command.id)).toEqual(['open-search'])
   expect(searchCommands('find').map((command) => command.id)).toEqual(['find-in-thread'])
-  expect(searchCommands('')).toHaveLength(36)
+  expect(searchCommands('')).toHaveLength(45)
 })
 
 test('search matches modifiers and keys in any order, names and symbols alike', () => {
@@ -272,7 +272,7 @@ test('search matches modifiers and keys in any order, names and symbols alike', 
       expect(ids).not.toContain('lower-reasoning-effort')
     }
     // On macOS ctrl is its own key: it finds the literal-Control pair, not Command chords.
-    expect(searchCommands('ctrl').map((command) => command.id)).toEqual(['next-tab', 'previous-tab', 'lower-reasoning-effort', 'raise-reasoning-effort'])
+    expect(searchCommands('ctrl').map((command) => command.id)).toEqual(['next-tab', 'previous-tab', 'space-1', 'space-2', 'space-3', 'space-4', 'space-5', 'space-6', 'space-7', 'space-8', 'space-9', 'lower-reasoning-effort', 'raise-reasoning-effort'])
     expect(searchCommands('⌃⇧,').map((command) => command.id)).toEqual(['lower-reasoning-effort'])
     expect(searchCommands('comma').map((command) => command.id)).toEqual(['open-settings', 'lower-reasoning-effort'])
   } finally {
@@ -680,6 +680,40 @@ test('back and forward ship per platform, listed and rebindable', () => {
     expect(commandChord('go-back')).toBeNull()
     resetAllBindings()
     expect(formatChord(commandChord('go-back')!)).toBe('alt+left')
+  } finally {
+    restoreWin()
+    resetAllBindings()
+  }
+})
+
+test('space numbers ship per platform, listed and rebindable', () => {
+  const restoreMac = setKeyPlatform('darwin')
+  try {
+    resetAllBindings()
+    expect(SPACE_COMMANDS.map(command => command.id)).toEqual(['space-1', 'space-2', 'space-3', 'space-4', 'space-5', 'space-6', 'space-7', 'space-8', 'space-9'])
+    for (let n = 1; n <= 9; n++) {
+      const command = SPACE_COMMANDS.find(entry => entry.id === `space-${n}`)!
+      expect([command.label, command.defaultChord, command.defaultChordOffMac, command.context]).toEqual([`Space ${n}`, `ctrl+${n}`, `alt+${n}`, 'Spaces'])
+      expect(formatChord(commandChord(`space-${n}`)!)).toBe(`ctrl+${n}`)
+      expect(builtinCollision(parseChord(`ctrl+${n}`)!)).toBeNull()
+      expect(chordOwners(parseChord(`ctrl+${n}`)!).commands.map(owner => owner.command.id)).toEqual([`space-${n}`])
+    }
+    expect(searchCommands('space 3').map(command => command.id)).toEqual(['space-3'])
+    setCommandBinding('space-3', 'mod+shift+3')
+    expect(formatChord(commandChord('space-3')!)).toBe('mod+shift+3')
+    setCommandBinding('space-3', null)
+    expect(commandChord('space-3')).toBeNull()
+    resetCommandBinding('space-3')
+    expect(formatChord(commandChord('space-3')!)).toBe('ctrl+3')
+  } finally { restoreMac() }
+  const restoreWin = setKeyPlatform('win32')
+  try {
+    resetAllBindings()
+    for (let n = 1; n <= 9; n++) {
+      expect(formatChord(commandChord(`space-${n}`)!)).toBe(`alt+${n}`)
+      expect(chordOwners(parseChord(`alt+${n}`)!).commands.map(owner => owner.command.id)).toEqual([`space-${n}`])
+    }
+    expect(searchCommands('alt+3').map(command => command.id)).toEqual(['space-3'])
   } finally {
     restoreWin()
     resetAllBindings()
