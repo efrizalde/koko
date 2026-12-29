@@ -1,13 +1,13 @@
 // A video in an agent reply (`![Demo](out/demo.mp4)` on a line of its own, the image syntax): MP4, WebM or MOV. The daemon
 // decodes no video, so the transcript shows a plain card (name, size, ▶) and never plays anything there.
 //
-// - macOS and Windows, a file on this computer: the card plays inline in its reserved frame (expand opens the viewer's frame) around
-//   an embedded web view whose page is only a `<video controls>`, served by the daemon by byte range (`/video/{ticket}`,
-//   `thread_video.rs`). The web view exists only while the viewer is open; the host suspends (macOS) or mutes (Windows)
-//   it while the window is hidden, and closing destroys it.
+// - macOS and Windows, a file on this computer: the card plays inline in its reserved frame around an embedded web view whose
+//   page is only a `<video controls>`, served by the daemon by byte range (`/video/{ticket}`, `thread_video.rs`). Full screen
+//   moves that same web view into the viewer and back, so the video keeps its place, volume and buffer. The host suspends
+//   (macOS) or mutes (Windows) it while the window is hidden, and stopping destroys it.
 // - Linux (the WPE web view is built without GStreamer, `native/wpe/build-wpe.sh`), a video on another machine (a copy is
 //   downloaded first, `actOnThreadFile`) or a web address: the system's player or browser.
-import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 import { formatBytes } from '../../../../packages/koko-client/src/machineUtilities.ts'
@@ -24,7 +24,8 @@ import { Rise, webDocumentEnter } from '../motion/kit.tsx'
 import { Button } from '../kit/Button.tsx'
 import { useControls } from '../kit/controls.ts'
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
-import { BAR, GAP, lightboxRect, PREVIEW_RADIUS, SCRIM } from '../motion/ImageMorph.tsx'
+import { BAR, lightboxBar, lightboxRect, PREVIEW_RADIUS, SCRIM } from '../motion/ImageMorph.tsx'
+import { noteFullscreenLayer } from '../shell/fullscreenLayer.ts'
 import { webHost } from '../native/webview.ts'
 import { WebSurface, WEB_SURFACE_HOST } from '../native/WebSurface.tsx'
 import { useWebLayer, useWebOcclusion } from '../native/web-occlusion.ts'
@@ -38,9 +39,10 @@ import { A } from '../motion/actionGlyphs.ts'
 
 const PLAY = glyph('play')
 const VIDEO = glyph('video-01')
-const EXPAND = glyph('square-arrow-expand-01')
-/** The viewer's frame: 16:9, as large as the image viewer allows. The page letterboxes any other shape in black. */
-const FRAME = { width: 1920, height: 1080 }
+const FULL_SCREEN = glyph('full-screen')
+/** macOS gives a page's full screen a window of its own. WebView2 only fills the web view's box, so on Windows the viewer
+ *  opens and closes with the page's full screen (`playerScript`). */
+const OWN_FULL_SCREEN = process.platform === 'darwin'
 const INLINE_WIDTH = 440
 const INLINE_HEIGHT = 248
 const CACHE_ENTRIES = 256
@@ -145,6 +147,8 @@ export function ThreadVideo({ threadId, source, alt, poster, isVideo = false }: 
   const info = useVideoInfo(threadId, local)
   const [open, setOpen] = useState(false)
   const card = useRef<PublicInstance | null>(null)
+  // Stopped from outside (another video took over): the next play starts in the card.
+  useEffect(() => { if (!playingInline) setOpen(false) }, [playingInline])
   if (!video) return null
   const urlName = (() => {
     if (video.kind !== 'remote') return baseName(video.value)
@@ -162,15 +166,16 @@ export function ThreadVideo({ threadId, source, alt, poster, isVideo = false }: 
     }
     if (video.kind === 'remote') { void openTarget(video.value); return }
     if (!threadId || !local) return
-    if (playsInApp(threadId) && !info.legacy) setOpen(true)
-    else void actOnThreadFile(threadId, local, 'open')
+    void actOnThreadFile(threadId, local, 'open')
   }
+  const fullScreen = canInline && video.kind === 'local'
+  const expandLabel = fullScreen ? 'Full screen' : 'Open externally'
+  const expandIcon = fullScreen ? FULL_SCREEN : A.openFileExternal
   const expand = () => {
+    if (fullScreen) { activateInlineVideo(slotId); setOpen(true); return }
     deactivateInlineVideo(slotId)
-    if (video.kind === 'remote') { void openTarget(video.value); return }
-    if (!threadId || !local) return
-    if (playsInApp(threadId) && !info.legacy) setOpen(true)
-    else void actOnThreadFile(threadId, local, 'open')
+    if (video.kind === 'remote') void openTarget(video.value)
+    else if (threadId && local) void actOnThreadFile(threadId, local, 'open')
   }
   const failure = info.failure
   const safePoster = poster && /^https?:\/\//i.test(poster) ? poster : null
@@ -193,6 +198,9 @@ export function ThreadVideo({ threadId, source, alt, poster, isVideo = false }: 
             slotId={slotId}
             threadId={threadId}
             video={video}
+            label={title}
+            open={open}
+            onOpenChange={setOpen}
           />
         ) : failure ? (
           <div testId="thread-video-failed" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '100%', height: '100%', paddingLeft: 20, paddingRight: 20 }}>
@@ -211,12 +219,12 @@ export function ThreadVideo({ threadId, source, alt, poster, isVideo = false }: 
             </div>
             {(local || video.kind === 'remote') && (
               <div style={{ position: 'absolute', top: 8, right: 8 }}>
-                <Tip label={video.kind === 'local' ? 'Open full player' : 'Open externally'} side="bottom" size={24}>
-                  <div testId="thread-video-expand" role="button" aria-label="Expand video" tabIndex={0}
+                <Tip label={expandLabel} side="bottom" size={24}>
+                  <div testId="thread-video-expand" role="button" aria-label={expandLabel} tabIndex={0}
                     onClick={expand}
                     onKeyDown={(e: { key?: string; preventDefault(): void }) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault(); expand() } }}
                     style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 26, height: 26, borderRadius: 6, backgroundColor: 'rgba(13, 13, 13, 0.65)', cursor: 'pointer', focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }}>
-                    <Icon source={EXPAND} size={13} color="#ffffff" />
+                    <Icon source={expandIcon} size={13} color="#ffffff" />
                   </div>
                 </Tip>
               </div>
@@ -234,25 +242,31 @@ export function ThreadVideo({ threadId, source, alt, poster, isVideo = false }: 
         </div>
         {failure && failure.retryable && <Button size="sm" testId="thread-video-retry" onClick={info.retry}>Retry</Button>}
         {failure && threadId && local && <Button variant="ghost" size="sm" testId="thread-video-reveal" onClick={() => void actOnThreadFile(threadId, local, 'reveal')}>{osLabels().reveal.replace('Reveal', 'Show')}</Button>}
-        {playingInline && !failure && iconButton('thread-video-inline-expand', 'Expand', EXPAND, expand)}
+        {playingInline && !failure && iconButton('thread-video-inline-expand', expandLabel, expandIcon, expand)}
         {playingInline && !failure && iconButton('thread-video-inline-close', 'Stop', N.x, () => {
           deactivateInlineVideo(slotId)
           setTimeout(() => { if (card.current) renderer.focusElement?.(card.current.id) }, 0)
         })}
       </div>
     </div>
-    {open && threadId && local && <VideoViewer threadId={threadId} path={local} label={title} onClose={() => setOpen(false)} finalFocus={() => { if (card.current) renderer.focusElement?.(card.current.id) }} />}
   </Rise>
 }
 
+/** The playing video: one web view, over the card's box or, while `open`, over the viewer's. */
 function InlineVideoFrame({
   slotId,
   threadId,
   video,
+  label,
+  open,
+  onOpenChange,
 }: {
   slotId: string
   threadId: string | null
   video: { kind: 'local' | 'remote'; value: string }
+  label: string
+  open: boolean
+  onOpenChange: (open: boolean) => void
 }) {
   const renderer = useGpuixRequired()
   const layer = useWebLayer()
@@ -263,6 +277,11 @@ function InlineVideoFrame({
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const place = useRef<() => void>(() => {})
+  const seenVisible = useRef(false)
+  /** The card's box as last painted. */
+  const latest = useRef<ElementBoundsEvent | null>(null)
+  const view = useRef({ open, onOpenChange })
+  view.current = { open, onOpenChange }
 
   useEffect(() => {
     setError('')
@@ -301,7 +320,15 @@ function InlineVideoFrame({
         if (event.id !== id || (event.generation !== undefined && event.generation !== generation)) return
         if (event.type === 'created') webDocumentEnter(id, webHost.present)
         if (event.type === 'created' || event.type === 'loaded') place.current()
-        if (event.type === 'message' && event.data?.kind === 'loaded') webHost.post(id, playerScript(player))
+        if (event.type === 'message' && event.data?.kind === 'loaded') {
+          webHost.post(id, playerScript(player))
+          // Best effort: without it the full-screen buttons still work.
+          void webHost.frame(id, DOUBLE_CLICK).catch(() => {})
+        }
+        // Entering opens the viewer, or closes one the card's own button opened; leaving (the controls, Escape) closes it.
+        if (event.type === 'message' && event.data?.kind === 'koko-video-full-screen') view.current.onOpenChange(event.data.on === true && !view.current.open)
+        // An Escape the page left alone (not full screen's own) while it held the keyboard: one press closes the viewer.
+        if (event.type === 'escape' && view.current.open && !kitOverlayOpen()) view.current.onOpenChange(false)
         if (event.type === 'failed' || event.type === 'terminated') setError('Video playback stopped.')
       })
       generation = webHost.create(id, opened.url, 'visual')
@@ -318,94 +345,64 @@ function InlineVideoFrame({
   }, [slotId, threadId, video.kind, video.value, attempt])
 
   useEffect(() => {
-    if (!doc || !box.current) return
-    let latest: ElementBoundsEvent | undefined
-    let seenVisible = false
+    if (!doc || open || !box.current) return
     place.current = () => {
-      const at = latest?.rect, clip = latest?.clippedRect
+      const at = latest.current?.rect, clip = latest.current?.clippedRect
       if (!at || !clip || clip.width < 24 || clip.height < 24) {
         webHost.hide(doc)
-        if (seenVisible) deactivateInlineVideo(slotId)
+        if (seenVisible.current) deactivateInlineVideo(slotId)
         return
       }
-      seenVisible = true
-      webHost.place(doc, at, clip, { width: at.width, height: at.height, scale: 1, left: 0, top: 0, radius: 10, roundedClips: latest?.roundedClips, slot }, true, layer)
+      seenVisible.current = true
+      webHost.place(doc, at, clip, { width: at.width, height: at.height, scale: 1, left: 0, top: 0, radius: 10, roundedClips: latest.current?.roundedClips, slot, panel: true }, true, layer)
     }
-    const stop = observeElementBounds(renderer, box.current.id, bounds => { latest = bounds; place.current() })
-    return () => { stop(); place.current = () => {}; webHost.hide(doc) }
-  }, [renderer, doc, layer, slot, slotId])
+    // Back from the viewer: into the card at once, not when its next paint reports.
+    if (latest.current) place.current()
+    const stop = observeElementBounds(renderer, box.current.id, bounds => { latest.current = bounds; place.current() })
+    // Not hidden here: the viewer takes the page over as it plays, and stopping destroys it.
+    return () => { stop(); place.current = () => {} }
+  }, [renderer, doc, layer, slot, slotId, open])
 
-  return <div testId="thread-video-inline" ref={box} style={{ width: '100%', height: '100%', backgroundColor: '#000', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, ...WEB_SURFACE_HOST }}>
+  return <div testId="thread-video-inline" ref={box} tabIndex={-1} style={{ width: '100%', height: '100%', backgroundColor: '#000', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, ...WEB_SURFACE_HOST }}>
     {doc && !error && <WebSurface id={doc} slot={slot} />}
     {error && <Label color="rgba(255, 255, 255, 0.8)" size={12} lineHeight={16} style={{ textAlign: 'center', paddingLeft: 20, paddingRight: 20 }}>{error}</Label>}
     {error && <Button size="sm" testId="thread-video-inline-retry" onClick={() => { setDoc(null); setAttempt(attempt + 1) }}>Retry</Button>}
+    {open && threadId && <VideoViewer threadId={threadId} path={video.value} label={label} doc={doc} error={error} place={place} onClose={() => onOpenChange(false)} finalFocus={() => { if (box.current) renderer.focusElement?.(box.current.id) }} />}
   </div>
 }
 
 /** The page's frame gains what the host's wrapper leaves out (sound may start on its own, and the controls' full-screen
  *  button works), then loads the player itself: the wrapper first shows the same page without the video (`?hold`), so
- *  the video loads once. */
-export function playerScript(url: string): string {
-  return `{const f=document.querySelector('iframe');if(f&&!f.dataset.kokoVideo){f.dataset.kokoVideo='1';f.setAttribute('allow','autoplay; fullscreen');f.allowFullscreen=true;f.src=${JSON.stringify(url).replaceAll('<', '\\u003c')}}}`
+ *  the video loads once. Without a full screen of its own (`OWN_FULL_SCREEN`), the page says when it enters and leaves it. */
+export function playerScript(url: string, ownFullScreen = OWN_FULL_SCREEN): string {
+  const report = ownFullScreen ? '' : `document.addEventListener('fullscreenchange',()=>window.webkit.messageHandlers.koko.postMessage({kind:'koko-video-full-screen',on:!!document.fullscreenElement}));`
+  return `{const f=document.querySelector('iframe');if(f&&!f.dataset.kokoVideo){f.dataset.kokoVideo='1';f.setAttribute('allow','autoplay; fullscreen');f.allowFullscreen=true;${report}f.src=${JSON.stringify(url).replaceAll('<', '\\u003c')}}}`
 }
 
-/** The open video: the image viewer's scrim and toolbar around the player page, on its own top layer. */
-export function VideoViewer({ threadId, path, label, onClose, finalFocus }: { threadId: string; path: string; label: string; onClose: () => void; finalFocus?: () => void }) {
+/** A double click on the picture, clear of the controls at the bottom, enters full screen; Chromium's controls leave it out. */
+const DOUBLE_CLICK = `(()=>{const v=document.querySelector('video');if(v)v.addEventListener('dblclick',e=>{if(e.offsetY<v.clientHeight-72)v.requestFullscreen()});return !!v})()`
+
+/** The viewer closed by its own bar, scrim or Escape: the page leaves full screen with it. */
+const LEAVE_FULL_SCREEN = 'if(document.fullscreenElement)document.exitFullscreen().catch(()=>{})'
+
+/** The video in full: the image viewer's scrim and toolbar around the card's own web view (`doc`), on its own top layer. */
+function VideoViewer({ threadId, path, label, doc, error, place, onClose, finalFocus }: { threadId: string; path: string; label: string; doc: string | null; error: string; place: RefObject<() => void>; onClose: () => void; finalFocus: () => void }) {
+  useEffect(() => {
+    noteFullscreenLayer(true)
+    return () => noteFullscreenLayer(false)
+  }, [])
   const t = useTheme()
   const renderer = useGpuixRequired()
-  useTranscriptRowLease(true)
   const window = useNativeWindowSize()
-  const rect = lightboxRect(window, FRAME)
+  // All the room there is: the page letterboxes the video in black.
+  const rect = lightboxRect(window, null)
+  const bar = lightboxBar(window, rect)
   const web = useWebOcclusion(undefined, 0, 0.6)
   const box = useRef<PublicInstance | null>(null)
   const root = useRef<PublicInstance | null>(null)
-  const [doc, setDoc] = useState<string | null>(null)
-  const [error, setError] = useState('')
   const focus = useRef(finalFocus)
   focus.current = finalFocus
-  useLayoutEffect(() => () => { queueMicrotask(() => { try { focus.current?.() } catch { /* Window closed. */ } }) }, [])
-  const place = useRef<() => void>(() => {})
-  const closeRef = useRef(onClose)
-  closeRef.current = onClose
-
-  // The ticket, the page and the web view live exactly as long as the viewer. One that could not open because the machine
-  // was away opens once it is back; a connection blip never reloads a video that plays.
-  const live = useThreadLive(threadId)
-  const reopen = error ? live : true
-  useEffect(() => {
-    let client: ReturnType<typeof requireThreadClient>
-    try { client = requireThreadClient(threadId) } catch (e) { setError(problemSentence(e, { action: 'play the video' })); return }
-    setError('')
-    let alive = true, id = '', ticket = '', page: DaemonPage | null = null, stop = () => {}
-    void client.call('threads.videos.get', { thread_id: threadId, path, play: true }).then(async result => {
-      if (!alive || !result.ticket) return
-      ticket = result.ticket
-      const opened = await client.openPage(`/video/${encodeURIComponent(ticket)}?hold`)
-      if (!alive) { opened.close(); return }
-      page = opened
-      const player = opened.url.replace(/\?hold$/, '')
-      id = `video:${ticket}`
-      let generation = 0
-      stop = webHost.subscribe(event => {
-        if (event.id !== id || (event.generation !== undefined && event.generation !== generation)) return
-        if (event.type === 'created') webDocumentEnter(id, webHost.present)
-        if (event.type === 'created' || event.type === 'loaded') place.current()
-        // An Escape the page left alone (not fullscreen's own) while it held the keyboard: one press closes the viewer.
-        if (event.type === 'escape' && !kitOverlayOpen()) closeRef.current()
-        if (event.type === 'message' && event.data?.kind === 'loaded') webHost.post(id, playerScript(player))
-        if (event.type === 'failed' || event.type === 'terminated') setError('The video stopped. Close it and open it again.')
-      })
-      generation = webHost.create(id, opened.url, 'visual')
-      setDoc(id)
-    }).catch(failure => { if (alive) setError(videoFailure(failure)?.reason ?? 'Update Koko on that machine to play videos here.') })
-    return () => {
-      alive = false
-      stop()
-      if (id) webHost.destroy(id)
-      page?.close()
-      if (ticket) void client.call('previews.close', { ticket }).catch(() => {})
-    }
-  }, [threadId, path, reopen])
+  useLayoutEffect(() => () => { queueMicrotask(() => { try { focus.current() } catch { /* Window closed. */ } }) }, [])
 
   // The page sits over the frame's box, above the scrim's cut-out (`web.layer`).
   useEffect(() => {
@@ -413,35 +410,33 @@ export function VideoViewer({ threadId, path, label, onClose, finalFocus }: { th
     let latest: ElementBoundsEvent | undefined
     place.current = () => {
       const at = latest?.rect, clip = latest?.clippedRect
-      if (!at || !clip) { webHost.hide(doc); return }
-      webHost.place(doc, at, clip, { width: at.width, height: at.height, scale: 1, left: 0, top: 0, radius: PREVIEW_RADIUS }, true, web.layer)
+      if (at && clip) webHost.place(doc, at, clip, { width: at.width, height: at.height, scale: 1, left: 0, top: 0, radius: PREVIEW_RADIUS, panel: true }, true, web.layer)
     }
     const stop = observeElementBounds(renderer, box.current.id, bounds => { latest = bounds; place.current() })
-    return () => { stop(); place.current = () => {}; webHost.hide(doc) }
-  }, [renderer, doc, web.layer])
+    return () => { stop(); place.current = () => {}; webHost.post(doc, LEAVE_FULL_SCREEN) }
+  }, [renderer, doc, web.layer, place])
 
-  const close = () => onClose()
   return (
     <anchored backdrop={{ blur: 0 }} position={{ x: 0, y: 0 }} fit="snap" snapMargin={0} deferred priority={4} occlude>
       <div testId={web.id} style={{ display: 'flex' }}>
         <div ref={root} testId="video-viewer" tabIndex={0} autoFocus
           onKeyDown={(e: { key?: string; modifiers?: { shift?: boolean }; preventDefault(): void; stopPropagation?(): void }) => {
             // Escape closes, as in the image viewer; the keys it takes stop here (an empty composer's Escape cancels a turn).
-            if (e.key === 'escape' && !kitOverlayOpen()) { e.preventDefault(); e.stopPropagation?.(); close() }
+            if (e.key === 'escape' && !kitOverlayOpen()) { e.preventDefault(); e.stopPropagation?.(); onClose() }
             else if (e.key === 'tab' && root.current) { e.preventDefault(); (e.modifiers?.shift ? renderer.focusPreviousWithin : renderer.focusNextWithin)?.call(renderer, root.current.id) }
           }}
           style={{ position: 'relative', width: window.width, height: window.height }}>
-          <div testId="video-viewer-scrim" onClick={close} style={{ position: 'absolute', left: 0, top: 0, width: window.width, height: window.height, backgroundColor: SCRIM }} />
+          <div testId="video-viewer-scrim" onClick={onClose} style={{ position: 'absolute', left: 0, top: 0, width: window.width, height: window.height, backgroundColor: SCRIM }} />
           <div ref={box} testId="video-viewer-frame"
             style={{ position: 'absolute', left: rect.x, top: rect.y, width: rect.width, height: rect.height, borderRadius: PREVIEW_RADIUS, backgroundColor: '#000', display: 'flex', alignItems: 'center', justifyContent: 'center', paddingLeft: 24, paddingRight: 24,
               boxShadow: { offsetX: 0, offsetY: 16, blurRadius: 50, spreadRadius: -12, color: 'rgba(0, 0, 0, 0.6)' } }}>
             {error && <div testId="video-viewer-error"><Label color="rgba(255, 255, 255, 0.8)" size={13} lineHeight={18}>{error}</Label></div>}
           </div>
-          <div testId="video-viewer-bar" style={{ position: 'absolute', left: rect.x, top: rect.y - BAR - GAP, width: rect.width, height: BAR, display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: 116, borderRadius: 14, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
+          <div testId="video-viewer-bar" style={{ position: 'absolute', left: bar.x, top: bar.y, width: bar.width, height: BAR, display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: 116, borderRadius: 14, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
             <Label color={t.text} size={13} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{label}</Label>
             <BarButton label="Copy file" testId="video-viewer-copy-file" right={80} onPress={() => void actOnThreadFile(threadId, path, 'copy')} icon={A.copyFile} />
             <BarButton label={osLabels().reveal.replace('Reveal', 'Show')} testId="video-viewer-reveal" right={44} onPress={() => void actOnThreadFile(threadId, path, 'reveal')} icon={N.folderOpen} />
-            <BarButton label="Close" testId="video-viewer-close" right={8} onPress={close} icon={A.closeDialog} />
+            <BarButton label="Close" testId="video-viewer-close" right={8} onPress={onClose} icon={A.closeDialog} />
           </div>
         </div>
       </div>
