@@ -3282,7 +3282,7 @@ export function ComposerView(input: ComposerViewProps) {
                   {error}
                 </Label>
                 {canResetBranch && (
-                  <Button testId="composer-use-current" size="sm" icon={G.reset} motion="useCurrentBranch" style={{ alignSelf: 'flex-start' }}
+                  <Button testId="composer-use-current" size="sm" icon={G.reset} motion="resetDefaults" style={{ alignSelf: 'flex-start' }}
                     onClick={() => { patchDraft({ baseBranch: null }, pane.id); focusEditor() }}>
                     Use current branch
                   </Button>
