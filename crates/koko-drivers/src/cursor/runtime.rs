@@ -481,7 +481,7 @@ for line in sys.stdin:
         assert_eq!(previous_version(&context).as_deref(), Some("1.2.0"));
         // Model discovery says what happened instead of "isn't installed", without starting Node.
         let error = reason_of(probe(&context).await.unwrap_err());
-        assert!(error.contains("SDK 1.2.0") && error.contains(SDK_VERSION) && error.contains("Update it"), "{error}");
+        assert!(error.contains("SDK 1.2.0") && error.contains(SDK_VERSION) && error.contains("to update it"), "{error}");
         // An explicit directory is the only SDK Koko looks at.
         let explicit = ProbeContext {
             env: std::collections::BTreeMap::from([
@@ -531,7 +531,7 @@ out.mkdir(parents=True, exist_ok=True)
         assert!(!installed(&context));
         assert_eq!(previous_version(&context).as_deref(), Some("1.2.0"));
         let err = reason_of(probe(&context).await.unwrap_err());
-        assert!(err.contains("SDK 1.2.0") && err.contains(SDK_VERSION) && err.contains("Update it"), "{err}");
+        assert!(err.contains("SDK 1.2.0") && err.contains(SDK_VERSION) && err.contains("to update it"), "{err}");
 
         let destination = install(&context).await.unwrap();
         assert_eq!(destination, home.path().join(".koko/cache/cursor-sdk").join(SDK_VERSION));
