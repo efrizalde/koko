@@ -131,6 +131,8 @@ export function agentCommand(kind: ProviderKind, mode: 'install' | 'login' | 'up
   if (kind === 'muse' && mode === 'install') {
     return platform === 'win32' ? 'irm https://dev.meta.ai/install.ps1 | iex' : 'curl -fsSL https://dev.meta.ai/install.sh | bash'
   }
+  // Grok Build's installer is also how it is installed again by hand.
+  if (kind === 'grok-build' && mode !== 'login') return platform === 'win32' ? 'irm https://x.ai/cli/install.ps1 | iex' : 'curl -fsSL https://x.ai/cli/install.sh | bash'
   const packages: Partial<Record<ProviderKind, string>> = {
     'claude-code': '@anthropic-ai/claude-code', codex: '@openai/codex', opencode: 'opencode-ai', pi: '@earendil-works/pi-coding-agent', omp: '@oh-my-pi/pi-coding-agent',
   }

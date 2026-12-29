@@ -56,6 +56,10 @@ pub enum Source {
         package: String,
         cask: bool,
     },
+    /// An app of Scoop's main bucket.
+    Scoop {
+        app: &'static str,
+    },
     /// Cursor publishes no feed; its install script names the version it installs.
     CursorInstallPage {
         windows: bool,
@@ -87,6 +91,7 @@ impl Source {
             Source::Npm { package } => vec![format!("https://registry.npmjs.org/{package}/latest")],
             Source::Homebrew { package, cask: false } => vec![format!("https://formulae.brew.sh/api/formula/{package}.json")],
             Source::Homebrew { package, cask: true } => vec![format!("https://formulae.brew.sh/api/cask/{package}.json")],
+            Source::Scoop { app } => vec![format!("https://raw.githubusercontent.com/ScoopInstaller/Main/master/bucket/{app}.json")],
             Source::CursorInstallPage { windows: false } => vec!["https://cursor.com/install".into()],
             Source::CursorInstallPage { windows: true } => vec!["https://cursor.com/install?win32=true".into()],
         }
@@ -101,9 +106,12 @@ impl Source {
         let version = match self {
             Source::ClaudeNative { .. } | Source::Grok { .. } => Some(body.trim().to_string()),
             Source::CodexStandalone => field(&json()?, &["tag_name"]),
-            Source::Antigravity { .. } | Source::PiManaged | Source::OpencodeV1 | Source::OpencodeV2 | Source::Npm { .. } => {
-                field(&json()?, &["version"])
-            }
+            Source::Antigravity { .. }
+            | Source::PiManaged
+            | Source::OpencodeV1
+            | Source::OpencodeV2
+            | Source::Npm { .. }
+            | Source::Scoop { .. } => field(&json()?, &["version"]),
             // `1.5.5-R11585.1`; `muse --version` leads with the version alone.
             Source::Muse => field(&json()?, &["version"]).map(|v| v.split("-R").next().unwrap_or_default().to_string()),
             Source::OmpScript { .. } => field(&json()?, &["build", "version"]),
@@ -145,9 +153,9 @@ fn looks_like_version(text: &str) -> bool {
 }
 
 /// The version in a CLI's `--version` line: `2.1.300 (Claude Code)`, `codex-cli 0.50.0`, `rust-v0.50.0`,
-/// `2026.11.17-f532c45`.
+/// `omp/19.8.16`, `2026.11.17-f532c45`.
 pub fn version_token(line: &str) -> Option<String> {
-    line.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | '"' | '\''))
+    line.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | '/' | '"' | '\''))
         .map(strip_prefix)
         .find(|token| looks_like_version(token))
         .map(str::to_string)
@@ -225,7 +233,16 @@ pub fn update_available(kind: ProviderKind, latest: &str, installed: &str) -> bo
             return false;
         }
     }
-    is_newer(latest, installed)
+    is_newer(latest, published(kind, installed))
+}
+
+/// The part of a `--version` line its feed counts in. Grok Build numbers its unified CLI apart from what it publishes and
+/// names both, `grok 2.0.31 (6601fc1d2a9d, public 1.0.122) [unified]`, and its feed names the published one.
+fn published(kind: ProviderKind, installed: &str) -> &str {
+    match installed.split_once("public ") {
+        Some((_, public)) if kind == ProviderKind::GrokBuild => public,
+        _ => installed,
+    }
 }
 
 const VERSION_MANAGERS: [&str; 4] = ["/nix/store/", "/.local/share/mise/", "/.asdf/", "/.local/share/rtx/"];
@@ -295,9 +312,17 @@ pub fn detect(kind: ProviderKind, binary: &Path, places: &Places) -> Install {
     if let Some((_, package, cask)) = crate::update::brew_package(kind, &canonical) {
         return Install::new(HarnessInstall::Homebrew, Some(Source::Homebrew { package, cask }));
     }
+    if let Some((root, app)) = crate::update::scoop_app(kind, binary) {
+        let main = root.join("buckets/main/bucket").join(format!("{app}.json")).is_file();
+        return Install::new(HarnessInstall::Scoop, main.then_some(Source::Scoop { app }));
+    }
     if let Some(package) = npm_package(kind) {
         // A symlink into `node_modules/<package>`, or a Windows `.cmd` shim beside its `node_modules`.
-        let beside = binary.parent().is_some_and(|dir| dir.join("node_modules").join(package).is_dir());
+        // Bun's launcher in `.bun/bin` is a program of its own on Windows, with the package in `.bun/install`.
+        let beside = binary.parent().is_some_and(|dir| {
+            dir.join("node_modules").join(package).is_dir()
+                || (dir.ends_with(".bun/bin") && dir.with_file_name("install/global/node_modules").join(package).is_dir())
+        });
         if resolved.contains(&format!("/node_modules/{package}/")) || beside {
             let source = if kind == ProviderKind::Opencode { Source::OpencodeV1 } else { Source::Npm { package: package.into() } };
             return Install::new(HarnessInstall::Npm, Some(source));
@@ -307,7 +332,11 @@ pub fn detect(kind: ProviderKind, binary: &Path, places: &Places) -> Install {
     let under_home = |relative: &str| home.is_some_and(|home| within(&resolved, &home.join(relative)));
     let windows = places.os == "windows";
     let source = match kind {
-        ProviderKind::ClaudeCode if under_home(".local/share/claude/versions/") => {
+        // On Windows the native installer copies the program to `.local\bin` instead of linking it there.
+        ProviderKind::ClaudeCode
+            if under_home(".local/share/claude/versions/")
+                || (windows && under_home(".local/bin") && home.is_some_and(|home| home.join(".local/share/claude/versions").is_dir())) =>
+        {
             return Install::new(HarnessInstall::Native, Some(Source::ClaudeNative { channel: claude_channel(home) }));
         }
         ProviderKind::Codex if resolved.contains("/.codex/packages/standalone/") => {
@@ -641,9 +670,52 @@ mod tests {
         assert_eq!(version_token("codex-cli 0.167.0").as_deref(), Some("0.167.0"));
         assert_eq!(version_token("2.1.327 (Claude Code)").as_deref(), Some("2.1.327"));
         assert_eq!(version_token("SDK 1.0.13").as_deref(), Some("1.0.13"));
+        assert!(update_available(ProviderKind::Omp, "19.8.16", "omp/19.8.12"));
+        assert!(!update_available(ProviderKind::Omp, "19.8.16", "omp/19.8.16"));
         assert!(update_available(ProviderKind::Opencode, "1.14.3", "1.14.0"));
         assert!(!update_available(ProviderKind::Opencode, "2.0.1", "1.14.0"), "OpenCode 2 is another line");
         assert!(update_available(ProviderKind::Codex, "0.170.0", "codex-cli 0.167.0"));
+        // Grok Build's own number runs ahead of the one it publishes; the feed names the published one.
+        let grok = "grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]";
+        assert!(update_available(ProviderKind::GrokBuild, "1.0.122", grok));
+        assert!(!update_available(ProviderKind::GrokBuild, "1.0.116", grok));
+        assert!(update_available(ProviderKind::GrokBuild, "0.1.208", "grok 0.1.207"));
+    }
+
+    #[test]
+    fn windows_copies_bun_launchers_and_scoop_apps_have_a_feed() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let places = Places { home: Some(home.clone()), local_app_data: None, grok_home: None, os: "windows", arch: "x86_64" };
+        // Claude Code's native installer copies the newest version to `.local\bin`.
+        let claude = home.join(".local/bin/claude.exe");
+        file(&claude);
+        assert_eq!(
+            detect(ProviderKind::ClaudeCode, &claude, &places).source,
+            None,
+            "a copy with no versions folder is not the installer's"
+        );
+        file(&home.join(".local/share/claude/versions/2.1.358"));
+        assert_eq!(
+            detect(ProviderKind::ClaudeCode, &claude, &places),
+            Install::new(HarnessInstall::Native, Some(Source::ClaudeNative { channel: "latest".into() }))
+        );
+        let omp = home.join(".bun/bin/omp.exe");
+        file(&omp);
+        file(&home.join(".bun/install/global/node_modules/@oh-my-pi/pi-coding-agent/package.json"));
+        assert_eq!(detect(ProviderKind::Omp, &omp, &places).method, HarnessInstall::Npm);
+        let scoop = root.path().join("scoop");
+        let opencode = scoop.join("apps/opencode/current/opencode.exe");
+        for path in [&opencode, &scoop.join("shims/scoop.cmd")] {
+            file(path);
+        }
+        assert_eq!(
+            detect(ProviderKind::Opencode, &opencode, &places),
+            Install::new(HarnessInstall::Scoop, None),
+            "not from the main bucket"
+        );
+        file(&scoop.join("buckets/main/bucket/opencode.json"));
+        assert_eq!(detect(ProviderKind::Opencode, &opencode, &places).source, Some(Source::Scoop { app: "opencode" }));
     }
 
     /// Every feed against its live endpoint: `cargo test -p koko-drivers latest::tests::live -- --ignored --nocapture`.

@@ -5760,6 +5760,12 @@ pub struct HarnessUpdate {
     /// When the version check last asked the feed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_checked_at: Option<DateTime<Utc>>,
+    /// When the updater that is running now started. Absent unless `status` is `updating`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<DateTime<Utc>>,
+    /// How far the running step is, for an updater that prints a percentage. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_percent: Option<u8>,
 }
 
 impl HarnessUpdate {
@@ -5775,6 +5781,8 @@ impl HarnessUpdate {
             update_available: false,
             install: None,
             latest_checked_at: None,
+            started_at: None,
+            progress_percent: None,
         }
     }
 }
@@ -5793,6 +5801,8 @@ pub enum HarnessInstall {
     Npm,
     /// A Homebrew formula or cask.
     Homebrew,
+    /// A Scoop app (Windows).
+    Scoop,
     /// nix, mise, asdf or rtx: updated through the version manager.
     VersionManager,
     /// A custom binary or a layout Koko does not recognise.

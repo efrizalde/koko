@@ -133,6 +133,9 @@ pub mod features {
     /// follow-up pauses on its own while later ones still send.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].
     pub const QUEUE_PAUSE_V1: &str = "queue.pause.v1";
+    /// `harness_updates.check` and `harness_updates.cancel`.
+    /// A daemon feature, not a network one, so it is not part of [`ALL`].
+    pub const HARNESS_UPDATE_CONTROL_V1: &str = "harness.update.control.v1";
     /// The daemon hands a Pal chat's queued message into the running turn
     /// itself, so clients offer no Steer for it.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].

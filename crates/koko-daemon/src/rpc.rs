@@ -124,6 +124,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::QUEUE_EDIT_LOCK_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_HOLD_V1.to_string());
                     features.push(koko_protocol::features::QUEUE_PAUSE_V1.to_string());
+                    features.push(koko_protocol::features::HARNESS_UPDATE_CONTROL_V1.to_string());
                     features.push(koko_protocol::features::PAL_QUEUE_JOIN_V1.to_string());
                     features.push(koko_protocol::features::TERMINAL_VISIBILITY_V1.to_string());
                     features.push(koko_protocol::features::ACCOUNT_WAIT_CONTINUE_V1.to_string());
@@ -489,6 +490,17 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let record = state.harness_updates.request(&state.store, p.kind).map_err(|refused| bad(refused.into()))?;
             crate::harness_updates::spawn_tick(state);
             ok(record)
+        }
+        HarnessUpdatesCheck::NAME => {
+            let unreachable = crate::harness_updates::check_now(state).await;
+            ok(HarnessUpdatesCheckResult { updates: state.harness_updates.list(), unreachable })
+        }
+        HarnessUpdatesCancel::NAME => {
+            let p: HarnessUpdateParams = parse(params)?;
+            ok(state
+                .harness_updates
+                .cancel(&state.store, p.kind)
+                .ok_or_else(|| bad(crate::orchestrator::AgentUpdateRefused::Disabled { kind: p.kind }.into()))?)
         }
         HarnessUpdatesRunAll::NAME => {
             let p: HarnessUpdatesRunAllParams = parse_or_default(params)?;

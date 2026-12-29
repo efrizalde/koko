@@ -57,6 +57,8 @@ expression: names
 - threads.switch_continue
 - harness_updates.list
 - harness_updates.run
+- harness_updates.check
+- harness_updates.cancel
 - harness_updates.run_all
 - helper_models.health
 - daemon_update.status

@@ -4,7 +4,7 @@
 // terminal, removing it) is in the row's ··· menu and opens under the row. The agents you can add list popular ones first,
 // each with Install; the confirmation says in plain words what Koko will do. The daemon installs at the registry's exact
 // version and never updates by itself.
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { SkeletonRows } from './skeletons.tsx'
 import { ACP_AGENTS_FEATURE, type AcpAgentSummary, type AcpAuthEnvVar, type AcpRegistryAgent, type TerminalInfo } from '../../../../packages/koko-client/src/types.ts'
 import { describe } from '../problems/describe.ts'
@@ -54,11 +54,13 @@ const SECRET_REFERENCE = 'koko-secret:'
 /** "this computer", or the connected machine's name in a sentence. */
 const where = () => (activeEnvironment().local ? 'this computer' : 'the connected computer')
 
-export function AcpAgents() {
+/** `checks` counts the page's checks for updates: each one reads the added agents again. */
+export function AcpAgents({ checks }: { checks: number }) {
   const disabledProviders = useSettings().settings?.disabled_providers
   const info = useResource('daemon.info', {})
   const supported = !!info.data?.features?.includes(ACP_AGENTS_FEATURE)
   const list = useResource('acp.agents.list', { probe: true }, supported)
+  useEffect(() => { if (checks > 0) list.refresh() }, [checks])
   const icons = useAcpIcons((list.data?.agents ?? []).map((agent) => agent.agent.registry_id))
   if (!info.data) return null
   if (!supported) {

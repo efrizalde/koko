@@ -2511,6 +2511,11 @@ impl Orchestrator {
         Ok(released)
     }
 
+    /// How many chats are running on `kind` or waiting for an answer: what an update of it waits for.
+    pub fn running_chats(&self, kind: ProviderKind) -> Result<usize> {
+        Ok(self.inner.store.threads_running()?.iter().filter(|thread| thread.provider.kind == kind).count())
+    }
+
     /// The write guard prevents sends and one-shot jobs from racing an update.
     /// Dropping it records how the update ended in the gate (see
     /// [`HarnessUpdateGuard`]) and wakes the queue worker.

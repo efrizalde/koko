@@ -160,6 +160,8 @@ fn main() {
 
     method::<HarnessUpdatesList>(&mut methods);
     method::<HarnessUpdatesRun>(&mut methods);
+    method::<HarnessUpdatesCheck>(&mut methods);
+    method::<HarnessUpdatesCancel>(&mut methods);
     method::<HarnessUpdatesRunAll>(&mut methods);
     method::<HelperModelsHealth>(&mut methods);
     method::<DaemonUpdateStatusMethod>(&mut methods);
