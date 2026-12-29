@@ -426,7 +426,7 @@ impl Orchestrator {
     /// Adopt the prewarmed session for `thread`'s first turn when its start
     /// is identical to the prediction. Anything else discards the prewarm
     /// and reports a miss; the caller then starts normally.
-    pub(super) async fn adopt_prewarm(&self, thread: &Thread) -> (Option<Arc<LiveSession>>, PrewarmOutcome) {
+    pub(super) async fn adopt_prewarm(&self, thread: &Thread, startup_turn: Option<TurnId>) -> (Option<Arc<LiveSession>>, PrewarmOutcome) {
         // A spawn still in flight is the head start itself: wait for it to
         // land rather than starting a second session beside it. It settles
         // into `Ready`, or removes itself on failure.
@@ -445,6 +445,9 @@ impl Orchestrator {
             match waiting {
                 Some(mut done) => {
                     waited = true;
+                    if let Some(turn_id) = startup_turn {
+                        self.begin_session_startup(thread, turn_id, methods::SessionStartupPhase::Starting);
+                    }
                     // A spawn that never settles must not hold the turn
                     // hostage: discard it and start cold instead.
                     if tokio::time::timeout(RELEASE_WAIT, done.wait_for(|settled| *settled)).await.is_err() {
@@ -481,12 +484,19 @@ impl Orchestrator {
         // session, and replay the rest ahead of the live stream in order.
         let mut detached = detached;
         let mut buffered = Vec::new();
+        let mut buffered_ready = false;
         while let Ok(event) = detached.events.try_recv() {
             if matches!(event, DriverEvent::Exited { .. }) {
                 self.close_detached(&prewarm.predicted, detached).await;
                 return (None, PrewarmOutcome::Miss { reason: "failed" });
             }
+            if matches!(event, DriverEvent::SessionBound { .. } | DriverEvent::ResponseStarted) {
+                buffered_ready = true;
+            }
             buffered.push(event);
+        }
+        if buffered_ready {
+            detached.live.provider_ready.store(true, Ordering::Release);
         }
         if !buffered.is_empty() {
             let (sender, receiver) = tokio::sync::mpsc::channel(1024);
@@ -503,6 +513,11 @@ impl Orchestrator {
                     }
                 }
             });
+        }
+        if !detached.live.provider_ready.load(Ordering::Acquire)
+            && let Some(turn_id) = startup_turn
+        {
+            self.begin_session_startup(thread, turn_id, methods::SessionStartupPhase::Starting);
         }
         match self.install_session(thread, detached).await {
             Ok(live) => {

@@ -815,6 +815,7 @@ impl Orchestrator {
             browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: std::sync::atomic::AtomicBool::new(false),
+            provider_ready: std::sync::atomic::AtomicBool::new(false),
             retained: std::sync::atomic::AtomicBool::new(false),
             catalog_broken: std::sync::atomic::AtomicBool::new(false),
             stop_cleanup: std::sync::atomic::AtomicBool::new(false),

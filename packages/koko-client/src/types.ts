@@ -2778,6 +2778,22 @@ export interface ProjectsInstructionsCreateResult {
 
 export const THREADS_WORKSPACE_PROGRESS_NOTIFICATION = "threads.workspace_progress";
 
+export const THREADS_SESSION_PROGRESS_NOTIFICATION = "threads.session_progress";
+
+export type SessionStartupPhase = "starting" | "waking";
+
+/** Transient progress while a turn starts a fresh provider process or wakes a saved one. Keep only the newest per thread; clear it on `finished`. */
+export interface ThreadsSessionProgress {
+  thread_id: ThreadId;
+  turn_id: TurnId;
+  provider: ProviderKind;
+  /** Configured name for a custom ACP agent (`provider === "acp"`); absent for built-ins. */
+  provider_name?: string | null;
+  phase: SessionStartupPhase;
+  /** Startup ended (provider ready, failed, or cancelled): clear this thread's startup state. */
+  finished?: boolean;
+}
+
 /** Transient progress while a thread's worktrees are prepared (`total: 1` for single-repo threads). Keep only the newest per thread; clear it on `finished`. */
 export interface ThreadsWorkspaceProgress {
   thread_id: ThreadId;

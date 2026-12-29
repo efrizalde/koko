@@ -40,6 +40,7 @@ import { forgetOriginChild, forgetThreadTranscript, getClient, getState, noteCon
 import { DEFAULT_FILTER, getNav, setNav, subscribeNav, type NavState } from './store.ts'
 import { followSpaces, loadSpaces } from '../spaces/store.ts'
 import { followWorkspaceProgress } from '../groups/store.ts'
+import { followSessionProgress } from '../transcript/sessionProgress.ts'
 import { gpuixConfigDir } from '../platform/os.ts'
 import { rememberedActivitySections } from '../sidebar/activity.ts'
 import { toast } from '../shell/toasts.tsx'
@@ -579,6 +580,7 @@ export function startLive() {
   }))
   stops.push(followSpaces())
   stops.push(followWorkspaceProgress())
+  stops.push(followSessionProgress())
   stops.push(startAttentionClock())
   stops.push(client.onNotification(USAGE_LIMITS_CHANGED_NOTIFICATION, (params) => applyLimits(params as UsageLimitsResult)))
   // Manual unread marks are the daemon's (#50): the whole list arrives on

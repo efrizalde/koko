@@ -109,6 +109,9 @@ import {
 import { CONTENT_MAX_WIDTH, gutter, radius, space, useTheme } from "../../src/ui/theme";
 import { PREPARING_WORKTREE } from "../../../../packages/koko-client/src/newChat";
 import { waitingLabel } from "../../../../packages/koko-client/src/pendingSends";
+import { sessionProgressLabel } from "../../../../packages/koko-client/src/sessionProgress";
+import { followThreadSessionProgress, useSessionProgress } from "../../src/state/sessionProgress";
+import { ProviderMark } from "../../src/ui/ProviderMark";
 import { Working } from "../../src/ui/Working";
 import { useSendTransition } from "../../src/components/liquid/SendTransition";
 import { createOutgoingProjection } from "../../src/state/sendTransition";
@@ -1187,6 +1190,17 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
     [chrome.top, chrome.bottom],
   );
   const running = thread?.status === "running" || thread?.status === "awaiting-approval";
+  const sessionStartup = useSessionProgress(running ? id : null);
+  useEffect(() => followThreadSessionProgress(id), [id]);
+  const startup =
+    sessionStartup &&
+    chat?.state !== "waiting" &&
+    !(chat?.worktree && chat.state === "creating") &&
+    !snapshot.pendingApprovals.length &&
+    thread?.status !== "awaiting-approval" &&
+    !snapshot.pendingQuestions?.length
+      ? sessionStartup
+      : undefined;
   // The working slot joins with the outgoing bubble (or the first running
   // render) and stays while the thread is open (#649), so the indicator
   // fading in and out inside it never changes the content height.
@@ -1373,16 +1387,23 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
                       exiting={FadeOut.duration(DURATION.exit)}
                     >
                     <Working
+                      leading={
+                        startup ? (
+                          <ProviderMark kind={startup.provider} size={15} />
+                        ) : undefined
+                      }
                       label={
-                        chat?.state === "waiting"
-                          ? waitingLabel(chat.machineName ?? "that machine")
-                          : chat?.worktree && chat.state === "creating"
-                          ? PREPARING_WORKTREE
-                          : snapshot.pendingApprovals.length || thread?.status === "awaiting-approval"
-                            ? "Waiting for your approval"
-                            : snapshot.pendingQuestions?.length
-                              ? "Waiting for your answer"
-                              : "Working on it"
+                        startup
+                          ? sessionProgressLabel(startup)
+                          : chat?.state === "waiting"
+                            ? waitingLabel(chat.machineName ?? "that machine")
+                            : chat?.worktree && chat.state === "creating"
+                            ? PREPARING_WORKTREE
+                            : snapshot.pendingApprovals.length || thread?.status === "awaiting-approval"
+                              ? "Waiting for your approval"
+                              : snapshot.pendingQuestions?.length
+                                ? "Waiting for your answer"
+                                : "Working on it"
                       }
                       active={focused}
                     />
