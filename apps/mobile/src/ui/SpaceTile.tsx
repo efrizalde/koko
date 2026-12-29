@@ -76,7 +76,7 @@ export function SpaceTile({
   const spacesFrom = useSpaces().from;
   const [failed, setFailed] = useState<string | null>(null);
   const swatch = SPACE_SWATCHES[space.color] ?? SPACE_SWATCHES.graphite;
-  const initials = spaceInitials(space.name).slice(0, size < 24 ? 1 : 2);
+  const initials = spaceInitials(space.name, size < 24 ? 1 : 2);
   const logo = space.logo;
   const glyph = logo?.kind === "icon" ? SPACE_GLYPHS[logo.icon] : undefined;
   // A space's logo lives on the machine that owns the space, else on the one the spaces were read from.
