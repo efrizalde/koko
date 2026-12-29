@@ -101,7 +101,7 @@ export function BrowserPage({ threadId, machineId, view, width, height, live, dr
       style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, borderRadius: radius, overflow: 'hidden', backgroundColor: '#ffffff', ...(driving ? { focusVisible: { outlineWidth: 2, outlineColor: t.v('--ring') } } : { pointerEvents: 'none' as const }) }}>
       <img ref={image} alt="" objectFit="contain" style={{ width: page.width, height: page.height, borderRadius: radius, pointerEvents: 'none' }} />
     </div>
-    {!driving && view.point && <Pointer key={`${view.point[0]},${view.point[1]},${view.action ?? ''}`} x={clamp(view.point[0]) * page.width} y={clamp(view.point[1]) * page.height} />}
+    {view.driver === 'agent' && !view.stopped && !view.problem && !view.hand_over && <Pointer key={view.active} view={view} page={page} />}
   </div>
 }
 
@@ -109,12 +109,25 @@ const clamp = (value: number) => Math.max(0, Math.min(1, value))
 export const activeTab = (view: BrowserView) => view.tabs.find(tab => tab.id === view.active)
 const pageLabel = (view: BrowserView) => { const tab = activeTab(view); return tab ? `The agent's browser: ${tab.title || tab.url || 'empty page'}` : "The agent's browser" }
 
-/** Where the agent's last step acted: the live view's dot, with one ring out from it as it lands. */
-function Pointer({ x, y }: { x: number; y: number }) {
-  const [ring, setRing] = useState(PATCHED_NATIVE && !REDUCED_MOTION)
+// GPUIX tints an SVG as a single mask, so draw the white outline separately.
+const cursorMask = (stroke: number) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 2L21 11L13 13L10 21Z" stroke="black" stroke-width="${stroke}" stroke-linejoin="round"/></svg>`
+const CURSOR = cursorMask(3), CURSOR_FILL = cursorMask(0)
+
+/** Park near the edge until the first pointer action. Reads and key presses leave the cursor in place. */
+function Pointer({ view, page }: { view: BrowserView; page: Box }) {
+  const [last, setLast] = useState<[number, number]>([0.04, 0.08])
+  const [ring, setRing] = useState(false)
+  const [px, py] = view.point ?? last
+  useEffect(() => {
+    if (view.point) setLast([px, py])
+    setRing(!!view.point && PATCHED_NATIVE && !REDUCED_MOTION)
+  }, [px, py, !!view.point, view.action])
+  const x = clamp(px) * page.width, y = clamp(py) * page.height
+  const cursor = { position: 'absolute', left: x - 2, top: y - 2, width: 24, height: 24, pointerEvents: 'none' } as const
   return <>
-    <div style={{ position: 'absolute', left: x - 7, top: y - 7, width: 14, height: 14, borderRadius: 7, borderWidth: 2, borderColor: '#ffffff', backgroundColor: 'rgba(40,110,245,0.6)', pointerEvents: 'none' }} />
-    {ring && <Ripple x={x} y={y} onDone={() => setRing(false)} />}
+    {ring && <Ripple key={`${x},${y},${view.action}`} x={x} y={y} onDone={() => setRing(false)} />}
+    <svg source={CURSOR} style={{ ...cursor, color: '#ffffff' }} />
+    <svg source={CURSOR_FILL} style={{ ...cursor, color: '#2165df' }} />
   </>
 }
 
