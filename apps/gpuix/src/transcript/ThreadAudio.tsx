@@ -101,7 +101,7 @@ export function ThreadAudio({ threadId, source, alt, isAudio = false }: { thread
           <Label color={t.text} size={13} weight={500} truncate>{title}</Label>
           {failure
             ? <Label color={muted(t)} size={12} lineHeight={16}>{failure.reason}</Label>
-            : (detail || fallback || !canOpen) && <Label color={muted(t)} size={12} truncate>{[detail, fallback, canOpen ? '' : 'This audio cannot be opened here'].filter(Boolean).join(' · ')}</Label>}
+            : (detail || fallback || !canOpen) && <Label color={muted(t)} size={12} lineHeight={16}>{[detail, fallback, canOpen ? '' : 'This audio cannot be opened here'].filter(Boolean).join(' · ')}</Label>}
         </div>
         {failure && failure.retryable && <Button size="sm" testId="thread-audio-retry" onClick={info.retry}>Retry</Button>}
         {failure && threadId && local && <Button variant="ghost" size="sm" testId="thread-audio-reveal" onClick={() => void actOnThreadFile(threadId, local, 'reveal')}>{osLabels().reveal.replace('Reveal', 'Show')}</Button>}
