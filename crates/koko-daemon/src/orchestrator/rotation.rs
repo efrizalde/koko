@@ -1293,8 +1293,19 @@ impl GitRepos {
         for target in &targets {
             let repo = koko_git::Repo::new(&target.dir);
             let since_arg = format!("--since={since}");
-            let Ok(out) =
-                repo.output(&["log", "--no-show-signature", &since_arg, "--diff-filter=DR", "--name-status", "-M", "--format="]).await
+            let Ok(out) = repo
+                .output(&[
+                    "-c",
+                    "core.quotepath=false",
+                    "log",
+                    "--no-show-signature",
+                    &since_arg,
+                    "--diff-filter=DR",
+                    "--name-status",
+                    "-M",
+                    "--format=",
+                ])
+                .await
             else {
                 continue;
             };

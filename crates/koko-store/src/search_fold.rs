@@ -47,6 +47,9 @@ fn expansion(character: char) -> Option<&'static str> {
         'ħ' => "h",
         'ŋ' => "n",
         'ı' => "i",
+        // Final sigma is the word-final form of sigma; case folding maps
+        // both to sigma, so a typed final sigma finds a capital sigma.
+        'ς' => "σ",
         _ => return None,
     })
 }
@@ -86,7 +89,9 @@ pub fn fold_search_text(text: &str) -> String {
 /// The accent-sensitive form: NFC plus lowercase, so composed and decomposed
 /// spellings compare equal while accents still count.
 pub fn exact_search_text(text: &str) -> String {
-    text.nfc().flat_map(char::to_lowercase).collect()
+    // Per-character lowercasing never yields a final sigma, so fold the
+    // typed final form to sigma here too, as case folding does.
+    text.nfc().flat_map(char::to_lowercase).map(|c| if c == 'ς' { 'σ' } else { c }).collect()
 }
 
 /// Register `search_fold` and `search_exact` for the search queries.
@@ -135,5 +140,8 @@ mod tests {
     fn greek_and_cyrillic_diacritics_fold() {
         assert_eq!(fold_search_text("Αθήνα"), "αθηνα");
         assert_eq!(fold_search_text("йога"), "иога");
+        // A typed final sigma matches a capital sigma, and the reverse.
+        assert_eq!(fold_search_text("ΟΔΟΣ"), fold_search_text("οδος"));
+        assert_eq!(exact_search_text("ΟΔΟΣ"), exact_search_text("οδος"));
     }
 }

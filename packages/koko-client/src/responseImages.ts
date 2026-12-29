@@ -125,8 +125,13 @@ const decodeHtmlAttr = (value: string) =>
   value.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
 
 function htmlAttr(tag: string, name: string): string | undefined {
-  const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>/]+))`, "i").exec(tag)
-  const raw = match ? (match[1] ?? match[2] ?? match[3]) : undefined
+  // An unquoted value may carry slashes: an absolute path or a web address
+  // written without quotes is still the whole value, not the part before
+  // its first slash. A slash right before the closing bracket is the
+  // self-closing marker the author wrote, so it stays out of the value.
+  const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, "i").exec(tag)
+  let raw = match ? (match[1] ?? match[2] ?? match[3]) : undefined
+  if (match?.[3] !== undefined && raw?.endsWith("/") && match.index + match[0].length === tag.length - 1) raw = raw.slice(0, -1)
   return raw === undefined ? undefined : decodeHtmlAttr(raw).trim()
 }
 

@@ -22,6 +22,11 @@ test('multi-line means a second command line, not a trailing newline', () => {
   expect(isMultiLineCommand('ls\npwd')).toBe(true)
   expect(isMultiLineCommand('ls\npwd\n')).toBe(true)
   expect(isMultiLineCommand('for i in 1 2; do\n  echo $i\ndone')).toBe(true)
+  // A carriage return is Enter in a terminal, so it separates commands too.
+  expect(isMultiLineCommand('ls\rpwd')).toBe(true)
+  expect(isMultiLineCommand('ls\r\npwd')).toBe(true)
+  expect(isMultiLineCommand('ls\r')).toBe(false)
+  expect(isMultiLineCommand('ls\r\n')).toBe(false)
 })
 
 test('a suggested command inserts as one editable line, never with a trailing newline', () => {

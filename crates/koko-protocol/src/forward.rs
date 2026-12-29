@@ -41,7 +41,8 @@ pub struct PeerToolCallParams {
     /// or the tool is not about the calling thread's repository.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
-    /// How long the caller waits, at most [`TOOL_CALL_MAX_MS`].
+    /// How long the caller waits: at most [`TOOL_CALL_MAX_MS`], except for a browser step that waits
+    /// for the user to type a password.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_ms: Option<u64>,
 }
