@@ -174,6 +174,7 @@ export function hostScope(hostname: string): PreviewServerScope | undefined {
     if (a === 10) return "private"
     if (a === 172 && b >= 16 && b <= 31) return "private"
     if (a === 192 && b === 168) return "private"
+    if (a === 169 && b === 254) return "private"
     if (a === 100 && b >= 64 && b <= 127) return "private"
     return undefined
   }
@@ -183,6 +184,9 @@ export function hostScope(hostname: string): PreviewServerScope | undefined {
 
 function ipv6Scope(addr: string): PreviewServerScope | undefined {
   if (addr === "::1" || addr === "::") return "loopback"
+  // Unique local (fc00::/7) and link local (fe80::/10) are private ranges.
+  const first = parseInt(addr.split(":")[0] ?? "", 16)
+  if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80) return "private"
   // IPv4-mapped (`::ffff:7f00:1` after URL normalization, or dotted).
   const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(addr)
   if (mapped) {

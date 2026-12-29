@@ -18,13 +18,15 @@ test("servers: loopback and private networks", () => {
     "localhost:5173", "localhost:3000", "http://localhost", "https://localhost:8443/x", "127.0.0.1:8080",
     "http://127.5.5.5", "http://[::1]:3000", "[::1]:3000", "0.0.0.0:80", "app.localhost:3000",
     "10.1.2.3:8000", "172.16.0.1", "172.31.255.1:80", "192.168.1.5:3000", "100.64.0.1:80",
-    "100.127.255.255", "mac.local:3000", "http://studio.local/x", "5173", ":5173",
+    "100.127.255.255", "169.254.1.5:3000", "http://[fd00::1]:3000", "[fc12:3456::1]:3000",
+    "http://[fe80::1]:3000", "http://[febf::1]:3000", "mac.local:3000", "http://studio.local/x", "5173", ":5173",
   ]) assert.equal(kind(text), "server", text);
   assert.equal(classifyPreviewInput("5173").url, "http://localhost:5173/");
   assert.equal(classifyPreviewInput(":5173").port, 5173);
   const t = classifyPreviewInput("localhost:3000/a?b=1");
   assert.deepEqual([t.host, t.port, t.scope], ["localhost:3000", 3000, "loopback"]);
   assert.equal(classifyPreviewInput("192.168.1.5").scope, "private");
+  assert.equal(classifyPreviewInput("http://[fd00::1]:3000").scope, "private");
 });
 
 test("public hosts are external, including userinfo and lookalike tricks", () => {
@@ -33,6 +35,7 @@ test("public hosts are external, including userinfo and lookalike tricks", () =>
     "http://127.0.0.1@evil.com", "http://localhost@evil.com/", "http://evil.com#@localhost",
     "http://localhost.evil.com", "http://127.0.0.1.evil.com", "http://notlocal.com", "http://192.169.1.1",
     "127.0.0.1@evil.com", "https://example.com/page.html", "example.com/page.html",
+    "169.253.0.1", "http://[fec0::1]:3000", "http://[fbff::1]:3000", "http://[fe7f::1]:3000",
   ]) assert.equal(kind(text), "external", text);
   assert.equal(classifyPreviewInput("http://127.0.0.1@evil.com").host, "evil.com");
   // user:pass on a real local host is still a local server.
