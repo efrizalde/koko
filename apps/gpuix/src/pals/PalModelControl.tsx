@@ -20,15 +20,19 @@ export function hasExplicitPalModel(model: PalModel | undefined | null): boolean
   return !!model?.provider?.kind && !!model?.model
 }
 
-function palModelName(id: string, display?: string): string {
+function palModelName(id: string, display: string | undefined, kind: ProviderInstance['kind'], effort?: string | null): string {
   if (display && display !== id) return display
+  // Antigravity stores one representative tier per family. The selected effort overrides it.
+  if (kind === 'antigravity' && effort && id.startsWith('gemini-')) {
+    id = id.replace(/-(low|medium|high|xhigh|max)$/, '')
+  }
   return /^(gpt-|gemini-|opus$|sonnet$|haiku$)/.test(id) ? modelLabel(id).replaceAll('-', ' ') : id
 }
 
 export function palModelLabel(model: PalModel | undefined | null, providers = getData().providers): string {
   if (!model?.provider?.kind || !model.model) return 'No model'
   const models = providers.find((p) => p.kind === model.provider?.kind)?.models ?? []
-  const name = palModelName(model.model, findModel(models, model.model)?.display_name)
+  const name = palModelName(model.model, findModel(models, model.model)?.display_name, model.provider.kind, model.effort)
   return model.effort ? `${name} · ${formatEffort(model.effort)}` : name
 }
 
@@ -76,7 +80,7 @@ export function PalModelControl({
     ? accounts.find((a) => a.provider.kind === provider.kind && a.provider.instance === provider.instance) ?? null
     : null
   const agentName = agentLabel(provider.kind, PROVIDER_LABEL[provider.kind], provider.kind)
-  const modelName = model.model ? palModelName(model.model, current?.display_name) : 'Choose a model'
+  const modelName = model.model ? palModelName(model.model, current?.display_name, provider.kind, effortLabel) : 'Choose a model'
   const chosen = hasExplicitPalModel(model)
 
   const qualifier = current ? modelQualifier(models, current) : null
