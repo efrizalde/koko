@@ -11,7 +11,7 @@ import { ThemeProvider, ThemeScope } from '../ui.tsx'
 import * as app from '../state.ts'
 import * as updates from './update.ts'
 import { gargantuaVoidBg } from '../onboarding/Gargantua.tsx'
-import { ArtworkClose, RailUpdateButton, ReleaseArtwork } from './UpdateSurface.tsx'
+import { ArtworkClose, RailDaemonWarning, RailUpdateButton, ReleaseArtwork } from './UpdateSurface.tsx'
 
 type Variant = keyof typeof THEMES
 
@@ -149,15 +149,19 @@ describe('RailUpdateButton', () => {
       ({ info: { version } } as ReturnType<typeof app.getClient>))
     try {
       app.set({ status: 'open' })
-      const h = mount('dark')
-      expect(h.style(h.find('rail-daemon-warning')!).backgroundColor).toBe(THEMES.dark.warning)
-      expect(h.props(h.find('rail-update')!)['aria-label']).toBe('Daemon v0.5.3 needs a restart to match Koko v0.5.4.')
-      h.fire(h.find('rail-update')!, { eventType: 'keyDown', key: 'enter' })
-      expect(h.find('rail-update-card')).toBeDefined()
-      seedUpdate()
-      const render = () => h.render(<ThemeProvider><ThemeScope theme={THEMES.dark}><RailUpdateButton /></ThemeScope></ThemeProvider>)
+      const h = harness()
+      active = h
+      const render = () => h.render(<ThemeProvider><div><RailDaemonWarning /><RailUpdateButton /></div></ThemeProvider>)
       render()
-      expect(h.props(h.find('rail-update')!)['aria-label']).toContain('Updates available')
+      expect(h.find('rail-update')).toBeUndefined()
+      const warning = h.find('rail-daemon-warning')!
+      expect(h.props(warning)['aria-label']).toBe('Daemon v0.5.3 needs a restart to match Koko v0.5.4.')
+      seedUpdate()
+      render()
+      h.fire(h.find('rail-daemon-warning')!, { eventType: 'keyDown', key: 'enter' })
+      expect(h.find('rail-daemon-details')).toBeDefined()
+      expect(h.find('rail-update-card')).toBeUndefined()
+      expect(h.props(h.find('rail-update')!)['aria-label']).toBe('Updates available')
       for (version of ['0.5.4', '0.5.5', 'unknown']) {
         render()
         expect(h.find('rail-daemon-warning')).toBeUndefined()
