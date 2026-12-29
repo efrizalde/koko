@@ -54,6 +54,12 @@ export const SELECTION_COMMANDS: readonly BindableCommand[] = [
  * instead of holding to preview (`nav/threadSwitcher.ts`).
  */
 export const NAV_COMMANDS: readonly BindableCommand[] = [
+  // Show window (#741): a system-wide chord that raises the main window
+  // from any app, registered with the OS (`shell/globalShortcut.ts`), so
+  // it ships unassigned and only the person's own binding exists. Its
+  // on/off switch and registration failures live beside this row in
+  // Settings › Keyboard.
+  { id: 'show-window', label: 'Show Koko window', defaultChord: null, context: 'System-wide' },
   { id: 'recent-thread-switcher', label: 'Switch to recent thread', defaultChord: 'mod+o', context: 'Everywhere' },
   // New chat (#35): mod+n ships as the default, so a person whose terminal
   // or window manager owns it can move it or unassign it. A focused terminal
