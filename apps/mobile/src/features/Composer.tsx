@@ -225,6 +225,7 @@ import { ensureMovedDraftCarry } from "../state/movedDraft";
 import {
   carryMovedDraft,
   hasMovedDraft,
+  type DraftSnapshot,
   mergeMovedDraft,
   subscribeMovedDrafts,
   takeMovedDraft,
@@ -703,7 +704,7 @@ export const Composer = memo(function Composer({
   onPromptConsumed,
   restoreLines,
   onRestoreConsumed,
-  onTextChange,
+  onDraftChange,
   onTyped,
   focusOnOpen,
   onReveal,
@@ -727,8 +728,8 @@ export const Composer = memo(function Composer({
   /** Answers restored from expired questions: merged after the current text, never replacing it. */
   restoreLines?: string[];
   onRestoreConsumed?: () => void;
-  /** The composer's text, after every change (programmatic ones included). */
-  onTextChange?: (text: string) => void;
+  /** The composer's whole unsent draft, after every change (programmatic ones included). */
+  onDraftChange?: (draft: DraftSnapshot) => void;
   /** The user changed the text by hand (typing, pasting, deleting); not called for sends, restores or prompts. */
   onTyped?: (text: string) => void;
   /** Replaces the context placeholder (a finished subagent says so). */
@@ -1367,8 +1368,8 @@ export const Composer = memo(function Composer({
       if (staleNames.length)
         setError(
           staleNames.length === 1
-            ? `${staleNames[0]} could not move to the other machine. Tap it to re-attach it, or long-press to remove it before sending.`
-            : `${staleNames.join(", ")} could not move to the other machine. Tap each one to re-attach it, or long-press to remove it before sending.`,
+            ? `${staleNames[0]} could not move with the chat. Tap it to re-attach it, or long-press to remove it before sending.`
+            : `${staleNames.join(", ")} could not move with the chat. Tap each one to re-attach it, or long-press to remove it before sending.`,
         );
     })();
   }, [thread?.id, movedDraftWaiting]);
@@ -1392,8 +1393,8 @@ export const Composer = memo(function Composer({
     }
   }, [prompt]);
   useEffect(() => {
-    onTextChange?.(text);
-  }, [text]);
+    onDraftChange?.({ text, attachments, foldedPastes, selectedParts });
+  }, [text, attachments, foldedPastes, selectedParts]);
   const lastRestore = useRef<string[] | undefined>(undefined);
   useEffect(() => {
     if (!restoreLines?.length || restoreLines === lastRestore.current) return;
