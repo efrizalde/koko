@@ -57,6 +57,9 @@ const EXPANSIONS: Record<string, string> = {
   ħ: "h",
   ŋ: "n",
   ı: "i",
+  // Final sigma is the word-final form of sigma; case folding maps both
+  // to sigma, so a typed final sigma finds a capital sigma.
+  ς: "σ",
 };
 
 const MARK = /\p{M}/u;
