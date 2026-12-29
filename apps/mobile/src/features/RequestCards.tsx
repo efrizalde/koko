@@ -21,6 +21,8 @@ import {
   formatCountdown,
   passwordCopy,
   passwordMeta,
+  passwordWarning,
+  promptCaption,
   passwordPurpose,
   permissionAppName,
   permissionGrantedTitle,
@@ -459,6 +461,8 @@ export function PromptRequestCard({ approval, input }: { approval: ApprovalReque
   const [error, setError] = useState("");
   const copy = passwordCopy(input);
   const purpose = passwordPurpose(input);
+  const caption = promptCaption(input);
+  const warning = passwordWarning(input);
   const agent = agentFor(approval.thread_id);
   const threadTitle = getState().threads.find((thread) => thread.id === approval.thread_id)?.title ?? null;
   const respond = async (decision: ApprovalDecision) => {
@@ -513,6 +517,19 @@ export function PromptRequestCard({ approval, input }: { approval: ApprovalReque
         chip={input.command ? { label: input.command, mono: true } : undefined}
         meta={passwordMeta(input, threadTitle, palForThread(getPals().pals, approval.thread_id)?.profile.name)}
       />
+      {warning ? (
+        <View style={{ flexDirection: "row", gap: space.xs + 2 }}>
+          <Icon name="exclamationmark.triangle" size={14} color={colors.warning} />
+          <T variant="footnote" tone="warning" style={{ flex: 1 }}>
+            {warning}
+          </T>
+        </View>
+      ) : null}
+      {caption && !input.command ? (
+        <T variant="footnote" tone="secondary">
+          {`${caption.label} “${caption.quote}”`}
+        </T>
+      ) : null}
       <View style={{ flexDirection: "row", alignItems: "center", minHeight: 48, borderRadius: radius.md, backgroundColor: colors.raised, paddingStart: space.md }}>
         <TextInput
           ref={field}
@@ -553,14 +570,14 @@ export function PromptRequestCard({ approval, input }: { approval: ApprovalReque
         </Half>
         <Half>
           <Button role="prominent" busy={busy} disabled={!value} onPress={send}>
-            Send
+            {copy.send}
           </Button>
         </Half>
       </Actions>
       <View style={{ flexDirection: "row", gap: space.xs + 2 }}>
         <Icon name="lock" size={12} color={colors.muted} />
         <T variant="footnote" tone="muted" style={{ flex: 1 }}>
-          {copy.hint ? `${lockLine(agent)} ${copy.hint}` : lockLine(agent)}
+          {copy.hint ? `${lockLine(agent, input)} ${copy.hint}` : lockLine(agent, input)}
         </T>
       </View>
     </RequestCardShell>

@@ -52,6 +52,11 @@ export function createPrefetchQueue(options: PrefetchQueueOptions): PrefetchQueu
   let queue: string[] = [];
   const inFlight = new Set<string>();
   const done = new Set<string>();
+  // Invalidated while its fetch was running: that fetch read the old data,
+  // so it must not mark the thread done when it lands.
+  const stale = new Set<string>();
+  // Wanted again while a stale fetch runs: fetched once more when it lands.
+  const again = new Set<string>();
   let disposed = false;
 
   const eligible = (id: string) => !inFlight.has(id) && !done.has(id) && !options.skip?.(id);
@@ -64,12 +69,16 @@ export function createPrefetchQueue(options: PrefetchQueueOptions): PrefetchQueu
         .run(id)
         .then(
           () => {
-            done.add(id);
+            if (disposed) return;
+            if (!stale.has(id)) done.add(id);
+            else if (again.has(id)) queue = [id, ...queue.filter((queued) => queued !== id)].slice(0, limit);
           },
           () => {},
         )
         .finally(() => {
           inFlight.delete(id);
+          stale.delete(id);
+          again.delete(id);
           pump();
         });
     }
@@ -77,22 +86,34 @@ export function createPrefetchQueue(options: PrefetchQueueOptions): PrefetchQueu
 
   return {
     want(threadIds) {
+      again.clear();
+      for (const id of threadIds) if (stale.has(id)) again.add(id);
       queue = threadIds.filter(eligible).slice(0, limit);
       pump();
     },
     bump(threadId) {
+      if (stale.has(threadId)) {
+        again.add(threadId);
+        return;
+      }
       if (!eligible(threadId)) return;
       queue = [threadId, ...queue.filter((id) => id !== threadId)].slice(0, limit);
       pump();
     },
     done,
     invalidate(threadId) {
-      if (threadId === undefined) done.clear();
-      else done.delete(threadId);
+      if (threadId === undefined) {
+        done.clear();
+        for (const id of inFlight) stale.add(id);
+      } else {
+        done.delete(threadId);
+        if (inFlight.has(threadId)) stale.add(threadId);
+      }
     },
     dispose() {
       disposed = true;
       queue = [];
+      again.clear();
     },
   };
 }

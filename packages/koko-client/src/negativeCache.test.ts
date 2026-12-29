@@ -92,6 +92,15 @@ test("directory keys use one normalized spelling of the path", () => {
   expect(normalizeRemotePath("C:\\Work\\Gone\\")).toBe("c:/Work/Gone");
   expect(normalizeRemotePath("")).toBe("");
   expect(directoryMissKey("mac", "/work/gone/")).toBe(directoryMissKey("mac", "/work//gone"));
+  // A network share and a drive-relative path are different folders from the
+  // absolute paths they resemble, so their misses stay apart.
+  expect(normalizeRemotePath("\\\\server\\share\\gone\\")).toBe("//server/share/gone");
+  expect(normalizeRemotePath("//server/share/gone")).toBe("//server/share/gone");
+  expect(normalizeRemotePath("\\\\server\\share\\dir\\..\\gone")).toBe("//server/share/gone");
+  expect(normalizeRemotePath("\\\\server\\share\\..\\gone")).toBe("//server/share/gone");
+  expect(directoryMissKey("win", "\\\\server\\share\\gone")).not.toBe(directoryMissKey("win", "\\server\\share\\gone"));
+  expect(normalizeRemotePath("C:gone")).toBe("c:gone");
+  expect(directoryMissKey("win", "C:gone")).not.toBe(directoryMissKey("win", "C:\\gone"));
 });
 
 test("a deleted working folder is served from the cache for the window, then asked again (#479)", async () => {

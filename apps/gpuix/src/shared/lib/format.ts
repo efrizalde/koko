@@ -74,6 +74,7 @@ export function elapsedSince(iso: string, now = Date.now()): number {
 export function tokens(n: number): string {
   if (n < 1000) return String(n)
   if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`
+  if (n >= 999_950_000) return `${(n / 1_000_000_000).toFixed(2)}B`
   return `${(n / 1_000_000).toFixed(1)}M`
 }
 

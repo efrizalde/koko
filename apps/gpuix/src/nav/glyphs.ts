@@ -21,6 +21,8 @@ export const N = {
   laptop: glyph('laptop'),
   server: glyph('server-stack-01'),
   globe: glyph('globe-02'),
+  /** Agent browser destination: a browser window, not the globe page object. */
+  agentBrowser: glyph('browser'),
   /** `NewThreadIcon`: chat bubble with plus. */
   newThread: glyph('chat-add-01'),
   /** `PencilIcon` = Edit03 (draft marker, Rename). */

@@ -103,7 +103,8 @@ pub fn normalize_remote(url: &str) -> Option<String> {
     // `ssh://git@host:22/owner/repo`: the port is not part of the identity.
     let mut parts = without_user.trim_matches('/').splitn(2, '/');
     let host = parts.next()?.split(':').next()?.to_lowercase();
-    let path = parts.next()?.trim_matches('/').trim_end_matches(".git").to_lowercase();
+    let path = parts.next()?.trim_matches('/').to_lowercase();
+    let path = crate::forge::without_git_suffix(&path);
     if host.is_empty() || path.is_empty() {
         return None;
     }
@@ -410,6 +411,9 @@ mod tests {
             ("git@github.com:efrizalde/koko.git", "github.com/efrizalde/koko"),
             ("ssh://git@github.com:22/efrizalde/koko", "github.com/efrizalde/koko"),
             ("https://user:pw@gitlab.example.com/group/sub/repo/", "gitlab.example.com/group/sub/repo"),
+            // Only one clone suffix comes off, in any case: a repo named `koko.git` keeps its name.
+            ("https://github.com/efrizalde/koko.git.git", "github.com/efrizalde/koko.git"),
+            ("https://github.com/efrizalde/Koko.GIT", "github.com/efrizalde/koko"),
         ] {
             assert_eq!(normalize_remote(url).as_deref(), Some(expected), "{url}");
         }

@@ -23,6 +23,8 @@ export const CONTROL_METHODS: readonly string[] = [
   "threads.release",
   "subagents.send",
   "subagents.send_to_parent",
+  "browser.command",
+  "browser.input",
   "approvals.respond",
   "approvals.list",
   "requests.act",
