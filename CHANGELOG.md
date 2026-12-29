@@ -1,5 +1,49 @@
 # Versions and what shipped
 
+### Stable 0.5.5 · 2026-12-29
+
+Swarm boards and workers show in desktop and mobile, chat history search indexes messages with thread reads isolated across clients, and Agent providers rebuild with more reliable updates. The composer stays single row until the draft grows, your own messages can be tinted, provider startup and wake-up status shows in the transcript, and delegate launches pause on provider limits. A long run of small fixes keeps characters, sizes, counts, and previews whole across 39 updates.
+
+- [[Antigravity] Show /swarm boards and workers in desktop and mobile apps](https://github.com/efrizalde/koko/pull/2272)
+- [[mobile] fix(quotes): keep an emoji whole in a chip preview](https://github.com/efrizalde/koko/pull/2312)
+- [[daemon] fix(power): read a USB-C charger as plugged in on Linux](https://github.com/efrizalde/koko/pull/2313)
+- [[desktop] fix(pals): show readable model names](https://github.com/efrizalde/koko/pull/2314)
+- [[desktop] fix(dock): keep a character whole in a renamed tab label](https://github.com/efrizalde/koko/pull/2315)
+- [[client] fix(compaction): read a near-million token count as 1M](https://github.com/efrizalde/koko/pull/2316)
+- [[mobile] fix(spaces): keep a space initial whole on a small tile](https://github.com/efrizalde/koko/pull/2317)
+- [[daemon] fix(plugins): read a config saved with a byte order mark](https://github.com/efrizalde/koko/pull/2318)
+- [[desktop] fix(dock): read a near-megabyte binary size as 1.0 MB](https://github.com/efrizalde/koko/pull/2319)
+- [[mobile] fix(machines): confirm machine updates and never call an unchecked machine current](https://github.com/efrizalde/koko/pull/2320)
+- [[daemon] fix(acp): default a missing install source to local](https://github.com/efrizalde/koko/pull/2321)
+- [[desktop] feat(composer): single-row started chat until the draft grows](https://github.com/efrizalde/koko/pull/2322)
+- [Show pending next-turn model in thread lists](https://github.com/efrizalde/koko/pull/2323)
+- [[desktop] fix(composer): turn pasted thread references into chips again](https://github.com/efrizalde/koko/pull/2324)
+- [[search] feat(history): index chat messages and isolate thread reads across clients](https://github.com/efrizalde/koko/pull/2325)
+- [[client,desktop,mobile] fix(transcript): preview git diff output and clarify compound commands](https://github.com/efrizalde/koko/pull/2326)
+- [[daemon] fix(approval): keep auto-blocked and system causes distinct from declines](https://github.com/efrizalde/koko/pull/2327)
+- [[desktop] feat(settings): tint your own messages](https://github.com/efrizalde/koko/pull/2328)
+- [[desktop] fix(titlebar): distinguish Thread details from the right sidebar](https://github.com/efrizalde/koko/pull/2329)
+- [[daemon,desktop,mobile] feat(transcript): show provider startup and wake-up status](https://github.com/efrizalde/koko/pull/2331)
+- [[daemon] feat(delegation): pause delegate launches on provider limits](https://github.com/efrizalde/koko/pull/2332)
+- [[desktop] Show an older daemon in a separate rail warning](https://github.com/efrizalde/koko/pull/2333)
+- [[desktop] feat(shortcuts): show the window from a system-wide chord](https://github.com/efrizalde/koko/pull/2334)
+- [[mobile] feat(machines): offer an inline update per machine](https://github.com/efrizalde/koko/pull/2335)
+- [[mobile] fix(git-status): stop re-probing a deleted working folder](https://github.com/efrizalde/koko/pull/2336)
+- [[daemon] feat(acp): give nested-session subagents runtime tasks and child threads](https://github.com/efrizalde/koko/pull/2337)
+- [[mobile] feat(prompt-link): offer to clone a missing repo](https://github.com/efrizalde/koko/pull/2339)
+- [[client] fix(preview): read a near-megabyte preview size as 1 MB](https://github.com/efrizalde/koko/pull/2340)
+- [[desktop,mobile] fix(announce): drop a held message when the spoken level drops](https://github.com/efrizalde/koko/pull/2341)
+- [[daemon] fix(settings): read a settings file saved with a byte order mark](https://github.com/efrizalde/koko/pull/2342)
+- [[desktop] fix(format): read a near-million token count as 1.0M](https://github.com/efrizalde/koko/pull/2343)
+- [[daemon] fix(skills): read skill frontmatter saved with a byte order mark](https://github.com/efrizalde/koko/pull/2344)
+- [[mobile] fix(row-preview): keep a spoken preview whole when it fits](https://github.com/efrizalde/koko/pull/2345)
+- [[desktop] fix(truncate): keep a character whole in a middle cut](https://github.com/efrizalde/koko/pull/2346)
+- [[desktop] fix(composer): wrap send errors and offer the current branch](https://github.com/efrizalde/koko/pull/2347)
+- [[desktop] fix(video): make full screen work on a playing video](https://github.com/efrizalde/koko/pull/2348)
+- [[mobile] fix(schedules): refuse a once time inside a daylight saving gap](https://github.com/efrizalde/koko/pull/2350)
+- [[daemon] fix(audio): read a FLAC recording as audio](https://github.com/efrizalde/koko/pull/2351)
+- [[providers] feat(agent-updates): rebuild Agent providers and make updates reliable](https://github.com/efrizalde/koko/pull/2352)
+
 ### Stable 0.5.4 · 2026-12-29
 
 Agents can now use a private browser you can watch and drive, with a password card that names the exact site and keeps the value out of agent text, off by default per computer. Pals can be tagged in regular threads, Activity timestamps sit apart from titles, and Usage totals include cached tokens with billions shown as B. A security update moves a mobile dependency past high advisories, and a long run of small fixes keeps names, previews, schedules, paths, and text whole across desktop, mobile, and daemon, across 57 updates.

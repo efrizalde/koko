@@ -1,5 +1,169 @@
 [
   {
+    "version": "0.5.5",
+    "channel": "Stable",
+    "date": "2026-12-29",
+    "summary": "Swarm boards and workers show in desktop and mobile, chat history search indexes messages with thread reads isolated across clients, and Agent providers rebuild with more reliable updates. The composer stays single row until the draft grows, your own messages can be tinted, provider startup and wake-up status shows in the transcript, and delegate launches pause on provider limits. A long run of small fixes keeps characters, sizes, counts, and previews whole across 39 updates.",
+    "links": [
+      {
+        "label": "Show /swarm boards and workers in desktop and mobile apps",
+        "url": "https://github.com/efrizalde/koko/pull/2272"
+      },
+      {
+        "label": "Keep an emoji whole in a chip preview",
+        "url": "https://github.com/efrizalde/koko/pull/2312"
+      },
+      {
+        "label": "Read a USB-C charger as plugged in on Linux",
+        "url": "https://github.com/efrizalde/koko/pull/2313"
+      },
+      {
+        "label": "Show readable model names",
+        "url": "https://github.com/efrizalde/koko/pull/2314"
+      },
+      {
+        "label": "Keep a character whole in a renamed tab label",
+        "url": "https://github.com/efrizalde/koko/pull/2315"
+      },
+      {
+        "label": "Read a near-million token count as 1M",
+        "url": "https://github.com/efrizalde/koko/pull/2316"
+      },
+      {
+        "label": "Keep a space initial whole on a small tile",
+        "url": "https://github.com/efrizalde/koko/pull/2317"
+      },
+      {
+        "label": "Read a config saved with a byte order mark",
+        "url": "https://github.com/efrizalde/koko/pull/2318"
+      },
+      {
+        "label": "Read a near-megabyte binary size as 1.0 MB",
+        "url": "https://github.com/efrizalde/koko/pull/2319"
+      },
+      {
+        "label": "Confirm machine updates and never call an unchecked machine current",
+        "url": "https://github.com/efrizalde/koko/pull/2320"
+      },
+      {
+        "label": "Default a missing install source to local",
+        "url": "https://github.com/efrizalde/koko/pull/2321"
+      },
+      {
+        "label": "Single-row started chat until the draft grows",
+        "url": "https://github.com/efrizalde/koko/pull/2322"
+      },
+      {
+        "label": "Show pending next-turn model in thread lists",
+        "url": "https://github.com/efrizalde/koko/pull/2323"
+      },
+      {
+        "label": "Turn pasted thread references into chips again",
+        "url": "https://github.com/efrizalde/koko/pull/2324"
+      },
+      {
+        "label": "Index chat messages and isolate thread reads across clients",
+        "url": "https://github.com/efrizalde/koko/pull/2325"
+      },
+      {
+        "label": "Preview git diff output and clarify compound commands",
+        "url": "https://github.com/efrizalde/koko/pull/2326"
+      },
+      {
+        "label": "Keep auto-blocked and system causes distinct from declines",
+        "url": "https://github.com/efrizalde/koko/pull/2327"
+      },
+      {
+        "label": "Tint your own messages",
+        "url": "https://github.com/efrizalde/koko/pull/2328"
+      },
+      {
+        "label": "Distinguish Thread details from the right sidebar",
+        "url": "https://github.com/efrizalde/koko/pull/2329"
+      },
+      {
+        "label": "Show provider startup and wake-up status",
+        "url": "https://github.com/efrizalde/koko/pull/2331"
+      },
+      {
+        "label": "Pause delegate launches on provider limits",
+        "url": "https://github.com/efrizalde/koko/pull/2332"
+      },
+      {
+        "label": "Show an older daemon in a separate rail warning",
+        "url": "https://github.com/efrizalde/koko/pull/2333"
+      },
+      {
+        "label": "Show the window from a system-wide chord",
+        "url": "https://github.com/efrizalde/koko/pull/2334"
+      },
+      {
+        "label": "Offer an inline update per machine",
+        "url": "https://github.com/efrizalde/koko/pull/2335"
+      },
+      {
+        "label": "Stop re-probing a deleted working folder",
+        "url": "https://github.com/efrizalde/koko/pull/2336"
+      },
+      {
+        "label": "Give nested-session subagents runtime tasks and child threads",
+        "url": "https://github.com/efrizalde/koko/pull/2337"
+      },
+      {
+        "label": "Offer to clone a missing repo",
+        "url": "https://github.com/efrizalde/koko/pull/2339"
+      },
+      {
+        "label": "Read a near-megabyte preview size as 1 MB",
+        "url": "https://github.com/efrizalde/koko/pull/2340"
+      },
+      {
+        "label": "Drop a held message when the spoken level drops",
+        "url": "https://github.com/efrizalde/koko/pull/2341"
+      },
+      {
+        "label": "Read a settings file saved with a byte order mark",
+        "url": "https://github.com/efrizalde/koko/pull/2342"
+      },
+      {
+        "label": "Read a near-million token count as 1.0M",
+        "url": "https://github.com/efrizalde/koko/pull/2343"
+      },
+      {
+        "label": "Read skill frontmatter saved with a byte order mark",
+        "url": "https://github.com/efrizalde/koko/pull/2344"
+      },
+      {
+        "label": "Keep a spoken preview whole when it fits",
+        "url": "https://github.com/efrizalde/koko/pull/2345"
+      },
+      {
+        "label": "Keep a character whole in a middle cut",
+        "url": "https://github.com/efrizalde/koko/pull/2346"
+      },
+      {
+        "label": "Wrap send errors and offer the current branch",
+        "url": "https://github.com/efrizalde/koko/pull/2347"
+      },
+      {
+        "label": "Make full screen work on a playing video",
+        "url": "https://github.com/efrizalde/koko/pull/2348"
+      },
+      {
+        "label": "Refuse a once time inside a daylight saving gap",
+        "url": "https://github.com/efrizalde/koko/pull/2350"
+      },
+      {
+        "label": "Read a FLAC recording as audio",
+        "url": "https://github.com/efrizalde/koko/pull/2351"
+      },
+      {
+        "label": "Rebuild Agent providers and make updates reliable",
+        "url": "https://github.com/efrizalde/koko/pull/2352"
+      }
+    ]
+  },
+  {
     "version": "0.5.4",
     "channel": "Stable",
     "date": "2026-12-29",
