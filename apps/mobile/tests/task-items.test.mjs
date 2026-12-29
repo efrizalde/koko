@@ -116,6 +116,12 @@ test("the body splits into a description and acceptance criteria", () => {
   assert.equal(parts.description, "Start new sessions on the SDK.\n\n```\n- [ ] not a criterion\n```");
 });
 
+test("a shorter or different fence inside a code block does not end it", () => {
+  const body = "Intro\n````md\n```\n- [ ] example only\n~~~\n````\n  ```\n- [ ] also an example\n  ```\n- [ ] real\n";
+  assert.deepEqual(model.splitTaskBody(body).criteria, [{ checked: false, text: "real" }]);
+  assert.equal(model.toggleCriterion(body, 0), body.replace("- [ ] real", "- [x] real"));
+});
+
 test("toggling a criterion changes only that checkbox", () => {
   const body = "Intro\n- [ ] one\n```\n- [ ] fenced\n```\n* [X] two [ADE-3](koko://task/abc)\n";
   assert.equal(model.toggleCriterion(body, 0), "Intro\n- [x] one\n```\n- [ ] fenced\n```\n* [X] two [ADE-3](koko://task/abc)\n");
