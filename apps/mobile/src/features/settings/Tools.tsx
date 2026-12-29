@@ -82,7 +82,7 @@ export function ToolsSettings() {
   if (unsupported)
     return (
       <Section title="Your MCP servers" footer={`Update ${machineName} to see its MCP servers here.`}>
-        <ListRow title="Not available on this machine yet" leading="server.rack" />
+        <ListRow title="Not available on this machine yet" />
       </Section>
     );
   const servers = view ? mcpServerOrder(view.servers) : [];
@@ -98,13 +98,12 @@ export function ToolsSettings() {
           subtitle="Agents get their tools through Koko. Changes apply from each thread's next turn."
           value={view?.enabled ?? false}
           disabled={!view || !online || busy !== ""}
-          leading="server.rack"
           onChange={setGateway}
         />
         {!view ? (
-          <ListRow title={!online ? "Reconnect to see the servers" : loading ? "Reading the servers…" : "Servers not read yet"} leading="server.rack" />
+          <ListRow title={!online ? "Reconnect to see the servers" : loading ? "Reading the servers…" : "Servers not read yet"} />
         ) : servers.length === 0 ? (
-          <ListRow title="No servers yet" subtitle={`Add one on ${machineName}, then it shows here.`} leading="server.rack" />
+          <ListRow title="No servers yet" subtitle={`Add one on ${machineName}, then it shows here.`} />
         ) : (
           servers.map((entry) => {
             const name = entry.server.name;
