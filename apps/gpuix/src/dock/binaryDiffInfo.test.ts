@@ -45,6 +45,10 @@ describe('binaryDiffInfo', () => {
     expect(formatBytes(2048)).toBe('2.0 KB')
     expect(formatBytes(24 * 1024)).toBe('24 KB')
     expect(formatBytes(2.5 * 1024 * 1024)).toBe('2.5 MB')
+    // Just under the next unit, rounding must not read "1024 KB" or "1024 MB".
+    expect(formatBytes(1024 * 1024 - 1)).toBe('1.0 MB')
+    expect(formatBytes(1024 * 1024 * 1024 - 1)).toBe('1.0 GB')
+    expect(formatBytes(1023 * 1024)).toBe('1023 KB')
     expect(formatByteDelta(1024, 1024)).toEqual({ label: 'same size', sign: 'same' })
     expect(formatByteDelta(1000, 1250)).toEqual({ label: '+250 B (+25%)', sign: 'add' })
     expect(formatByteDelta(1000, 500)).toEqual({ label: '−500 B (−50%)', sign: 'del' })
