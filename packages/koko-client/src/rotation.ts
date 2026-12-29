@@ -152,12 +152,13 @@ export interface HandoffSection {
   none: boolean;
 }
 
-/** Split handoff markdown at its `## ` headings. Text before the first heading is kept as an unlabelled section. */
+/** Split handoff markdown at its `## ` headings. Text before the first heading is kept as an unlabelled section. A heading inside a fenced code block is code, not a section, so the fence stays whole in its section's body. */
 export function parseHandoff(markdown: string | null | undefined): HandoffSection[] {
   if (!markdown?.trim()) return [];
   const sections: HandoffSection[] = [];
   let heading: string | null = null;
   let lines: string[] = [];
+  let fence = "";
   const flush = () => {
     const body = lines.join("\n").trim();
     if (heading === null && !body) return;
@@ -165,6 +166,18 @@ export function parseHandoff(markdown: string | null | undefined): HandoffSectio
     sections.push({ heading: title, label: title.replace(/\s*\(.*\)\s*$/, "").trim(), body, none: !body || /^none\.?$/i.test(body) });
   };
   for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      // A closing fence carries no info string and is at least as long as its opener.
+      if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !marker[2]!.trim()) fence = "";
+      lines.push(line);
+      continue;
+    }
+    if (marker && (marker[1]![0] === "~" || !marker[2]!.includes("`"))) {
+      fence = marker[1]!;
+      lines.push(line);
+      continue;
+    }
     const match = /^##\s+(.*)$/.exec(line);
     if (match) {
       flush();
