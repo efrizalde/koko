@@ -959,6 +959,29 @@ fn render_entry(row: &TranscriptEntry, agent: &str, by_key: &HashMap<&str, &Mani
             }
             out
         }
+        TranscriptEntry::PalConsultation { pal_name, status, text, error, at, .. } => {
+            let mut out = format!("\n### {pal_name} (Pal) · {}\n", stamp(*at));
+            let body = text.trim();
+            if !body.is_empty() {
+                out.push('\n');
+                out.push_str(body);
+                out.push('\n');
+            }
+            match status {
+                koko_protocol::PalConsultationStatus::Failed => {
+                    let detail = error.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Consultation failed.");
+                    out.push_str(&format!("\n_Failed: {detail}_\n"));
+                }
+                koko_protocol::PalConsultationStatus::Stopped => {
+                    out.push_str("\n_Stopped._\n");
+                }
+                koko_protocol::PalConsultationStatus::Running => {
+                    out.push_str("\n_Still responding._\n");
+                }
+                koko_protocol::PalConsultationStatus::Completed => {}
+            }
+            out
+        }
     }
 }
 

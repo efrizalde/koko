@@ -60,6 +60,7 @@ import {
 } from "../machines/storage";
 import { buildLists, cachedSingleLists, singleMachineLists, type ListsView } from "./machineLists";
 import {
+  FEATURE_THREAD_PAL_MENTIONS,
   QUEUE_EDIT_LOCK_FEATURE,
   QUEUE_PAUSE_FEATURE,
   PAL_QUEUE_JOIN_FEATURE,
@@ -1114,6 +1115,10 @@ export function supportsPalJoin(threadId: string) {
   const target = hub?.routeFor({ thread_id: threadId });
   const owner = target && hub && target !== hub.primaryMachineId ? hub.clientFor(target) : client;
   return !!owner?.info?.features?.includes(PAL_QUEUE_JOIN_FEATURE);
+}
+/** True when the daemon that runs `threadId` supports tagging Pals in regular threads (`threads.pal_mentions.v1`). */
+export function supportsThreadPalMentions(threadId: string) {
+  return threadSupports(threadId, FEATURE_THREAD_PAL_MENTIONS);
 }
 /** True when the connected daemon understands group projects (0.15.0 and later). */
 export function supportsGroupProjects() {

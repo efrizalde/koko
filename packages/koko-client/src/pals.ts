@@ -14,6 +14,7 @@ import type {
   PalAttention,
   PalAvatar,
   PalCapabilities,
+  PalId,
   PalPreset,
   PalStatus,
   PalsCreateParams,
@@ -21,6 +22,7 @@ import type {
   ThreadId,
 } from "./types.ts"
 import {
+  FEATURE_THREAD_PAL_MENTIONS,
   PAL_DESCRIPTION_MAX_CHARS,
   PAL_MEMORY_TOOL,
   PAL_NAME_MAX_CHARS,
@@ -77,11 +79,91 @@ export function palForThread(pals: readonly Pal[], threadId: ThreadId | null | u
   return pals.find((pal) => pal.canonical_thread_id === threadId || (pal.thread_ids ?? []).includes(threadId))
 }
 
-/** The threads a Pal's row reads its marks from: the canonical one first, never its learning review conversation. */
+/** The threads a Pal's row reads its marks from: the canonical one first, never its learning review or consultation lanes. */
 export function palThreads(pal: Pal): ThreadId[] {
+  const consultations = new Set(pal.consultation_thread_ids ?? [])
   const ids = pal.canonical_thread_id ? [pal.canonical_thread_id] : []
-  for (const id of pal.thread_ids ?? []) if (!ids.includes(id) && id !== pal.review_thread_id) ids.push(id)
+  for (const id of pal.thread_ids ?? []) {
+    if (!ids.includes(id) && id !== pal.review_thread_id && !consultations.has(id)) ids.push(id)
+  }
   return ids
+}
+
+/** Whether the daemon supports tagging Pals in regular threads. */
+export function supportsThreadPalMentions(features?: readonly string[] | null): boolean {
+  return Boolean(features?.includes(FEATURE_THREAD_PAL_MENTIONS))
+}
+
+function inOrderScore(haystack: string, needle: string): boolean {
+  let at = 0
+  for (let i = 0; i < haystack.length && at < needle.length; i++) {
+    if (haystack[i] === needle[at]) at++
+  }
+  return at === needle.length
+}
+
+function wordStartMatch(haystack: string, needle: string): boolean {
+  let idx = haystack.indexOf(needle)
+  while (idx !== -1) {
+    if (idx === 0 || /[\s\-_/]/.test(haystack[idx - 1]!)) return true
+    idx = haystack.indexOf(needle, idx + 1)
+  }
+  return false
+}
+
+function mentionMatchScore(pal: Pal, query: string): number | null {
+  if (!query) return 0
+  const name = pal.profile.name.toLowerCase()
+  const desc = pal.profile.description.toLowerCase()
+  let best: number | null = null
+  if (name === query) best = 0
+  else if (name.startsWith(query)) best = 1
+  else if (wordStartMatch(name, query)) best = 2
+  else if (name.includes(query)) best = 4
+  else if (inOrderScore(name, query)) best = 10
+
+  if (desc) {
+    const descScore = wordStartMatch(desc, query) ? 3 : desc.includes(query) ? 5 : null
+    if (descScore !== null && (best === null || descScore < best)) best = descScore
+  }
+  return best
+}
+
+/**
+ * Rank active Pals for the `@` mention picker in a regular thread.
+ * Matches name (exact=0, prefix=1, word-start=2, substring=4, in-order=10) and
+ * description (word-start=3, substring=5), breaking ties by recency, pinned,
+ * latest activity, then name.
+ */
+export function rankMentionPals(
+  pals: readonly Pal[],
+  query: string,
+  recentPalIds: readonly PalId[] = [],
+  limit = 20,
+): Pal[] {
+  const q = query.trim().toLowerCase()
+  if (limit <= 0) return []
+  const recentRank = new Map<PalId, number>()
+  recentPalIds.forEach((id, index) => {
+    if (!recentRank.has(id)) recentRank.set(id, index)
+  })
+  const scored: { pal: Pal; score: number; recent: number }[] = []
+  for (const pal of pals) {
+    if (pal.status !== "active") continue
+    if (pal.hidden && !q) continue
+    const score = mentionMatchScore(pal, q)
+    if (score === null) continue
+    scored.push({ pal, score, recent: recentRank.get(pal.id) ?? Number.POSITIVE_INFINITY })
+  }
+  scored.sort(
+    (a, b) =>
+      a.score - b.score ||
+      a.recent - b.recent ||
+      Number(Boolean(b.pal.pinned)) - Number(Boolean(a.pal.pinned)) ||
+      palActivityAt(b.pal).localeCompare(palActivityAt(a.pal)) ||
+      byName(a.pal, b.pal),
+  )
+  return scored.slice(0, limit).map((item) => item.pal)
 }
 
 // ---- the row's mark ----

@@ -18,6 +18,8 @@ async fn the_agent_is_told_its_model_and_effort_once_per_session_and_on_change()
             message: UserMessage::text("hello"),
             message_id: None,
             interaction_mode: None,
+            pal_mentions: Vec::new(),
+            reply_to_consultation_id: None,
         })
         .await
         .unwrap();

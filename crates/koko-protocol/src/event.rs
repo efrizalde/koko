@@ -580,6 +580,51 @@ pub enum EventPayload {
         #[serde(default, skip_serializing_if = "is_zero")]
         omitted: u32,
     },
+    /// User message that tagged one or more Pals in a regular thread.
+    PalMentionSent {
+        message_id: MessageId,
+        message: UserMessage,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pal_mentions: Vec<crate::ThreadPalMention>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to_consultation_id: Option<uuid::Uuid>,
+    },
+    /// A Pal consultation lane started answering a mention in a regular thread.
+    PalConsultationStarted {
+        consultation_id: uuid::Uuid,
+        source_message_id: MessageId,
+        pal_id: crate::PalId,
+        pal_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pal_avatar: Option<crate::PalAvatar>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pal_hue: Option<u16>,
+        lane_thread_id: ThreadId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lane_turn_id: Option<TurnId>,
+    },
+    /// Incremental text or tool activity from a running Pal consultation.
+    PalConsultationDelta {
+        consultation_id: uuid::Uuid,
+        pal_id: crate::PalId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text_delta: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_activity: Option<crate::PalConsultationToolActivity>,
+    },
+    /// Terminal state of a Pal consultation.
+    PalConsultationCompleted {
+        consultation_id: uuid::Uuid,
+        pal_id: crate::PalId,
+        status: crate::PalConsultationStatus,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tools: Vec<crate::PalConsultationToolActivity>,
+    },
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -665,6 +710,10 @@ impl EventPayload {
             Self::ContextRotated { .. } => "context_rotated",
             Self::HandoffEdited { .. } => "handoff_edited",
             Self::HistoryImported { .. } => "history_imported",
+            Self::PalMentionSent { .. } => "pal_mention_sent",
+            Self::PalConsultationStarted { .. } => "pal_consultation_started",
+            Self::PalConsultationDelta { .. } => "pal_consultation_delta",
+            Self::PalConsultationCompleted { .. } => "pal_consultation_completed",
         }
     }
 
@@ -748,6 +797,10 @@ impl EventPayload {
             "context_rotated",
             "handoff_edited",
             "history_imported",
+            "pal_mention_sent",
+            "pal_consultation_started",
+            "pal_consultation_delta",
+            "pal_consultation_completed",
         ];
         KNOWN.contains(&kind)
     }
@@ -980,6 +1033,49 @@ mod kind_tests {
                     created_at: chrono::Utc::now(),
                     updated_at: chrono::Utc::now(),
                 },
+            },
+            EventPayload::PalMentionSent {
+                message_id: MessageId::nil(),
+                message: UserMessage::text("@Riri check this"),
+                pal_mentions: vec![crate::ThreadPalMention { pal_id: uuid::Uuid::from_u128(1), display_name: "Riri".into() }],
+                reply_to_consultation_id: None,
+            },
+            EventPayload::PalConsultationStarted {
+                consultation_id: uuid::Uuid::from_u128(2),
+                source_message_id: MessageId::nil(),
+                pal_id: uuid::Uuid::from_u128(1),
+                pal_name: "Riri".into(),
+                pal_avatar: Some(crate::PalAvatar::Emoji { emoji: "🦊".into() }),
+                pal_hue: Some(24),
+                lane_thread_id: ThreadId::from_u128(3),
+                lane_turn_id: Some(TurnId::from_u128(4)),
+            },
+            EventPayload::PalConsultationDelta {
+                consultation_id: uuid::Uuid::from_u128(2),
+                pal_id: uuid::Uuid::from_u128(1),
+                text_delta: Some("Checking".into()),
+                tool_activity: Some(crate::PalConsultationToolActivity {
+                    id: "t1".into(),
+                    name: "read_file".into(),
+                    summary: "README.md".into(),
+                    completed: false,
+                    is_error: false,
+                }),
+            },
+            EventPayload::PalConsultationCompleted {
+                consultation_id: uuid::Uuid::from_u128(2),
+                pal_id: uuid::Uuid::from_u128(1),
+                status: crate::PalConsultationStatus::Completed,
+                text: "Looks good.".into(),
+                error: None,
+                duration_ms: Some(123),
+                tools: vec![crate::PalConsultationToolActivity {
+                    id: "t1".into(),
+                    name: "read_file".into(),
+                    summary: "README.md".into(),
+                    completed: true,
+                    is_error: false,
+                }],
             },
         ];
         for event in examples {

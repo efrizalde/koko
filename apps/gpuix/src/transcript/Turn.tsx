@@ -71,6 +71,7 @@ import { A } from '../motion/actionGlyphs.ts'
 import { PalMemoryReceipts } from '../pals/Receipts.tsx'
 import { PalThinkingRow, PalTurnActionCards } from '../pals/PalTurnCards.tsx'
 import { usePalForThread, usePalsUi } from '../pals/store.ts'
+import { PalConsultationRow, extractPalMentions } from './PalConsultationRow.tsx'
 
 const isTaskActive = (task: RuntimeTask) => task.status === 'pending' || task.status === 'running' || task.status === 'waiting' || task.status === 'stopping'
 
@@ -191,7 +192,16 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   // Older daemons could save late output without a second turn end.
   // Keep that report readable without claiming the idle agent is working.
   const lateReport = group.continuation && !group.end && !threadRunning
-  const running = !failed && isLast && !lateReport && (group.running || (threadRunning && !group.end))
+  const isPalOnlyTurn = (!!group.user?.pal_mentions?.length
+      || !!(group.consultations?.length)
+      || (group.user?.message?.parts ? extractPalMentions(group.user.message.parts).length > 0 : false))
+    && !group.continuation
+    && group.work.length === 0
+    && group.approvals.length === 0
+    && !(group.visuals?.length)
+    && !(group.pages?.length)
+    && !(group.apps?.length)
+  const running = !isPalOnlyTurn && !failed && isLast && !lateReport && (group.running || (threadRunning && !group.end))
   const tasksByToolCall = useMemo(() => tasksOf(group.work), [group.work])
   const hierarchy = useMemo(() => buildWorkHierarchy(group.work), [group.work])
   // A context refresh lands in the turn it followed but is its own row below the turn (`Transcript.tsx`), not part of its work;
@@ -404,6 +414,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
       {group.visuals?.map(block => <VisualCard key={block.id} visual={block.visual} answer={block.answer} threadId={threadId} />)}
       {group.pages?.map(block => <PageRow key={block.id} threadId={threadId} request={block.request} resolution={block.resolution} />)}
       {group.apps?.map(block => <McpAppCard key={block.id} block={block} threadId={threadId} />)}
+      {group.consultations?.map(block => <PalConsultationRow key={block.id} block={block} threadId={threadId} />)}
 
     </div>
   )

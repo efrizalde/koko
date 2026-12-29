@@ -1944,6 +1944,194 @@ expression: schema_for!(ThreadEvent)
         "from_title",
         "items"
       ]
+    },
+    {
+      "description": "User message that tagged one or more Pals in a regular thread.",
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "message": {
+          "$ref": "#/$defs/UserMessage"
+        },
+        "pal_mentions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ThreadPalMention"
+          }
+        },
+        "reply_to_consultation_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "kind": {
+          "type": "string",
+          "const": "pal_mention_sent"
+        }
+      },
+      "required": [
+        "kind",
+        "message_id",
+        "message"
+      ]
+    },
+    {
+      "description": "A Pal consultation lane started answering a mention in a regular thread.",
+      "type": "object",
+      "properties": {
+        "consultation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "source_message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "pal_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "pal_name": {
+          "type": "string"
+        },
+        "pal_avatar": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PalAvatar"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pal_hue": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "lane_thread_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "lane_turn_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "kind": {
+          "type": "string",
+          "const": "pal_consultation_started"
+        }
+      },
+      "required": [
+        "kind",
+        "consultation_id",
+        "source_message_id",
+        "pal_id",
+        "pal_name",
+        "lane_thread_id"
+      ]
+    },
+    {
+      "description": "Incremental text or tool activity from a running Pal consultation.",
+      "type": "object",
+      "properties": {
+        "consultation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "pal_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "text_delta": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_activity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PalConsultationToolActivity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "const": "pal_consultation_delta"
+        }
+      },
+      "required": [
+        "kind",
+        "consultation_id",
+        "pal_id"
+      ]
+    },
+    {
+      "description": "Terminal state of a Pal consultation.",
+      "type": "object",
+      "properties": {
+        "consultation_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "pal_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "status": {
+          "$ref": "#/$defs/PalConsultationStatus"
+        },
+        "text": {
+          "type": "string"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "duration_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PalConsultationToolActivity"
+          }
+        },
+        "kind": {
+          "type": "string",
+          "const": "pal_consultation_completed"
+        }
+      },
+      "required": [
+        "kind",
+        "consultation_id",
+        "pal_id",
+        "status",
+        "text"
+      ]
     }
   ],
   "$defs": {
@@ -6023,6 +6211,116 @@ expression: schema_for!(ThreadEvent)
           "type": "string",
           "const": "notice"
         }
+      ]
+    },
+    "ThreadPalMention": {
+      "type": "object",
+      "properties": {
+        "pal_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "display_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pal_id",
+        "display_name"
+      ]
+    },
+    "PalAvatar": {
+      "description": "How a Pal looks in lists and its chat header.",
+      "oneOf": [
+        {
+          "description": "One of the shipped portraits, by id.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "preset"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ]
+        },
+        {
+          "description": "A single emoji grapheme.",
+          "type": "object",
+          "properties": {
+            "emoji": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "emoji"
+            }
+          },
+          "required": [
+            "kind",
+            "emoji"
+          ]
+        },
+        {
+          "description": "An uploaded image kept in the Pal's folder. `revision` changes with every\nupload; read the bytes with `pals.avatar.get`.",
+          "type": "object",
+          "properties": {
+            "revision": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "image"
+            }
+          },
+          "required": [
+            "kind",
+            "revision"
+          ]
+        }
+      ]
+    },
+    "PalConsultationToolActivity": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "completed": {
+          "type": "boolean",
+          "default": false
+        },
+        "is_error": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "summary"
+      ]
+    },
+    "PalConsultationStatus": {
+      "type": "string",
+      "enum": [
+        "running",
+        "completed",
+        "stopped",
+        "failed"
       ]
     }
   }

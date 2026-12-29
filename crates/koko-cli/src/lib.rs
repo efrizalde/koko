@@ -2602,6 +2602,8 @@ pub async fn run() -> Result<()> {
                     message: UserMessage::text(prompt),
                     message_id: Some(uuid::Uuid::now_v7()),
                     interaction_mode: interaction,
+                    pal_mentions: Vec::new(),
+                    reply_to_consultation_id: None,
                 })
                 .await?;
             eprintln!("turn {}", r.turn_id);

@@ -70,6 +70,8 @@ async fn a_per_turn_override_is_recorded_on_the_turn_and_leaves_the_thread_mode(
             message: UserMessage::text("debug this one turn"),
             message_id: None,
             interaction_mode: Some(InteractionMode::Debug),
+            pal_mentions: Vec::new(),
+            reply_to_consultation_id: None,
         })
         .await
         .unwrap();

@@ -427,6 +427,15 @@ pub fn transcript(r: &ThreadsGetResult) {
                 }
             }
             TranscriptEntry::AgentUpdated { provider, .. } => println!("  ── {} updated ──", provider.display_name()),
+            TranscriptEntry::PalConsultation { pal_name, status, text, error, .. } => {
+                println!("\n  [{pal_name} · Pal · {status:?}]");
+                if !text.trim().is_empty() {
+                    println!("  {}", text.trim());
+                }
+                if let Some(error) = error.as_deref().filter(|s| !s.trim().is_empty()) {
+                    println!("  ! {error}");
+                }
+            }
 
             TranscriptEntry::Rotation { rotation_id, pending: true, .. } => println!("  ⟳ refreshing context…  ({rotation_id})"),
             TranscriptEntry::Rotation { rotation_id, handoff_status, edited, .. } => {

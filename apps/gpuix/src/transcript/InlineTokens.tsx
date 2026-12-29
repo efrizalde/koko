@@ -28,8 +28,10 @@ import { reviewLink } from '../pulls/tabTargets.ts'
 import { openPullTab } from '../pulls/openTab.ts'
 import { openUrl } from '../pulls/PrStates.tsx'
 import { goPage, openThread } from '../nav/history.ts'
-import { usePaneAccess } from '../state.ts'
+import { machineOfThreadId, usePaneAccess } from '../state.ts'
 import { openTask } from '../tasks/store.ts'
+import { PalAvatar, PalAvatarView } from '../pals/PalAvatar.tsx'
+import { openPalSettings, usePalOnMachine } from '../pals/store.ts'
 import { FONT_UI } from '../theme.ts'
 import { alpha } from './kit.tsx'
 import { truncatedDirectionStyle, useTheme } from '../ui.tsx'
@@ -45,7 +47,7 @@ function openReview(url: string, event?: Press) {
 }
 
 type AttachmentPreview = { assetId: string; name: string; size: number; pdf?: boolean }
-type Segment = { text: string; url?: string } | { token: string; kind: InlineTokenKind; label: string; open?: (event?: Press) => void; skill?: SkillChipTarget; filePart?: Extract<ContentPart, { type: 'attachment' }>; imagePart?: ContentPart; attachment?: AttachmentPreview }
+type Segment = { text: string; url?: string } | { token: string; kind: InlineTokenKind; label: string; palId?: string; open?: (event?: Press) => void; skill?: SkillChipTarget; filePart?: Extract<ContentPart, { type: 'attachment' }>; imagePart?: ContentPart; attachment?: AttachmentPreview }
 /** Each referenced upload gets one square in first-use order, even if its chip repeats. */
 export function inlinePreviews(segments: readonly Segment[] | null) {
   const images = new Set<ContentPart>(), files = new Set<string>()
@@ -139,6 +141,7 @@ export function tokenSegments(parts: readonly ContentPart[], openImage?: (part: 
       // A plugin mention is a skill-backed chip: it opens its definition like a `$skill`. Every other mention kind
       // (note, task, computer, secret, …) keeps its own behaviour.
       if (kind === 'plugin') segments.push({ token, kind, label: skillChipLabel(part.display_name ?? part.name), skill: { name: part.name, path: part.path, plugin: true } })
+      else if (target?.kind === 'pal') segments.push({ token, kind: 'pal', label: part.display_name ?? part.name, palId: target.id })
       else segments.push({ token, kind, label: part.display_name ?? part.name, open: target?.kind === 'note' ? () => openNote(target.id) : target?.kind === 'task' ? () => { goPage('tasks'); openTask(target.id) } : undefined })
     } else segments.push({ token, kind: 'file', label: inlineTokenLabel('file', token) })
   }
@@ -161,10 +164,47 @@ export function Words({ text, color, weight }: { text: string; color: string; we
       : <Word key={i} text={piece} color={color} weight={weight} />)}</>
 }
 
+function PalToken({ segment, threadId }: { segment: Extract<Segment, { token: string }>; threadId?: ThreadId }) {
+  const t = useTheme()
+  const [hover, setHover] = useState(false)
+  const accent = t.v('--color-accent-blue')
+  const machineId = threadId ? machineOfThreadId(threadId) : undefined
+  const pal = usePalOnMachine(segment.palId, machineId)
+  const label = pal?.profile.name || segment.label || 'Pal'
+  const [, first = '', rest = ''] = /^(\S*)([\s\S]*)$/.exec(label) ?? []
+  const open = pal ? () => openPalSettings(pal.id) : undefined
+  const color = hover && open ? t.link : accent
+  return <>
+    <div
+      role={open ? 'button' : undefined}
+      tabIndex={open ? 0 : undefined}
+      aria-label={pal ? `Open ${label} details` : `${label} (deleted Pal)`}
+      testId="inline-token-pal"
+      onClick={open}
+      onKeyDown={open ? (e: { key?: string; preventDefault?: () => void }) => {
+        const pressed = e.key?.toLowerCase()
+        if (pressed === 'enter' || pressed === 'space' || e.key === ' ') { e.preventDefault?.(); open() }
+      } : undefined}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      style={{ display: 'flex', alignItems: 'center', gap: 4, cursor: open ? 'pointer' : 'default', flexShrink: 0 }}
+    >
+      {pal ? (
+        <PalAvatar pal={pal} machineId={machineId} size={14} />
+      ) : (
+        <PalAvatarView avatar={null} name={label} seed={segment.palId ?? label} size={14} />
+      )}
+      <Word text={first} color={color} weight={500} />
+    </div>
+    {rest && <Words text={rest} color={color} weight={500} />}
+  </>
+}
+
 function Token({ segment, threadId, onOpenAttachment }: { segment: Extract<Segment, { token: string }>; threadId?: ThreadId; onOpenAttachment?: (attachment: AttachmentPreview) => void }) {
   const t = useTheme()
   const [hover, setHover] = useState(false)
   const accent = t.v('--color-accent-blue')
+  if (segment.kind === 'pal' && segment.palId) return <PalToken segment={segment} threadId={threadId} />
   if (segment.skill) return <SkillToken segment={segment} target={segment.skill} threadId={threadId} />
   const [, first = '', rest = ''] = /^(\S*)([\s\S]*)$/.exec(segment.label) ?? []
   const open = segment.open ?? (segment.attachment && onOpenAttachment ? () => onOpenAttachment(segment.attachment!) : undefined)

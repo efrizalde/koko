@@ -44,6 +44,7 @@ import { agentImageSource, agentImageThumbnailSource } from "../state/machineReq
 import { type Block, type ThreadState } from "../state/transcript";
 import type { TurnRow } from "../state/turnRows";
 import { MemoryReceiptsRow } from "./Pals";
+import { PalConsultationRow } from "./PalConsultationRow";
 import { turnFooterText } from "../state/format";
 import { regenerableTurnId, workDuration } from "../state/turnRows";
 import { ContextMenu, type MenuItem } from "../ui/ActionMenu";
@@ -258,6 +259,7 @@ function rowGap(row: Extract<TurnRow, { kind: "block" }>) {
   if (kind === "rotation" || kind === "idle_compaction" || kind === "session_cleared" || kind === "forked") return 0;
   if (kind === "settings_changed") return space.sm;
   if (kind === "user") return row.first ? space["2xl"] : space.md;
+  if (kind === "pal_consultation") return space.md;
   if (kind === "turn_end") return space.xs;
   if (kind === "tool" || kind === "runtime_task") return space.xs;
   return space.md;
@@ -634,6 +636,8 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       if (block.message.parts.some((part) => part.type === "system_row")) return <SystemRowMessage block={block} threadId={threadId} />;
       return <UserMessageBubble block={block} threadId={threadId} />;
     }
+    case "pal_consultation":
+      return <PalConsultationRow block={block} threadId={threadId} active={active} />;
     case "assistant": {
       const finalAnswer = grouped && block.complete && block.id.startsWith("answer:");
       const body = (

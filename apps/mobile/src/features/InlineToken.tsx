@@ -15,6 +15,7 @@ const TOKEN_ICONS: Record<InlineTokenKind, IconName> = {
   plugin: "puzzlepiece.extension",
   computer: "laptopcomputer",
   browser: "macwindow",
+  pal: "person.crop.circle",
   thread: "text.bubble",
   note: "doc.text",
   task: "checklist",

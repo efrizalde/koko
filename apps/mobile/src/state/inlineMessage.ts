@@ -48,6 +48,7 @@ export type InlineTokenKind =
   | "plugin"
   | "computer"
   | "browser"
+  | "pal"
   | "thread"
   | "note"
   | "task"
@@ -106,9 +107,20 @@ export function partTokenKind(part: ContentPart): InlineTokenKind | null {
 }
 
 /** The label a token shows after its glyph: `@"Title"` reads `Title`, `#42` stays `#42`. */
-export function partTokenLabel(part: ContentPart, token: string): string {
+export function partTokenLabel(
+  part: ContentPart,
+  token: string,
+  palNames?: ReadonlyMap<string, string>,
+): string {
   if (part.type === "pull_request_reference") return token;
-  if (part.type === "mention") return part.display_name ?? part.name;
+  if (part.type === "mention") {
+    const parsed = parseKokoMention(part.path);
+    if (parsed?.kind === "pal") {
+      const live = palNames?.get(parsed.id)?.trim();
+      if (live) return live;
+    }
+    return part.display_name ?? part.name;
+  }
   if (part.type === "thread_reference") {
     const body = token.slice(1);
     if (body.startsWith('"')) {
@@ -170,6 +182,7 @@ function attachmentLabelRuns(text: string, carried: boolean): InlineRun[] {
 export function inlineTextRuns(
   parts: readonly ContentPart[],
   carried: readonly ContentPart[] = parts,
+  palNames?: ReadonlyMap<string, string>,
 ) {
   const hasAttachments = carried.some(
     (part) =>
@@ -198,7 +211,7 @@ export function inlineTextRuns(
       runs.push({
         text,
         highlighted: true,
-        ...(kind ? { kind, label: partTokenLabel(part, token) } : {}),
+        ...(kind ? { kind, label: partTokenLabel(part, token, palNames) } : {}),
       });
     } else runs.push(...attachmentLabelRuns(text, hasAttachments));
   }

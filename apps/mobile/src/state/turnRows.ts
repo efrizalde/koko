@@ -325,6 +325,8 @@ export function createTurnRows(threadId: string) {
         }
         flush();
         addProcesses();
+        if (group.consultations?.length)
+          [...group.consultations].sort((a, b) => a.seq - b.seq).forEach((block) => add(block));
       } else {
         const folded = (block: Block) =>
           folds(block) &&
@@ -355,6 +357,8 @@ export function createTurnRows(threadId: string) {
         group.pages?.forEach((block) => add(block));
         group.images.forEach((block) => add(block));
         if (group.answer) add(group.answer);
+        if (group.consultations?.length)
+          [...group.consultations].sort((a, b) => a.seq - b.seq).forEach((block) => add(block));
         const receipts = memoryReceipts(group.work);
         if (hasReceipts(receipts)) rows.push({ kind: "memory", key: `${group.key}:memory`, threadId, receipts });
         // The edited-files card acts on the whole turn: once, under its last segment.
