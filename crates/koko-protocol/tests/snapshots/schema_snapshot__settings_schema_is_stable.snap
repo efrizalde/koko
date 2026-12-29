@@ -500,7 +500,9 @@ expression: schema_for!(Settings)
       "type": "object",
       "properties": {
         "source": {
-          "$ref": "#/$defs/AcpAgentSource"
+          "description": "Where the program came from. A hand-registered or older record may not say; it reads as a\nlocal command instead of making the record unreadable (#422).",
+          "$ref": "#/$defs/AcpAgentSource",
+          "default": "local"
         },
         "registry_id": {
           "description": "The ACP registry's id (`goose`, `gemini`), for an agent installed from it.",
@@ -535,7 +537,6 @@ expression: schema_for!(Settings)
         }
       },
       "required": [
-        "source",
         "program"
       ]
     },
