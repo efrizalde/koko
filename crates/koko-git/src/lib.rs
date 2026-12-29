@@ -223,6 +223,11 @@ pub const AUTHOR_EMAIL: &str = "checkpoint@koko.local";
 /// for (commit, push, fetch, checkout, stash, deleting a landed branch)
 /// do not pass it and keep running hooks exactly as before.
 pub const NO_HOOKS_CONFIG: &str = "core.hooksPath=/dev/null";
+/// One-command config (`git -c` value) that stops git C-quoting paths with
+/// non-ASCII bytes (`"caf\303\251.txt"`) in listings Koko parses or shows.
+/// Without it a changed file named with accents or CJK characters reaches
+/// clients under a mangled name that matches nothing on disk.
+const QUOTE_PATH_OFF: &str = "core.quotepath=false";
 /// Keep a single diff response bounded so JSON parsing and rendering cannot
 /// monopolize a desktop client's main thread. Metadata is never truncated.
 pub const MAX_PATCH_BYTES: usize = 1024 * 1024;
@@ -1867,7 +1872,7 @@ impl Repo {
         let src_prefix = prefix.map(|p| format!("--src-prefix=a/{p}/"));
         let dst_prefix = prefix.map(|p| format!("--dst-prefix=b/{p}/"));
         let args = |mode: &'static str| {
-            let mut args = vec!["diff", mode, "-M"];
+            let mut args = vec!["-c", QUOTE_PATH_OFF, "diff", mode, "-M"];
             if mode == "--no-color"
                 && let (Some(src), Some(dst)) = (&src_prefix, &dst_prefix)
             {
@@ -2060,7 +2065,7 @@ impl Repo {
         let mut marked: HashSet<String> = HashSet::new();
         for (reference, paths) in [(to, at_to), (from, at_from)] {
             for chunk in paths.chunks(100) {
-                let mut args: Vec<&str> = vec!["grep", "-n", "-I", "-i", "-E"];
+                let mut args: Vec<&str> = vec!["-c", QUOTE_PATH_OFF, "grep", "-n", "-I", "-i", "-E"];
                 for pattern in generated::GENERATED_HEADER_GREP_PATTERNS {
                     args.extend(["-e", pattern]);
                 }
@@ -2146,7 +2151,7 @@ impl Repo {
     /// and gives up after `timeout`.
     pub async fn status_porcelain_unlocked(&self, exclude: &[String], timeout: std::time::Duration) -> Result<Vec<String>> {
         let excludes = exclude_pathspecs(exclude);
-        let mut args = vec!["status", "--porcelain", "--", "."];
+        let mut args = vec!["-c", QUOTE_PATH_OFF, "status", "--porcelain", "--", "."];
         args.extend(excludes.iter().map(String::as_str));
         let out = self.output_with(&args, &[("GIT_OPTIONAL_LOCKS", "0")], Some(timeout)).await?;
         if !out.success {
@@ -2161,7 +2166,8 @@ impl Repo {
     /// do not apply: callers decide whether a checkout is clean or changed.
     pub async fn status_porcelain(&self, exclude: &[String]) -> Result<Vec<String>> {
         let excludes = exclude_pathspecs(exclude);
-        let mut args = vec!["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none", "--", "."];
+        let mut args =
+            vec!["-c", QUOTE_PATH_OFF, "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none", "--", "."];
         args.extend(excludes.iter().map(String::as_str));
         Ok(self.git(&args).await?.lines().filter(|line| !line.is_empty()).map(str::to_string).collect())
     }
@@ -2169,7 +2175,7 @@ impl Repo {
     /// Whether merging `theirs` into `ours` would conflict, without touching
     /// the working tree (`git merge-tree --write-tree`, git 2.38 or newer).
     pub async fn merge_tree_check(&self, ours: &str, theirs: &str) -> Result<MergeCheck> {
-        let out = self.output(&["merge-tree", "--write-tree", "--name-only", "--no-messages", ours, theirs]).await?;
+        let out = self.output(&["-c", QUOTE_PATH_OFF, "merge-tree", "--write-tree", "--name-only", "--no-messages", ours, theirs]).await?;
         if out.success {
             return Ok(MergeCheck::Clean);
         }
@@ -2601,6 +2607,8 @@ impl Repo {
         let range = if from.is_empty() { to.to_string() } else { format!("{from}..{to}") };
         let out = self
             .git(&[
+                "-c",
+                QUOTE_PATH_OFF,
                 "log",
                 "--no-show-signature",
                 "-n",
@@ -2638,13 +2646,13 @@ impl Repo {
 
     /// Paths that differ between two revisions (`diff --name-status -M`).
     pub async fn changed_paths(&self, from: &str, to: &str) -> Result<Vec<PathChange>> {
-        Ok(parse_name_status(&self.git(&["diff", "--name-status", "-M", from, to]).await?))
+        Ok(parse_name_status(&self.git(&["-c", QUOTE_PATH_OFF, "diff", "--name-status", "-M", from, to]).await?))
     }
 
     /// Uncommitted changes to tracked files (or only the staged ones) with a
     /// unified patch cut at `max_bytes`. Untracked files are in `status_entries`.
     pub async fn diff_uncommitted(&self, staged: bool, path: Option<&str>, max_bytes: usize) -> Result<WorkingDiff> {
-        let mut base: Vec<&str> = vec!["diff"];
+        let mut base: Vec<&str> = vec!["-c", QUOTE_PATH_OFF, "diff"];
         if staged || self.head().await.is_none() {
             base.push("--cached");
         } else {
@@ -2652,7 +2660,7 @@ impl Repo {
         }
         let with = |mode: &'static str| {
             let mut args = base.clone();
-            args.insert(1, mode);
+            args.insert(3, mode);
             args.push("--");
             if let Some(path) = path {
                 args.push(path);
@@ -2812,7 +2820,7 @@ impl Repo {
             }
             return Ok(MergeOutcome::Merged { commit: self.git(&["rev-parse", "HEAD"]).await? });
         }
-        let unmerged = self.output(&["diff", "--name-only", "--diff-filter=U"]).await?;
+        let unmerged = self.output(&["-c", QUOTE_PATH_OFF, "diff", "--name-only", "--diff-filter=U"]).await?;
         let paths: Vec<String> = unmerged.stdout.lines().map(str::to_string).filter(|path| !path.is_empty()).collect();
         if self.rev_parse("MERGE_HEAD").await.is_ok() {
             self.output(&["merge", "--abort"]).await?;
@@ -5322,6 +5330,34 @@ mod group_tests {
         let changes = repo.changed_paths(&base, "HEAD").await.unwrap();
         assert!(changes.iter().any(|c| c.status == FileStatus::Deleted && c.path == "gone.txt"));
         assert!(changes.iter().any(|c| c.status == FileStatus::Renamed && c.old_path.as_deref() == Some("old.txt")));
+    }
+
+    #[tokio::test]
+    async fn non_ascii_paths_are_not_c_quoted_in_diff_and_status() {
+        let (dir, repo) = init_repo().await;
+        let name = "café-日本.txt";
+        std::fs::write(dir.path().join(name), "one\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        let base = repo.rev_parse("HEAD").await.unwrap();
+        std::fs::write(dir.path().join(name), "one\ntwo\n").unwrap();
+
+        assert_eq!(repo.status_porcelain(&[]).await.unwrap(), [format!(" M {name}")]);
+        let working = repo.diff_uncommitted(false, None, MAX_PATCH_BYTES).await.unwrap();
+        assert_eq!(working.files.len(), 1);
+        assert_eq!(working.files[0].path, name);
+        assert_eq!(working.files[0].additions, 1);
+        assert!(working.patch.contains(name), "{}", working.patch);
+
+        repo.git(&["add", "-A"]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "Edit café"]).await.unwrap();
+        let diff = repo.diff(&base, "HEAD").await.unwrap();
+        assert_eq!(diff.files.len(), 1);
+        assert_eq!(diff.files[0].path, name);
+        assert_eq!(diff.files[0].additions, 1);
+        assert!(diff.patch.contains(name), "{}", diff.patch);
+        assert_eq!(repo.changed_paths(&base, "HEAD").await.unwrap()[0].path, name);
+        assert_eq!(repo.log_range(&base, "HEAD", 5).await.unwrap()[0].files[0].path, name);
     }
 
     #[tokio::test]

@@ -37,7 +37,7 @@ import { A } from '../motion/actionGlyphs.ts'
 import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 import { useThreadPalAvatar } from '../pals/threadAvatar.tsx'
 
-const ICONS = { browser: glyph('browser'), diagram: glyph('flowchart'), image: glyph('image-01') }
+const ICONS = { diagram: glyph('flowchart'), image: glyph('image-01') }
 const base = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path
 
 /** The thread a group shows, from the lists, the child threads, or the open transcript. */
@@ -85,7 +85,7 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
         if (tab.machineId) return { ...common, ...marker, label: terminalTabLabel(tab.title, machineHub().set.connection(tab.machineId)?.record.name), iconNode: <MachineBadge glyph={glyphOfMachine(tab.machineId)} size={14} />, tooltip: terminalTooltip(machineHub().set.connection(tab.machineId)?.record.name ?? 'another machine', tab.title) + unseenNote }
         return tab.cli ? { ...common, ...marker, label: tab.title || 'Terminal', mark: tab.cli, ...(unseen ? { tooltip: `${tab.title || 'Terminal'}${unseenNote}` } : {}) } : { ...common, ...marker, label: terminalTabLabel(tab.title), icon: DOCK_ICONS.terminal, ...(unseen ? { tooltip: `${terminalTabLabel(tab.title)}${unseenNote}` } : {}) }
       }
-      case 'preview': return { ...common, label: page || 'Browser', icon: ICONS.browser, ...(recording ? { detail: 'Recording', tooltip: 'Browser · recording this tab' } : { tooltip: page ? `Browser · ${page}` : 'Browser' }) }
+      case 'preview': return { ...common, label: page || 'Browser', icon: DOCK_ICONS.preview, ...(recording ? { detail: 'Recording', tooltip: 'Browser · recording this tab' } : { tooltip: page ? `Browser · ${page}` : 'Browser' }) }
       case 'review': return { ...common, label: 'Review', icon: A.panelReview }
       case 'recap': return { ...common, label: 'Recap', icon: N.recap, tooltip: 'Recap · a generated summary of this thread' }
       case 'pr': return { ...common, label: `#${tab.number}${tab.title ? ` ${tab.title}` : ''}`, icon: N.pullRequest, tooltip: `${tab.repo ? `${tab.repo} · ` : ''}#${tab.number}${tab.title ? ` ${tab.title}` : ''}` }
@@ -175,7 +175,7 @@ function AddMenu({ leafId, threadId, size }: { leafId: string; threadId: string;
       <TerminalOnMenu threadId={threadId} leaf={leafId} />
       {clis.length > 0 && <MenuSubList>{clis.map((p) => <MenuItem key={p.kind} id={`cli-${p.kind}`} iconNode={<ProviderMark kind={p.kind} size={14} />} label={p.display_name} onSelect={() => void terminal([p.binary_path!], p.kind)} />)}</MenuSubList>}
       <MenuSeparator />
-      <MenuItem id="preview" testId="tabs-add-preview" icon={ICONS.browser} label="Browser" shortcut="⌘L" onSelect={() => openTab(threadId, { kind: 'preview' }, { leaf: leafId })} />
+      <MenuItem id="preview" testId="tabs-add-preview" icon={DOCK_ICONS.preview} label="Browser" shortcut="⌘L" onSelect={() => openTab(threadId, { kind: 'preview' }, { leaf: leafId })} />
       <MenuItem id="changes" testId="tabs-add-changes" icon={DOCK_ICONS.changes} label="All changes" onSelect={() => openTab(threadId, { kind: 'diff' }, { leaf: leafId })} />
       <MenuItem id="pull-request" testId="tabs-add-pr" icon={N.pullRequest} label="Open pull request…" onSelect={() => setPullPicker(true)} />
       <MenuItem id="review" testId="tabs-add-review" icon={A.panelReview} label="Review" onSelect={() => openTab(threadId, { kind: 'review' }, { leaf: leafId })} />
