@@ -359,13 +359,14 @@ function FoldersEditor({ project, projects, initialPaths }: { project: NonNullab
         {!browse && !pickingProject ? (
           <>
             <Button role="tinted" icon="folder.badge.plus" disabled={busy !== null || full} onPress={() => void open(project.path)}>
-              {full ? additionalFoldersCap(PROJECT_ROOTS_MAX) : "Add folder…"}
+              Add folder…
             </Button>
             {canAddProject ? (
               <Button role="plain" disabled={busy !== null || full} onPress={() => setPickingProject(true)}>
                 Add a project…
               </Button>
             ) : null}
+            {full ? <SectionFooter>{additionalFoldersCap(PROJECT_ROOTS_MAX)}</SectionFooter> : null}
           </>
         ) : pickingProject ? (
           <Button role="plain" onPress={() => setPickingProject(false)}>
