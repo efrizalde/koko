@@ -56,7 +56,7 @@ export function splitKokoRefs(text: string): ({ text: string } | { text: string;
  * URI or inline code. Fenced code blocks show source, not chips, so they do not count.
  */
 export function kokoRefsIn(markdown: string | null | undefined): KokoRef[] {
-  if (!markdown || !markdown.includes("koko://") && !markdown.includes("koko://")) return [];
+  if (!markdown || !/koko:\/\//i.test(markdown)) return [];
   const outside: string[] = [];
   let fence: { char: string; size: number } | null = null;
   for (const line of markdown.split(/\r?\n/)) {
