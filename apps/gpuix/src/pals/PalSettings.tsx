@@ -45,7 +45,7 @@ import { PalLearningRows } from './learning/LearningSettings.tsx'
 import { useSettings } from '../settings/store.ts'
 import { usePalMark } from './marks.tsx'
 import { PalAvatar, palStateColor } from './PalAvatar.tsx'
-import { hasExplicitPalModel, PalModelControl, palModelLabel } from './PalModelControl.tsx'
+import { hasExplicitPalModel, PalModelControl, usePalModelLabel } from './PalModelControl.tsx'
 import { SaveLabel, SavedMemories } from './SavedMemories.tsx'
 import {
   askDeletePal,
@@ -304,7 +304,7 @@ export function PalSettingsView({ pal, page, onClose }: { pal: Pal; page?: PalSe
       : `${palChannels.length} chat apps`
 
   const modelChosen = hasExplicitPalModel(form.capabilities.model)
-  const modelLabel = palModelLabel(form.capabilities.model)
+  const modelLabel = usePalModelLabel(form.capabilities.model)
   const stateLabel = pal.status === 'paused' ? 'Paused' : mark === 'working' ? 'Working' : mark === 'waiting' ? 'Needs approval' : mark === 'error' ? 'Error' : 'Idle'
   const stateTone = mark === 'working' ? 'accent' : mark === 'waiting' ? 'warn' : mark === 'error' ? 'danger' : 'neutral'
 
