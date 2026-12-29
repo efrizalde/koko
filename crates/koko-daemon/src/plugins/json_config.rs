@@ -15,6 +15,12 @@ fn string_end(b: &[u8], start: usize) -> Result<usize, String> {
 }
 fn cleaned(text: &str) -> Result<Vec<u8>, String> {
     let mut b = text.as_bytes().to_vec();
+    // Windows editors save a UTF-8 byte order mark at the head of a config
+    // file. Blank its bytes instead of cutting them, so every offset still
+    // lines up with the original text and an edit keeps the mark in place.
+    if b.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        b[..3].fill(b' ');
+    }
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'"' {
@@ -58,10 +64,21 @@ fn cleaned(text: &str) -> Result<Vec<u8>, String> {
     Ok(b)
 }
 pub(super) fn parse(text: &str) -> Result<Value, String> {
+    // A file holding only a byte order mark and whitespace is an empty
+    // config, the same as a zero byte file.
+    if text.trim_start_matches('\u{feff}').trim().is_empty() {
+        return Ok(Value::Object(serde_json::Map::new()));
+    }
     serde_json::from_slice(&cleaned(text)?).map_err(|e| e.to_string())
 }
 pub(super) fn replace(text: &str, key: &str, value: &Value) -> Result<String, String> {
-    let text = if text.trim().is_empty() { "{}" } else { text };
+    let empty;
+    let text = if text.trim_start_matches('\u{feff}').trim().is_empty() {
+        empty = if text.starts_with('\u{feff}') { "\u{feff}{}".to_string() } else { "{}".to_string() };
+        &empty
+    } else {
+        text
+    };
     let parsed = parse(text)?;
     if !parsed.is_object() {
         return Err("Expected a JSON object".into());
