@@ -11,6 +11,7 @@ import { requestSideChatClose } from './sideDiscard.ts'
 import type { Tab } from '../tabs/model.ts'
 import { clampPanelWidth, flushSharedPanelWidth, getSharedPanelWidth, PANEL_WIDTH_DEFAULT, setSharedPanelWidthEnabled, setSharedPanelWidthValue, subscribeSharedPanelWidth } from './sharedWidth.ts'
 import { getGroupsUi } from '../pals/groups.ts'
+import { graphemePrefixWithinUnits } from '../../../../packages/koko-client/src/text.ts'
 
 export type DockTab = 'agents' | 'swarm' | 'side' | 'activity' | 'changes' | 'explorer' | 'project' | 'map' | 'notes' | 'tasks' | 'review' | 'artifacts' | 'terminal' | 'preview' | 'links' | 'devices' | 'agent-browser'
   | `side:${string}` | `browser:${string}` | `terminal:${string}` | `file:${'thread' | 'project'}:${string}` | `diff:${string}`
@@ -37,6 +38,10 @@ export interface DockState {
 }
 const DEFAULT: DockState = { open: false, tabs: [], tab: null, width: PANEL_WIDTH_DEFAULT, instant: false }
 const TABS: DockTab[] = ['agents', 'swarm', 'side', 'activity', 'changes', 'explorer', 'project', 'map', 'notes', 'tasks', 'artifacts', 'links', 'devices', 'agent-browser']
+/** A renamed tab label, capped at 80 units without splitting a character. */
+export function dockTabLabel(name: string): string {
+  return graphemePrefixWithinUnits(name.trim(), 80)
+}
 export function sideThreadId(tab: DockTab | null) {
   return tab?.startsWith('side:') ? tab.slice(5) : null
 }
@@ -49,7 +54,7 @@ function restoreChoice(item: Partial<DockState>, owner: string, legacy = false):
   }
   const width = typeof item.width === 'number' && Number.isFinite(item.width) ? clampPanelWidth(item.width) : DEFAULT.width
   const ordered = [...tabs]
-  const labels = ordered.filter(id => typeof item.labels?.[id] === 'string').map(id => [id, item.labels![id]!.slice(0, 80)])
+  const labels = ordered.filter(id => typeof item.labels?.[id] === 'string').map(id => [id, dockTabLabel(item.labels![id]!)])
   return { open: item.open === true, tabs: ordered, tab: item.tab && tabs.has(item.tab) ? item.tab : ordered[0] ?? null, width, instant: false,
     ...(labels.length ? { labels: Object.fromEntries(labels) } : {}),
     ...(item.preview && tabs.has(item.preview) && /^(file|diff):/.test(item.preview) ? { preview: item.preview } : {}) }
