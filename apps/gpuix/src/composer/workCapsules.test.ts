@@ -10,10 +10,10 @@ describe('workCapsules', () => {
 
   test('a goal reads as its text, paused named first', () => {
     expect(workCapsules({ ...base, goalText: 'Ship the composer' })).toEqual([
-      { kind: 'goal', label: 'Ship the composer', spoken: 'Goal: Ship the composer' },
+      { kind: 'goal', label: 'Ship the composer', spoken: 'Goal: Ship the composer', muted: false },
     ])
     expect(workCapsules({ ...base, goalText: 'Ship the composer', goalPaused: true })).toEqual([
-      { kind: 'goal', label: 'Paused · Ship the composer', spoken: 'Paused goal: Ship the composer' },
+      { kind: 'goal', label: 'Paused · Ship the composer', spoken: 'Paused goal: Ship the composer', muted: true },
     ])
   })
 

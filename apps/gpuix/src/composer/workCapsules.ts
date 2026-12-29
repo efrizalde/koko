@@ -28,6 +28,8 @@ export interface WorkCapsule {
   label: string
   /** The whole reading, for the tooltip and the accessible name. */
   spoken: string
+  /** Reads quieter than the rest of the row, for a paused goal. */
+  muted?: boolean
 }
 
 export function workCapsules(state: WorkCapsuleState): WorkCapsule[] {
@@ -37,6 +39,7 @@ export function workCapsules(state: WorkCapsuleState): WorkCapsule[] {
       kind: 'goal',
       label: state.goalPaused ? `Paused · ${state.goalText}` : state.goalText,
       spoken: state.goalPaused ? `Paused goal: ${state.goalText}` : `Goal: ${state.goalText}`,
+      muted: state.goalPaused,
     })
   }
   if (!state.planShowing && state.planTotal > 0 && state.planDone < state.planTotal) {

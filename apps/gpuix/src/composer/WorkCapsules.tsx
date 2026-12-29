@@ -4,6 +4,7 @@
 // exist is `workCapsules.ts`; this file only draws them. No entrance motion:
 // the row is state, not an event, so reduced motion needs no special case.
 import { Icon } from '../icons.tsx'
+import { useControls } from '../kit/controls.ts'
 import { N } from '../nav/glyphs.ts'
 import { Tip } from '../nav/overlay.tsx'
 import { T } from '../transcript/glyphs.ts'
@@ -17,6 +18,7 @@ export function WorkCapsules({ capsules, onOpen }: {
   onOpen: (kind: WorkCapsule['kind']) => void
 }) {
   const t = useTheme()
+  const c = useControls()
   if (!capsules.length) return null
   return (
     <div testId="work-capsules" style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, marginBottom: 6 }}>
@@ -35,10 +37,11 @@ export function WorkCapsules({ capsules, onOpen }: {
               paddingLeft: 9, paddingRight: 10, borderRadius: 13,
               borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover,
               hover: { backgroundColor: t.hover }, cursor: 'pointer',
+              focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 },
             }}
           >
-            <Icon source={ICONS[capsule.kind]} size={13} color={t.textSecondary} />
-            <Label color={t.textSecondary} size={12} lineHeight={16} truncate>{capsule.label}</Label>
+            <Icon source={ICONS[capsule.kind]} size={13} color={capsule.muted ? t.textTertiary : t.textSecondary} />
+            <Label color={capsule.muted ? t.textTertiary : t.textSecondary} size={12} lineHeight={16} truncate>{capsule.label}</Label>
           </div>
         </Tip>
       ))}
