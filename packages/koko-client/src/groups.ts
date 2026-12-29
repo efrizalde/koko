@@ -300,9 +300,9 @@ export function outsideEditsText(edits: OutsideEdits): string {
 
 // ---- instruction files ----
 
-/** "Created AGENTS.md and CLAUDE.md in acme. New chats use them." */
+/** "Created AGENTS.md and CLAUDE.md in acme. New chats use them." One file takes "it". */
 export function instructionsCreatedText(created: readonly string[], folderName: string): string {
-  return `Created ${joinNames(created)} in ${folderName}. New chats use them.`;
+  return `Created ${joinNames(created)} in ${folderName}. New chats use ${plural(created.length, "it", "them")}.`;
 }
 
 /** Offer body naming the missing files and the members. */
