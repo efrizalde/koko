@@ -4,6 +4,7 @@ import { backgroundCompactionDiscardedText, backgroundCompactionText, harnessCom
 import { hookWarningOf, hookWarningTitle, type HookWarning } from "./hookWarnings.ts"
 import { appendAccountNotice, foldAccountNotices } from "./accountNotices.ts"
 import { applyMessagePinEvent, sortMessagePins } from "./messagePins.ts"
+import { extractPalMentions } from "./composerTokens.ts"
 import { openingGapFilled } from "./historyPaging.ts"
 // Client-side transcript projection. Seeds from `threads.get`, then folds live
 // `ThreadEvent`s into blocks the views render directly.
@@ -21,9 +22,14 @@ import type {
   HarnessRef,
   HistoryItem,
   JsonValue,
+  MessageId,
   NoticeLevel,
   OutsideEdits,
   OutsideRepoChange,
+  PalAvatar,
+  PalConsultationStatus,
+  PalConsultationToolActivity,
+  PalId,
   PermissionMode,
   ProviderKind,
   PullRequestLink,
@@ -37,6 +43,7 @@ import type {
   Thread,
   ThreadEvent,
   ThreadId,
+  ThreadPalMention,
   ThreadsGetResult,
   TranscriptOpeningGap,
   ToolCall,
@@ -50,7 +57,8 @@ export type Block =
   | { kind: "visual"; id: string; turnId: TurnId; at: string; seq: number; visual: import("./types.ts").HtmlVisual; answer?: import("./types.ts").VisualAnswerRecord | null }
   | { kind: "browser_open"; id: string; turnId: TurnId; at: string; seq: number; request: import("./types.ts").BrowserOpenRequest; resolution: import("./types.ts").BrowserOpenResolution | null }
   | { kind: "image"; id: string; turnId: TurnId; at: string; seq: number; source: string }
-  | { kind: "user"; id: string; turnId: TurnId; at: string; seq: number; message: UserMessage; steered?: boolean; interactionMode?: import("./types.ts").InteractionMode }
+  | { kind: "user"; id: string; turnId: TurnId; at: string; seq: number; message: UserMessage; steered?: boolean; interactionMode?: import("./types.ts").InteractionMode; pal_mentions?: ThreadPalMention[] }
+  | PalConsultationBlock
   | {
       kind: "assistant"
       id: string
@@ -177,6 +185,26 @@ export type Block =
   /** A pull request this turn created or pushed to: clients draw a live card under the turn. */
   | { kind: "pull_request"; id: string; turnId: TurnId; at: string; seq: number; link: PullRequestLink }
   | IdleCompactionBlock
+
+export interface PalConsultationBlock {
+  kind: "pal_consultation"
+  id: string
+  consultationId: string
+  sourceMessageId: MessageId
+  turnId: TurnId
+  at: string
+  seq: number
+  palId: PalId
+  palName: string
+  palAvatar?: PalAvatar | null
+  palHue?: number | null
+  laneThreadId: ThreadId
+  text: string
+  status: PalConsultationStatus
+  error?: string | null
+  durationMs?: number | null
+  tools: PalConsultationToolActivity[]
+}
 
 /** Koko compacted a thread left idle before its prompt cache expired. Shown as
  * one notice row in place of the turn's `/compact` message and the harness's
@@ -317,7 +345,27 @@ function entryToBlock(e: TranscriptEntry): Block | null {
     case "approval":
       return { kind: "approval", id: `approval:${e.approval.id}`, turnId: e.turn_id, at: e.approval.created_at, seq: e.seq ?? 0, approval: e.approval, decision: e.decision ?? null, ...(e.auto ? { auto: true } : {}), ...(e.answered_by ? { answeredBy: e.answered_by } : {}) }
     case "user":
-      return { kind: "user", id: e.id, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, message: e.message, interactionMode: e.interaction_mode }
+      return { kind: "user", id: e.id, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, message: e.message, interactionMode: e.interaction_mode, ...(e.pal_mentions?.length ? { pal_mentions: e.pal_mentions } : {}) }
+    case "pal_consultation":
+      return {
+        kind: "pal_consultation",
+        id: e.id,
+        consultationId: e.id,
+        sourceMessageId: e.source_message_id,
+        turnId: e.turn_id,
+        at: e.at,
+        seq: e.seq ?? 0,
+        palId: e.pal_id,
+        palName: e.pal_name,
+        palAvatar: e.pal_avatar ?? null,
+        palHue: e.pal_hue ?? null,
+        laneThreadId: e.lane_thread_id,
+        text: e.text,
+        status: e.status,
+        error: e.error ?? null,
+        durationMs: e.duration_ms ?? null,
+        tools: e.tools ?? [],
+      }
     case "assistant": {
       const origin = e.origin ?? ROOT_ORIGIN
       if (origin.kind !== "root") return null
@@ -529,6 +577,66 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       if (old >= 0)
         blocks = blocks.filter((block, index) => index !== old && !(index > old && block.kind === "turn_end" && block.error))
       blocks = [...blocks, { kind: "user", id: ev.message_id, turnId, at, seq: ev.seq, message: ev.message, interactionMode: ev.interaction_mode }]
+      break
+    }
+    case "pal_mention_sent":
+      if (!blocks.some((block) => block.kind === "user" && block.id === ev.message_id)) {
+        blocks = [...blocks, { kind: "user", id: ev.message_id, turnId: turnId || ev.message_id, at, seq: ev.seq, message: ev.message, ...(ev.pal_mentions?.length ? { pal_mentions: ev.pal_mentions } : {}) }]
+      }
+      break
+    case "pal_consultation_started":
+      if (!blocks.some((block) => block.kind === "pal_consultation" && block.consultationId === ev.consultation_id)) {
+        blocks = [...blocks, {
+          kind: "pal_consultation",
+          id: ev.consultation_id,
+          consultationId: ev.consultation_id,
+          sourceMessageId: ev.source_message_id,
+          turnId: turnId || ev.source_message_id,
+          at,
+          seq: ev.seq,
+          palId: ev.pal_id,
+          palName: ev.pal_name,
+          palAvatar: ev.pal_avatar ?? null,
+          palHue: ev.pal_hue ?? null,
+          laneThreadId: ev.lane_thread_id,
+          text: "",
+          status: "running",
+          error: null,
+          durationMs: null,
+          tools: [],
+        }]
+      }
+      break
+    case "pal_consultation_delta": {
+      const idx = blocks.findIndex((block) => block.kind === "pal_consultation" && block.consultationId === ev.consultation_id)
+      const current = idx >= 0 ? blocks[idx] : undefined
+      if (current?.kind === "pal_consultation") {
+        let tools = current.tools
+        if (ev.tool_activity) {
+          const toolIdx = tools.findIndex((tool) => tool.id === ev.tool_activity!.id)
+          tools = toolIdx >= 0 ? replaceAt(tools, toolIdx, ev.tool_activity) : [...tools, ev.tool_activity]
+        }
+        blocks = replaceAt(blocks, idx, {
+          ...current,
+          text: ev.text_delta ? current.text + ev.text_delta : current.text,
+          tools,
+        })
+      }
+      break
+    }
+    case "pal_consultation_completed": {
+      const idx = blocks.findIndex((block) => block.kind === "pal_consultation" && block.consultationId === ev.consultation_id)
+      const current = idx >= 0 ? blocks[idx] : undefined
+      if (current?.kind === "pal_consultation") {
+        blocks = replaceAt(blocks, idx, {
+          ...current,
+          status: ev.status,
+          text: ev.status === "stopped" && !ev.text ? current.text : ev.text,
+          error: ev.error ?? null,
+          durationMs: ev.duration_ms ?? null,
+          tools: ev.tools?.length ? ev.tools : current.tools,
+        })
+      }
       break
     }
     case "image_received":
@@ -1321,6 +1429,7 @@ export function isHiddenBetweenText(
     case "outside_repo_changed":
     case "outside_edits_detected":
     case "pull_request":
+    case "pal_consultation":
       return true
     default:
       return false
@@ -1619,6 +1728,8 @@ export interface TurnGroup {
   outsideEdits?: Extract<Block, { kind: "outside_edits_detected" }>[]
   /** Pull requests this turn created or pushed to, in the order they were linked. */
   pulls?: Extract<Block, { kind: "pull_request" }>[]
+  /** Pal consultations attached to this turn. */
+  consultations?: PalConsultationBlock[]
   /** Lines after this turn: "New session" (`/clear`) and model/effort changes, in order. */
   markers?: Extract<Block, { kind: "session_cleared" | "settings_changed" | "forked" | "context_changed" | "agent_updated" }>[]
   running: boolean
@@ -2181,6 +2292,9 @@ export function groupTurns(blocks: Block[]): TurnGroup[] {
       case "pull_request":
         (g.pulls ??= []).push(b)
         break
+      case "pal_consultation":
+        (g.consultations ??= []).push(b)
+        break
       case "session_cleared":
       case "settings_changed":
       case "context_changed":
@@ -2207,7 +2321,17 @@ export function groupTurns(blocks: Block[]): TurnGroup[] {
     g.discarded = discarded.has(g.turnId)
     g.rewound = rewound.has(g.turnId)
     if (g.user) g.startedAt = g.user.at
-    g.running = !g.end && (!!g.user || g.continuation)
+    const hasPalMentions = !!g.user?.pal_mentions?.length
+      || !!(g.consultations?.length)
+      || (g.user?.message?.parts ? extractPalMentions(g.user.message.parts).length > 0 : false)
+    const palOnly = hasPalMentions
+      && !g.continuation
+      && g.work.length === 0
+      && g.approvals.length === 0
+      && !(g.visuals?.length)
+      && !(g.pages?.length)
+      && !(g.apps?.length)
+    g.running = !g.end && ((!!g.user && !palOnly) || g.continuation)
     // Explicit assistant image messages belong with the delivered response.
     // While running they stay in sequence; tool-result screenshots never enter
     // this gallery and remain inside their originating tool.
@@ -2310,4 +2434,47 @@ function afterCompaction(state: ThreadState, after: number | null): Pick<ThreadS
   const window = state.providerUsage?.context?.window_tokens
   if (after !== null && after >= 0 && window) return { providerUsage: { ...state.providerUsage, context: { used_tokens: after, window_tokens: window } }, contextMeter: undefined }
   return { providerUsage: withoutContext(state.providerUsage), contextMeter: "unknown" }
+}
+
+/** Every Pal consultation block that is currently running, in transcript order. */
+export function activePalConsultations(blocks: readonly Block[]): PalConsultationBlock[] {
+  return blocks.filter((block): block is PalConsultationBlock => block.kind === "pal_consultation" && block.status === "running")
+}
+
+export interface ThreadPalParticipant {
+  palId: PalId
+  palName: string
+  palAvatar?: PalAvatar | null
+  palHue?: number | null
+  lastAt: string
+  active: boolean
+  count: number
+}
+
+/** Pals consulted in this thread, deduplicated by `palId` in first-participation order. */
+export function threadPalParticipants(blocks: readonly Block[]): ThreadPalParticipant[] {
+  const byPal = new Map<PalId, ThreadPalParticipant>()
+  for (const block of blocks) {
+    if (block.kind !== "pal_consultation") continue
+    const existing = byPal.get(block.palId)
+    if (!existing) {
+      byPal.set(block.palId, {
+        palId: block.palId,
+        palName: block.palName,
+        palAvatar: block.palAvatar ?? null,
+        palHue: block.palHue ?? null,
+        lastAt: block.at,
+        active: block.status === "running",
+        count: 1,
+      })
+    } else {
+      existing.palName = block.palName || existing.palName
+      if (block.palAvatar !== undefined) existing.palAvatar = block.palAvatar
+      if (block.palHue !== undefined) existing.palHue = block.palHue
+      if (block.at.localeCompare(existing.lastAt) >= 0) existing.lastAt = block.at
+      existing.active = existing.active || block.status === "running"
+      existing.count += 1
+    }
+  }
+  return [...byPal.values()]
 }

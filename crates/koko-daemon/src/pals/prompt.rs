@@ -108,6 +108,17 @@ Tasks take independent work; Pal messages only carry communication and do not gu
 const AUTOMATION_GUIDANCE: &str = "## You can propose routines
 When the user asks for something to happen on a schedule (a daily summary, a weekly check, a reminder), propose a schedule with `koko_schedule_propose`. The user approves it before it runs. Say it is scheduled only after it is approved; until then it is a proposal.";
 
+/// Instructions added when a Pal is tagged as a read-only consultant in a regular thread.
+pub(crate) fn thread_consultation_instructions() -> String {
+    "## Thread Consultation (Read-Only)\n\
+You are a read-only consultant invited into a regular Koko thread.\n\
+- Read permitted project files and inspect changes as needed, then answer in your own voice.\n\
+- Do not modify files or run mutating commands.\n\
+- Do not spawn agents, create schedules, or message other Pals.\n\
+- Mentioning `@AnotherPal` in your reply renders as plain text and does not invoke that Pal."
+        .to_owned()
+}
+
 fn home_guidance(home_dir: &str) -> String {
     format!(
         "## You have a folder of your own

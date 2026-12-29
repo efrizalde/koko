@@ -31,7 +31,7 @@ import { EnvironmentTrigger } from '../environment/Panel.tsx'
 import { ISLAND } from '../MatrixLoader.tsx'
 import { toggleDock, useDock } from '../dock/store.ts'
 import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
-import { memo, useRef, useState, type ReactNode } from 'react'
+import { memo, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useEditMenu } from '../kit/EditMenu.tsx'
 import { Swap, SwapOnChange } from '../motion/kit.tsx'
 import { isChildThread } from '../../../../packages/koko-client/src/subagents.ts'
@@ -63,8 +63,10 @@ import { useWindowControlsLayout, WindowControls } from './WindowControls.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 import { usePalForThread } from '../pals/store.ts'
 import { PalTitleActions } from '../pals/PalTitleActions.tsx'
+import { ThreadParticipantsPopover } from '../pals/ThreadParticipantsPopover.tsx'
 import { GroupTitleActions } from '../pals/GroupChat.tsx'
 import { useGroup as usePalGroup, useGroupsUi } from '../pals/groups.ts'
+import { threadPalParticipants, type Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 
 export const TITLEBAR = 46
@@ -392,6 +394,15 @@ function GoalChip({ thread }: { thread: Thread }) {
   )
 }
 
+const EMPTY_BLOCKS: Block[] = []
+
+function ThreadParticipants({ thread }: { thread: Thread }) {
+  const blocks = useApp((s) => (s.open.thread?.id === thread.id ? s.open.blocks : EMPTY_BLOCKS))
+  const participants = useMemo(() => threadPalParticipants(blocks), [blocks])
+  if (!participants.length) return null
+  return <ThreadParticipantsPopover thread={thread} participants={participants} />
+}
+
 /** "Set goal…" / "Edit goal…" in the thread menu, naming the state it opens. */
 function GoalMenuItem({ thread }: { thread: Thread }) {
   const goal = useApp((s) => (s.open.thread?.id === thread.id ? s.open.goal : null))
@@ -561,6 +572,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
           <PalTitleActions pal={pal} threadId={thread.id} paneId={paneId} size={box} inSplit={inSplit} />
         ) : (
           <>
+            {!thread.subagent && <ThreadParticipants thread={thread} />}
             {!thread.subagent && others.length > 0 && (
               <Menu
                 align="end"

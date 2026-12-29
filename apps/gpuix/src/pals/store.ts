@@ -23,9 +23,10 @@ import { palForThread, palThreadIds } from '../../../../packages/koko-client/src
 import { openThread } from '../nav/history.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { toast } from '../shell/toasts.tsx'
+import { load, save } from '../shell/persist.ts'
 import { getClient, useApp } from '../state.ts'
 import { storeImageBytes } from '../transcript/imageFiles.ts'
-import { clientOfComputer, getRemotePals } from './transfer/remote.ts'
+import { clientOfComputer, getRemotePals, localMachineId, useRemotePals } from './transfer/remote.ts'
 
 export interface PalsState {
   /** `null` until the first `pals.list` answers; `false` on a daemon without Pals. */
@@ -34,6 +35,8 @@ export interface PalsState {
   presets: PalPreset[]
   /** Every thread a Pal owns, kept out of the ordinary thread lists. */
   threadIds: ReadonlySet<string>
+  /** Recently mentioned Pal IDs in MRU order (index 0 is most recent). */
+  recentMentionPalIds: PalId[]
 }
 
 /** The settings drawer's pages, for deep links (a receipt opens Memory). */
@@ -51,7 +54,17 @@ export interface PalsUi {
 }
 
 const EMPTY_IDS: ReadonlySet<string> = new Set()
-let state: PalsState = { supported: null, pals: [], presets: [], threadIds: EMPTY_IDS }
+const EMPTY_PALS: Pal[] = []
+const RECENT_MENTION_KEY = 'koko.pals.recent_mentions'
+const MAX_RECENT_MENTIONS = 20
+
+function loadRecentMentions(): PalId[] {
+  const saved = load<unknown>(RECENT_MENTION_KEY, [])
+  if (!Array.isArray(saved)) return []
+  return saved.filter((id): id is PalId => typeof id === 'string' && id.length > 0).slice(0, MAX_RECENT_MENTIONS)
+}
+
+let state: PalsState = { supported: null, pals: [], presets: [], threadIds: EMPTY_IDS, recentMentionPalIds: loadRecentMentions() }
 let ui: PalsUi = { creating: false, onboarding: false, settings: null, deleting: null, entry: null, showTechnicalSteps: false }
 const listeners = new Set<() => void>()
 const uiListeners = new Set<() => void>()
@@ -105,6 +118,39 @@ export function usePalForThread(threadId: string | null | undefined): Pal | unde
 }
 
 export const usePal = (palId: PalId | null | undefined): Pal | undefined => usePals((s) => (palId ? s.pals.find((pal) => pal.id === palId) : undefined))
+
+/** Pals owned by the given machine (local Pals when `machineId` is omitted or matches this computer). */
+export function machinePals(machineId?: string | null): Pal[] {
+  if (!machineId || machineId === localMachineId()) return state.pals
+  return getRemotePals().byMachine.get(machineId) ?? EMPTY_PALS
+}
+
+/** Reactive Pals list for the given machine (never mixes remote and local Pals). */
+export function useMachinePals(machineId?: string | null): Pal[] {
+  const isRemote = !!machineId && machineId !== localMachineId()
+  const local = usePals((s) => (isRemote ? EMPTY_PALS : s.pals))
+  const remote = useRemotePals((s) => (isRemote ? s.byMachine.get(machineId!) ?? EMPTY_PALS : EMPTY_PALS))
+  return isRemote ? remote : local
+}
+
+/** Look up a Pal by id on its host machine. */
+export function usePalOnMachine(palId: PalId | null | undefined, machineId?: string | null): Pal | undefined {
+  const pals = useMachinePals(machineId)
+  return palId ? pals.find((pal) => pal.id === palId) : undefined
+}
+
+/** Record one or more Pal ids as recently mentioned (MRU, persisted). */
+export function recordPalMentions(palIds: readonly PalId[]) {
+  if (!palIds.length) return
+  const next = [...new Set([...palIds.filter(Boolean), ...state.recentMentionPalIds])].slice(0, MAX_RECENT_MENTIONS)
+  if (next.length === state.recentMentionPalIds.length && next.every((id, i) => id === state.recentMentionPalIds[i])) return
+  save(RECENT_MENTION_KEY, next)
+  publish({ recentMentionPalIds: next })
+}
+
+export const recordPalMention = (palId: PalId) => recordPalMentions([palId])
+
+export const useRecentMentionPalIds = () => usePals((s) => s.recentMentionPalIds)
 
 export const isMethodNotFound = (error: unknown) => error instanceof RpcCallError && error.code === codes.METHOD_NOT_FOUND
 export const isConflict = (error: unknown) => error instanceof RpcCallError && error.code === codes.CONFLICT

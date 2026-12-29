@@ -270,6 +270,17 @@ describe('extractPalTurnActions', () => {
     }
   })
 
+  test('a shortened preview keeps a character whole at the cut', () => {
+    const preview = (message: string) => {
+      const [action] = extractPalTurnActions([toolBlock('clip', 'koko_thread_send', { thread_id: 't-scout', message })], pals, selfPal.id)
+      return action?.kind === 'pal_relay' ? action.messagePreview : ''
+    }
+    // A character at the cut goes whole or not at all, never half a glyph.
+    expect(preview(`${'x'.repeat(138)}\u{1F680} launch it`)).toBe(`${'x'.repeat(138)}…`)
+    expect(preview(`${'x'.repeat(137)}\u{1F1EE}\u{1F1E9} launch it`)).toBe(`${'x'.repeat(137)}…`)
+    expect(preview(`${'x'.repeat(138)}e\u0301 launch it`)).toBe(`${'x'.repeat(138)}…`)
+  })
+
   test('deduplicates repeated call ids', () => {
     const work: Block[] = [
       toolBlock('dup', 'koko_thread_rename', { thread_id: 't-1', name: 'First' }),

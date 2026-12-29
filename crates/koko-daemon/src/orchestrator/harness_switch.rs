@@ -440,6 +440,7 @@ mod tests {
             message: UserMessage::text(text),
             at: chrono::Utc::now(),
             interaction_mode: Default::default(),
+            pal_mentions: Vec::new(),
         }
     }
 

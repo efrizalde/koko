@@ -268,7 +268,7 @@ impl Orchestrator {
                     LinkRole::History => "earlier conversation",
                     LinkRole::Thread => "side conversation",
                     LinkRole::Group => "group chat",
-                    LinkRole::Routine | LinkRole::Review | LinkRole::Channel => return None,
+                    LinkRole::Routine | LinkRole::Review | LinkRole::Channel | LinkRole::ThreadConsultation => return None,
                 };
                 Some(Conversation { thread_id, label })
             })

@@ -110,6 +110,8 @@ expression: names
 - threads.archive_preview
 - threads.unarchive
 - threads.send
+- threads.pal.stop
+- threads.pal.retry
 - threads.steer
 - threads.workspace_skip
 - subagents.send

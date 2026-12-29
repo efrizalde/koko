@@ -182,9 +182,12 @@ fn field(text: &str, label: &str, min: u32, max: u32, names: &[&str]) -> Result<
             (start, if item.contains('/') { max } else { start })
         };
         let mut v = low;
-        while v <= high {
+        loop {
             bits |= 1 << v;
-            v += step;
+            // A step near u32::MAX would wrap past the end of the range and
+            // add values below the start, so stop when it cannot advance.
+            let Some(next) = v.checked_add(step).filter(|next| *next <= high) else { break };
+            v = next;
         }
     }
     Ok(bits)

@@ -77,6 +77,8 @@ fn cron_lines_follow_the_classic_rules() {
     // Steps.
     assert_eq!(next(&cron("*/15 * * * *"), "UTC", "2026-11-29T10:07:00Z"), Some(utc("2026-11-29T10:15:00Z")));
     assert_eq!(next(&cron("5/20 * * * *"), "UTC", "2026-11-29T10:26:00Z"), Some(utc("2026-11-29T10:45:00Z")));
+    // A step too large to add must not wrap around and add earlier minutes.
+    assert_eq!(next(&cron("5/4294967295 * * * *"), "UTC", "2026-11-29T10:05:00Z"), Some(utc("2026-11-29T11:05:00Z")));
     // Day of month and weekday both restricted: either matches (1st of the month, or a Sunday).
     assert_eq!(next(&cron("0 0 1 * 0"), "UTC", "2026-11-29T01:00:00Z"), Some(utc("2026-12-01T00:00:00Z")));
     assert_eq!(next(&cron("0 0 1 * 0"), "UTC", "2026-11-28T01:00:00Z"), Some(utc("2026-11-29T00:00:00Z")));

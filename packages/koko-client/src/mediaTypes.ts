@@ -154,6 +154,12 @@ const IMAGE_MEDIA_TYPES: Record<string, string> = {
   jfif: "image/jpeg",
   gif: "image/gif",
   webp: "image/webp",
+  avif: "image/avif",
+  heic: "image/heic",
+  heif: "image/heif",
+  bmp: "image/bmp",
+  tif: "image/tiff",
+  tiff: "image/tiff",
 };
 
 /** Whether a reported type says nothing about the content, so the name may decide. */

@@ -788,7 +788,12 @@ impl Orchestrator {
             );
             if let Some((owner, turn_id, _)) = self.inner.store.turn_started_receipt(params.thread_id, params.message_id)? {
                 ensure!(owner == params.thread_id, "Continuation id belongs to another thread.");
-                return Ok(methods::ThreadsSendResult { turn_id, message_id: params.message_id, queued: false });
+                return Ok(methods::ThreadsSendResult {
+                    turn_id,
+                    message_id: params.message_id,
+                    queued: false,
+                    pal_consultation_ids: Vec::new(),
+                });
             }
         } else {
             ensure!(
@@ -886,6 +891,8 @@ impl Orchestrator {
                 message,
                 message_id: Some(params.message_id),
                 interaction_mode: None,
+                pal_mentions: Vec::new(),
+                reply_to_consultation_id: None,
             })
             .await;
         if switching

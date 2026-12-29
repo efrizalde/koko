@@ -66,6 +66,9 @@ test("a message references an item as a link, a bare URI or inline code, but not
   assert.deepEqual(kokoRefsIn(["```", "unclosed", `koko://note/${NOTE}`].join("\n")), []);
   assert.deepEqual(kokoRefsIn(["```", "x", "```", `koko://note/${NOTE}`].join("\n")), [{ target: "note", id: NOTE }]);
   assert.deepEqual(kokoRefsIn("koko://note/not-a-uuid"), []);
+  // The scheme and target read case-insensitively, as a bare reference does,
+  // so an answer naming one in capitals still counts as mentioning it.
+  assert.deepEqual(kokoRefsIn(`Filed KOKO://Task/${TASK}.`), [{ target: "task", id: TASK.toLowerCase() }]);
 });
 
 test("history prefetch waits for reading intent and loads each nearby cursor once", () => {

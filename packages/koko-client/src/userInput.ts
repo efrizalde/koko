@@ -194,10 +194,13 @@ export const PROJECT_MENTION_PREFIX = "koko://project/"
 export const MODEL_MENTION_PREFIX = "koko://model/"
 /** Folders mentioned in a prompt: `koko://folder/<path>`, the whole path percent-encoded so spaces and parentheses survive intact. A relative path is inside the thread's workspace; an absolute one names a folder on the thread's own machine. */
 export const FOLDER_MENTION_PREFIX = "koko://folder/"
+/** Pals mentioned in a prompt: `koko://pal/<id>` consults that Pal in a regular thread. */
+export const PAL_MENTION_PREFIX = "koko://pal/"
 
 export const noteMentionPath = (id: string): string => `${NOTE_MENTION_PREFIX}${id}`
 export const taskMentionPath = (id: string): string => `${TASK_MENTION_PREFIX}${id}`
 export const projectMentionPath = (id: string): string => `${PROJECT_MENTION_PREFIX}${id}`
+export const palMentionPath = (id: string): string => `${PAL_MENTION_PREFIX}${id}`
 export const folderMentionPath = (path: string): string => `${FOLDER_MENTION_PREFIX}${encodeURIComponent(path)}`
 
 /** A model reference: the harness kind and instance, and the model selector that harness accepts. */
@@ -213,7 +216,7 @@ export const modelMentionPath = (reference: ModelReference): string =>
 /** What a Koko mention path points at, or null for a plugin or any other path. */
 export function parseKokoMention(
   path: string,
-): { kind: "note" | "task" | "project"; id: string } | { kind: "model"; reference: ModelReference } | { kind: "folder"; path: string } | { kind: "computer" } | { kind: "browser" } | null {
+): { kind: "note" | "task" | "project" | "pal"; id: string } | { kind: "model"; reference: ModelReference } | { kind: "folder"; path: string } | { kind: "computer" } | { kind: "browser" } | null {
   path = path.replace(/^koko:\/\//, "koko://")
   if (path === COMPUTER_MENTION_PATH) return { kind: "computer" }
   if (path === BROWSER_MENTION_PATH) return { kind: "browser" }
@@ -235,7 +238,7 @@ export function parseKokoMention(
       return null
     }
   }
-  for (const [kind, prefix] of [["note", NOTE_MENTION_PREFIX], ["task", TASK_MENTION_PREFIX], ["project", PROJECT_MENTION_PREFIX]] as const) {
+  for (const [kind, prefix] of [["note", NOTE_MENTION_PREFIX], ["task", TASK_MENTION_PREFIX], ["project", PROJECT_MENTION_PREFIX], ["pal", PAL_MENTION_PREFIX]] as const) {
     if (path.startsWith(prefix)) {
       const id = path.slice(prefix.length).trim()
       return id ? { kind, id } : null
@@ -262,6 +265,12 @@ export function taskMentionPart(task: { id: string; key: string; title: string }
 export function projectMentionPart(project: { id: string; name: string }): MentionPart {
   const name = mentionLabel(project.name, "Project")
   return { type: "mention", name, path: projectMentionPath(project.id), display_name: name }
+}
+
+/** The mention part for a Pal. The chip reads as the Pal's name. */
+export function palMentionPart(pal: { id: string; name: string }): MentionPart {
+  const label = mentionLabel(pal.name, "Pal")
+  return { type: "mention", name: label, path: palMentionPath(pal.id), display_name: label }
 }
 
 /**

@@ -1579,6 +1579,26 @@ export type TranscriptEntry =
       at: DateTime;
       /** The interaction mode this turn ran in (#111); absent is `default`. */
       interaction_mode?: InteractionMode;
+      /** Structured Pal mentions carried by this message when consulting Pals in a regular thread. */
+      pal_mentions?: ThreadPalMention[];
+    }
+  | {
+      role: "pal_consultation";
+      id: string;
+      source_message_id: MessageId;
+      turn_id: TurnId;
+      at: DateTime;
+      seq: EventSeq;
+      pal_id: PalId;
+      pal_name: string;
+      pal_avatar?: PalAvatar | null;
+      pal_hue?: number | null;
+      lane_thread_id: ThreadId;
+      text: string;
+      status: PalConsultationStatus;
+      error?: string | null;
+      duration_ms?: number | null;
+      tools?: PalConsultationToolActivity[];
     }
   | {
       role: "assistant";
@@ -1959,6 +1979,10 @@ export type EventPayload =
   | { kind: "thread_message_updated"; message: ThreadMessageRecord }
   | { kind: "thread_message_resolved"; message_id: MessageId; resolution: HeldResolution }
   | { kind: "turn_started"; message_id: MessageId; message: UserMessage; interaction_mode?: InteractionMode }
+  | { kind: "pal_mention_sent"; message_id: MessageId; message: UserMessage; pal_mentions?: ThreadPalMention[]; reply_to_consultation_id?: string | null }
+  | { kind: "pal_consultation_started"; consultation_id: string; source_message_id: MessageId; pal_id: PalId; pal_name: string; pal_avatar?: PalAvatar | null; pal_hue?: number | null; lane_thread_id: ThreadId; lane_turn_id?: TurnId | null }
+  | { kind: "pal_consultation_delta"; consultation_id: string; pal_id: PalId; text_delta?: string | null; tool_activity?: PalConsultationToolActivity | null }
+  | { kind: "pal_consultation_completed"; consultation_id: string; pal_id: PalId; status: PalConsultationStatus; text: string; error?: string | null; duration_ms?: number | null; tools?: PalConsultationToolActivity[] }
   | { kind: "interaction_mode_changed"; mode: InteractionMode; reason: InteractionModeChangeReason }
   | { kind: "turn_resumed" }
   | { kind: "session_transitioned"; from: ProviderInstance; to: ProviderInstance; native_resume: boolean; text: string; handoff_summary?: string | null; handoff_source?: HandoffSource | null; carried_facts?: string | null }
@@ -3928,6 +3952,10 @@ export interface ThreadsSendParams {
   message_id?: MessageId | null;
   /** Interaction mode for this turn only (#111); absent uses the thread's mode. */
   interaction_mode?: InteractionMode;
+  /** Structured Pal mentions for consulting Pals in a regular thread. */
+  pal_mentions?: ThreadPalMention[];
+  /** Optional consultation this message is replying to. */
+  reply_to_consultation_id?: string | null;
 }
 
 export interface ThreadsSendResult {
@@ -3936,6 +3964,8 @@ export interface ThreadsSendResult {
   message_id: MessageId;
   /** The message waits in the thread's queue (a Coordinator's context is being refreshed) and starts the next turn by itself. */
   queued?: boolean;
+  /** Consultation ids dispatched when the message tagged Pals in a regular thread. */
+  pal_consultation_ids?: string[];
 }
 
 export interface ThreadsInterruptParams {
@@ -5369,6 +5399,8 @@ export const QUEUE_HOLD_FEATURE = "queue.hold.v1";
 export const QUEUE_PAUSE_FEATURE = "queue.pause.v1";
 /** The daemon hands a Pal chat's queued message into the running turn itself. */
 export const PAL_QUEUE_JOIN_FEATURE = "pals.queue.join.v1";
+/** The daemon supports tagging Pals in regular threads (`threads.pal.stop`, `threads.pal.retry`, consultation events). */
+export const FEATURE_THREAD_PAL_MENTIONS = "threads.pal_mentions.v1";
 /** The daemon takes `terminals.visibility` votes and pauses terminal polling while every client is hidden. */
 export const TERMINAL_VISIBILITY_FEATURE = "terminal.visibility.v1";
 /** Account sign-ins and borrows need the `accounts:write` scope; a daemon from before it asks for `access:write`. */
@@ -7957,6 +7989,8 @@ export interface Pal {
   thread_ids?: ThreadId[];
   /** The hidden conversation its nightly learning review runs in; left out of the Pal's marks. */
   review_thread_id?: ThreadId | null;
+  /** Consultation lane threads created when this Pal is tagged in regular threads. */
+  consultation_thread_ids?: ThreadId[];
   home_dir: string;
   attention?: PalAttention | null;
   created_at: string;
@@ -8000,6 +8034,33 @@ export interface PalAvatarImage { mime: string; data_base64: string; revision: n
 export type PalVersionSource = "create" | "edit" | "folder" | "duplicate";
 export interface PalVersionSummary { version: number; source: PalVersionSource; created_at: string }
 export interface PalVersionsResult { versions: PalVersionSummary[] }
+
+export interface ThreadPalMention {
+  pal_id: PalId;
+  display_name: string;
+}
+export type PalConsultationStatus = "running" | "completed" | "stopped" | "failed";
+export interface PalConsultationToolActivity {
+  id: string;
+  name: string;
+  summary: string;
+  completed?: boolean;
+  is_error?: boolean;
+}
+export interface ThreadsPalStopParams {
+  thread_id: ThreadId;
+  consultation_id?: string | null;
+}
+export interface ThreadsPalStopResult {
+  stopped_ids?: string[];
+}
+export interface ThreadsPalRetryParams {
+  thread_id: ThreadId;
+  consultation_id: string;
+}
+export interface ThreadsPalRetryResult {
+  consultation_id: string;
+}
 
 export type MemoryScope = { kind: "user" } | { kind: "pal"; pal_id: PalId };
 export type MemoryType = "user" | "feedback" | "project" | "reference";
@@ -8623,6 +8684,8 @@ export interface Methods {
   "threads.archive_preview": [ThreadsArchivePreviewParams, ThreadsArchiveResult];
   "threads.unarchive": [ThreadsUnarchiveParams, Thread];
   "threads.send": [ThreadsSendParams, ThreadsSendResult];
+  "threads.pal.stop": [ThreadsPalStopParams, ThreadsPalStopResult];
+  "threads.pal.retry": [ThreadsPalRetryParams, ThreadsPalRetryResult];
   "threads.release": [ThreadsInterruptParams, Empty];
   "threads.answer": [ThreadsAnswerParams, Empty];
   "threads.compact": [ThreadsInterruptParams, ThreadsSendResult];

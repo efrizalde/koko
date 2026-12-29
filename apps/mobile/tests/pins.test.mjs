@@ -71,6 +71,15 @@ test("only a positive integer seq in the query is read from a thread link", () =
   assert.equal(threadLinkSeq("koko://thread/thread-1?seq=-3"), undefined);
   assert.equal(threadLinkSeq("koko://thread/thread-1?seq=1.5"), undefined);
   assert.equal(threadLinkSeq("koko://thread/thread-1?seq=abc&send=1"), undefined);
+  // A seq spelled in the fragment is not in the query.
+  assert.equal(threadLinkSeq("koko://thread/thread-1#top?seq=7"), undefined);
+  assert.equal(threadLinkSeq("koko://thread/thread-1?text=hi#top?seq=7"), undefined);
+  // Only the plain decimal spelling a saved excerpt writes counts.
+  assert.equal(threadLinkSeq("koko://thread/thread-1?seq=1e3"), undefined);
+  assert.equal(threadLinkSeq("koko://thread/thread-1?seq=0x10"), undefined);
+  assert.equal(threadLinkSeq("koko://thread/thread-1?seq=%2B7"), undefined);
+  assert.equal(threadLinkSeq("koko://thread/thread-1?seq=7.0"), undefined);
+  assert.equal(threadLinkSeq("koko://thread/thread-1?seq=%207"), undefined);
 });
 
 test("a jump request is pending until its generation clears", () => {

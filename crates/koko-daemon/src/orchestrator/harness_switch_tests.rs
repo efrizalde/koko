@@ -136,6 +136,8 @@ async fn a_send_executes_the_switch_with_a_transcript_summary_when_signed_out() 
             message: UserMessage::text("now the tests"),
             message_id: None,
         interaction_mode: None,
+        pal_mentions: Vec::new(),
+        reply_to_consultation_id: None,
     })
         .await
         .unwrap();
@@ -445,6 +447,8 @@ async fn a_switch_to_a_text_only_model_refuses_the_carried_image_by_name() {
             message: UserMessage::text("try again"),
             message_id: None,
             interaction_mode: None,
+            pal_mentions: Vec::new(),
+            reply_to_consultation_id: None,
         })
         .await
         .unwrap_err();

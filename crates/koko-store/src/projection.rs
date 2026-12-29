@@ -376,7 +376,8 @@ fn entry_turn_id(row: &TranscriptEntry) -> TurnId {
         | TranscriptEntry::ContextChanged { turn_id, .. }
         | TranscriptEntry::AgentUpdated { turn_id, .. }
         | TranscriptEntry::History { turn_id, .. }
-        | TranscriptEntry::Forked { turn_id, .. } => *turn_id,
+        | TranscriptEntry::Forked { turn_id, .. }
+        | TranscriptEntry::PalConsultation { turn_id, .. } => *turn_id,
     }
 }
 
@@ -402,7 +403,8 @@ fn entry_seq(row: &TranscriptEntry) -> EventSeq {
         | TranscriptEntry::ContextChanged { seq, .. }
         | TranscriptEntry::AgentUpdated { seq, .. }
         | TranscriptEntry::History { seq, .. }
-        | TranscriptEntry::Forked { seq, .. } => *seq,
+        | TranscriptEntry::Forked { seq, .. }
+        | TranscriptEntry::PalConsultation { seq, .. } => *seq,
     }
 }
 
@@ -416,6 +418,7 @@ fn entry_settled(row: &TranscriptEntry) -> bool {
         TranscriptEntry::Visual { answer, .. } => answer.is_some(),
         TranscriptEntry::BrowserOpen { resolution, .. } => resolution.is_some(),
         TranscriptEntry::Rotation { pending, .. } => !pending,
+        TranscriptEntry::PalConsultation { status, .. } => *status != PalConsultationStatus::Running,
         _ => true,
     }
 }
@@ -614,7 +617,7 @@ fn apply_transcript_event(
                 last_turn_id_value = Some(turn_id);
                 unscoped_assistant_message_value = None;
                 turn_started_at.entry(turn_id).or_insert(ev.at);
-                out.push(TranscriptEntry::User { id: *message_id, turn_id, seq: ev.seq, message: message.clone(), at: ev.at, interaction_mode: *interaction_mode });
+                out.push(TranscriptEntry::User { id: *message_id, turn_id, seq: ev.seq, message: message.clone(), at: ev.at, interaction_mode: *interaction_mode, pal_mentions: Vec::new() });
             }
             EventPayload::MessageSteered { message_id, message }
             | EventPayload::AsyncQuestionsAnswered { message_id, message, .. } => {
@@ -623,7 +626,96 @@ fn apply_transcript_event(
                 last_turn_id_value = Some(turn_id);
                 unscoped_assistant_message_value = None;
                 turn_started_at.entry(turn_id).or_insert(ev.at);
-                out.push(TranscriptEntry::User { id: *message_id, turn_id, seq: ev.seq, message: message.clone(), at: ev.at, interaction_mode: Default::default() });
+                out.push(TranscriptEntry::User { id: *message_id, turn_id, seq: ev.seq, message: message.clone(), at: ev.at, interaction_mode: Default::default(), pal_mentions: Vec::new() });
+            }
+            EventPayload::PalMentionSent { message_id, message, pal_mentions, .. } => {
+                if lookup.users.contains(message_id) { continue; }
+                let resolved_turn_id = turn_id.unwrap_or(*message_id);
+                turn_started_at.entry(resolved_turn_id).or_insert(ev.at);
+                out.push(TranscriptEntry::User {
+                    id: *message_id,
+                    turn_id: resolved_turn_id,
+                    seq: ev.seq,
+                    message: message.clone(),
+                    at: ev.at,
+                    interaction_mode: InteractionMode::Default,
+                    pal_mentions: pal_mentions.clone(),
+                });
+            }
+            EventPayload::PalConsultationStarted {
+                consultation_id,
+                source_message_id,
+                pal_id,
+                pal_name,
+                pal_avatar,
+                pal_hue,
+                lane_thread_id,
+                ..
+            } => {
+                if out.iter().any(|entry| matches!(entry, TranscriptEntry::PalConsultation { id, .. } if id == consultation_id)) {
+                    continue;
+                }
+                let resolved_turn_id = turn_id.unwrap_or(*source_message_id);
+                out.push(TranscriptEntry::PalConsultation {
+                    id: *consultation_id,
+                    source_message_id: *source_message_id,
+                    turn_id: resolved_turn_id,
+                    at: ev.at,
+                    seq: ev.seq,
+                    pal_id: *pal_id,
+                    pal_name: pal_name.clone(),
+                    pal_avatar: pal_avatar.clone(),
+                    pal_hue: *pal_hue,
+                    lane_thread_id: *lane_thread_id,
+                    text: String::new(),
+                    status: PalConsultationStatus::Running,
+                    error: None,
+                    duration_ms: None,
+                    tools: Vec::new(),
+                });
+            }
+            EventPayload::PalConsultationDelta { consultation_id, text_delta, tool_activity, .. } => {
+                if let Some(TranscriptEntry::PalConsultation { text, tools, .. }) = out
+                    .iter_mut()
+                    .rev()
+                    .find(|entry| matches!(entry, TranscriptEntry::PalConsultation { id, .. } if id == consultation_id))
+                {
+                    if let Some(delta) = text_delta {
+                        text.push_str(delta);
+                    }
+                    if let Some(activity) = tool_activity {
+                        if let Some(existing) = tools.iter_mut().find(|tool| tool.id == activity.id) {
+                            *existing = activity.clone();
+                        } else {
+                            tools.push(activity.clone());
+                        }
+                    }
+                }
+            }
+            EventPayload::PalConsultationCompleted {
+                consultation_id,
+                status: final_status,
+                text: final_text,
+                error: final_error,
+                duration_ms: final_duration_ms,
+                tools: final_tools,
+                ..
+            } => {
+                if let Some(TranscriptEntry::PalConsultation { status, text, error, duration_ms, tools, .. }) = out
+                    .iter_mut()
+                    .rev()
+                    .find(|entry| matches!(entry, TranscriptEntry::PalConsultation { id, .. } if id == consultation_id))
+                {
+                    *status = *final_status;
+                    if !(final_text.is_empty() && *final_status == PalConsultationStatus::Stopped) {
+                        *text = final_text.clone();
+                    }
+                    *error = final_error.clone();
+                    *duration_ms = *final_duration_ms;
+                    if !final_tools.is_empty() {
+                        *tools = final_tools.clone();
+                    }
+                }
             }
             EventPayload::SessionImported { .. } => {
                 out.push(TranscriptEntry::Notice { turn_id: last_turn_id_value.unwrap_or_default(), seq: ev.seq, at: ev.at, level: NoticeLevel::Info, text: "Session resumed. Earlier messages are shown above.".into(), data: None, problem: None });
@@ -825,7 +917,7 @@ fn apply_transcript_event(
                 if let (Some(message_id), Some(message), Some(turn_id)) = (message_id, message, turn_id.or(last_turn_id_value))
                     && !lookup.users.contains(message_id)
                 {
-                    out.push(TranscriptEntry::User { id: *message_id, turn_id, seq: ev.seq, message: message.clone(), at: ev.at, interaction_mode: Default::default() });
+                    out.push(TranscriptEntry::User { id: *message_id, turn_id, seq: ev.seq, message: message.clone(), at: ev.at, interaction_mode: Default::default(), pal_mentions: Vec::new() });
                 }
             }
             EventPayload::BrowserOpenRequested { request } => {
@@ -1333,11 +1425,12 @@ fn hidden_between_text(out: &[TranscriptEntry], index: usize) -> bool {
                             .any(|entry| matches!(entry, TranscriptEntry::RuntimeTask { task: other, .. } if other.id == *parent))
                 })
         }
-        // Published pages sit above the turn; outside-repo notes and pull request cards under it.
+        // Published pages sit above the turn; outside-repo notes, pull request cards, and Pal consultations sit alongside it.
         TranscriptEntry::Visual { .. }
         | TranscriptEntry::OutsideRepoChanged { .. }
         | TranscriptEntry::OutsideEditsDetected { .. }
-        | TranscriptEntry::PullRequestLinked { .. } => true,
+        | TranscriptEntry::PullRequestLinked { .. }
+        | TranscriptEntry::PalConsultation { .. } => true,
         _ => false,
     }
 }
@@ -1508,6 +1601,7 @@ fn settle_summary(out: &mut Vec<TranscriptEntry>, turn_id: TurnId, summary: Tran
                     | TranscriptEntry::Visual { turn_id: id, .. }
                     | TranscriptEntry::BrowserOpen { turn_id: id, .. }
                     | TranscriptEntry::RuntimeTask { turn_id: id, .. }
+                    | TranscriptEntry::PalConsultation { turn_id: id, .. }
                     | TranscriptEntry::User { turn_id: id, .. }
                     if *id == turn_id
             )
@@ -3348,6 +3442,296 @@ mod session_marker_tests {
         }
         let drained = fold.drain_settled();
         assert_eq!(drained.len(), 1, "only the prompt before the running tool drains");
+        assert_eq!(fold.rows().len(), 2);
+    }
+
+    #[test]
+    fn pal_consultation_single_streaming_and_completion() {
+        use chrono::{TimeZone, Utc};
+        use uuid::Uuid;
+        let thread_id = Uuid::from_u128(1);
+        let msg_id = MessageId::from_u128(10);
+        let consult_id = Uuid::from_u128(20);
+        let pal_id = Uuid::from_u128(30);
+        let lane_id = ThreadId::from_u128(40);
+        let at = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
+        let ev = |seq, payload| ThreadEvent { seq, thread_id, turn_id: None, at, payload };
+        let events = vec![
+            ev(
+                1,
+                EventPayload::PalMentionSent {
+                    message_id: msg_id,
+                    message: UserMessage::text("@Riri check this"),
+                    pal_mentions: vec![ThreadPalMention { pal_id, display_name: "Riri".into() }],
+                    reply_to_consultation_id: None,
+                },
+            ),
+            ev(
+                2,
+                EventPayload::PalConsultationStarted {
+                    consultation_id: consult_id,
+                    source_message_id: msg_id,
+                    pal_id,
+                    pal_name: "Riri".into(),
+                    pal_avatar: Some(PalAvatar::Emoji { emoji: "🦊".into() }),
+                    pal_hue: Some(28),
+                    lane_thread_id: lane_id,
+                    lane_turn_id: Some(TurnId::from_u128(50)),
+                },
+            ),
+            ev(
+                3,
+                EventPayload::PalConsultationDelta {
+                    consultation_id: consult_id,
+                    pal_id,
+                    text_delta: Some("Hello ".into()),
+                    tool_activity: Some(PalConsultationToolActivity {
+                        id: "tool-1".into(),
+                        name: "read".into(),
+                        summary: "src/lib.rs".into(),
+                        completed: false,
+                        is_error: false,
+                    }),
+                },
+            ),
+            ev(
+                4,
+                EventPayload::PalConsultationDelta {
+                    consultation_id: consult_id,
+                    pal_id,
+                    text_delta: Some("world.".into()),
+                    tool_activity: Some(PalConsultationToolActivity {
+                        id: "tool-1".into(),
+                        name: "read".into(),
+                        summary: "src/lib.rs (42 lines)".into(),
+                        completed: true,
+                        is_error: false,
+                    }),
+                },
+            ),
+        ];
+
+        // While running, streamed text and upserted tool activity appear.
+        let running = project_transcript(&events);
+        assert_eq!(running.len(), 2);
+        assert!(matches!(
+            &running[0],
+            TranscriptEntry::User { id, turn_id, pal_mentions, .. }
+                if *id == msg_id && *turn_id == msg_id && pal_mentions.len() == 1
+        ));
+        assert!(matches!(
+            &running[1],
+            TranscriptEntry::PalConsultation { id, source_message_id, turn_id, status: PalConsultationStatus::Running, text, tools, .. }
+                if *id == consult_id && *source_message_id == msg_id && *turn_id == msg_id
+                    && text == "Hello world."
+                    && tools.len() == 1
+                    && tools[0].completed
+                    && tools[0].summary == "src/lib.rs (42 lines)"
+        ));
+
+        // Completion replaces text, records duration, and preserves tools if completion omits them.
+        let mut completed_events = events.clone();
+        completed_events.push(ev(
+            5,
+            EventPayload::PalConsultationCompleted {
+                consultation_id: consult_id,
+                pal_id,
+                status: PalConsultationStatus::Completed,
+                text: "Final answer.".into(),
+                error: None,
+                duration_ms: Some(412),
+                tools: Vec::new(),
+            },
+        ));
+        let settled = project_transcript(&completed_events);
+        assert!(matches!(
+            &settled[1],
+            TranscriptEntry::PalConsultation { status: PalConsultationStatus::Completed, text, error: None, duration_ms: Some(412), tools, .. }
+                if text == "Final answer." && tools.len() == 1 && tools[0].completed
+        ));
+
+        // Replay after reload produces identical entries.
+        let replayed = project_transcript(&completed_events);
+        assert_eq!(serde_json::to_value(&replayed).unwrap(), serde_json::to_value(&settled).unwrap());
+    }
+
+    #[test]
+    fn pal_consultation_concurrent_interleaving_stop_failure_and_idempotency() {
+        use chrono::{TimeZone, Utc};
+        use uuid::Uuid;
+        let thread_id = Uuid::from_u128(1);
+        let msg_id = MessageId::from_u128(10);
+        let turn_id = TurnId::from_u128(11);
+        let c1 = Uuid::from_u128(21);
+        let c2 = Uuid::from_u128(22);
+        let p1 = Uuid::from_u128(31);
+        let p2 = Uuid::from_u128(32);
+        let at = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
+        let ev = |seq, payload| ThreadEvent { seq, thread_id, turn_id: Some(turn_id), at, payload };
+        let events = vec![
+            ev(
+                1,
+                EventPayload::PalMentionSent {
+                    message_id: msg_id,
+                    message: UserMessage::text("@A @B compare"),
+                    pal_mentions: vec![
+                        ThreadPalMention { pal_id: p1, display_name: "A".into() },
+                        ThreadPalMention { pal_id: p2, display_name: "B".into() },
+                    ],
+                    reply_to_consultation_id: None,
+                },
+            ),
+            // Duplicate PalMentionSent must be ignored.
+            ev(
+                2,
+                EventPayload::PalMentionSent {
+                    message_id: msg_id,
+                    message: UserMessage::text("@A @B compare"),
+                    pal_mentions: vec![ThreadPalMention { pal_id: p1, display_name: "A".into() }],
+                    reply_to_consultation_id: None,
+                },
+            ),
+            ev(
+                3,
+                EventPayload::PalConsultationStarted {
+                    consultation_id: c1,
+                    source_message_id: msg_id,
+                    pal_id: p1,
+                    pal_name: "A".into(),
+                    pal_avatar: None,
+                    pal_hue: None,
+                    lane_thread_id: ThreadId::from_u128(41),
+                    lane_turn_id: None,
+                },
+            ),
+            ev(
+                4,
+                EventPayload::PalConsultationStarted {
+                    consultation_id: c2,
+                    source_message_id: msg_id,
+                    pal_id: p2,
+                    pal_name: "B".into(),
+                    pal_avatar: None,
+                    pal_hue: None,
+                    lane_thread_id: ThreadId::from_u128(42),
+                    lane_turn_id: None,
+                },
+            ),
+            ev(
+                5,
+                EventPayload::PalConsultationDelta { consultation_id: c1, pal_id: p1, text_delta: Some("A1 ".into()), tool_activity: None },
+            ),
+            ev(
+                6,
+                EventPayload::PalConsultationDelta { consultation_id: c2, pal_id: p2, text_delta: Some("B1 ".into()), tool_activity: None },
+            ),
+            ev(
+                7,
+                EventPayload::PalConsultationDelta { consultation_id: c1, pal_id: p1, text_delta: Some("A2".into()), tool_activity: None },
+            ),
+            ev(
+                8,
+                EventPayload::PalConsultationDelta { consultation_id: c2, pal_id: p2, text_delta: Some("B2".into()), tool_activity: None },
+            ),
+            // Stopped with empty final text keeps partial streamed text.
+            ev(
+                9,
+                EventPayload::PalConsultationCompleted {
+                    consultation_id: c1,
+                    pal_id: p1,
+                    status: PalConsultationStatus::Stopped,
+                    text: String::new(),
+                    error: None,
+                    duration_ms: Some(90),
+                    tools: Vec::new(),
+                },
+            ),
+            // Failed records error and replaces text + tools when provided.
+            ev(
+                10,
+                EventPayload::PalConsultationCompleted {
+                    consultation_id: c2,
+                    pal_id: p2,
+                    status: PalConsultationStatus::Failed,
+                    text: "partial".into(),
+                    error: Some("provider timeout".into()),
+                    duration_ms: Some(300),
+                    tools: vec![PalConsultationToolActivity {
+                        id: "err-tool".into(),
+                        name: "search".into(),
+                        summary: "timed out".into(),
+                        completed: true,
+                        is_error: true,
+                    }],
+                },
+            ),
+        ];
+
+        let rows = project_transcript(&events);
+        assert_eq!(rows.len(), 3, "duplicate PalMentionSent must deduplicate");
+        assert!(matches!(&rows[0], TranscriptEntry::User { turn_id: t, pal_mentions, .. } if *t == turn_id && pal_mentions.len() == 2));
+        assert!(matches!(
+            &rows[1],
+            TranscriptEntry::PalConsultation { id, status: PalConsultationStatus::Stopped, text, error: None, duration_ms: Some(90), .. }
+                if *id == c1 && text == "A1 A2"
+        ));
+        assert!(matches!(
+            &rows[2],
+            TranscriptEntry::PalConsultation { id, status: PalConsultationStatus::Failed, text, error: Some(err), duration_ms: Some(300), tools, .. }
+                if *id == c2 && text == "partial" && err == "provider timeout" && tools.len() == 1 && tools[0].is_error
+        ));
+    }
+
+    #[test]
+    fn drain_settled_holds_running_pal_consultation() {
+        use chrono::{TimeZone, Utc};
+        use uuid::Uuid;
+        let thread_id = Uuid::from_u128(1);
+        let msg_id = MessageId::from_u128(10);
+        let consult_id = Uuid::from_u128(20);
+        let at = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
+        let mut fold = super::TranscriptFold::default();
+        fold.apply(&ThreadEvent {
+            seq: 1,
+            thread_id,
+            turn_id: Some(TurnId::from_u128(2)),
+            at,
+            payload: EventPayload::PalMentionSent {
+                message_id: msg_id,
+                message: UserMessage::text("@Riri hi"),
+                pal_mentions: vec![ThreadPalMention { pal_id: Uuid::from_u128(30), display_name: "Riri".into() }],
+                reply_to_consultation_id: None,
+            },
+        });
+        fold.apply(&ThreadEvent {
+            seq: 2,
+            thread_id,
+            turn_id: Some(TurnId::from_u128(2)),
+            at,
+            payload: EventPayload::PalConsultationStarted {
+                consultation_id: consult_id,
+                source_message_id: msg_id,
+                pal_id: Uuid::from_u128(30),
+                pal_name: "Riri".into(),
+                pal_avatar: None,
+                pal_hue: None,
+                lane_thread_id: ThreadId::from_u128(40),
+                lane_turn_id: None,
+            },
+        });
+        fold.apply(&ThreadEvent {
+            seq: 3,
+            thread_id,
+            turn_id: Some(TurnId::from_u128(3)),
+            at,
+            payload: EventPayload::TurnStarted {
+                message_id: MessageId::from_u128(11),
+                message: UserMessage::text("later"),
+                interaction_mode: Default::default(),
+            },
+        });
+        let drained = fold.drain_settled();
+        assert_eq!(drained.len(), 1, "only the prompt before the running consultation drains");
         assert_eq!(fold.rows().len(), 2);
     }
 }

@@ -20,6 +20,7 @@ import {
 } from "./protocol";
 import { problemModel, type ProblemModel } from "./problems";
 import { METHOD_NOT_FOUND, palForThread, palThreadIds } from "./palsModel";
+import { recordRecentPalIds } from "./composerDraftModel";
 import { onClientAttach, onEnvironmentReset, onSubscriptionReady, rpc } from "./runtime";
 import { attachLate } from "./lateAttach";
 
@@ -36,6 +37,8 @@ export interface PalsState {
 
 const initial: PalsState = { pals: [], presets: [], loaded: false, supported: null, error: "", threadIds: new Set() };
 let state = initial;
+let recentMentionPalIds: string[] = [];
+const pendingReplyConsultations = new Map<string, string>();
 const listeners = new Set<() => void>();
 const memoryListeners = new Set<(change: MemoryChangedNotification) => void>();
 let generation = 0;
@@ -77,6 +80,8 @@ onEnvironmentReset(() => {
   again = false;
   avatars.clear();
   avatarLoads.clear();
+  recentMentionPalIds = [];
+  pendingReplyConsultations.clear();
   state = { ...initial, threadIds: new Set() };
   listeners.forEach((fn) => fn());
   avatarListeners.forEach((fn) => fn());
@@ -262,4 +267,46 @@ attachLate(attach, () => void loadPals());
 
 export async function updateHeartbeat(pal: Pal, action: import("./protocol").HeartbeatAction) {
   return put(await rpc("pals.heartbeat", { pal_id: pal.id, revision: pal.heartbeat?.revision ?? 0, ...action }));
+}
+
+// ---- thread Pal mentions & consultations ----
+
+/** Record Pal IDs that were just tagged in a regular thread, most recent first. */
+export function recordRecentPalMentions(palIds: readonly string[]) {
+  if (!palIds.length) return;
+  recentMentionPalIds = recordRecentPalIds(recentMentionPalIds, palIds);
+}
+
+/** Recently tagged Pal IDs, most recent first, for tie-breaking the `@` picker. */
+export function getRecentMentionPalIds(): readonly string[] {
+  return recentMentionPalIds;
+}
+
+/** Track the consultation a thread's next Pal mention message is replying to. */
+export function setPendingReplyConsultation(threadId: string, consultationId: string | null) {
+  if (!consultationId) pendingReplyConsultations.delete(threadId);
+  else pendingReplyConsultations.set(threadId, consultationId);
+}
+
+/** Read and clear the pending reply-to consultation for a thread when sending. */
+export function takePendingReplyConsultation(threadId: string): string | null {
+  const id = pendingReplyConsultations.get(threadId) ?? null;
+  pendingReplyConsultations.delete(threadId);
+  return id;
+}
+
+/** Stop one active Pal consultation, or all active consultations on the thread. */
+export async function stopPalConsultation(threadId: string, consultationId?: string) {
+  return rpc("threads.pal.stop", {
+    thread_id: threadId,
+    ...(consultationId ? { consultation_id: consultationId } : {}),
+  });
+}
+
+/** Retry a failed or stopped Pal consultation. */
+export async function retryPalConsultation(threadId: string, consultationId: string) {
+  return rpc("threads.pal.retry", {
+    thread_id: threadId,
+    consultation_id: consultationId,
+  });
 }

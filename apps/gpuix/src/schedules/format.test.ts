@@ -127,6 +127,10 @@ describe('timing words', () => {
     expect(fitWords('Weekdays at 9:00 AM · acme-web', 40)).toBe('Weekdays at 9:00 AM · acme-web')
     expect(fitWords('Weekdays at 9:00 AM · koko-website-redesign · fedora', 40)).toBe('Weekdays at 9:00 AM · koko-website…')
     expect(fitWords('Weekdays at 9:00 AM · koko-website-redesign', 26)).toBe('Weekdays at 9:00 AM…')
+    // A character wider than the room left is dropped whole, never split into half a glyph.
+    expect(fitWords('\u{1F680}\u{1F680}\u{1F680}', 4)).toBe('\u{1F680}…')
+    expect(fitWords('\u{1F1EE}\u{1F1E9}\u{1F1EE}\u{1F1E9}', 5)).toBe('\u{1F1EE}\u{1F1E9}…')
+    expect(fitWords('cafe\u0301 bar', 5)).toBe('caf…')
     const nightly = { ...base, timing: { kind: 'daily', time: '02:00' }, machine: { kind: 'fixed', machine_id: 'm1', name: 'fedora' } } as Schedule
     const two = clockLabel('02:00')
     expect(listLine(nightly, { project: 'koko-website-redesign' }, 32 + two.length).text).toBe(`Every day at ${two} · koko… · fedora`)

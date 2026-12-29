@@ -22,6 +22,7 @@ import {
   rowScore,
   MENTION_ALL_PER_KIND,
   MENTION_FILTER_LABEL,
+  MENTION_KIND_LIMIT,
   MENTION_KINDS,
   mentionArrowsSwitchChips,
   mentionAtCaret,
@@ -34,7 +35,10 @@ import {
 } from '../shared/views/composerMentions.ts'
 import { noteScopeLabel, noteTitle } from '@/state/notesModel'
 import { keyMatchesQuery, PRIORITY_LABEL, STATUS_LABEL } from '@/state/tasksModel'
-import { BROWSER_MENTION_PATH, COMPUTER_MENTION_PATH, folderMentionPart, modelMentionPart, noteMentionPart, parseKokoMention, projectMentionPart, taskMentionPart, type ModelReference } from '../../../../packages/koko-client/src/userInput.ts'
+import { BROWSER_MENTION_PATH, COMPUTER_MENTION_PATH, folderMentionPart, modelMentionPart, noteMentionPart, palMentionPart, parseKokoMention, projectMentionPart, taskMentionPart, type ModelReference } from '../../../../packages/koko-client/src/userInput.ts'
+import { palForThread, rankMentionPals, supportsThreadPalMentions } from '../../../../packages/koko-client/src/pals.ts'
+import { PalAvatar } from '../pals/PalAvatar.tsx'
+import { recordPalMention, useMachinePals, useRecentMentionPalIds } from '../pals/store.ts'
 import { sharesHome } from '../notes/home.ts'
 import { isMacKeys } from '../platform/keys.ts'
 import { MentionChips } from './MentionChips.tsx'
@@ -66,7 +70,7 @@ import { isChildThread } from '../../../../packages/koko-client/src/subagents.ts
 import { skillSourceLabel, uniqueSkills } from '../../../../packages/koko-client/src/skillSources.ts'
 import { agentCommandSkills } from '../../../../packages/koko-client/src/nativeCommands.ts'
 import { skillsElsewhere, viewMachine, type ElsewhereSkill } from '../../../../packages/koko-client/src/skillSync.ts'
-import { FREE_CHAT_PROJECT_ID, isFreeChatProject, providerDisplayName, type ContentPart, type MachineId, type NoteId, type NoteSummary, type Project, type ProjectId, type ProviderKind, type ProviderStatus, type PullRequest, type SkillInfo, type TaskItem, type Thread } from '../../../../packages/koko-client/src/types.ts'
+import { FREE_CHAT_PROJECT_ID, isFreeChatProject, providerDisplayName, type ContentPart, type MachineId, type NoteId, type NoteSummary, type Pal, type Project, type ProjectId, type ProviderKind, type ProviderStatus, type PullRequest, type SkillInfo, type TaskItem, type Thread } from '../../../../packages/koko-client/src/types.ts'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { getSkillsView, subscribeSkills, watchSkills } from '../skills/store.ts'
 import { problemLine } from '../problems/describe.ts'
@@ -109,6 +113,7 @@ export interface SlashCommand {
 export interface AttachmentView { title: string; preview: string | null }
 
 type Item =
+  | { id: string; type: 'pal'; pal: Pal; duplicateName: boolean }
   | { id: string; type: 'note'; note: NoteSummary; snippet: string | null }
   | { id: string; type: 'task'; task: TaskItem }
   | { id: string; type: 'thread'; thread: Thread; snippet?: string | null }
@@ -182,6 +187,7 @@ export function useCompletion({
   attachments,
   attachmentViews,
   commands,
+  canMentionPals,
 }: {
   draftKey: string
   text: string
@@ -204,6 +210,8 @@ export function useCompletion({
   /** How the picker shows an attachment, by its label (`image1`): a display name and a thumbnail source. */
   attachmentViews?: ReadonlyMap<string, AttachmentView>
   commands: SlashCommand[]
+  /** Optional override for whether Pal mentions are enabled (defaults to capability + regular-thread check). */
+  canMentionPals?: boolean
 }) {
   // The `@` whose picker is open, so typing spaces in a multi-word name keeps
   // it open. Cleared the moment the caret leaves that query, so an old `@`
@@ -500,15 +508,36 @@ export function useCompletion({
     const list = Object.values(taskFeed ?? {})
     return { any: list.length > 0, hits: rankMentionTasks(list, term, projectId, keyMatchesQuery) }
   }, [taskFeed, projectId, term])
+  const hostPals = useMachinePals(listMachine)
+  const recentPalIds = useRecentMentionPalIds()
+  const palMentionsEnabled = useMemo(() => {
+    if (!currentThreadId) return false
+    if (palForThread(hostPals, currentThreadId)) return false
+    if (canMentionPals !== undefined) return canMentionPals
+    return supportsThreadPalMentions(threadClientOrNull(currentThreadId, listMachine)?.info?.features)
+  }, [currentThreadId, hostPals, canMentionPals, listMachine, listLive])
+  const mentionPals = useMemo(() => {
+    if (!palMentionsEnabled || term === null) return { any: false, hits: [] as Pal[], duplicateNames: new Set<string>() }
+    const active = hostPals.filter((p) => p.status === 'active')
+    if (active.length === 0) return { any: false, hits: [] as Pal[], duplicateNames: new Set<string>() }
+    const nameCounts = new Map<string, number>()
+    for (const p of active) {
+      const key = p.profile.name.trim().toLowerCase()
+      nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1)
+    }
+    const duplicateNames = new Set<string>()
+    for (const [key, count] of nameCounts) if (count > 1) duplicateNames.add(key)
+    return { any: active.some((p) => !p.hidden) || term.length > 0, hits: rankMentionPals(hostPals, term, recentPalIds, MENTION_KIND_LIMIT), duplicateNames }
+  }, [palMentionsEnabled, hostPals, term, recentPalIds])
   const anyThread = !!mention && threads.length > (currentThreadId ? 1 : 0)
   const anyPlugin = mentionsOpen && skills.some((item) => item.enabled && item.scope === 'plugin')
   // Chips for kinds that can have results; none when there is only one kind to show.
   const chips = useMemo<MentionFilter[]>(() => {
     if (!mention) return []
-    const available: Record<MentionKind, boolean> = { thread: anyThread, note: mentionNotes.any, task: mentionTasks.any, file: !!projectId, folder: !!projectId, project: mentionProjects.any, model: mentionModels.any, plugin: anyPlugin }
+    const available: Record<MentionKind, boolean> = { pal: mentionPals.any, thread: anyThread, note: mentionNotes.any, task: mentionTasks.any, file: !!projectId, folder: !!projectId, project: mentionProjects.any, model: mentionModels.any, plugin: anyPlugin }
     const kinds = MENTION_KINDS.filter((kind) => available[kind] || kind === filter)
     return kinds.length > 1 || filter !== 'all' ? ['all', ...kinds] : []
-  }, [anyPlugin, anyThread, mention, filter, mentionNotes.any, mentionTasks.any, mentionProjects.any, mentionModels.any, projectId])
+  }, [anyPlugin, anyThread, mention, filter, mentionPals.any, mentionNotes.any, mentionTasks.any, mentionProjects.any, mentionModels.any, projectId])
 
   /** The directory picker's rows: Use this folder first, then up, then the folders inside, filtered by the term. */
   const folderPickerRows = (): Item[] => {
@@ -530,6 +559,7 @@ export function useCompletion({
     if (hash) return pullHits
     if (mention && term !== null) {
       const byKind: Record<MentionKind, Item[]> = {
+        pal: mentionPals.hits.map((pal) => ({ id: `pal:${pal.id}`, type: 'pal' as const, pal, duplicateName: mentionPals.duplicateNames.has(pal.profile.name.trim().toLowerCase()) })),
         thread: threadHits.map((hit) => ({ id: `thread:${hit.thread.id}`, type: 'thread' as const, ...hit })),
         note: mentionNotes.hits.map(({ note, snippet }) => ({ id: `note:${note.id}`, type: 'note' as const, note, snippet })),
         task: mentionTasks.hits.map((task) => ({ id: `task:${task.id}`, type: 'task' as const, task })),
@@ -566,7 +596,7 @@ export function useCompletion({
     ].sort((a, b) => a.score - b.score || a.kind - b.kind).slice(0, 16)
     const first = ranked[0]?.kind ?? 0
     return [...ranked.filter((row) => row.kind === first), ...ranked.filter((row) => row.kind !== first)].map(({ item }) => item).concat(elsewhere)
-  }, [mention, term, filter, attachmentsOnly, text, threadHits, files, folderList, folderListKey, browseDir, projects, projectId, skills, attachments, attachmentViews, skill, slash, commands, mentionNotes, mentionTasks, mentionProjects, mentionModels, elsewhere, hash, pullHits])
+  }, [mention, term, filter, attachmentsOnly, text, threadHits, files, folderList, folderListKey, browseDir, projects, projectId, skills, attachments, attachmentViews, skill, slash, commands, mentionPals, mentionNotes, mentionTasks, mentionProjects, mentionModels, elsewhere, hash, pullHits])
 
   const menuKey = hash ? `#${hash.start}` : mention ? `@${mention.start}` : skill ? `$${skill.start}` : slash ? `/${slash.start}` : null
   const pullsLoading = !!hash && pullList.key !== pullKey
@@ -601,6 +631,7 @@ export function useCompletion({
   /** The token an item stands for in the draft, when it has been picked; null for commands and anything not yet picked. */
   const tokenOf = (item: Item): string | null => {
     switch (item.type) {
+      case 'pal': return mentionRefs.find((r) => r.part.path === palMentionPart({ id: item.pal.id, name: item.pal.profile.name }).path)?.token ?? null
       case 'note': return mentionRefs.find((r) => r.part.path === noteMentionPart({ id: item.note.id, title: noteTitle(item.note) }).path)?.token ?? null
       case 'task': return mentionRefs.find((r) => r.part.path === taskMentionPart(item.task).path)?.token ?? null
       case 'project': return mentionRefs.find((r) => r.part.path === projectMentionPart(item.project).path)?.token ?? null
@@ -690,6 +721,13 @@ export function useCompletion({
       const part = projectMentionPart(item.project)
       const reference = createComposerMentionReference(part, mentionRefs, threadRefs.map((r) => r.token))
       if (replace(mention.start, `${reference.token} `, mentionReference(reference))) setMentionRefs((list) => [...list.filter((r) => r.part.path !== part.path), reference])
+    } else if (item.type === 'pal' && mention) {
+      const part = palMentionPart({ id: item.pal.id, name: item.pal.profile.name })
+      const reference = createComposerMentionReference(part, mentionRefs, threadRefs.map((r) => r.token))
+      if (replace(mention.start, `${reference.token} `, mentionReference(reference))) {
+        setMentionRefs((list) => [...list.filter((r) => r.part.path !== part.path), reference])
+        recordPalMention(item.pal.id)
+      }
     } else if (item.type === 'model' && mention) {
       const label = item.ambiguous ? `${item.model.displayName} · ${providerDisplayName(item.model.kind)}` : item.model.displayName
       const part = modelMentionPart({ kind: item.model.kind, instance: item.model.instance, model: item.model.model, label })
@@ -932,6 +970,7 @@ export function useCompletion({
       spoken={completionSpoken(hash ? hash.query : mention ? term ?? '' : skill ? skill.query : slash ? slash.query : '', items.length, empty, loading, hash ? pullNoun : 'suggestions')}
       loading={loading}
       pluginStatus={pluginStatus}
+      machineId={listMachine}
       projects={projects}
       threads={threads}
       onHover={(i) => setSel({ sig: signature, index: i })}
@@ -967,7 +1006,9 @@ function mentionEmptyText(filter: MentionFilter, term: string, hasProject: boole
   const query = term.trim()
   switch (filter) {
     case 'all':
-      return query ? `No results for “${query}”` : 'Type to search threads, notes, tasks, files, folders, projects, and models'
+      return query ? `No results for “${query}”` : 'Type to search pals, threads, notes, tasks, files, folders, projects, and models'
+    case 'pal':
+      return query ? 'No matching Pals' : 'No Pals on this machine'
     case 'thread':
       return query ? 'No matching threads' : 'No other threads yet'
     case 'note':
@@ -990,6 +1031,7 @@ function mentionEmptyText(filter: MentionFilter, term: string, hasProject: boole
 function sectionOf(item: Item | undefined): string | null {
   if (!item) return null
   switch (item.type) {
+    case 'pal': return 'Pals'
     case 'thread': return 'Threads'
     case 'note': return 'Notes'
     case 'task': return 'Tasks'
@@ -1011,8 +1053,9 @@ function sectionOf(item: Item | undefined): string | null {
  * The row's leading glyph (`views/Composer.tsx`): `[&_[stroke]]:[stroke-width:2]` on everything but tasks and `text-foreground/85`
  * (full ink when active). Files and attachments are `FileEntryIcon`s and keep their own type colour (`FILE_ICON_COLOR_CLASS_BY_ICON_NAME`).
  */
-function RowIcon({ item, active }: { item: Item; active: boolean }) {
+function RowIcon({ item, active, machineId }: { item: Item; active: boolean; machineId?: MachineId }) {
   const t = useTheme()
+  if (item.type === 'pal') return <PalAvatar pal={item.pal} machineId={machineId} size={20} />
   if (item.type === 'task') return <StatusGlyph status={item.task.status} />
   if (item.type === 'file' || item.type === 'attachment') {
     const kind = item.type === 'file' ? getFileIconName(item.path) : getAttachmentIconName({ name: item.name, mimeType: item.mediaType })
@@ -1037,6 +1080,7 @@ function RowIcon({ item, active }: { item: Item; active: boolean }) {
 /** What a row is called: its note, task or thread title, the file's name, an attachment's display name. */
 function itemTitle(item: Item): string {
   switch (item.type) {
+    case 'pal': return item.pal.profile.name || 'Untitled Pal'
     case 'note': return noteTitle(item.note)
     case 'task': return item.task.title.trim() || 'Untitled task'
     case 'thread': return item.thread.title || 'Untitled thread'
@@ -1068,6 +1112,7 @@ function CompletionList({
   spoken,
   loading,
   pluginStatus,
+  machineId,
   projects,
   threads,
   onHover,
@@ -1089,6 +1134,7 @@ function CompletionList({
   spoken: string
   loading: boolean
   pluginStatus: string | null
+  machineId?: MachineId
   projects: { id: string; name: string }[]
   threads: Thread[]
   onHover: (i: number) => void
@@ -1137,7 +1183,7 @@ function CompletionList({
                 key: item.id,
                 title: itemTitle(item),
                 preview: item.type === 'attachment' ? item.preview : null,
-                icon: <RowIcon item={item} active={i === index} />,
+                icon: <RowIcon item={item} active={i === index} machineId={machineId} />,
                 hint: item.type === 'plugin' && item.skill.path !== COMPUTER_MENTION_PATH && (skillText === item.skill.path || (i === index && !skillText)) ? <SkillTextHint loading={skillText === item.skill.path} /> : undefined,
                 trail: <Trailing item={item} projectName={projectName} scopeLabel={item.type === 'note' ? noteScopeLabel(item.note, lookups.projects as never, lookups.threads as never) : ''} />,
               }))}
@@ -1155,7 +1201,8 @@ function CompletionList({
           const section = sectionOf(item)
           const title = itemTitle(item)
           const description =
-            item.type === 'thread' ? item.snippet ?? (isFreeChatProject(item.thread.project_id) ? 'Free chat' : projectName(item.thread.project_id) ?? null)
+            item.type === 'pal' ? (item.pal.profile.description || (item.duplicateName ? `Pal · ${item.pal.id.slice(0, 6)}` : null))
+              : item.type === 'thread' ? item.snippet ?? (isFreeChatProject(item.thread.project_id) ? 'Free chat' : projectName(item.thread.project_id) ?? null)
               : item.type === 'pull' ? `${item.labels.number}${item.pr.author ? ` · ${item.pr.author}` : ''}`
                 : item.type === 'project' ? item.project.path
                   : item.type === 'model' ? (item.model.model !== item.model.displayName ? item.model.model : item.model.description ?? null)
@@ -1192,8 +1239,8 @@ function CompletionList({
                   hover: { backgroundColor: isAttached ? controls.primary.hover : active ? t.buttonSecondary : t.buttonSecondaryHover },
                 }}
               >
-                <div style={{ display: 'flex', width: 16, height: 16, flexShrink: 0, alignItems: 'center', justifyContent: 'center' }}>
-                  <RowIcon item={item} active={active} />
+                <div style={{ display: 'flex', width: item.type === 'pal' ? 20 : 16, height: item.type === 'pal' ? 20 : 16, flexShrink: 0, alignItems: 'center', justifyContent: 'center' }}>
+                  <RowIcon item={item} active={active} machineId={machineId} />
                 </div>
                 <div testId={active ? 'completion-selected' : undefined} style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, minWidth: 0, overflow: 'hidden' }}>
                   <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, flexGrow: 1, minWidth: 0, overflow: 'hidden' }}>
@@ -1232,6 +1279,7 @@ function Trailing({ item, projectName, scopeLabel }: { item: Item; projectName: 
   const t = useTheme()
   const tail = (text: string, mono = false) => <Label color={muted(t, mono ? 0.4 : 0.45)} size={13} truncate style={{ flexShrink: 0, maxWidth: '38%' }} {...(mono ? { font: FONT_MONO } : {})}>{text}</Label>
   switch (item.type) {
+    case 'pal': return tail(item.duplicateName ? `Pal · ${item.pal.id.slice(0, 6)}` : 'Pal')
     case 'attachment': return tail('@' + item.label, true)
     case 'thread': {
       const age = threadAgeLabel(item.thread.updated_at)

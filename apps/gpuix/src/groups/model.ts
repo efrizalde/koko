@@ -3,23 +3,32 @@
 import { GROUP_FOLDER_MEMBER, orderMemberPaths } from '../../../../packages/koko-client/src/groups.ts'
 import type { CopyCandidate, RepoCandidate } from '../../../../packages/koko-client/src/types.ts'
 
+// Windows paths arrive with backslashes (and sometimes a mix), while a
+// backslash can be part of a POSIX file name. Only drive and UNC paths get
+// their separators normalized for comparison.
+const isWindowsPath = (path: string) => /^[a-zA-Z]:[\\/]/.test(path) || path.startsWith('\\\\')
+const comparable = (path: string, other: string) =>
+  isWindowsPath(path) || isWindowsPath(other) ? path.replace(/\\/g, '/') : path
+
 /** `/Users/me/work/acme` → `~/work/acme`. */
 export function tildify(path: string, home: string): string {
   if (!home) return path
-  const root = home.endsWith('/') ? home.slice(0, -1) : home
-  return path === root ? '~' : path.startsWith(`${root}/`) ? `~${path.slice(root.length)}` : path
+  const root = home.replace(/[\\/]+$/, '')
+  const shown = comparable(path, root).replace(/\/+$/, '')
+  const base = comparable(root, path)
+  return shown === base ? '~' : shown.startsWith(`${base}/`) ? `~${path.slice(root.length)}` : path
 }
 
 /** The last path component (the group folder's name in copy such as "Pick a folder inside acme"). */
 export function folderName(path: string): string {
-  const trimmed = path.replace(/\/+$/, '')
-  return trimmed.slice(trimmed.lastIndexOf('/') + 1) || trimmed
+  const trimmed = path.replace(/[\\/]+$/, '')
+  return trimmed.split(/[\\/]/).pop() || trimmed
 }
 
 /** `picked` relative to `folder` ('/'-separated, "." for the folder itself), or null when it is outside. */
 export function relativeInside(folder: string, picked: string): string | null {
-  const root = folder.replace(/\/+$/, '')
-  const path = picked.replace(/\/+$/, '')
+  const root = comparable(folder, picked).replace(/\/+$/, '')
+  const path = comparable(picked, folder).replace(/\/+$/, '')
   if (path === root) return GROUP_FOLDER_MEMBER
   return path.startsWith(`${root}/`) ? path.slice(root.length + 1) : null
 }

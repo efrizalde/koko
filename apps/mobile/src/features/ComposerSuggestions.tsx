@@ -5,13 +5,17 @@ import { matchSearchText, prepareSearchQuery, prepareSearchText } from "../../..
 // `@` the draft's own attachments first (`@image1`, #244), then threads, notes, tasks,
 // files and plugins, with a filter at the top and typed
 // prefixes (`@note:login`, `@task:ADE-12`, `@thread:`) as on the desktop (parity P2-6).
-import { useEffect, useMemo, useState } from "react";
-import { ScrollView, View } from "react-native";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { View } from "react-native";
 import { threadAgeLabel, threadAgentLabel, threadReferencePart } from "../../../../packages/koko-client/src/threadReferences";
-import { modelMentionPart, noteMentionPart, projectMentionPart, taskMentionPart } from "../../../../packages/koko-client/src/userInput";
+import { modelMentionPart, noteMentionPart, palMentionPart, projectMentionPart, taskMentionPart } from "../../../../packages/koko-client/src/userInput";
+import { rankMentionPals } from "../../../../packages/koko-client/src/pals";
 import { pullReferencePart } from "../../../../packages/koko-client/src/composerTokens";
 import { pullPickerLabels, pullPickerRow } from "../../../../packages/koko-client/src/pullRequests";
 import { attachmentMentionRows, type AttachmentMention } from "../state/attachmentMentions";
+import { parseMentionQuery } from "../state/composerDraftModel";
+import { getRecentMentionPalIds, usePals } from "../state/pals";
+import { PalAvatar } from "./Pals";
 import { isFreeChatProject, type PullRequest } from "../../../../packages/koko-client/src/types";
 import { isChildThread } from "../../../../packages/koko-client/src/subagents";
 import { uniqueSkills } from "../../../../packages/koko-client/src/skillSources";
@@ -38,36 +42,14 @@ import { IconButton, T } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
 import { useLists } from "../state/useLists";
 
-type MentionFilter = "all" | "thread" | "note" | "task" | "file" | "project" | "model";
-const PREFIXES: Record<string, Exclude<MentionFilter, "all"> | "plugin"> = {
-  thread: "thread",
-  threads: "thread",
-  note: "note",
-  notes: "note",
-  task: "task",
-  tasks: "task",
-  file: "file",
-  files: "file",
-  project: "project",
-  projects: "project",
-  model: "model",
-  models: "model",
-  plugin: "plugin",
-  plugins: "plugin",
-};
-/** `note:login` → notes matching "login"; anything else searches every kind. */
-function parseQuery(query: string) {
-  const match = /^([a-z]+):/i.exec(query);
-  const kind = match ? PREFIXES[match[1]!.toLowerCase()] : undefined;
-  return kind ? { kind, term: query.slice(match![0].length).trim() } : { kind: null, term: query.trim() };
-}
+type MentionFilter = "all" | "pal" | "thread" | "note" | "task" | "file" | "project" | "model";
 /** Under All, a few of each kind; a filter shows its kind's full list. */
 const PER_KIND = 3;
 const LIMIT = 20;
 
 type Row = {
   id: string;
-  kind: "action" | "command" | "skill" | "plugin" | "thread" | "note" | "task" | "file" | "project" | "model" | "pull" | "attachment";
+  kind: "action" | "command" | "skill" | "plugin" | "pal" | "thread" | "note" | "task" | "file" | "project" | "model" | "pull" | "attachment";
   title: string;
   detail: string;
   part?: ContentPart;
@@ -75,12 +57,14 @@ type Row = {
   /** A draft attachment's label (`image1`): picking it inserts `@image1`, nothing is added. */
   attachmentLabel?: string;
   icon?: IconName;
+  leading?: ReactNode;
 };
 const ICONS: Record<Row["kind"], IconName> = {
   action: "command",
   command: "command",
   skill: "sparkles",
   plugin: "puzzlepiece.extension",
+  pal: "person.crop.circle",
   thread: "text.bubble",
   note: "square.and.pencil",
   task: "checklist",
@@ -100,6 +84,7 @@ export function ComposerSuggestions({
   commands,
   actions,
   attachments,
+  palMentionsSupported = false,
   onAction,
   onPick,
   onPickAttachment,
@@ -116,6 +101,8 @@ export function ComposerSuggestions({
   actions: { name: string; description: string }[];
   /** The draft's own attachments, listed first under `@` by their stable labels (#244). */
   attachments: AttachmentMention[];
+  /** Whether Pals can be tagged in this thread. */
+  palMentionsSupported?: boolean;
   onAction: (name: string) => void;
   onPick: (part: ContentPart) => void;
   onPickAttachment: (label: string) => void;
@@ -131,7 +118,9 @@ export function ComposerSuggestions({
   const projectLists = useLists(threadMachine ?? null);
   const notes = useNotes();
   const tasks = useTasks();
+  const pals = usePals();
   const [filter, setFilter] = useState<MentionFilter>("all");
+  const activeFilter: MentionFilter = filter === "pal" && !palMentionsSupported ? "all" : filter;
   const [skillsLoading, setSkillsLoading] = useState(true);
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [files, setFiles] = useState<string[]>([]);
@@ -144,8 +133,8 @@ export function ComposerSuggestions({
   const hash = trigger.marker === "#";
   const pullLabels = pullPickerLabels(hash ? projectLists.projects.find(project => project.id === projectId) : undefined);
   const pullNoun = pullLabels.title.toLowerCase();
-  const parsed = mention ? parseQuery(trigger.query) : { kind: null, term: trigger.query };
-  const kind = parsed.kind ?? (filter === "all" ? null : filter);
+  const parsed = mention ? parseMentionQuery(trigger.query, palMentionsSupported) : { kind: null, term: trigger.query };
+  const kind = parsed.kind ?? (activeFilter === "all" ? null : activeFilter);
   const wantsCatalog = !hash && (!mention || kind === null || kind === "plugin");
   useEffect(() => {
     let alive = true;
@@ -288,6 +277,19 @@ export function ComposerSuggestions({
           trigger.query,
         ).map((s): Row => ({ id: s.path, kind: "skill", title: s.display_name || s.name, detail: s.description || "Skill", part: capabilityPart(s) })),
       ];
+    const palRows: Row[] =
+      palMentionsSupported && (kind === null || kind === "pal")
+        ? rankMentionPals(pals.pals, parsed.term, getRecentMentionPalIds(), kind === "pal" ? LIMIT : PER_KIND).map(
+            (pal): Row => ({
+              id: `pal:${pal.id}`,
+              kind: "pal",
+              title: pal.profile.name,
+              detail: pal.profile.description.split("\n").find((line) => line.trim())?.trim() || "Pal",
+              part: palMentionPart({ id: pal.id, name: pal.profile.name }),
+              leading: <PalAvatar pal={pal} size={24} />,
+            }),
+          )
+        : [];
     const threads: Row[] = app.threads
       .filter((t) => t.id !== threadId && t.status !== "archived" && !isChildThread(t) && matches(t.title))
       .map((t) => ({
@@ -369,6 +371,7 @@ export function ComposerSuggestions({
         : [];
     return [
       ...attachmentRows,
+      ...take(palRows, "pal"),
       ...take(threads, "thread"),
       ...take(noteRows, "note"),
       ...take(taskRows, "task"),
@@ -377,7 +380,7 @@ export function ComposerSuggestions({
       ...take(modelRows, "model"),
       ...(kind === null || kind === ("plugin" as string) ? plugins.slice(0, kind === null ? PER_KIND : LIMIT) : []),
     ];
-  }, [mention, hash, pulls, trigger.marker, trigger.query, actions, commands, attachments, skills, files, app.threads, app.providers, lists.projects, projectLists.projects, notes.notes, tasks.tasks, kind, preparedTerm, threadId, projectId, provider]);
+  }, [mention, hash, pulls, trigger.marker, trigger.query, actions, commands, attachments, skills, files, app.threads, app.providers, lists.projects, projectLists.projects, notes.notes, tasks.tasks, pals.pals, palMentionsSupported, kind, parsed.term, preparedTerm, threadId, projectId, provider]);
   return (
     <View
       style={{
@@ -396,10 +399,11 @@ export function ComposerSuggestions({
             <Segmented
               compact
               label="Mention"
-              value={filter}
+              value={activeFilter}
               onChange={setFilter}
               options={[
                 { value: "all", label: "All" },
+                ...(palMentionsSupported ? [{ value: "pal" as const, label: "Pals" }] : []),
                 { value: "thread", label: "Threads" },
                 { value: "note", label: "Notes" },
                 { value: "task", label: "Tasks" },
@@ -426,7 +430,7 @@ export function ComposerSuggestions({
                 subtitle={row.detail}
                 subtitleLines={1}
                 mono={row.kind === "file" || row.kind === "action" || row.kind === "command" || row.kind === "attachment"}
-                leading={row.icon ?? ICONS[row.kind]}
+                leading={row.leading ?? row.icon ?? ICONS[row.kind]}
                 label={`${row.action ? "Run" : "Add"} ${row.title}`}
                 onPress={() =>
                   row.action

@@ -24,6 +24,10 @@ import { TEXT_PREVIEW_BYTES, textPreviewRange } from '../../../../packages/koko-
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { NO_REFUSALS } from '../../../../packages/koko-client/src/pickerRefusals.ts'
 import { PAL_QUEUE_JOIN_FEATURE, QUEUE_PAUSE_FEATURE, type PickerRefusals } from '../../../../packages/koko-client/src/types.ts'
+import { extractPalMentions } from '../../../../packages/koko-client/src/composerTokens.ts'
+import { palMentionPart } from '../../../../packages/koko-client/src/userInput.ts'
+import { recordPalMentions } from '../pals/store.ts'
+import { focusThreadComposer } from './focus.ts'
 // Composer data and actions: the agent catalog, settings and accounts, the open
 // thread's next-message target, queued follow-ups, and the home screen's draft
 // choices. Every RPC here is the one the desktop uses (`state/rpc.ts`,
@@ -561,6 +565,12 @@ export async function sendToThread(threadId: ThreadId, message: UserMessage, del
   // A new chat the daemon has not made yet has no queue to join: a follow-up typed while it starts
   // (or while its failure shows) goes as a pending send behind the first prompt (`deliverPending`),
   // so it can neither overtake it nor replace it, and a failed create keeps it as a bubble.
+  const palMentions = extractPalMentions(message.parts)
+  if (palMentions.length > 0) {
+    recordPalMentions(palMentions.map((m) => m.pal_id))
+    // Tagged Pal consultations run against a snapshot without blocking on the primary agent.
+    delivery = 'send'
+  }
   if (delivery === 'queue' && newChats.uncreated(threadId)) delivery = 'send'
   if (delivery === 'queue') {
     const client = rpc(threadId), item: QueuedMessage = { id: crypto.randomUUID(), thread_id: threadId, message }
@@ -685,7 +695,15 @@ async function deliverPending(send: PendingSend) {
       await loadQueue(send.threadId)
       return
     } else if (send.delivery === 'send') {
-      const result = await rpc(send.threadId).call('threads.send', { thread_id: send.threadId, message: send.message, message_id: send.id })
+      const palMentions = extractPalMentions(send.message.parts)
+      const replyTo = palMentions.length > 0 ? takeReplyToConsultation(send.threadId) : null
+      const result = await rpc(send.threadId).call('threads.send', {
+        thread_id: send.threadId,
+        message: send.message,
+        message_id: send.id,
+        ...(palMentions.length > 0 ? { pal_mentions: palMentions } : {}),
+        ...(replyTo ? { reply_to_consultation_id: replyTo } : {}),
+      })
       // The turn had already started (a Pal chat takes it anyway): the queue row is its one representation.
       if (result?.queued) {
         removePending(send.threadId, send.id)
@@ -880,6 +898,24 @@ export function onComposerInsertChip(draftKey: string, insert: (part: MentionPar
   const waiting = waitingChips.get(bare)
   if (waiting) { waitingChips.delete(bare); for (const part of waiting) setTimeout(() => insert(part), 0) }
   return () => { if (chipInserters.get(draftKey) === insert) chipInserters.delete(draftKey) }
+}
+const replyToConsultationByThread = new Map<ThreadId, string>()
+export function setReplyToConsultation(threadId: ThreadId, consultationId: string | null) {
+  if (consultationId) replyToConsultationByThread.set(threadId, consultationId)
+  else replyToConsultationByThread.delete(threadId)
+}
+export function takeReplyToConsultation(threadId: ThreadId): string | null {
+  const id = replyToConsultationByThread.get(threadId) ?? null
+  replyToConsultationByThread.delete(threadId)
+  return id
+}
+/** Insert a Pal mention chip into a thread composer, optionally linking it as a reply to a consultation. */
+export function requestInsertPalMention(threadId: ThreadId, pal: { id: string; name: string }, replyToConsultationId?: string): boolean {
+  if (replyToConsultationId) setReplyToConsultation(threadId, replyToConsultationId)
+  recordPalMentions([pal.id])
+  const inserted = insertChipIntoComposer(`thread:${threadId}`, palMentionPart(pal))
+  focusThreadComposer(getFocusedPaneId())
+  return inserted
 }
 // A quote made in the transcript (`transcript/QuoteToolbar.tsx`) lands in that thread's composer as a citation chip.
 const quoteInserters = new Map<string, (quote: Quote) => boolean>()
@@ -1167,6 +1203,14 @@ export async function steerQueued(threadId: ThreadId, item: QueuedMessage, onFee
 
 export async function interruptThread(threadId: ThreadId) {
   await rpc(threadId).call('threads.interrupt', { thread_id: threadId, seen_through: seenThrough(threadId) })
+}
+
+export async function stopPalConsultations(threadId: ThreadId, consultationId?: string) {
+  await rpc(threadId).stopPalConsultation(threadId, consultationId)
+}
+
+export async function retryPalConsultation(threadId: ThreadId, consultationId: string) {
+  await rpc(threadId).retryPalConsultation(threadId, consultationId)
 }
 
 /** A new chat from the home screen, optimistic (`composer/newChats.ts`): the thread gets its id here, its row and page show

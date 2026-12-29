@@ -3,9 +3,12 @@ import { recordReplyStyleText } from "../state/replySuggestions";
 import {
   buildStructuredTextParts,
   convertTypedSlashSkills,
+  extractPalMentions,
   partToken,
   structuredSegments,
 } from "../../../../packages/koko-client/src/composerTokens";
+import { activePalConsultations } from "../../../../packages/koko-client/src/transcript";
+import { parseKokoMention } from "../../../../packages/koko-client/src/userInput";
 import { useLists } from "../state/useLists";
 import { threadReferenceLabel } from "../../../../packages/koko-client/src/threadReferences";
 import * as DocumentPicker from "expo-document-picker";
@@ -72,10 +75,22 @@ import {
   rpc,
   selectThreads,
   supportsSessionClear,
+  supportsThreadPalMentions,
   useAppValue,
   useMachineView,
   useThreadValue,
 } from "../state/runtime";
+import {
+  recordRecentPalMentions,
+  setPendingReplyConsultation,
+  stopPalConsultation,
+  takePendingReplyConsultation,
+  usePalForThread,
+  usePals,
+} from "../state/pals";
+import { clearPalDraft, loadPalDraft, savePalDraft } from "../state/palDrafts";
+import { sendWithPending } from "../state/pendingSends";
+import { ConsultationPalAvatar } from "./PalConsultationRow";
 import { BorrowedPins } from "../../../../packages/koko-client/src/borrowedPin";
 import type { ErrorValue } from "../ui/Problem";
 import {
@@ -215,10 +230,14 @@ import {
   takeMovedDraft,
 } from "../state/movedDraftModel";
 import {
+  activePalMentionChips,
   clearSentText,
   failedSendTextRestore,
   hasNewerDraft,
   mergedAfterFailedSend,
+  shouldDirectSendWithPals,
+  shouldStopConsultationsWhenIdle,
+  stripMentionToken,
   withoutSentItems,
 } from "../state/composerDraftModel";
 import { requestPinJump } from "../state/pinsModel";
@@ -956,6 +975,36 @@ export const Composer = memo(function Composer({
     () => inlineTokenSources(selectedParts),
     [selectedParts],
   );
+  const palForThread = usePalForThread(thread?.id);
+  const palsState = usePals();
+  const palMentionsSupported =
+    !!thread && !chatOnly && !palForThread && supportsThreadPalMentions(thread.id);
+  const activeConsultations = useMemo(() => activePalConsultations(blocks), [blocks]);
+  const [palStopping, setPalStopping] = useState(false);
+  const draftPalChips = useMemo(
+    () => (palMentionsSupported ? activePalMentionChips(text, tokenSources.mentionRefs) : []),
+    [palMentionsSupported, text, tokenSources.mentionRefs],
+  );
+  const restoredPalDraftFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!thread?.id || !palMentionsSupported) return;
+    if (restoredPalDraftFor.current === thread.id) return;
+    restoredPalDraftFor.current = thread.id;
+    if (draftRef.current.text.trim() || draftRef.current.selectedParts.length || prompt) return;
+    const saved = loadPalDraft(thread.id);
+    if (!saved) return;
+    setText(saved.text);
+    setSelectedParts(saved.parts);
+    moveCaret(saved.text.length);
+  }, [thread?.id, palMentionsSupported, prompt, moveCaret]);
+  useEffect(() => {
+    if (!thread?.id || !palMentionsSupported) return;
+    if (restoredPalDraftFor.current !== thread.id) return;
+    savePalDraft(thread.id, text, tokenSources.mentionRefs);
+  }, [thread?.id, palMentionsSupported, text, tokenSources.mentionRefs]);
+  useEffect(() => {
+    if (activeConsultations.length === 0 && palStopping) setPalStopping(false);
+  }, [activeConsultations.length, palStopping]);
   // Every draft attachment the `@` menu can list and the text can mention,
   // in send order: the composer's own first, then the pre-upload queue. A
   // file still uploading already has its label, so `@image1` highlights
@@ -1119,6 +1168,10 @@ export const Composer = memo(function Composer({
       setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
       setText(next.text);
       moveCaret(next.caret);
+      if (inline.some((part) => part.type === "mention" && parseKokoMention(part.path)?.kind === "pal")) {
+        onReveal?.();
+        input.current?.focus();
+      }
     }
     replaceTrigger.current = false;
     clearContext(thread?.id ?? "new");
@@ -1632,7 +1685,27 @@ export const Composer = memo(function Composer({
           ).skills
         : [];
       const message = buildMessage(skillItems);
-      const receipt = await (steering ? onSteer! : onSend)(message);
+      const directPalSend =
+        !!thread &&
+        shouldDirectSendWithPals({
+          chatOnly,
+          supported: palMentionsSupported,
+          parts: message.parts,
+        });
+      let receipt: SendReceipt | void;
+      if (directPalSend && thread) {
+        const palMentions = extractPalMentions(message.parts);
+        recordRecentPalMentions(palMentions.map((mention) => mention.pal_id));
+        const replyTo = takePendingReplyConsultation(thread.id);
+        const sent = await sendWithPending(thread.id, message, undefined, {
+          pal_mentions: palMentions,
+          ...(replyTo ? { reply_to_consultation_id: replyTo } : {}),
+        });
+        receipt = sent ? { threadId: thread.id, messageId: sent.message_id } : undefined;
+      } else {
+        receipt = await (steering ? onSteer! : onSend)(message);
+      }
+      if (thread?.id) clearPalDraft(thread.id);
       // Learn only from the reader's own text, never serialized quotes or attachment data.
       if (receipt && sentText.trim()) recordReplyStyleText(sentText);
       if (outgoingId !== undefined) {
@@ -2458,6 +2531,7 @@ export const Composer = memo(function Composer({
           )}
           actions={actions}
           attachments={draftMentions}
+          palMentionsSupported={palMentionsSupported}
           onPickAttachment={(label) => {
             const next = insertComposerPart(
               text,
@@ -2523,6 +2597,81 @@ export const Composer = memo(function Composer({
           },
         ]}
       >
+        {!departed && draftPalChips.length > 0 && (
+          <View
+            style={{
+              flexDirection: "row",
+              flexWrap: "wrap",
+              alignItems: "center",
+              gap: space.xs,
+              paddingHorizontal: space.xs,
+              paddingTop: space.xs,
+            }}
+          >
+            {draftPalChips.map((chip) => {
+              const livePal = palsState.pals.find((candidate) => candidate.id === chip.palId);
+              const name = livePal?.profile.name.trim() || chip.displayName;
+              return (
+                <View
+                  key={chip.palId}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
+                    backgroundColor: colors.raised,
+                    borderRadius: radius.full,
+                    paddingStart: 6,
+                    paddingEnd: 4,
+                    paddingVertical: 3,
+                    maxWidth: "100%",
+                  }}
+                >
+                  <ConsultationPalAvatar
+                    pal={livePal}
+                    palId={chip.palId}
+                    name={name}
+                    size={18}
+                  />
+                  <T variant="caption" numberOfLines={1} style={{ fontWeight: "500", flexShrink: 1 }}>
+                    {name}
+                  </T>
+                  <Tap
+                    label={`Remove ${name}`}
+                    disabled={busy}
+                    hitSlop={{ top: 10, bottom: 10, left: 6, right: 10 }}
+                    onPress={() => {
+                      const nextText = stripMentionToken(text, chip.token);
+                      const nextParts = selectedParts.filter(
+                        (part) => !(part.type === "mention" && part.path === chip.part.path),
+                      );
+                      setFoldedPastes((prev) => adjustFoldedPastes(prev, text, nextText));
+                      setText(nextText);
+                      setSelectedParts(nextParts);
+                      moveCaret(Math.min(selection.end, nextText.length));
+                      if (
+                        thread?.id &&
+                        !nextParts.some(
+                          (part) => part.type === "mention" && parseKokoMention(part.path)?.kind === "pal",
+                        )
+                      ) {
+                        setPendingReplyConsultation(thread.id, null);
+                      }
+                    }}
+                    style={{
+                      minWidth: 22,
+                      minHeight: 22,
+                      alignItems: "center",
+                      justifyContent: "center",
+                      borderRadius: radius.full,
+                    }}
+                  >
+                    <Icon name="xmark" size={11} color={colors.secondary} />
+                  </Tap>
+                </View>
+              );
+            })}
+          </View>
+        )}
         {!departed && quoteChips.length > 0 && (
           <View style={{ gap: space.xs, padding: space.xs }}>
             {quoteChips.map((chip) => (
@@ -3183,41 +3332,74 @@ export const Composer = memo(function Composer({
                   </Tap>
                 </View>
               )}
-              <SendButton
-                state={
-                  stopping && (empty || chatOnly)
-                    ? "stopping"
-                    : running && onStop && empty
-                      ? "stop"
-                      : empty
-                        ? "empty"
-                        : "ready"
-                }
-                icon={running && !steering && !chatOnly ? "arrow.turn.down.right" : "arrow.up"}
-                label={
-                  stopping && (empty || chatOnly)
-                    ? "Stopping…"
-                    : running && onStop && empty
-                      ? "Stop agent"
-                      : steering
-                        ? "Steer now"
-                        : running && !chatOnly
-                          ? "Queue follow-up"
-                          : "Send message"
-                }
-                onPress={() => {
-                  if (stopping && (empty || chatOnly)) return;
-                  if (running && onStop && empty) onStop();
-                  else void send();
-                }}
-                disabled={
-                  disabled ||
-                  busy ||
-                  stashBusy ||
-                  (stopping && (empty || chatOnly)) ||
-                  (empty && !(running && onStop))
-                }
-              />
+              {(() => {
+                const hasPalMentions = draftPalChips.length > 0;
+                const stopPalOnly =
+                  !!thread &&
+                  empty &&
+                  shouldStopConsultationsWhenIdle({
+                    running,
+                    activeConsultationCount: activeConsultations.length,
+                  });
+                const palStopPending = stopPalOnly && palStopping;
+                const isStopping = (stopping && (empty || chatOnly)) || palStopPending;
+                const isStopAction = (running && onStop && empty) || stopPalOnly;
+                return (
+                  <SendButton
+                    state={
+                      isStopping
+                        ? "stopping"
+                        : isStopAction
+                          ? "stop"
+                          : empty
+                            ? "empty"
+                            : "ready"
+                    }
+                    icon={
+                      running && !steering && !chatOnly && !hasPalMentions
+                        ? "arrow.turn.down.right"
+                        : "arrow.up"
+                    }
+                    label={
+                      isStopping
+                        ? "Stopping…"
+                        : stopPalOnly
+                          ? "Stop Pal consultations"
+                          : running && onStop && empty
+                            ? "Stop agent"
+                            : steering
+                              ? "Steer now"
+                              : hasPalMentions
+                                ? "Send message"
+                                : running && !chatOnly
+                                  ? "Queue follow-up"
+                                  : "Send message"
+                    }
+                    onPress={() => {
+                      if (isStopping) return;
+                      if (stopPalOnly && thread) {
+                        setPalStopping(true);
+                        void stopPalConsultation(thread.id)
+                          .catch((e) => {
+                            setPalStopping(false);
+                            setError(problemFor(e, "stop Pal consultations", { params: { thread_id: thread.id } }));
+                          });
+                      } else if (running && onStop && empty) {
+                        onStop();
+                      } else {
+                        void send();
+                      }
+                    }}
+                    disabled={
+                      disabled ||
+                      busy ||
+                      stashBusy ||
+                      isStopping ||
+                      (empty && !isStopAction)
+                    }
+                  />
+                );
+              })()}
             </View>
           }
         />
@@ -3229,7 +3411,7 @@ export const Composer = memo(function Composer({
       )}
       {(busy || uploads.some((entry) => entry.state === "queued" || entry.state === "uploading")) && (
         <T variant="footnote" tone="secondary" accessibilityLiveRegion="polite">
-          {busy && running && !chatOnly
+          {busy && running && !chatOnly && draftPalChips.length === 0
             ? steering
               ? "Steering…"
               : "Queueing follow-up…"

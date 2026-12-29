@@ -1,6 +1,6 @@
-import type { ContentPart, PullRequestReferencePart, SkillInfo } from "./types.ts"
+import type { ContentPart, PullRequestReferencePart, SkillInfo, ThreadPalMention } from "./types.ts"
 import { formatThreadReference, type ComposerThreadReference } from "./threadReferences.ts"
-import type { MentionPart } from "./userInput.ts"
+import { parseKokoMention, type MentionPart } from "./userInput.ts"
 
 /** A composer attachment addressable inline as `@image1` or `@file1`. */
 export interface AttachmentReference {
@@ -370,6 +370,25 @@ export function partToken(part: ContentPart): string | null {
     default:
       return null
   }
+}
+
+/**
+ * Extract structured Pal mentions from content parts, deduplicated by `pal_id` in
+ * first-appearance order. Plain text `@Name` is never extracted.
+ */
+export function extractPalMentions(parts: readonly ContentPart[] | null | undefined): ThreadPalMention[] {
+  if (!Array.isArray(parts)) return []
+  const seen = new Set<string>()
+  const out: ThreadPalMention[] = []
+  for (const part of parts) {
+    if (part.type !== "mention") continue
+    const parsed = parseKokoMention(part.path)
+    if (parsed?.kind !== "pal" || seen.has(parsed.id)) continue
+    seen.add(parsed.id)
+    const display_name = (part.display_name ?? part.name).trim() || "Pal"
+    out.push({ pal_id: parsed.id, display_name })
+  }
+  return out
 }
 
 /**

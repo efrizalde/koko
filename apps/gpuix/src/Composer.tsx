@@ -46,7 +46,7 @@ import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { keepsAccount } from '@/lib/accountUi'
 import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
-import { chipInsertionEdit, createComposerMentionReference, nextAttachmentLabel, nextPastedLabel, type AttachmentReference } from '../../../packages/koko-client/src/composerTokens.ts'
+import { chipInsertionEdit, createComposerMentionReference, extractPalMentions, nextAttachmentLabel, nextPastedLabel, type AttachmentReference } from '../../../packages/koko-client/src/composerTokens.ts'
 import { findModel, modelQualifier, selectedVariant, selectorEffort, triggerTraits, variantSelector } from '../../../packages/koko-client/src/models.ts'
 import { promptText } from '../../../packages/koko-client/src/prompts.ts'
 import {
@@ -153,7 +153,7 @@ import { beginHeldSecretStore, relocateHeldSecretQueue, secretStoreRegistry, sec
 import { threadLinksInText } from '../../../packages/koko-client/src/threadReferences.ts'
 import { registerComposerDrop, unregisterComposerDrop, useComposerDropHover } from './composer/threadDrop.ts'
 import { collectThreadSnapshotMarkdown, SnapshotHistoryError, SNAPSHOT_PAGE_ROWS, threadSnapshotMarkdown, threadSnapshotName } from './composer/threadSnapshot.ts'
-import { seedFromGet } from '../../../packages/koko-client/src/transcript.ts'
+import { activePalConsultations, seedFromGet, type Block } from '../../../packages/koko-client/src/transcript.ts'
 import { isSummonedCard } from './shell/waitingLine.ts'
 import { SecretDetected, SecretNameForm, type SecretWorkspace, type StoredSecret } from './composer/SecretCatch.tsx'
 import { uploadMediaType } from '../../../packages/koko-client/src/mediaTypes.ts'
@@ -229,6 +229,7 @@ import {
   sendToThread,
   setQueuedEditing,
   steerQueued,
+  stopPalConsultations,
   supportsPalJoin,
   setThreadInteractionMode,
   setThreadMode,
@@ -281,6 +282,8 @@ export function Composer({ thread, tray, placeholderEnter }: { thread: Thread | 
 
 // ---- wiring: an open thread ----
 
+const EMPTY_BLOCKS: Block[] = []
+
 function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; placeholderEnter?: PaintTransformProps }) {
   const advanceChord = useCommandChord('steer-or-send-and-advance')
   const pane = usePaneAccess()
@@ -292,8 +295,11 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
   // An accepted send counts too: its turn is still connecting and the thread
   // update may lag, so a follow-up queues in order instead of briefly
   // rendering as sent ahead of the message already waiting.
-  const starting = usePendingSends(threadId).some((p) => p.delivery === 'send' && (p.state === 'sending' || p.state === 'waiting_update' || p.state === 'accepted'))
+  // Tagged Pal-mention sends never start the primary agent, so they do not mark the thread as starting.
+  const starting = usePendingSends(threadId).some((p) => p.delivery === 'send' && (p.state === 'sending' || p.state === 'waiting_update' || p.state === 'accepted') && (!pal ? extractPalMentions(p.message.parts).length === 0 : true))
   const running = thread.status === 'running' || thread.status === 'awaiting-approval' || starting
+  const openBlocks = useApp((s) => (s.open.thread?.id === threadId ? s.open.blocks : EMPTY_BLOCKS))
+  const palConsultationsRunning = useMemo(() => !pal && activePalConsultations(openBlocks).length > 0, [pal, openBlocks])
   const target = useComposer((d) => (d.target?.threadId === threadId ? d.target.state : null))
   // The agents and accounts of the machine that owns the thread (the machine you are at, unless the thread is another's).
   const { providers, accounts } = useMachineLists(thread.machineId)
@@ -386,7 +392,8 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
       }
       running={running}
       starting={starting && thread.status !== 'running' && thread.status !== 'awaiting-approval'}
-      onStop={() => interruptThread(threadId)}
+      palConsultationsRunning={palConsultationsRunning}
+      onStop={() => (running ? interruptThread(threadId) : stopPalConsultations(threadId))}
       onSend={(message, delivery) => {
         // A message typed while a visual waits for an answer answers it in words.
         const waiting = pendingVisualAnswer(threadId)
@@ -1059,6 +1066,8 @@ export interface ComposerViewProps {
   thread?: StateThread
   placeholder?: string
   running?: boolean
+  /** One or more Pal consultations are active in this regular thread. */
+  palConsultationsRunning?: boolean
   /** `running` only because a send has not been answered yet: Enter still queues behind it, but the button shows that send
    *  in flight, not Stop (there is no turn to stop yet). */
   starting?: boolean
@@ -1207,17 +1216,18 @@ export function ComposerView(input: ComposerViewProps) {
     stopPendingRef.current = null
     setStopPending(null)
   }, [])
-  const stopping = stopPendingActive(stopPending, props.currentThreadId, !!running && !props.starting, Date.now())
+  const stopActive = (!!running && !props.starting) || (!running && !!props.palConsultationsRunning)
+  const stopping = stopPendingActive(stopPending, props.currentThreadId, stopActive, Date.now())
   const requestStop = () => {
     if (!props.onStop || !props.currentThreadId || props.starting || props.readOnly) return
     const threadId = props.currentThreadId
-    const next = requestStopPending(stopPendingRef.current, threadId, !!running, Date.now())
+    const next = requestStopPending(stopPendingRef.current, threadId, stopActive, Date.now())
     if (!next.send) return
     stopPendingRef.current = next.pending
     setStopPending(next.pending)
     void Promise.resolve(props.onStop()).catch((e) => {
       if (stopPendingRef.current?.threadId === threadId) clearStopping()
-      setError(problemLine(e, { action: 'stop the turn' }))
+      setError(problemLine(e, { action: running ? 'stop the turn' : 'stop the Pal consultation' }))
     })
   }
   const requestStopRef = useRef(requestStop)
@@ -1225,10 +1235,10 @@ export function ComposerView(input: ComposerViewProps) {
   const stableRequestStop = useCallback(() => requestStopRef.current(), [])
   useEffect(() => {
     if (!stopPending) return
-    if (!connected || !running || stopPending.threadId !== props.currentThreadId) { clearStopping(); return }
+    if (!connected || !stopActive || stopPending.threadId !== props.currentThreadId) { clearStopping(); return }
     const timer = setTimeout(clearStopping, Math.max(0, stopPending.requestedAt + STOP_PENDING_TIMEOUT_MS - Date.now()))
     return () => clearTimeout(timer)
-  }, [stopPending, connected, running, props.currentThreadId, clearStopping])
+  }, [stopPending, connected, stopActive, props.currentThreadId, clearStopping])
   const [error, setError] = useState<string | null>(null)
   const [feedback, setFeedback] = useState<string | null>(null)
   const pastePending = useRef(false)
@@ -2161,7 +2171,15 @@ export function ComposerView(input: ComposerViewProps) {
     }
     focusEditor()
     try {
-      const sendId = await props.onSend({ parts }, running ? (!props.chatOnly && delivery === 'steer' && props.canSteer ? 'steer' : 'queue') : 'send', snapshot, advance)
+      // Structured Pal mentions in regular threads run as read-only consultations against a snapshot,
+      // even while the primary agent is busy, so send directly instead of queueing.
+      const hasPalMentions = !props.chatOnly && extractPalMentions(parts).length > 0
+      const resolvedDelivery = hasPalMentions
+        ? 'send'
+        : running
+          ? (!props.chatOnly && delivery === 'steer' && props.canSteer ? 'steer' : 'queue')
+          : 'send'
+      const sendId = await props.onSend({ parts }, resolvedDelivery, snapshot, advance)
       // A message the person sent, steered or queued: the star prompt's count (`shell/starPrompt.ts`).
       countComposerSend()
       // Only the sent draft is cleared. A draft typed while the send ran (this
@@ -2951,7 +2969,7 @@ export function ComposerView(input: ComposerViewProps) {
   }
 
   const addControl = <ComposerAdd machines={machines} empty={empty} readOnly={!!props.readOnly} stashCount={stashEntries.length} actionsRef={footerActionsRef} />
-  const submitControl = <ComposerSubmit chatOnly={!!props.chatOnly} stopping={stopping} showLabel={cardWidth == null || cardWidth >= (legacy ? 620 : 360)} running={!!running} starting={!!props.starting} sending={sending} canSteer={props.canSteer}
+  const submitControl = <ComposerSubmit chatOnly={!!props.chatOnly} stopping={stopping} showLabel={cardWidth == null || cardWidth >= (legacy ? 620 : 360)} running={!!running} palConsultationsRunning={!!props.palConsultationsRunning} starting={!!props.starting} sending={sending} canSteer={props.canSteer}
     steering={steering} deliveryMode={deliveryMode} canSend={canSend} disabledReason={disabledReason}
     advanceHint={props.advanceHint} compare={props.compare} hasStop={!!props.onStop} actionsRef={footerActionsRef} />
 
@@ -3393,9 +3411,10 @@ const ComposerAdd = memo(function ComposerAdd({ machines, empty, readOnly, stash
   )
 })
 
-export const ComposerSubmit = memo(function ComposerSubmit({ chatOnly, stopping, showLabel, running, starting, sending, canSteer, steering, deliveryMode, canSend, disabledReason, advanceHint, compare, hasStop, actionsRef }: {
+export const ComposerSubmit = memo(function ComposerSubmit({ chatOnly, stopping, showLabel, running, palConsultationsRunning, starting, sending, canSteer, steering, deliveryMode, canSend, disabledReason, advanceHint, compare, hasStop, actionsRef }: {
   chatOnly?: boolean
   running: boolean
+  palConsultationsRunning?: boolean
   starting: boolean
   sending: boolean
   canSteer?: boolean
@@ -3412,6 +3431,7 @@ export const ComposerSubmit = memo(function ComposerSubmit({ chatOnly, stopping,
 }) {
   const t = useTheme()
   const palSend = !!chatOnly && running && !starting && !stopping && (canSend || sending)
+  const stopPalsIdle = !running && !!palConsultationsRunning && !starting && (!canSend || stopping) && !sending
   return <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
     {!chatOnly && running && canSteer !== undefined && (
       <RunningControls
@@ -3433,7 +3453,7 @@ export const ComposerSubmit = memo(function ComposerSubmit({ chatOnly, stopping,
       </Tip>
     )}
     <SendButton
-      running={running && !starting && !palSend}
+      running={(running && !starting && !palSend) || stopPalsIdle}
       stopping={stopping}
       sending={sending || starting}
       canSend={canSend}

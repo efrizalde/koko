@@ -40,14 +40,21 @@ export class SendReconciler<Message> {
    * sends settle and leave; a send still waiting for its link stays for the
    * next reconnect or foreground return. Overlapping flushes share one
    * pass, so a reconnect and a foreground return together never resend the
-   * same message twice at once.
+   * same message twice at once. A send dropped while the pass runs joins
+   * it, so it does not wait for a later trigger that may not come.
    */
   flush(attempt: (send: ReconcilingSend<Message>) => Promise<ReconcileOutcome>): Promise<void> {
     this.flushing ??= (async () => {
-      for (const send of [...this.sends.values()]) {
-        if (!this.sends.has(send.id)) continue;
-        const outcome = await attempt(send).catch((): ReconcileOutcome => "waiting");
-        if (outcome !== "waiting") this.sends.delete(send.id);
+      const attempted = new Set<ReconcilingSend<Message>>();
+      for (;;) {
+        const batch = [...this.sends.values()].filter((send) => !attempted.has(send));
+        if (!batch.length) break;
+        for (const send of batch) {
+          attempted.add(send);
+          if (this.sends.get(send.id) !== send) continue;
+          const outcome = await attempt(send).catch((): ReconcileOutcome => "waiting");
+          if (outcome !== "waiting" && this.sends.get(send.id) === send) this.sends.delete(send.id);
+        }
       }
     })().finally(() => {
       this.flushing = null;
