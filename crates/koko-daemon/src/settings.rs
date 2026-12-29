@@ -1490,6 +1490,34 @@ mod diagnosis_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// #422: a hand-registered record that only lacks the audit fields (where the program came
+    /// from, registry id and version) loads as a local command. It is not set aside, and a
+    /// truly unreadable record beside it still does not take the rest down.
+    #[test]
+    fn a_record_missing_only_audit_fields_loads_as_a_local_command() {
+        let good_dir = std::env::temp_dir().join("koko-good-agent");
+        let mut json = default_json();
+        json["providers"] = serde_json::json!({
+            "acp": {
+                "accounts": {
+                    "hand": { "name": "Hand", "directory": good_dir, "acp": { "program": "goose" } },
+                    "broken": { "name": "Old", "directory": good_dir, "acp": { "args": ["--x"] } }
+                }
+            }
+        });
+        let (dir, path) = temp_settings(&serde_json::to_string_pretty(&json).unwrap());
+        let store = SettingsStore::load(&path).unwrap();
+        let acp = store.get().providers[&koko_protocol::ProviderKind::Acp].clone();
+        assert_eq!(acp.accounts.keys().collect::<Vec<_>>(), ["hand"]);
+        let agent = acp.accounts["hand"].acp.as_ref().unwrap();
+        assert_eq!(agent.source, koko_protocol::AcpAgentSource::Local);
+        assert_eq!(agent.registry_id, None);
+        assert_eq!(agent.version, None);
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(unreadable_accounts_path(&path)).unwrap()).unwrap();
+        assert_eq!(kept["acp"]["accounts"].as_object().unwrap().keys().collect::<Vec<_>>(), ["broken"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_record_failing_its_own_rules_is_set_aside_and_healthy_files_write_nothing_aside() {
         let mut json = default_json();

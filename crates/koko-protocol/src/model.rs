@@ -192,6 +192,9 @@ pub struct ProviderAccount {
 /// with no shell in between.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AcpAgent {
+    /// Where the program came from. A hand-registered or older record may not say; it reads as a
+    /// local command instead of making the record unreadable (#422).
+    #[serde(default)]
     pub source: AcpAgentSource,
     /// The ACP registry's id (`goose`, `gemini`), for an agent installed from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
