@@ -15,6 +15,9 @@ test("token counts read as 142k, 1M and 1.5M", () => {
   assert.equal(formatTokens(200_000), "200k")
   assert.equal(formatTokens(1_000_000), "1M")
   assert.equal(formatTokens(1_500_000), "1.5M")
+  assert.equal(formatTokens(999_499), "999k")
+  assert.equal(formatTokens(999_500), "1M")
+  assert.equal(formatTokens(999_999), "1M")
   assert.equal(formatTokens(0), "0")
 })
 

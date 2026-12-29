@@ -42,14 +42,15 @@ export function rotationBudgetChoices(current?: number | null): { value: string;
 /** What the daemon uses when neither a project nor Settings sets a budget. */
 export const DEFAULT_ROTATION_BUDGET = 200_000;
 
-/** "200k", "1.5M", "950": a token count as the popover and the row say it. */
+/** "200k", "1.5M", "950": a token count as the popover and the row say it. A count that rounds
+ *  up to the next unit takes that unit: 999500 is "1M", never "1000k". */
 export function formatTokens(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return "0";
-  if (tokens >= 1_000_000) {
+  if (tokens >= 999_500) {
     const millions = tokens / 1_000_000;
     return `${Number.isInteger(millions) ? millions : millions.toFixed(1).replace(/\.0$/, "")}M`;
   }
-  if (tokens >= 1000) return `${Math.round(tokens / 1000)}k`;
+  if (tokens >= 999.5) return `${Math.round(tokens / 1000)}k`;
   return String(Math.round(tokens));
 }
 
