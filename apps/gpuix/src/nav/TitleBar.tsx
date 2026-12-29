@@ -374,13 +374,6 @@ function openGoal(thread: Thread) {
   showDialog({ kind: 'goal', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })
 }
 
-/**
- * The thread's persistent goal as one quiet header chip (#114): the goal
- * text itself, truncated, muted with a "Paused" prefix while paused. It
- * exists only while a goal does (no empty-state chrome), and clicking it is
- * the one control that opens the editor; the menu item below is the entry
- * point when there is no chip to click.
- */
 function SwarmChip({ thread }: { thread: Thread }) {
   const t = useTheme()
   const c = useControls()
@@ -404,24 +397,6 @@ function SwarmChip({ thread }: { thread: Thread }) {
               </Label>
             )}
           </SwapOnChange>
-        </HeaderChip>
-      </div>
-    </Tip>
-  )
-}
-
-function GoalChip({ thread }: { thread: Thread }) {
-  const t = useTheme()
-  const goal = useApp((s) => (s.open.thread?.id === thread.id ? s.open.goal : null))
-  if (!goal) return null
-  const label = goal.paused ? `Paused goal: ${goal.text}` : `Goal: ${goal.text}`
-  return (
-    <Tip label={label} side="bottom">
-      <div style={{ display: 'flex', minWidth: 0, flexShrink: 1, pointerEvents: 'auto' }}>
-        <HeaderChip testId="header-goal" onClick={() => openGoal(thread)}>
-          <Label color={goal.paused ? t.textTertiary : t.textSecondary} truncate>
-            {goal.paused ? `Paused · ${goal.text}` : goal.text}
-          </Label>
         </HeaderChip>
       </div>
     </Tip>
@@ -592,7 +567,6 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
             {!inSplit && !strip && <MachinePill machineId={(thread as StateThread).machineId} testId="header-machine" />}
             {size === 'md' && !inSplit && <ThreadContextChips thread={thread} />}
             {size === 'md' && !inSplit && thread.provider.kind === 'antigravity' && <SwarmChip thread={thread} />}
-            {size === 'md' && !inSplit && !thread.subagent && <GoalChip thread={thread} />}
             {thread.coordinator_project_id && size === 'md' && !inSplit && (
               <Label color={muted(t, 0.6)} size={10} weight={500} style={{ flexShrink: 0 }}>
                 Project coordinator
