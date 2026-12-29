@@ -254,7 +254,7 @@ export function BranchTrayChip({
   baseBranch: string | null | undefined
   useWorktree: boolean
   onOpen: () => void
-  /** An explicit pick for this draft. */
+  /** An explicit pick for this draft, or null to follow the checkout at send time. */
   onBranch: (name: string | null) => void
   onWorktree: (useWorktree: boolean) => void
 }) {
@@ -262,6 +262,9 @@ export function BranchTrayChip({
   const [query, setQuery] = useState('')
   const [menuOpen, setMenuOpen] = useState(false)
   const selected = baseBranch ?? (useWorktree ? branches?.remembered : null) ?? branches?.current
+  // Clearing a worktree pick would restore its remembered base, which can differ from HEAD.
+  const current = branches?.current ?? null
+  const canUseCurrent = useWorktree ? current && selected !== current : !!baseBranch
   const shown = selected ?? 'Current branch'
   const [page, setPage] = useState(0)
   const searchable = !!query.trim()
@@ -362,6 +365,13 @@ export function BranchTrayChip({
         <PickerItem testId="tray-branch-next" id="__next" keepOpen disabled={start + PAGE_SIZE >= matches.length} onSelect={() => setPage(start / PAGE_SIZE + 1)}><Label color={t.text}>Next</Label></PickerItem>
       </div>}
       <PickerSeparator />
+      {canUseCurrent && (
+        <PickerItem id="__current" testId="tray-branch-current" onSelect={() => onBranch(useWorktree ? current : null)}>
+          <Icon source={G.reset} size={14} color={t.text} />
+          <Label color={t.text} style={{ flexShrink: 0 }}>Use current branch</Label>
+          {current && <Label color={t.textSecondary} size={12} truncate>{current}</Label>}
+        </PickerItem>
+      )}
       <PickerItem id="__worktree" keepOpen onSelect={() => onWorktree(!useWorktree)} style={{ paddingLeft: 10, paddingRight: 10 }}>
         <Icon source={G.worktree} size={14} color={t.text} />
         <Label color={t.text} truncate style={{ flexGrow: 1 }}>

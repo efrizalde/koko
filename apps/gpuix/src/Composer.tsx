@@ -615,6 +615,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       workspaceProjectId={machine.chosen?.projectId ?? projectId ?? undefined}
       workspaceMachineId={machine.machineId}
       above={tray}
+      checkoutBranch={useWorktree ? undefined : baseBranch}
       launch
       allowEmptySend={!!extras.task}
       onEmptyChange={(empty) => setDraftHasText(!empty)}
@@ -1058,6 +1059,8 @@ const keptSecrets = new Set<string>()
 
 export interface ComposerViewProps {
   draftKey: string
+  /** Explicit branch switch requested for this draft's checkout. */
+  checkoutBranch?: string
   /** Enables @ files and the skill catalog (`views/Composer.tsx` `projectId`). */
   projectId?: ProjectId
   /** The project id on `workspaceMachineId`, when it differs from the listed `projectId` (a draft aimed at another machine). */
@@ -1242,7 +1245,13 @@ export function ComposerView(input: ComposerViewProps) {
     const timer = setTimeout(clearStopping, Math.max(0, stopPending.requestedAt + STOP_PENDING_TIMEOUT_MS - Date.now()))
     return () => clearTimeout(timer)
   }, [stopPending, connected, stopActive, props.currentThreadId, clearStopping])
-  const [error, setError] = useState<string | null>(null)
+  const [failure, setError] = useState<string | { message: string; branch: string } | null>(null)
+  const error = typeof failure === 'string' ? failure : failure?.message
+  const canResetBranch = failure && typeof failure === 'object' && failure.branch === props.checkoutBranch
+  // Clear a visible refusal when the target changes. A reply that arrives later still needs to be shown.
+  useEffect(() => {
+    setError(previous => typeof previous === 'string' ? previous : null)
+  }, [props.checkoutBranch])
   const [feedback, setFeedback] = useState<string | null>(null)
   const pastePending = useRef(false)
   // The paste-inline shortcut (Shift with the paste chord) is landing: its insert stays in the draft.
@@ -2269,7 +2278,8 @@ export function ComposerView(input: ComposerViewProps) {
       setQuotes((current) => (current.length ? current : draft.quotes))
       // Plain words for what went wrong and what to do; the draft is back in the box, so say so.
       const problem = describe(e, { action: 'send your message' })
-      setError(`${problem.title}. ${problem.body} Your message is saved.`)
+      const message = `${problem.title}. ${problem.body} Your message is saved.`
+      setError(problem.subject === 'branch_switch' && props.checkoutBranch ? { message, branch: props.checkoutBranch } : message)
     } finally {
       setSending(false)
     }
@@ -3347,10 +3357,16 @@ export function ComposerView(input: ComposerViewProps) {
             {externalSecretStore && secretCatch?.phase !== 'name' && <div testId="secret-store-pending" {...(pendingSecretSpeaker ? { role: 'status', 'aria-label': `Storing ${externalSecretStore.name} in ${externalSecretStore.file}` } : {})}><Label color={muted(t, 0.6)} size={12}>{`Storing ${externalSecretStore.name} in ${externalSecretStore.file}…`}</Label></div>}
             {feedback && <div testId="composer-feedback" role="status" aria-label={feedback}><Label color={muted(t, 0.6)} size={12}>{feedback}</Label></div>}
             {error && (
-              <div testId="composer-error" role="alert" aria-label={error} style={{ display: 'flex', paddingTop: 6 }}>
-                <Label color={t.red} size={12} lineHeight={16}>
+              <div testId="composer-error" role="alert" aria-label={error} style={{ display: 'flex', flexDirection: 'column', minWidth: 0, paddingTop: 6, paddingLeft: 6, paddingRight: 6, gap: 6 }}>
+                <Label color={t.red} size={12} lineHeight={16} style={{ width: '100%', minWidth: 0, whiteSpace: 'normal' }}>
                   {error}
                 </Label>
+                {canResetBranch && (
+                  <Button testId="composer-use-current" size="sm" icon={G.reset} motion="resetDefaults" style={{ alignSelf: 'flex-start' }}
+                    onClick={() => { patchDraft({ baseBranch: null }, pane.id); focusEditor() }}>
+                    Use current branch
+                  </Button>
+                )}
               </div>
             )}
           </div>
