@@ -6162,6 +6162,17 @@ pub(crate) mod harness_gap_tests {
         assert!(timed_out.contains("timed out with nobody confirming") && timed_out.contains("Do not retry automatically"), "{timed_out}");
         assert!(crate::approval_end_message(Some("turn ended")).unwrap().contains("before the user answered"));
         assert!(crate::approval_end_message(Some("no active turn")).unwrap().contains("No confirmation surface was available"));
+        for (cause, words) in [
+            ("auto-blocked", "Automatic review blocked this call"),
+            ("blocked by automatic review", "Automatic review blocked this call"),
+            ("host released", "released this approval before the user answered"),
+            ("thread archived", "released this approval before the user answered"),
+            ("system abort", "system aborted this approval before the user answered"),
+        ] {
+            let message = crate::approval_end_message(Some(cause)).unwrap();
+            assert!(message.contains(words) && message.contains("Do not retry automatically"), "{cause}: {message}");
+            assert!(!message.contains("user declined"), "{cause}: {message}");
+        }
         // The user's own decline (note or none) is not an ended approval.
         assert_eq!(crate::approval_end_message(Some("use rg instead")), None);
         assert_eq!(crate::approval_end_message(None), None);

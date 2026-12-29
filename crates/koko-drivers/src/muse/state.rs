@@ -270,7 +270,19 @@ impl State {
                 if let Some(id) = params["approvalId"].as_str()
                     && self.approvals.remove(id).is_some_and(|approval| approval.answered.is_none())
                 {
-                    let cause = if params["decision"] == "timedOut" { "timed out" } else { "withdrawn by provider" };
+                    // Nobody here answered: keep who actually ended it. A policy
+                    // denial is automatic review blocking the call, a system
+                    // resolution is a system abort, neither is a user decline.
+                    // Only the conclusion is kept, never review internals.
+                    let cause = if params["decision"] == "timedOut" {
+                        "timed out"
+                    } else if params["policyResult"] == "deny" {
+                        "auto-blocked"
+                    } else if params["resolvedBy"] == "system" {
+                        "system abort"
+                    } else {
+                        "withdrawn by provider"
+                    };
                     out.push(Action::Emit(DriverEvent::PermissionWithdrawn { request_id: id.into(), cause: Some(cause.into()) }));
                 }
             }

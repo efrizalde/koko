@@ -583,6 +583,20 @@ pub fn approval_end_message(reason: Option<&str>) -> Option<&'static str> {
         "no active turn" => "No confirmation surface was available for this approval. The tool did not run.",
         "forked before it was answered" => "The approval ended when the chat was forked before the user answered. The tool did not run.",
         "command exited" => "The command exited before the user answered. The tool did not run.",
+        "auto-blocked" | "blocked by automatic review" => {
+            "Automatic review blocked this call. The user did not decline it. The tool did not run. Do not retry automatically."
+        }
+        "host released" | "thread archived" => {
+            "Koko released this approval before the user answered. The tool did not run. Do not retry automatically."
+        }
+        "system abort" | "system-aborted" | "aborted by the system" => {
+            "The system aborted this approval before the user answered. The tool did not run. Do not retry automatically."
+        }
+        // The daemon's unattended schedule refusal is already the model-facing
+        // sentence; keep it verbatim instead of reading it as a user note.
+        "Nobody is available to grant permission in this unattended scheduled run. Do not retry this, ask again, or work around it; stop and report that permission is needed." => {
+            "Nobody is available to grant permission in this unattended scheduled run. Do not retry this, ask again, or work around it; stop and report that permission is needed."
+        }
         "Koko is collecting a handoff; tools are not available." => {
             "Koko is collecting a handoff; tools are not available. The tool did not run."
         }

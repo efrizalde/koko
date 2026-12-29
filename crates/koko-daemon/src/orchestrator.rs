@@ -6885,6 +6885,12 @@ impl Orchestrator {
         if answered_by.is_some() || reason.trim().is_empty() {
             return None;
         }
+        // A cause Koko or the system recorded (timed out, auto-blocked, host
+        // released, unattended run) is not the user's reply; it goes unchanged
+        // and the driver words it as the ended approval it is.
+        if koko_drivers::approval_end_message(Some(reason)).is_some() {
+            return None;
+        }
         Some(ApprovalDecision::Deny { reason: Some(koko_drivers::claude::user_decline_feedback(reason)) })
     }
 
