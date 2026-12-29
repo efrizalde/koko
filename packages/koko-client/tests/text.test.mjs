@@ -83,4 +83,9 @@ test("space initials keep their grapheme behavior", () => {
   assert.equal(spaceInitials("Side Projects"), "SP")
   assert.equal(spaceInitials("e\u{0301}cole"), "E\u{0301}")
   assert.equal(spaceInitials("\u{1F600} Fun"), "F")
+  // A small tile shows one initial: the cut keeps the whole cluster, and a
+  // two-initial tile keeps the second initial after an accented first one.
+  assert.equal(spaceInitials("e\u{0301}cole Projet", 1), "E\u{0301}")
+  assert.equal(spaceInitials("e\u{0301}cole Projet"), "E\u{0301}P")
+  assert.equal(spaceInitials("\u{10428}bc Def", 1), "\u{10400}")
 })
