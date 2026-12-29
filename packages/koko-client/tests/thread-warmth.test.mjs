@@ -147,3 +147,37 @@ test("a scroll pressing row after row stays inside the queue bounds", async () =
   assert.deepEqual(started.slice(2), ["t29", "t28"]);
   queue.dispose();
 });
+
+test("invalidating a prefetch in flight fetches it again instead of marking it done", async () => {
+  const started = [];
+  const finish = [];
+  const queue = createPrefetchQueue({
+    run: (id) => {
+      started.push(id);
+      return new Promise((resolve) => finish.push(resolve));
+    },
+    concurrency: 1,
+  });
+  queue.want(["a"]);
+  // The thread changed while its first page was being fetched, and the list
+  // still wants it: the landing fetch read the old data, so it runs again
+  // ahead of the next row and only then counts as done.
+  queue.invalidate("a");
+  queue.want(["a", "b"]);
+  finish[0]();
+  await tick();
+  assert.deepEqual(started, ["a", "a"]);
+  assert.equal(queue.done.has("a"), false);
+  finish[1]();
+  await tick();
+  assert.deepEqual(started, ["a", "a", "b"]);
+  assert.equal(queue.done.has("a"), true);
+  // Invalidated in flight with no new wish: not done, so the next wish refetches.
+  queue.invalidate("b");
+  finish[2]();
+  await tick();
+  assert.equal(queue.done.has("b"), false);
+  queue.want(["b"]);
+  assert.deepEqual(started, ["a", "a", "b", "b"]);
+  queue.dispose();
+});
