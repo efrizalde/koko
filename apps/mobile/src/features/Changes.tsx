@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Linking, View, useWindowDimensions } from "react-native";
 import { confirm } from "../ui/Alert";
 import type { Diff, FileChange, FileStatus, GitStatus } from "../state/protocol";
-import { problemFor, rawErrorMessage, rpc, useApp, useThreadValue } from "../state/runtime";
+import { activeEnvironment, problemFor, rawErrorMessage, rpc, threadMachine, useApp, useThreadValue } from "../state/runtime";
 import { discardedTurnIds } from "../../../../packages/koko-client/src/transcript.ts";
 import type { ThreadState } from "../state/transcript";
 import type { ProblemModel } from "../state/problems";
@@ -28,6 +28,7 @@ import { prPlan, repoPullRows } from "../state/groups";
 import { isGeneratedFile, orderFilesGeneratedLast } from "../../../../packages/koko-client/src/generatedFiles";
 import { count } from "../state/format";
 import { gitStatusRefreshes } from "../../../../packages/koko-client/src/gitStatusRefresh";
+import { gitStatusMissKey, gitStatusMisses } from "../../../../packages/koko-client/src/negativeCache";
 import { InsetGroup, ListRow, SectionHeader } from "../ui/List";
 import { FileIcon } from "../ui/FileIcon";
 import { Button, Empty, ErrorBanner, Field, Icon, IconButton, T, Tap } from "../ui/primitives";
@@ -204,7 +205,8 @@ export function Changes({ threadId, turnId, initialPath }: { threadId: string; t
       }),
     [refreshKey],
   );
-  async function reload() {
+  // Refresh and Retry pass explicit: they always ask, even inside the deleted-folder window (#479).
+  async function reload(explicit = false) {
     setBusy(true);
     try {
       const result = await gitStatusRefreshes.refresh(
@@ -216,14 +218,20 @@ export function Changes({ threadId, turnId, initialPath }: { threadId: string; t
               if (/no checkpoints/i.test(rawErrorMessage(e))) return { from: "", to: "", files: [], patch: "" } as Diff;
               throw e;
             }),
-            turnId ? Promise.resolve(undefined) : rpc("git.status", { thread_id: threadId }),
+            // A deleted working folder answers the same until it is restored (#479): remembered for a short window.
+            turnId ? Promise.resolve(undefined) : gitStatusMisses.read(
+              activeEnvironment()?.id ?? "local",
+              gitStatusMissKey(threadMachine(threadId) ?? "local", threadId),
+              () => rpc("git.status", { thread_id: threadId }),
+              explicit,
+            ),
           ]);
           return { diff, status };
         },
         () => {},
       );
       if ("error" in result && gitStatusRefreshes.committedSequence(refreshKey) < result.sequence) {
-        fail(result.error, "load the changes", () => void reload());
+        fail(result.error, "load the changes", () => void reload(true));
       }
     } finally {
       setBusy(false);
@@ -371,7 +379,7 @@ export function Changes({ threadId, turnId, initialPath }: { threadId: string; t
           <T variant="code" numberOfLines={1} ellipsizeMode="middle" style={{ flex: 1 }}>
             {status.branch || (grouped ? `${members.length} repositories` : "No Git repository")}
           </T>
-          <IconButton name="arrow.clockwise" label="Refresh changes" disabled={busy} onPress={() => void reload()} />
+          <IconButton name="arrow.clockwise" label="Refresh changes" disabled={busy} onPress={() => void reload(true)} />
         </View>
       )}
       {!!turnId && (
@@ -379,7 +387,7 @@ export function Changes({ threadId, turnId, initialPath }: { threadId: string; t
           <T variant="footnote" tone="secondary" style={{ flex: 1 }}>
             {discarded ? "Turn changes, reverted and not in the workspace" : "Turn changes"}
           </T>
-          <IconButton name="arrow.clockwise" label="Refresh changes" disabled={busy} onPress={() => void reload()} />
+          <IconButton name="arrow.clockwise" label="Refresh changes" disabled={busy} onPress={() => void reload(true)} />
         </View>
       )}
       {busy && !diff && <Working label="Loading changes" />}
