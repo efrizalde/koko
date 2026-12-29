@@ -48,10 +48,10 @@ export function textPreviewRange(): string {
 /** A byte count as people read it (`12 KB`, `1.4 MB`), for preview notes. */
 export function formatBytes(size: number): string {
   if (size < 1024) return `${size} B`;
-  const units = ["KB", "MB", "GB"];
+  const units = ["KB", "MB", "GB", "TB"];
   let value = size / 1024;
   let unit = units[0]!;
-  for (let i = 1; i < units.length && value >= 1024; i++) {
+  for (let i = 1; i < units.length && value >= 1023.5; i++) {
     value /= 1024;
     unit = units[i]!;
   }
