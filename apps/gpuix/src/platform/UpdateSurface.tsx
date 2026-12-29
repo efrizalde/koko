@@ -20,6 +20,9 @@ import { CARD, HarnessUpdateRow, idleKinds, UpdateCapsule, UpdateListRow, Update
 import { MenuItem } from '../nav/overlay.tsx'
 import { useControls } from '../kit/controls.ts'
 import type { Theme } from '../theme.ts'
+import { getClient, useApp } from '../state.ts'
+import { activeEnvironment } from '../shell/environment.ts'
+import { compareVersions } from '../shell/platform.ts'
 import { railName } from '../harnessUpdates/model.ts'
 import { updateHarnesses, useUpdateRows } from '../harnessUpdates/store.tsx'
 import { canCheckForUpdates, closeUpdateDetails, dismissUpdateAnnouncement, downloadAppUpdate, installAppUpdate, manualUpdateText, openUpdateDetails, remindUpdateTomorrow, useAppUpdate } from './update.ts'
@@ -108,8 +111,20 @@ function UpdateAllButton({ disabled, onClick }: { disabled: boolean; onClick: ()
   </div>
 }
 
+function useDaemonWarning() {
+  const desktop = useAppUpdate(s => s.appVersion)
+  const running = useApp(s => s.status === 'open' ? getClient()?.info?.version : null)
+  if (!desktop || !running || activeEnvironment().id !== 'local' || process.env.KOKO_URL) return null
+  try {
+    if (compareVersions(running, desktop) >= 0) return null
+  } catch {
+    return null // A development build may not have a release version.
+  }
+  return `Daemon v${running.replace(/^v/, '')} needs a restart to match Koko v${desktop.replace(/^v/, '')}.`
+}
+
 /**
- * The app rail's update entry, above Settings, shown when a Koko release is ready or a harness has a newer version.
+ * The app rail's update entry, above Settings, also visible while an older local daemon is running.
  * Updating Koko restarts the app, so the badge opens a small card instead of installing on one
  * click; the card lists the Koko update first, then a row per harness (`harnessUpdates/Rows.tsx`).
  */
@@ -123,19 +138,23 @@ export function RailUpdateButton() {
   const [open, setOpen] = useState(false)
   const pressedWhileOpen = useRef(false)
   const app = !!version && canCheckForUpdates()
-  if (open && !app && rows.length === 0) setOpen(false)
-  const name = railName(app ? version : null, rows)
-  if (!name) return null
+  const warning = useDaemonWarning()
+  const updates = railName(app ? version : null, rows)
+  if (!warning && !updates) {
+    if (open) setOpen(false)
+    return null
+  }
   const short = version?.replace(/^v/, '')
   const both = rows.length > 0
   const anyBusy = (app && (busy || downloading)) || rows.some((row) => row.busy || starting.includes(row.kind))
-  const tip = waiting ? WAITING : both ? 'Updates available' : downloading ? label : busy ? label : `Koko v${short} is ready`
+  const updateTip = waiting ? WAITING : both ? 'Updates available' : downloading || busy ? label : `Koko v${short} is ready`
+  const tip = [warning, updates && updateTip].filter(Boolean).join(' ')
   const idle = idleKinds(rows, starting)
   // The capsule's word: Restart, or Download for a deb or rpm install, Retry after a failed install, the percent while installing.
   const capsuleText = waiting ? 'Waiting' : busy || downloading ? (progress === null ? '' : `${Math.round(progress * 100)}%`) : manual ? 'Download' : errorKind === 'install' ? 'Retry' : 'Restart'
   return <div style={{ display: 'flex', position: 'relative' }}>
     <Tip label={tip} side="right" sideOffset={6} size={36} disabled={open}>
-      <div testId="rail-update" role="button" aria-label={name} aria-expanded={open} tabIndex={0}
+      <div testId="rail-update" role="button" aria-label={warning ? tip : updates ?? tip} aria-expanded={open} tabIndex={0}
         onMouseDown={() => { pressedWhileOpen.current = open }}
         onClick={() => { if (pressedWhileOpen.current) { pressedWhileOpen.current = false; return setOpen(false) } setOpen(true) }}
         onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') setOpen((v) => !v) }}
@@ -144,6 +163,7 @@ export function RailUpdateButton() {
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
+          position: 'relative',
           width: 36,
           height: 36,
           borderRadius: 10,
@@ -156,6 +176,7 @@ export function RailUpdateButton() {
         {anyBusy
           ? <Spinner size={16} color={c.primary.fg} />
           : <Icon source={ICON.download} size={18} color={c.primary.fg} style={{ pointerEvents: 'none' }} />}
+        {warning && <div testId="rail-daemon-warning" style={{ position: 'absolute', top: 2, right: 2, width: 8, height: 8, borderRadius: 4, backgroundColor: t.warning, pointerEvents: 'none' }} />}
       </div>
     </Tip>
     {open && <PopupLayer side="right" align="end" sideOffset={10} tabIndex={0} autoFocus testId="rail-update-card"
@@ -165,6 +186,7 @@ export function RailUpdateButton() {
         <Label color={t.text} size={13} lineHeight={18} weight={600}>Updates</Label>
         {rows.length > 1 && <UpdateAllButton disabled={idle.length === 0} onClick={() => void updateHarnesses(idle)} />}
       </div>}
+      {warning && <Label color={t.text} size={13} lineHeight={18} style={{ padding: 8, whiteSpace: 'normal' }}>{warning}</Label>}
       {app && <UpdateListRow testId="rail-update-app" label={waiting ? WAITING : `Koko v${short} is ready`} name="Koko"
         tile={<UpdateTile><svg source={LOGO_SVG} style={{ width: 18, height: 18, color: t.text, pointerEvents: 'none' }} /></UpdateTile>}
         tip={waiting ? WAITING : manual ? manualUpdateText(manual) : errorKind === 'install' ? 'The last update didn’t install. Try again, or see what’s new.' : RESTART}
