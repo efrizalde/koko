@@ -21,10 +21,6 @@ use koko_git::MergeOutcome;
 use super::{DaemonAnswer, LiveSession, Orchestrator, group_git};
 use crate::lead_git::{APPROVAL_WAIT, Git, Op, TOOL};
 
-/// Why a card was denied because its turn ended (see `resolve_finished_requests`).
-const TURN_ENDED: &str = "turn ended";
-/// Why a card was denied because nobody answered in time.
-const TIMED_OUT: &str = "timed out";
 /// Deepest delegation chain searched for agents still using the checkout.
 const SHARED_SEARCH_DEPTH: usize = 4;
 
@@ -407,9 +403,12 @@ impl Orchestrator {
         };
         let verdict = match decision {
             ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways => Verdict::Allowed,
-            ApprovalDecision::Deny { reason } if reason.as_deref() == Some(TURN_ENDED) => Verdict::Cancelled,
-            ApprovalDecision::Deny { reason } if reason.as_deref() == Some(TIMED_OUT) => Verdict::TimedOut,
-            ApprovalDecision::Deny { .. } | ApprovalDecision::Submit { .. } => Verdict::Declined,
+            ApprovalDecision::Deny { reason } => match koko_drivers::approval_deny_status(reason.as_deref()) {
+                "timed_out" => Verdict::TimedOut,
+                "cancelled" => Verdict::Cancelled,
+                _ => Verdict::Declined,
+            },
+            ApprovalDecision::Submit { .. } => Verdict::Declined,
         };
         Ok(match verdict {
             Verdict::Allowed => None,
