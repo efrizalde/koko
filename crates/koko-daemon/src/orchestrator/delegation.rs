@@ -205,10 +205,9 @@ fn parse_delay_seconds(token: &str) -> Option<i64> {
             (stripped, 1.0)
         } else if let Some(stripped) = rest.strip_prefix('m') {
             (stripped, 60.0)
-        } else if let Some(stripped) = rest.strip_prefix('h') {
-            (stripped, 3600.0)
         } else {
-            return None;
+            let stripped = rest.strip_prefix('h')?;
+            (stripped, 3600.0)
         };
         total += amount * scale;
         parts += 1;

@@ -2262,7 +2262,8 @@ async fn a_limit_pause_holds_delegate_launches_but_not_other_providers() {
         })
         .collect();
     assert!(notices.iter().any(|text| text.contains("Waiting to start")), "{notices:?}");
-    for agent in t.spawned.lock().unwrap().clone() {
+    let spawned = t.spawned.lock().unwrap().clone();
+    for agent in spawned {
         assert!(!agent.transcript().await.contains("held job"), "the held brief was sent early");
     }
     // Another provider is not stalled by this pause.
@@ -2286,7 +2287,8 @@ async fn a_waiting_delegate_can_be_cancelled_before_it_starts() {
     assert_eq!(cancelled["status"], "cancelled");
     assert_eq!(t.delegation(&held["task_id"]).delegation.unwrap().status, DelegationStatus::Cancelled);
     tokio::time::sleep(Duration::from_millis(150)).await;
-    for agent in t.spawned.lock().unwrap().clone() {
+    let spawned = t.spawned.lock().unwrap().clone();
+    for agent in spawned {
         assert!(!agent.transcript().await.contains("never starts"), "a cancelled waiting delegate started");
     }
 }
