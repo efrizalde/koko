@@ -1,5 +1,5 @@
 import { stripAnsi } from "./terminalText.ts"
-import { gitSubcommand, meaningfulCommandTokens, singleShellCommand, stripCommandWrappers } from "./toolActivity.ts"
+import { gitShowBlobPath, gitSubcommandArgs, meaningfulCommandTokens, singleShellCommand, stripCommandWrappers } from "./toolActivity.ts"
 import type { JsonValue } from "./types.ts"
 import type { CommandPreview } from "./toolPreviewTypes.ts"
 
@@ -34,15 +34,25 @@ export function commandPreview(command: string, text: string, _output: JsonValue
   const clean = stripAnsi(text)
   const lines = clean.split("\n")
   const tokens = meaningfulCommandTokens(single)
-  const git = gitSubcommand(tokens)
-  if (git === "diff" || git === "show") {
+  const git = gitSubcommandArgs(tokens)
+  if (git?.subcommand === "show") {
+    const blob = gitShowBlobPath(git.args)
+    if (blob) {
+      const normalized = clean.replace(/\r\n/g, "\n")
+      if (!normalized.trim() || ERROR_PREFIX.test(normalized.trimStart()) || /^tree\s+[^\n]+\n\n/.test(normalized)) {
+        return null
+      }
+      return { kind: "read", path: blob, startLine: 1, text: normalized }
+    }
+  }
+  if (git?.subcommand === "diff" || git?.subcommand === "show") {
     const normalized = clean.replace(/\r\n/g, "\n")
     if (!looksLikeUnifiedDiff(normalized)) return null
-    return { kind: "text", title: git === "show" ? "Commit" : "Changes", text: normalized, format: "diff" }
+    return { kind: "text", title: git.subcommand === "show" ? "Commit" : "Changes", text: normalized, format: "diff" }
   }
-  if (git === "status" || git === "log") {
+  if (git?.subcommand === "status" || git?.subcommand === "log") {
     if (lines.some((line) => ERROR_PREFIX.test(line))) return null
-    if (git === "status") {
+    if (git.subcommand === "status") {
       const files: { path: string; status: string; oldPath?: string }[] = []
       let branch: string | undefined
       let recognized = false,

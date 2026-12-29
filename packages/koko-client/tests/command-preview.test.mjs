@@ -147,7 +147,7 @@ test("rejects non-diff git diff output while keeping diffs that contain error li
   })
 })
 
-test("previews git show commit diffs and leaves stat or blob reads alone", () => {
+test("previews git show commit diffs and leaves stat alone while routing blob reads", () => {
   const show = `commit abcdef123\nAuthor: Jane\n\n    Fix bug\n\n${SAMPLE_DIFF}`
   assert.deepEqual(commandPreview("git show abcdef123", show, null), {
     kind: "text",
@@ -156,7 +156,43 @@ test("previews git show commit diffs and leaves stat or blob reads alone", () =>
     format: "diff",
   })
   assert.equal(commandPreview("git show --stat abcdef123", " src/a.ts | 2 +-\n", null), null)
-  assert.equal(commandPreview("git show HEAD:src/a.ts", "export const a = 1\n", null), null)
+  assert.deepEqual(commandPreview("git show HEAD:src/a.ts", "export const a = 1\n", null), {
+    kind: "read",
+    path: "src/a.ts",
+    startLine: 1,
+    text: "export const a = 1\n",
+  })
+})
+
+test("previews git show blob reads across revisions and rejects non-blobs", () => {
+  const rust = "let mut found = None;\nfor line in transcript.lines() {}\n"
+  for (const [raw, expectedPath] of [
+    ["git show origin/main:crates/koko-drivers/src/antigravity/tools.rs", "crates/koko-drivers/src/antigravity/tools.rs"],
+    ["git show :0:src/a.ts", "src/a.ts"],
+    ["git show :./src/a.ts", "src/a.ts"],
+    ["cd /repo && git show HEAD~1:src/a.ts", "src/a.ts"],
+    ['cmd /c "git show HEAD:src/a.ts"', "src/a.ts"],
+  ]) {
+    assert.deepEqual(commandPreview(unwrapShellCommand(raw), rust.replace(/\n/g, "\r\n"), null), {
+      kind: "read",
+      path: expectedPath,
+      startLine: 1,
+      text: rust,
+    }, raw)
+  }
+  for (const [command, output] of [
+    ["git show HEAD:src/", "file.ts\n"],
+    ["git show HEAD:dir", "tree HEAD:dir\n\nfoo.ts\n"],
+    ["git show :/fix", "commit abc123\n"],
+    ["git show abc123 -- src/a.ts", rust],
+    ["git show abc123..def456:src/a.ts", rust],
+    ["git show HEAD:src/a.ts", "fatal: path 'src/a.ts' exists on disk, but not in 'HEAD'\n"],
+    ["git show HEAD:src/a.ts", ""],
+    ["git show https://example.com", rust],
+    ["git show C:\\repo\\a.ts", rust],
+  ]) {
+    assert.equal(commandPreview(command, output, null), null, `${command} :: ${output}`)
+  }
 })
 
 test("supports leading dir prefixes for git status, git log, tests, and quoted args", () => {

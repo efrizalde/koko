@@ -176,8 +176,21 @@ function Preview({ preview, threadId, commandShown }: PreviewProps) {
         <div style={column}>
           {preview.commits.slice(0, 30).map((commit, i) => (
             <div key={`${commit.hash}-${i}`} style={{ ...column, gap: 2, marginTop: i ? 10 : 0, paddingTop: i ? 8 : 0, borderTopWidth: i ? 1 : 0, borderColor: t.borderLight }}>
-              <Text mono>{limit(`${commit.hash}  ${commit.message}`, 1000)}</Text>
-              {(commit.author || commit.date) && <Text>{limit([commit.author, commit.date].filter(Boolean).join(' · '))}</Text>}
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, minWidth: 0 }}>
+                <div style={{ flexShrink: 0 }}>
+                  <Label size={12} lineHeight={20} color={t.textSecondary} font={FONT_MONO} style={{ userSelect: 'text' }}>
+                    {commit.hash.length > 12 ? commit.hash.slice(0, 7) : commit.hash}
+                  </Label>
+                </div>
+                <Label size={13} lineHeight={20} color={t.text} style={{ userSelect: 'text', whiteSpace: 'normal', minWidth: 0, flexGrow: 1, flexShrink: 1 }}>
+                  {limit(commit.message, 1000)}
+                </Label>
+              </div>
+              {(commit.author || commit.date) && (
+                <Label size={12} lineHeight={18} color={muted(t)} style={{ userSelect: 'text', whiteSpace: 'normal', minWidth: 0 }}>
+                  {limit([commit.author, commit.date].filter(Boolean).join(' · '))}
+                </Label>
+              )}
             </div>
           ))}
         </div>

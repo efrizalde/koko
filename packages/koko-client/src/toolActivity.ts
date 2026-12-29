@@ -1652,8 +1652,8 @@ const GIT_BOOL_LONGS = new Set([
   "--no-lazy-fetch",
 ])
 
-/** The git subcommand after global options, or null when not a recognized git invocation. */
-export function gitSubcommand(tokens: readonly string[]): string | null {
+/** The git subcommand and remaining arguments after global options, or null when not a recognized git invocation. */
+export function gitSubcommandArgs(tokens: readonly string[]): { subcommand: string; args: string[] } | null {
   if (executable(tokens[0] ?? "").replace(/\.exe$/, "") !== "git") return null
   for (let i = 1; i < tokens.length; i += 1) {
     const arg = tokens[i]!
@@ -1678,9 +1678,125 @@ export function gitSubcommand(tokens: readonly string[]): string | null {
       return null
     }
     if (arg.startsWith("-")) return null
-    return arg
+    return { subcommand: arg, args: tokens.slice(i + 1) }
   }
   return null
+}
+
+/** The git subcommand after global options, or null when not a recognized git invocation. */
+export function gitSubcommand(tokens: readonly string[]): string | null {
+  return gitSubcommandArgs(tokens)?.subcommand ?? null
+}
+
+/** The file path inside a single `git show <rev>:<path>` or `git show :[0-3:]<path>` argument, or null otherwise. */
+export function gitShowBlobPath(args: readonly string[]): string | null {
+  if (args.length !== 1) return null
+  const spec = args[0]!
+  if (!spec || spec.startsWith("-")) return null
+  if (/^[a-z]+:\/\//i.test(spec) || /^[A-Za-z]:[\\/]/.test(spec)) return null
+  const stage = /^:(?:[0-3]:)?(.+)$/.exec(spec)
+  if (stage) {
+    const path = stage[1]!
+    if (!path || path.startsWith("/") || path.endsWith("/")) return null
+    return path.replace(/^\.\//, "")
+  }
+  const rev = /^([A-Za-z0-9._/@~^+-]+):(.+)$/.exec(spec)
+  if (!rev) return null
+  const [, revision, path] = rev
+  if (revision!.includes("..") || !path || path.startsWith("/") || path.endsWith("/")) return null
+  return path.replace(/^\.\//, "")
+}
+
+const GIT_GREP_VALUE_FLAGS = new Set([
+  "-e",
+  "--regexp",
+  "-f",
+  "-A",
+  "-B",
+  "-C",
+  "-m",
+  "--max-count",
+  "--max-depth",
+  "--threads",
+  "-O",
+  "--open-files-in-pager",
+  "--parent-basename",
+])
+
+function gitGrepTarget(args: readonly string[]): { query?: string; scope?: string } {
+  let query: string | undefined
+  const beforeSep: string[] = []
+  const paths: string[] = []
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!
+    if (arg === "--") {
+      paths.push(...args.slice(i + 1))
+      break
+    }
+    if (arg === "-e" || arg === "--regexp") {
+      const value = args[++i]
+      if (query === undefined && value !== undefined) query = value
+      continue
+    }
+    if (arg.startsWith("-e") && arg.length > 2) {
+      if (query === undefined) query = arg.slice(2)
+      continue
+    }
+    if (arg.startsWith("--regexp=")) {
+      if (query === undefined) query = arg.slice("--regexp=".length)
+      continue
+    }
+    if (GIT_GREP_VALUE_FLAGS.has(arg)) {
+      i += 1
+      continue
+    }
+    if (arg.startsWith("-")) continue
+    if (query === undefined) query = arg
+    else beforeSep.push(arg)
+  }
+  const scope = paths.at(-1) ?? (beforeSep.length > 0 ? beforeSep.at(-1) : undefined)
+  return { ...(query !== undefined ? { query } : {}), ...(scope !== undefined ? { scope } : {}) }
+}
+
+const GIT_LS_FILES_REJECTED = new Set(["-s", "--stage", "-t", "-v", "--debug", "--eol", "-z"])
+
+function gitListTarget(subcommand: "ls-files" | "ls-tree", args: readonly string[]): { ok: boolean; path?: string } {
+  const dashDash = args.indexOf("--")
+  const before = dashDash >= 0 ? args.slice(0, dashDash) : args
+  const after = dashDash >= 0 ? args.slice(dashDash + 1) : []
+  if (subcommand === "ls-files") {
+    for (const arg of before) {
+      if (GIT_LS_FILES_REJECTED.has(arg) || arg === "--format" || arg.startsWith("--format=")) {
+        return { ok: false }
+      }
+      if (arg.startsWith("-") && !arg.startsWith("--") && /[stvz]/.test(arg.slice(1))) {
+        return { ok: false }
+      }
+    }
+    const path = after[0] ?? before.find((arg) => !arg.startsWith("-"))
+    return { ok: true, ...(path ? { path } : {}) }
+  }
+  let nameOnly = false
+  const positional: string[] = []
+  for (const arg of before) {
+    if (arg === "--name-only") {
+      nameOnly = true
+      continue
+    }
+    if (arg === "-z" || arg === "--format" || arg.startsWith("--format=")) {
+      return { ok: false }
+    }
+    if (arg.startsWith("-") && !arg.startsWith("--") && arg.slice(1).includes("z")) {
+      return { ok: false }
+    }
+    if (arg.startsWith("-")) continue
+    positional.push(arg)
+  }
+  if (!nameOnly) return { ok: false }
+  const treeish = positional[0]
+  const colon = treeish ? treeish.indexOf(":") : -1
+  const path = after[0] ?? positional[1] ?? (colon >= 0 ? treeish!.slice(colon + 1) : undefined)
+  return { ok: true, ...(path ? { path } : {}) }
 }
 
 /** A segment with leading wrapper commands (`time`, `nice`, `rtk`, `sudo`, `command`, `timeout`, `env`) removed. */
@@ -1885,7 +2001,8 @@ function commandLine(rawCommand: string, complete: boolean): ToolActivityLine {
       complete
     )
   if (tool === "git" && meaningful.length === 1 && singleShellCommand(command) !== null) {
-    switch (gitSubcommand(tokens)) {
+    const git = gitSubcommandArgs(tokens)
+    switch (git?.subcommand) {
       case "status":
         return line(
           "read",
@@ -1903,8 +2020,33 @@ function commandLine(rawCommand: string, complete: boolean): ToolActivityLine {
           complete ? "Reviewed" : "Reviewing"
         )
       case "log":
-      case "show":
         return line("read", "Git history", complete)
+      case "show": {
+        const blob = gitShowBlobPath(git.args)
+        if (blob) return readLine(compactPath(blob), complete, blob)
+        return line("read", "Git history", complete)
+      }
+      case "grep": {
+        const { query, scope } = gitGrepTarget(git.args)
+        const path = compactPath(scope)
+        return line(
+          "search",
+          query && path
+            ? `for ${query} in ${path}`
+            : query
+              ? `for ${query}`
+              : path
+                ? `in ${path}`
+                : "",
+          complete
+        )
+      }
+      case "ls-files":
+      case "ls-tree": {
+        const listed = gitListTarget(git.subcommand, git.args)
+        if (listed.ok) return line("list", compactPath(listed.path) || "repository files", complete)
+        break
+      }
       default:
         break
     }
@@ -2475,6 +2617,11 @@ export function toolTarget(call: ToolCall, activity: ToolActivityLine = toolLine
         actions.find((action) => action.path && /read/i.test(action.type))?.path
       if (direct) return { kind: "files", paths: [readSelector(call)?.path ?? direct] }
       if (!operands) return null
+      if (activity.kind === "read" && operands.tool === "git" && command && singleShellCommand(unwrapShellCommand(command)) !== null) {
+        const git = gitSubcommandArgs([operands.tool, ...operands.args])
+        const blob = git?.subcommand === "show" ? gitShowBlobPath(git.args) : null
+        if (blob) return { kind: "files", paths: [blob] }
+      }
       const path = operands.tool === "cat" ? (redirectTarget(operands.args) ?? operands.positional.at(-1)) : READ_COMMANDS.has(operands.tool) ? operands.positional.at(-1) : undefined
       return path ? { kind: "files", paths: [path] } : null
     }
@@ -2502,6 +2649,13 @@ export function toolTarget(call: ToolCall, activity: ToolActivityLine = toolLine
         return { kind: "query", query, ...(scope ? { scope } : {}) }
       }
       if (!operands) return null
+      if (operands.tool === "git" && command && singleShellCommand(unwrapShellCommand(command)) !== null) {
+        const git = gitSubcommandArgs([operands.tool, ...operands.args])
+        if (git?.subcommand === "grep") {
+          const { query, scope } = gitGrepTarget(git.args)
+          return query ? { kind: "query", query, ...(scope ? { scope } : {}) } : null
+        }
+      }
       const nameAt = operands.args.findIndex((arg) => arg === "-name" || arg === "-iname")
       if (SEARCH_COMMANDS.has(operands.tool)) {
         const { glob, rest } = searchGlob(operands.args)
@@ -2517,16 +2671,16 @@ export function toolTarget(call: ToolCall, activity: ToolActivityLine = toolLine
   }
 }
 
-/** The tool and operands of the first meaningful segment of a shell command (`cd` hops skipped). */
+/** The tool and operands of the first meaningful segment of a shell command (`cd` hops and lookup guards skipped). */
 function commandOperands(rawCommand: string): { tool: string; args: string[]; positional: string[] } {
   const command = unwrapShellCommand(rawCommand)
   const segment = shellSegments(command).find((candidate) => {
-    const tool = executable(meaningfulCommandTokens(candidate)[0] ?? "")
-    return tool !== "cd" && tool !== "pushd"
+    const tool = executable(meaningfulCommandTokens(candidate)[0] ?? "").replace(/\.exe$/, "")
+    return !DIR_CHANGE_COMMANDS.has(tool) && !isLookupGuard(candidate)
   }) ?? command
   const tokens = meaningfulCommandTokens(segment)
   const args = tokens.slice(1)
-  return { tool: executable(tokens[0] ?? ""), args, positional: positionalArgs(args) }
+  return { tool: executable(tokens[0] ?? "").replace(/\.exe$/, ""), args, positional: positionalArgs(args) }
 }
 
 /** `changes[].path` of a patch-style edit, uncompacted (a chip opens the file). */

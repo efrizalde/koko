@@ -5,6 +5,7 @@ import { COMMAND_INPUT_KEYS, readSelector, toolLine, toolTarget, runtimeActivity
 import { commandPreview } from "./commandPreview.ts"
 import { nativePreview } from "./nativeToolPreview.ts"
 import { dynamicResult, nativeName, nativeResult } from "./nativeToolResult.ts"
+import { stripAnsi } from "./terminalText.ts"
 
 const record = (v: unknown): Record<string, unknown> | null =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null
@@ -194,7 +195,9 @@ export function toolPreview(
       ...(progress ? { progress } : {}),
     }
   }
-  if (activity.kind === "read" && target?.kind === "files" && target.paths.length === 1 && text) {
+  const plain = command ? stripAnsi(text) : text
+  const gitErrorOrTree = !!command && /^(?:(?:fatal|error):|tree\s+[^\n]+\r?\n\r?\n)/i.test(plain.trimStart())
+  if (activity.kind === "read" && !gitErrorOrTree && target?.kind === "files" && target.paths.length === 1 && text) {
     const start = field(call.input, ["offset", "start_line", "startLine"]) ?? readSelector(call)?.start
     const lines = text.split(/\r?\n/),
       first = /^\s*(\d+)→/.exec(lines[0] ?? "")
@@ -206,9 +209,9 @@ export function toolPreview(
       text: numbered ? lines.map((line) => line.replace(/^\s*\d+→/, "")).join("\n") : text,
     }
   }
-  if (activity.kind === "search" && text && text.length < 200_000) {
+  if (activity.kind === "search" && !gitErrorOrTree && plain && plain.length < 200_000) {
     const groups = new Map<string, { line?: number; text: string }[]>()
-    for (const line of text.split(/\r?\n/)) {
+    for (const line of plain.split(/\r?\n/)) {
       const match = /^(.*?):(\d+):\s?(.*)$/.exec(line)
       if (!match) {
         if (line.trim()) {
@@ -223,8 +226,8 @@ export function toolPreview(
     }
     if (groups.size) return { kind: "search", groups: [...groups].map(([path, matches]) => ({ path, matches })) }
   }
-  if (activity.kind === "list" && text && text.length < 200_000) {
-    const lines = text.split(/\r?\n/).filter(Boolean)
+  if (activity.kind === "list" && !gitErrorOrTree && plain && plain.length < 200_000) {
+    const lines = plain.split(/\r?\n/).filter(Boolean)
     if (lines.length && lines.every((line) => !/^\s|\t|^[d-][rwx-]{9}\s|^total \d+$/.test(line)))
       return {
         kind: "list",

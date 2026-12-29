@@ -110,3 +110,38 @@ test('command output shows an omission cue only when earlier output is clipped',
     resetRowState()
   }
 })
+
+test('gitLog renders short hash, subject, author, and date as separate fields', () => {
+  const texts: string[] = []
+  const renderer = {
+    applyBatch(json: string) {
+      for (const [op, , value] of JSON.parse(json)) if (op === 'setText') texts.push(value)
+      return []
+    },
+    setWindowKeyEvents() {}, setWindowSelectionChange() {},
+    addLayoutObserver: () => 1, removeLayoutObserver() {}, isLayoutObserverActive: () => true,
+  }
+  const root = createRoot(renderer)
+  try {
+    flushSync(() => root.render(
+      <ThemeProvider>
+        <ToolPreviewBody
+          stateKey="git-log-fields"
+          threadId="thread"
+          preview={{
+            kind: 'gitLog',
+            commits: [
+              { hash: 'abcdef1234567890abcdef1234567890abcdef12', message: 'Route git blob reads', author: 'Jane Doe', date: '2 days ago' },
+            ],
+          }}
+        />
+      </ThemeProvider>
+    ))
+    expect(texts).toContain('abcdef1')
+    expect(texts).toContain('Route git blob reads')
+    expect(texts).toContain('Jane Doe · 2 days ago')
+  } finally {
+    root.unmount()
+    resetRowState()
+  }
+})

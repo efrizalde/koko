@@ -940,3 +940,55 @@ test("git activity labels only standalone git invocations across shells and wrap
     assert.notEqual(shown.verb, "Checked", command)
   }
 })
+
+test("git show blob, grep, ls-files, and ls-tree route to read, search, and list activities", () => {
+  const blobCall = call("Bash", { command: "git show origin/main:crates/koko-drivers/src/antigravity/tools.rs" })
+  const blobLine = toolLine(blobCall, true)
+  assert.equal(blobLine.kind, "read")
+  assert.equal(blobLine.verb, "Read")
+  assert.equal(blobLine.mono, true)
+  assert.deepEqual(toolTarget(blobCall), { kind: "files", paths: ["crates/koko-drivers/src/antigravity/tools.rs"] })
+  assert.deepEqual(toolTarget(call("Bash", { command: "cd /repo && git show HEAD~1:src/a.ts" })), { kind: "files", paths: ["src/a.ts"] })
+  assert.deepEqual(toolLine(call("Bash", { command: "git show abc123" }), true), { verb: "Read", detail: "Git history", mono: true, kind: "read" })
+
+  for (const [command, detail, target] of [
+    ['git grep -n "Reviewed changes" -- apps/gpuix', "for Reviewed changes in apps/gpuix", { kind: "query", query: "Reviewed changes", scope: "apps/gpuix" }],
+    ['git grep -n -e "foo" src/', "for foo in src", { kind: "query", query: "foo", scope: "src/" }],
+    ["git grep -n --regexp=bar src/", "for bar in src", { kind: "query", query: "bar", scope: "src/" }],
+    ['cd /repo && git grep -n "foo"', "for foo", { kind: "query", query: "foo" }],
+  ]) {
+    const c = call("Bash", { command })
+    const shown = toolLine(c, true)
+    assert.equal(shown.kind, "search", command)
+    assert.equal(shown.detail, detail, command)
+    assert.deepEqual(toolTarget(c), target, command)
+  }
+
+  for (const [command, detail] of [
+    ["git ls-files", "repository files"],
+    ["git ls-files apps/gpuix", "apps/gpuix"],
+    ["git ls-tree --name-only origin/main crates/koko-drivers/src/", "…/koko-drivers/src"],
+    ["git ls-tree -r --name-only origin/main", "repository files"],
+    ["git ls-tree -r --name-only origin/main:apps/gpuix", "apps/gpuix"],
+  ]) {
+    const shown = toolLine(call("Bash", { command }), true)
+    assert.equal(shown.kind, "list", command)
+    assert.equal(shown.detail, detail, command)
+  }
+
+  for (const command of [
+    "git ls-tree origin/main",
+    "git ls-files -s",
+    "git ls-files --format='%(path)'",
+    "git ls-tree --name-only -z origin/main",
+    "git commit -m fix",
+    "git push origin main",
+    "git fetch origin",
+    "git merge main",
+    "git checkout -b feat",
+    "git worktree list",
+    "git branch -a",
+  ]) {
+    assert.equal(toolLine(call("Bash", { command }), true).kind, "command", command)
+  }
+})

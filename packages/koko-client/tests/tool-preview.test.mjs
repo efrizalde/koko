@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { PROVIDER_DISPLAY_NAME } from "../src/types.ts"
-import { toolLine } from "../src/toolActivity.ts"
+import { toolLine, toolTarget } from "../src/toolActivity.ts"
 import { toolPreview, rawToolOutput } from "../src/toolPreview.ts"
 import { commandOutputWindow, failureParts, previewTitle, fileTree, numberedSource, previewText } from "../src/toolPreviewDisplay.ts"
 const call = (name, input) => ({ id: "1", name, input })
@@ -212,6 +212,75 @@ test("all registered providers preview standalone git diff and fall back on chai
     toolPreview(call("Bash", { command: "git diff" }), "Command exited with code 2.\n\nCommand output:\nfatal: bad", "", false, true),
     { kind: "command", command: "git diff", text: "fatal: bad", exitCode: 2 },
   )
+})
+
+test("git grep, ls-files, ls-tree, and tree outputs route to native previews or terminal", () => {
+  const grepOut = "\u001b[35msrc/a.ts\u001b[m\u001b[36m:\u001b[m12\u001b[36m:\u001b[mconst foo = 1\nsrc/b.ts:4:export { foo }\n"
+  assert.deepEqual(toolPreview(call("Bash", { command: 'git grep -n "foo"' }), grepOut, "", false, true), {
+    kind: "search",
+    groups: [
+      { path: "src/a.ts", matches: [{ line: 12, text: "const foo = 1" }] },
+      { path: "src/b.ts", matches: [{ line: 4, text: "export { foo }" }] },
+    ],
+  })
+  assert.equal(toolPreview(call("Bash", { command: 'git grep -l "foo"' }), "src/a.ts\nsrc/b.ts\n", "", false, true).kind, "command")
+  assert.equal(toolPreview(call("Bash", { command: 'git grep -n "foo"' }), "fatal: bad revision\n", "", false, true).kind, "command")
+
+  assert.deepEqual(
+    toolPreview(call("Bash", { command: "git ls-files apps/gpuix" }), "apps/gpuix/src/a.ts\napps/gpuix/src/b.ts\n", "", false, true),
+    {
+      kind: "list",
+      entries: [
+        { path: "apps/gpuix/src/a.ts", directory: false },
+        { path: "apps/gpuix/src/b.ts", directory: false },
+      ],
+    },
+  )
+  assert.deepEqual(
+    toolPreview(call("Bash", { command: "git ls-tree --name-only origin/main src/" }), "src/lib/\nsrc/main.ts\n", "", false, true),
+    {
+      kind: "list",
+      entries: [
+        { path: "src/lib", directory: true },
+        { path: "src/main.ts", directory: false },
+      ],
+    },
+  )
+  assert.equal(toolPreview(call("Bash", { command: "git show HEAD:dir" }), "tree HEAD:dir\n\nfoo.ts\n", "", false, true).kind, "command")
+})
+
+test("all registered providers preview git show blob reads as read previews", () => {
+  const source = "pub fn find() -> Option<i32> {\n    None\n}\n"
+  const agyOut = `Command exited with code 0.\n\nCommand output:\n${source}`
+  const fixtures = {
+    "claude-code": ["Bash", { command: "git show origin/main:src/a.rs" }, { content: source }],
+    codex: [
+      "shell",
+      { actions: [{ type: "unknown", command: "cd /repo && git show origin/main:src/a.rs" }] },
+      { content: source, exit_code: 0, status: "completed" },
+    ],
+    opencode: ["bash", { command: "cd /repo; git show origin/main:src/a.rs" }, { content: source, metadata: {} }],
+    pi: ["bash", { command: "git show origin/main:src/a.rs" }, { content: [{ type: "text", text: source }] }],
+    omp: ["bash", { command: "Set-Location C:\\repo; git show origin/main:src/a.rs" }, { content: [{ type: "text", text: source }], details: {} }],
+    cursor: ["shell", { command: "git show origin/main:src/a.rs" }, { status: "success", value: { exitCode: 0, stdout: source } }],
+    antigravity: ["Bash", { CommandLine: "git show origin/main:src/a.rs" }, agyOut],
+    "grok-build": ["execute", { raw: { command: 'cmd /c "git show origin/main:src/a.rs"' } }, { status: "completed", raw: { stdout: source }, content: [] }],
+    muse: ["Bash", { command: "git show origin/main:src/a.rs" }, { content: source, exit_code: 0, status: "completed" }],
+    acp: ["execute", { raw: { command: "git show origin/main:src/a.rs" } }, { status: "completed", raw: { stdout: source }, content: [] }],
+  }
+  assert.deepEqual(Object.keys(fixtures).sort(), Object.keys(PROVIDER_DISPLAY_NAME).sort())
+  for (const [provider, [name, input, output]] of Object.entries(fixtures)) {
+    const tool = call(name, input)
+    assert.equal(toolLine(tool, true).kind, "read", provider)
+    assert.equal(toolLine(tool, true).verb, "Read", provider)
+    assert.deepEqual(toolTarget(tool), { kind: "files", paths: ["src/a.rs"] }, provider)
+    assert.deepEqual(toolPreview(tool, output, "", false, true), {
+      kind: "read",
+      path: "src/a.rs",
+      startLine: 1,
+      text: source,
+    }, provider)
+  }
 })
 
 test("commandOutputWindow preserves short output, drops broken leading lines, and marks truncation", () => {
