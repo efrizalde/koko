@@ -27,7 +27,7 @@ use crate::ProbeContext;
 const RETRY_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// Shown behind "Show details" when the install task ended without a result.
-const STOPPED: &str = "The automatic update stopped before it finished. Update it in Settings → Agent providers.";
+const STOPPED: &str = "The automatic update stopped before it finished. Run `koko cursor install` in a terminal to update it.";
 
 type Finished = Arc<dyn Fn() + Send + Sync>;
 
@@ -317,7 +317,7 @@ out.mkdir(parents=True, exist_ok=True)
         finished.notified().await;
         let after = message(super::super::runtime::probe(&machine.context).await.unwrap_err());
         assert_eq!(after, super::super::outdated("1.2.0"));
-        assert!(after.contains("Update it in Settings → Agent providers"));
+        assert!(after.contains("koko cursor install"));
         let Some(Update::Failed(details)) = auto_update_state(&machine.context) else { panic!("failure not kept") };
         assert!(details.contains("network request failed"), "{details}");
         // More probes (and the setup status) neither start nor wait on another install.

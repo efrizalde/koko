@@ -43,7 +43,7 @@ export type IconMotion =
   'findNext' | 'closeFind' | 'toggleReplace' | 'quoteFile' | 'commentFile' | 'removeItem' | 'addItem' |
   'removeProperty' | 'addProperty' | 'refreshLinks' | 'rebuildMap' | 'showOutline' | 'collapseHeadings' |
   'expandHeadings' | 'hideOutline' | 'newNote' | 'openNotes' | 'newTask' | 'lineage' |
-  'panelLineage' | 'panelSideChat' | 'panelProject' | 'panelMap' | 'panelActivity' | 'panelChanges' |
+  'panelLineage' | 'panelSwarm' | 'panelSideChat' | 'panelProject' | 'panelMap' | 'panelActivity' | 'panelChanges' |
   'panelReview' | 'panelLinks' | 'panelDevices' | 'panelAgentBrowser' | 'panelArtifacts' | 'panelExplorer' | 'panelNotes' |
   'panelTasks' | 'panelBrowser' | 'panelTerminal' | 'bold' | 'italic' | 'strike' |
   'codeInline' | 'addLink' | 'linkBack' | 'checklist' | 'bulletList' | 'codeBlock' |
@@ -153,6 +153,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   newTask: ARCHETYPES.lift,
   lineage: ARCHETYPES.pop,
   panelLineage: ARCHETYPES.pop,
+  panelSwarm: ARCHETYPES.pop,
   panelSideChat: ARCHETYPES.pop,
   panelProject: ARCHETYPES.pop,
   panelMap: ARCHETYPES.pop,

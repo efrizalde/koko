@@ -96,6 +96,7 @@ impl Host {
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
+            next_turn_target: None,
             quoted_from: None,
             comparison_group_id: None,
             read_only: false,
@@ -2144,6 +2145,7 @@ async fn harness_updates_wait_for_turns_and_block_new_sends_during_installation(
         thread.status = status;
         host.state.store.thread_upsert(&thread).unwrap();
         assert!(host.state.orchestrator.idle_harness_for_update(thread.provider.kind).await.unwrap().is_none());
+        assert_eq!(host.state.orchestrator.running_chats(thread.provider.kind).unwrap(), 1);
     }
     thread.status = ThreadStatus::Idle;
     host.state.store.thread_upsert(&thread).unwrap();
@@ -2641,6 +2643,75 @@ async fn whole_turn_history_pages_add_whole_turns_and_leave_thread_state_out() {
         .unwrap();
     assert_eq!(legacy.transcript.len(), 3);
     assert_eq!(legacy.provider_commands.len(), 1);
+}
+
+/// Measure a search followed by opening the matching message over an
+/// authenticated WebSocket. Both phases use the same events and connection.
+#[tokio::test]
+#[ignore]
+async fn measure_history_search_and_open() {
+    let host = Host::start().await;
+    let template = host.thread();
+    let store = &host.state.store;
+    let mut expected = None;
+    for index in 0..64 {
+        let thread = Thread { id: Uuid::now_v7(), ..template.clone() };
+        store.thread_upsert(&thread).unwrap();
+        for position in 0..32 {
+            let target = index == 10 && position == 4;
+            let text = if target { "retry with backoff".to_owned() } else { "ordinary message ".repeat(40) };
+            let event = store
+                .event_append(
+                    thread.id,
+                    Some(Uuid::now_v7()),
+                    EventPayload::TurnStarted {
+                        message_id: Uuid::now_v7(),
+                        message: UserMessage::text(text),
+                        interaction_mode: Default::default(),
+                    },
+                )
+                .unwrap();
+            if target {
+                expected = Some((thread.id, event.seq));
+            }
+        }
+    }
+    let client = host.client().await;
+    for phase in ["pending", "indexed"] {
+        if phase == "indexed" {
+            while store.index_history_step().unwrap() {}
+        }
+        let mut samples = vec![];
+        for _ in 0..21 {
+            let start = std::time::Instant::now();
+            let result = client
+                .call::<ThreadsSearch>(ThreadsSearchParams {
+                    all_projects: true,
+                    query: Some("backoff".into()),
+                    limit: 40,
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+            let [hit] = result.threads.as_slice() else { panic!("expected one matching thread") };
+            assert_eq!(Some((hit.thread.id, hit.matched_seq.unwrap())), expected);
+            let page = client
+                .call::<ThreadsRead>(ThreadsReadParams {
+                    thread_id: hit.thread.id,
+                    through_seq: hit.matched_seq,
+                    message_seq: hit.matched_seq,
+                    limit: 1,
+                    before_seq: None,
+                    text_offset: None,
+                })
+                .await
+                .unwrap();
+            samples.push(start.elapsed().as_secs_f64() * 1000.);
+            assert_eq!(page.messages[0].text, "retry with backoff");
+        }
+        samples.sort_by(f64::total_cmp);
+        eprintln!("{}", json!({"phase": phase, "runs": samples.len(), "median_ms": samples[10], "p95_ms": samples[19]}));
+    }
 }
 
 /// Local wire workload; not a physical-device, WAN, CPU or energy benchmark.
@@ -3994,6 +4065,7 @@ async fn project_scoped_token_isolates_rpc_http_and_wildcard_ws_broadcasts() {
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
+            next_turn_target: None,
             quoted_from: None,
             comparison_group_id: None,
             read_only: false,

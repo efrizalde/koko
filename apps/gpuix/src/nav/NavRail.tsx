@@ -40,7 +40,7 @@ import { chordCaps, useCommandChord } from './keybindings.ts'
 import { openSettingsTab } from '../settings/SettingsScreen.tsx'
 import { resolveAction } from '../problems/actions.ts'
 import { showDialog } from '../dialogs/store.ts'
-import { RailUpdateButton } from '../platform/UpdateSurface.tsx'
+import { RailDaemonWarning, RailUpdateButton } from '../platform/UpdateSurface.tsx'
 import { CardAccounts, useCardRefresh } from '../usage/CardAccounts.tsx'
 import { AccountDot } from '../usage/AccountMark.tsx'
 import { useAccountsEverywhere, type UnifiedView } from '../accounts/store.ts'
@@ -104,6 +104,7 @@ export function NavRail() {
       {spacesShown ? <RailSpaces /> : <div style={{ flexGrow: 1 }} />}
       <div windowDrag={false} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
         <RailUsage />
+        <RailDaemonWarning />
         <RailUpdateButton />
         <RailButton
           icon={N.settings}

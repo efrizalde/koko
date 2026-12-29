@@ -31,7 +31,8 @@ import { recordFirstInstall } from './platform/whatsNew.ts'
 import { startAppUpdateChecks } from './platform/update.ts'
 import { installFrameSource } from './native/frame.ts'
 import { handbackOnFocus, installFocusHandback } from './native/focusHandback.ts'
-import { hasSavedFrame, installWindowFrame, startWindowShell } from './shell/window.ts'
+import { focusAppWindow, hasSavedFrame, installWindowFrame, startWindowShell } from './shell/window.ts'
+import { installShowWindowShortcut } from './shell/globalShortcut.ts'
 import { savedFrameOptions, startWindowChrome } from './shell/windowChrome.ts'
 import { BASE_MIN_SIZE, installUiZoom, launchWindowOptions } from './shell/uiZoom.ts'
 import { onSiblingPanelWidth, onSiblingUiZoom, tellOtherWindowsPanelWidth, tellOtherWindowsUiZoom } from './windows/registry.ts'
@@ -78,6 +79,9 @@ function Fonts({ children }: { children: ReactNode }) {
     setReady(true)
     startPerfProbe(renderer)
     startWindowShell(renderer)
+    // The system-wide show-window chord (#741), when the person has bound one: raise this window,
+    // restoring it if minimized, and leave focus where it was.
+    installShowWindowShortcut(() => focusAppWindow(renderer))
     // Interface size (#292): the display it must fit, the View menu, and a size another window saved (`shell/uiZoom.ts`).
     installUiZoom(renderer, onWindowStateChange, { tell: tellOtherWindowsUiZoom, listen: onSiblingUiZoom })
     // Shared panel width (#1116): a resize or toggle in another window applies here without reopening.

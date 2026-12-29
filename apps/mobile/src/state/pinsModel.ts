@@ -6,7 +6,7 @@ import type { MessagePin } from "./protocol";
 import type { TurnRow } from "./turnRows";
 
 /** A jump target: a pin (message id known), or a saved excerpt's message seq. */
-export type JumpTarget = Pick<MessagePin, "seq"> & Partial<MessagePin>;
+export type JumpTarget = Pick<MessagePin, "seq"> & Partial<MessagePin> & { matchedItemId?: string };
 
 export interface PinJumpRequest {
   threadId: string;
@@ -54,18 +54,17 @@ export function threadLinkSeq(href: string): number | undefined {
   return Number.isSafeInteger(seq) && seq > 0 ? seq : undefined;
 }
 
+// A streamed answer keeps its first delta's seq, while search returns the completion seq.
+type JumpBlock = { kind: string; seq: number; turnId: string; id?: string; messageId?: string };
+function matchesJump(block: JumpBlock, pin: JumpTarget) {
+  if (block.kind !== "user" && block.kind !== "assistant") return false;
+  const id = pin.message_id ?? pin.matchedItemId;
+  return id ? (block.kind === "user" ? block.id : block.messageId) === id : block.seq === pin.seq;
+}
+
 /** The row holding the target message, or -1 while it is still in unloaded history or folded work. */
 export function pinRowIndex(rows: readonly TurnRow[], pin: JumpTarget): number {
-  return rows.findIndex((row) => {
-    if (row.kind !== "block") return false;
-    const block = row.block;
-    if (pin.message_id) {
-      if (block.kind === "user") return block.id === pin.message_id;
-      if (block.kind === "assistant") return block.messageId === pin.message_id;
-      return false;
-    }
-    return (block.kind === "user" || block.kind === "assistant") && block.seq === pin.seq;
-  });
+  return rows.findIndex((row) => row.kind === "block" && matchesJump(row.block, pin));
 }
 
 /** Whether the pinned message sits in this turn's folded work (expand before scrolling). */
@@ -73,13 +72,13 @@ export function pinNeedsExpand(rows: readonly TurnRow[], pin: JumpTarget): boole
   return !!pin.turn_id && pinRowIndex(rows, pin) < 0 && rows.some((row) => row.kind === "work" && (row.turnId === pin.turn_id || row.turnId.startsWith(`${pin.turn_id}@`)) && !row.expanded);
 }
 
-/** The turn holding a seq-only target in the loaded blocks, so its folded work can unfold. */
+/** The turn holding a search or excerpt target in the loaded blocks, so its folded work can unfold. */
 export function jumpTurnId(
-  blocks: readonly { kind: string; seq: number; turnId: string }[],
+  blocks: readonly JumpBlock[],
   pin: JumpTarget,
 ): string | undefined {
   if (pin.message_id) return pin.turn_id;
-  return blocks.find((block) => (block.kind === "user" || block.kind === "assistant") && block.seq === pin.seq)?.turnId;
+  return blocks.find((block) => matchesJump(block, pin))?.turnId;
 }
 
 /**
@@ -89,7 +88,7 @@ export function jumpTurnId(
  */
 export function jumpFallbackRowIndex(
   rows: readonly TurnRow[],
-  blocks: readonly { kind: string; seq: number; turnId: string }[],
+  blocks: readonly JumpBlock[],
   pin: JumpTarget,
 ): number {
   const turnId = jumpTurnId(blocks, pin);

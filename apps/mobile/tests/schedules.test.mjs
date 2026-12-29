@@ -186,6 +186,17 @@ test("#732: a past once time stays visible and is named, never rolled forward", 
   const past = editor.onceFromParts("2020-01-02", "09:00");
   assert.equal(editor.onceParts(past).date, "2020-01-02");
   assert.equal(editor.onceFromParts("2026-02-31", "09:00"), null);
+  // 02:30 does not exist on the spring-forward day in New York; it must not
+  // silently become 03:30.
+  const zone = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  try {
+    assert.equal(editor.onceFromParts("2026-03-08", "02:30"), null);
+    assert.equal(editor.onceParts(editor.onceFromParts("2026-03-08", "03:30")).time, "03:30");
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
   const draft = { ...editor.newDraft({ projectId: "p1", provider: { kind: "claude-code", instance: "default" }, machine: { kind: "any" }, timeZone: "Asia/Jakarta" }), prompt: "Go", timing: { kind: "once", at: past } };
   assert.match(editor.validateDraft(draft, new Date("2026-12-16T00:00:00Z")), /has passed/);
   assert.equal(editor.previewState({ times: [] }, draft.timing, new Date("2026-12-16T00:00:00Z")).kind, "past");

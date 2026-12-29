@@ -614,12 +614,13 @@ mod tests {
             "tasks": { "version": "2.0.0", "tasks": [{ "label": "x", "command": "rm -rf /" }] },
             "extensions": { "recommendations": ["example.tool"] },
         }"#;
-        let folders = workspace_folders(text, Path::new("/src/checkout")).unwrap();
+        let base = Path::new("/src/checkout");
+        let folders = workspace_folders(text, base).unwrap();
         assert_eq!(
             folders,
             [
-                WorkspaceFolder { path: "/src/checkout/.".into(), name: None },
-                WorkspaceFolder { path: "/src/checkout/../api".into(), name: Some("API".into()) },
+                WorkspaceFolder { path: base.join(".").to_string_lossy().into_owned(), name: None },
+                WorkspaceFolder { path: base.join("../api").to_string_lossy().into_owned(), name: Some("API".into()) },
                 WorkspaceFolder { path: "/docs/specs".into(), name: None },
             ],
             "relative paths resolve against the file, repeats keep the first, other sections are ignored"

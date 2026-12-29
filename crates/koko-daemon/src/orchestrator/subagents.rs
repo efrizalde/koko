@@ -206,6 +206,58 @@ impl Orchestrator {
         }
     }
 
+    /// Read-only live snapshot of an Antigravity `/swarm` associated with `thread_id`
+    /// (either the coordinator thread or a mirrored worker subagent thread).
+    pub async fn thread_swarm_get(&self, params: ThreadsSwarmGetParams) -> Result<ThreadsSwarmGetResult> {
+        let Some(thread) = self.inner.store.thread_get(params.thread_id)? else {
+            return Ok(ThreadsSwarmGetResult::default());
+        };
+        let root = match thread.subagent.as_ref() {
+            Some(info) => self.inner.store.thread_get(info.root_thread_id)?.unwrap_or_else(|| thread.clone()),
+            None => thread.clone(),
+        };
+        if root.provider.kind != ProviderKind::Antigravity {
+            return Ok(ThreadsSwarmGetResult::default());
+        }
+        let conv_id = root.provider_session_id.clone().or_else(|| thread.subagent.as_ref().and_then(|s| s.provider_thread_id.clone()));
+        let Some(conv_id) = conv_id.filter(|id| !id.trim().is_empty()) else {
+            return Ok(ThreadsSwarmGetResult::default());
+        };
+        let env = self.account_environment(&root)?;
+        let Some(home) = koko_drivers::antigravity::account::agy_home(&env) else {
+            return Ok(ThreadsSwarmGetResult::default());
+        };
+        let etag = params.etag;
+        let mut result =
+            tokio::task::spawn_blocking(move || koko_drivers::antigravity::swarm::read_snapshot(&home, &conv_id, etag.as_deref())).await?;
+        if let Some(snapshot) = result.swarm.as_mut() {
+            let mut by_conv = HashMap::with_capacity(snapshot.members.len());
+            for member in &mut snapshot.members {
+                let linked = if member.role == "coordinator" || root.provider_session_id.as_deref() == Some(member.conversation_id.as_str())
+                {
+                    Some(root.id)
+                } else if !member.conversation_id.is_empty() {
+                    let task_id = format!("agy:{}", member.conversation_id);
+                    self.inner.store.subagent_thread_find(root.id, &task_id)?.map(|child| child.id)
+                } else {
+                    None
+                };
+                member.thread_id = linked;
+                if !member.conversation_id.is_empty()
+                    && let Some(id) = linked
+                {
+                    by_conv.insert(member.conversation_id.clone(), id);
+                }
+            }
+            for item in &mut snapshot.attention {
+                if let Some(conv) = item.conversation_id.as_deref() {
+                    item.thread_id = by_conv.get(conv).copied();
+                }
+            }
+        }
+        Ok(result)
+    }
+
     /// The thread and task a stop or background control acts on. A subagent
     /// thread resolves to its own task in the root session.
     pub(super) fn resolve_task_control(&self, thread_id: ThreadId, task_id: &str) -> Result<(ThreadId, String)> {
@@ -332,6 +384,7 @@ impl Orchestrator {
                     branch: None,
                     tags: Vec::new(),
                     latest_reply_preview: None,
+                    next_turn_target: None,
                     quoted_from: None,
                     comparison_group_id: None,
                     read_only: true,

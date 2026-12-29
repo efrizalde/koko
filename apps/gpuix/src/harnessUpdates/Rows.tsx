@@ -113,7 +113,7 @@ export function HarnessUpdateRow({ row, starting }: { row: UpdateRow; starting: 
     <UpdateListRow testId={`harness-update-${row.kind}`} label={row.text} name={row.name}
       tile={<UpdateTile><ProviderMark kind={row.kind} size={18} /></UpdateTile>}
       tip={row.failed && !busy ? FAILED_UPDATE_LINE : undefined}
-      capsule={<UpdateCapsule testId={`harness-update-${row.kind}-update`} label={busy ? `Updating ${row.name}` : `${action} ${row.name}`} busy={busy} onClick={() => void updateHarnesses([row.kind])}>{action}</UpdateCapsule>}
+      capsule={<UpdateCapsule testId={`harness-update-${row.kind}-update`} label={busy ? `Updating ${row.name}` : `${action} ${row.name}`} busy={busy} onClick={() => void updateHarnesses([row.kind])}>{busy && row.percent !== undefined ? `${row.percent}%` : action}</UpdateCapsule>}
       menu={<MenuItem id="skip" testId={`harness-update-${row.kind}-skip`} label="Skip This Version" onSelect={() => dismissHarness(row.kind)} />} />
   )
 }

@@ -885,3 +885,153 @@ test("a search limited to a file pattern names the pattern when there is no fold
   assert.deepEqual(toolTarget(call("Bash", { command: "rg -g '*.ts' useFresh src" })), { kind: "query", query: "useFresh", scope: "src" })
   assert.equal(toolLine(call("Bash", { command: "rg useFresh" }), false).detail, "for useFresh")
 })
+
+test("git activity labels only standalone git invocations across shells and wrappers", () => {
+  for (const command of [
+    "git diff",
+    "git -C repo diff",
+    "git --no-pager diff",
+    "git -c color.ui=always diff",
+    "git.exe diff -- src/a.ts",
+    "cd /repo && git diff",
+    "cd /repo; git diff",
+    "Set-Location 'C:\\repo'; git diff",
+    "Push-Location dir; git diff",
+    'cmd /c "git diff"',
+    'cmd.exe /d /s /c "cd /d C:\\repo && git diff"',
+    "command -v git >/dev/null 2>&1 && git diff",
+  ]) {
+    assert.deepEqual(toolLine(call("Bash", { command }), true), {
+      verb: "Reviewed",
+      detail: "changes",
+      mono: true,
+      kind: "read",
+    }, command)
+  }
+  assert.deepEqual(toolLine(call("run_command", { CommandLine: "git diff" }), false), {
+    verb: "Reviewing",
+    detail: "changes",
+    mono: true,
+    kind: "read",
+  })
+  assert.deepEqual(toolLine(call("run_command", { commandLine: "git diff" }), true), {
+    verb: "Reviewed",
+    detail: "changes",
+    mono: true,
+    kind: "read",
+  })
+  assert.deepEqual(toolLine(call("run_command", { command_line: "git diff" }), true), {
+    verb: "Reviewed",
+    detail: "changes",
+    mono: true,
+    kind: "read",
+  })
+  assert.equal(toolVisualKind(call("Bash", { command: "Set-Location C:\\repo; git.exe diff" })), "github")
+
+  for (const command of [
+    "cd /repo; git diff -- src/a.ts; git log --oneline -6",
+    "git status && echo hi",
+    "git diff | head -n 20",
+    "git diff > out.patch",
+  ]) {
+    const shown = toolLine(call("Bash", { command }), true)
+    assert.equal(shown.kind, "command", command)
+    assert.notEqual(shown.verb, "Reviewed", command)
+    assert.notEqual(shown.verb, "Checked", command)
+  }
+})
+
+test("git show blob, grep, ls-files, and ls-tree route to read, search, and list activities", () => {
+  const blobCall = call("Bash", { command: "git show origin/main:crates/koko-drivers/src/antigravity/tools.rs" })
+  const blobLine = toolLine(blobCall, true)
+  assert.equal(blobLine.kind, "read")
+  assert.equal(blobLine.verb, "Read")
+  assert.equal(blobLine.mono, true)
+  assert.deepEqual(toolTarget(blobCall), { kind: "files", paths: ["crates/koko-drivers/src/antigravity/tools.rs"] })
+  assert.deepEqual(toolTarget(call("Bash", { command: "cd /repo && git show HEAD~1:src/a.ts" })), { kind: "files", paths: ["src/a.ts"] })
+  assert.deepEqual(toolLine(call("Bash", { command: "git show abc123" }), true), { verb: "Read", detail: "Git history", mono: true, kind: "read" })
+
+  for (const [command, detail, target] of [
+    ['git grep -n "Reviewed changes" -- apps/gpuix', "for Reviewed changes in apps/gpuix", { kind: "query", query: "Reviewed changes", scope: "apps/gpuix" }],
+    ['git grep -n -e "foo" src/', "for foo in src", { kind: "query", query: "foo", scope: "src/" }],
+    ["git grep -n --regexp=bar src/", "for bar in src", { kind: "query", query: "bar", scope: "src/" }],
+    ['cd /repo && git grep -n "foo"', "for foo", { kind: "query", query: "foo" }],
+  ]) {
+    const c = call("Bash", { command })
+    const shown = toolLine(c, true)
+    assert.equal(shown.kind, "search", command)
+    assert.equal(shown.detail, detail, command)
+    assert.deepEqual(toolTarget(c), target, command)
+  }
+
+  for (const [command, detail] of [
+    ["git ls-files", "repository files"],
+    ["git ls-files apps/gpuix", "apps/gpuix"],
+    ["git ls-tree --name-only origin/main crates/koko-drivers/src/", "…/koko-drivers/src"],
+    ["git ls-tree -r --name-only origin/main", "repository files"],
+    ["git ls-tree -r --name-only origin/main:apps/gpuix", "apps/gpuix"],
+  ]) {
+    const shown = toolLine(call("Bash", { command }), true)
+    assert.equal(shown.kind, "list", command)
+    assert.equal(shown.detail, detail, command)
+  }
+
+  for (const command of [
+    "git ls-tree origin/main",
+    "git ls-files -s",
+    "git ls-files --format='%(path)'",
+    "git ls-tree --name-only -z origin/main",
+    "git commit -m fix",
+    "git push origin main",
+    "git fetch origin",
+    "git merge main",
+    "git checkout -b feat",
+    "git worktree list",
+    "git branch -a",
+  ]) {
+    assert.equal(toolLine(call("Bash", { command }), true).kind, "command", command)
+  }
+})
+
+test("Antigravity swarm tools render clean verbs without raw fallback labels", () => {
+  assert.deepEqual(
+    toolLine(call("swarm", { action: "add", name: "worker-a", model: "gemini" }), true),
+    { verb: "Added worker", detail: "worker-a (gemini)", mono: false, kind: "delegate" },
+  )
+  assert.deepEqual(
+    toolLine(call("swarm", { action: "title", title: "API migration" }), false),
+    { verb: "Naming swarm", detail: "API migration", mono: false, kind: "other" },
+  )
+  assert.deepEqual(
+    toolLine(call("swarm", { action: "status" }), true),
+    { verb: "Checked", detail: "swarm status", mono: false, kind: "read" },
+  )
+  assert.deepEqual(
+    toolLine(call("swarm", { action: "models" }), true),
+    { verb: "Checked", detail: "swarm models", mono: false, kind: "read" },
+  )
+  assert.deepEqual(
+    toolLine(call("swarm", { action: "model", name: "worker-a", model: "pro" }), true),
+    { verb: "Switched model", detail: "worker-a to pro", mono: false, kind: "other" },
+  )
+  assert.deepEqual(
+    toolLine(call("swarm", { action: "kill", name: "worker-a" }), true),
+    { verb: "Stopped worker", detail: "worker-a", mono: false, kind: "other" },
+  )
+  assert.deepEqual(
+    toolLine(call("swarm", { action: "channel", name: "frontend" }), true),
+    { verb: "Updated channel", detail: "#frontend", mono: false, kind: "other" },
+  )
+  assert.deepEqual(
+    toolLine(call("swarm_wait", {}), false),
+    { verb: "Waiting on", detail: "swarm board", mono: false, kind: "read" },
+  )
+  assert.deepEqual(
+    toolLine(call("post_message", { channel: "#backend" }), true),
+    { verb: "Posted to", detail: "#backend", mono: false, kind: "other" },
+  )
+  assert.deepEqual(
+    toolLine(call("read_board", { channel: "backend" }), true),
+    { verb: "Read", detail: "#backend", mono: false, kind: "read" },
+  )
+})

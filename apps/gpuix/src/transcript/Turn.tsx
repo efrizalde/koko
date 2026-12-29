@@ -2,6 +2,8 @@ import { PixelMark } from '../kit/PixelMark.tsx'
 import type { PixelMarkKind } from '../kit/pixelMarks.ts'
 import { Working, WorkingGlyph } from '../kit/Working.tsx'
 import { useWorkspaceProgress } from '../groups/store.ts'
+import { useSessionProgress } from './sessionProgress.ts'
+import { sessionProgressLabel } from '../../../../packages/koko-client/src/sessionProgress.ts'
 import { workspaceProgressLabel } from '../../../../packages/koko-client/src/groups.ts'
 import { SUBAGENT_PROMPT_CLAMP_LINES } from '../../../../packages/koko-client/src/messageClamp.ts'
 import { OutsideChange, OutsideEditsNotice } from './OutsideChange.tsx'
@@ -27,7 +29,7 @@ import { isImageGenerationTool } from '../../../../packages/koko-client/src/tool
 import { responseImages } from '../../../../packages/koko-client/src/responseImages.ts'
 import { chunkRuns, isAgentLaunchBlock, isDelegationLaunchBlock, isOrchestrationBlock } from '../shared/lib/workChunks.ts'
 import { buildWorkHierarchy, shouldRevealLiveText, type Block, type TurnGroup } from '../../../../packages/koko-client/src/transcript.ts'
-import type { ContentPart, Problem, RuntimeTask, ThreadId } from '../../../../packages/koko-client/src/types.ts'
+import type { ContentPart, Problem, RuntimeTask, ThreadId, ThreadsSessionProgress } from '../../../../packages/koko-client/src/types.ts'
 import { removePending, updatePending, usePendingSend } from '../composer/pending.ts'
 import { machineName } from '../composer/outbox.ts'
 import { heldWaitingLabel, updateWaitingLabel, waitingLabel } from '../../../../packages/koko-client/src/pendingSends.ts'
@@ -41,7 +43,7 @@ import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { Icon } from '../icons.tsx'
 import { useLoopVisibility } from '../native/loop-visibility.ts'
 import { useLoaderSecond } from '../MatrixLoader.tsx'
-import { clockDuration, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
+import { clockDuration, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
 import { useControls } from '../kit/controls.ts'
 import { liveMark, useHeld } from './liveMark.ts'
@@ -56,6 +58,7 @@ import { ImageGallery } from './ImageGallery.tsx'
 import { galleryEligible, groupImageRuns } from './imageGallery.ts'
 import { alpha, Chevron, META, muted, Para, ROW_LINE, RowIcon, TEXT } from './kit.tsx'
 import { Collapse, Rise } from '../motion/kit.tsx'
+import { Shimmer } from './motion.tsx'
 import { agentName } from '../requests/model.ts'
 import { TurnProblem, TurnTextProblem } from './TurnProblem.tsx'
 import { silenceNotice } from '../../../../packages/koko-client/src/silence.ts'
@@ -122,7 +125,7 @@ export function DateSeparator({ at }: { at: string }) {
 }
 
 /** The mark shows what the agent is doing (`liveMark`) and animates independently; elapsed labels update once a second. */
-function WorkingHeader({ since, lastAt, quiet, threadId, doing }: { since: string; lastAt: number; quiet: boolean; threadId: ThreadId; /** What the call in flight does; null while the agent thinks. */ doing: PixelMarkKind | null }) {
+export function WorkingHeader({ since, lastAt, quiet, threadId, doing, startup }: { since: string; lastAt: number; quiet: boolean; threadId: ThreadId; /** What the call in flight does; null while the agent thinks. */ doing: PixelMarkKind | null; startup?: ThreadsSessionProgress }) {
   const t = useTheme()
   const loop = useLoopVisibility()
   useLoaderSecond(loop.visible)
@@ -130,16 +133,30 @@ function WorkingHeader({ since, lastAt, quiet, threadId, doing }: { since: strin
   const c = useControls()
   const mark = useHeld(doing)
   const [stopping, setStopping] = useState(false)
+  const elapsedMs = elapsedSince(since, Date.now())
   // Nothing has arrived from the agent for a long time and nothing is running: say so, with a way out.
-  const silence = quiet ? silenceNotice(Date.now() - lastAt, agentName(kind)) : null
+  const silence = quiet ? silenceNotice(Date.now() - lastAt, agentName(startup?.provider ?? kind)) : null
   return (
     <div ref={loop.ref} testId="working-header" style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: -2 }}>
-      <div style={{ display: 'flex', width: 16, justifyContent: 'center' }}>
-        <SwapOnChange kind="icon" active={mark ?? 'thinking'} style={{ width: 16, height: 16 }}>{mark ? <PixelMark kind={mark} /> : <WorkingGlyph size={16} color={c.accent} />}</SwapOnChange>
+      <div style={{ display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+        <SwapOnChange kind="icon" active={startup ? `start:${startup.provider}` : (mark ?? 'thinking')} style={{ width: 16, height: 16 }}>
+          {startup ? <ProviderMark kind={startup.provider} size={14} /> : mark ? <PixelMark kind={mark} /> : <WorkingGlyph size={16} color={c.accent} />}
+        </SwapOnChange>
       </div>
-      <Label color={muted(t)} lineHeight={TEXT.lineHeight}>
-        {`Working for ${clockDuration(elapsedSince(since, Date.now()))}`}
-      </Label>
+      {startup ? (
+        <div testId="session-startup" style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+          <Shimmer text={sessionProgressLabel(startup)} color={muted(t)} lineHeight={TEXT.lineHeight} />
+          {elapsedMs >= 1000 && (
+            <Label color={muted(t, 0.7)} lineHeight={TEXT.lineHeight}>
+              {`· ${clockDuration(elapsedMs)}`}
+            </Label>
+          )}
+        </div>
+      ) : (
+        <Label color={muted(t)} lineHeight={TEXT.lineHeight}>
+          {`Working for ${clockDuration(elapsedMs)}`}
+        </Label>
+      )}
       {silence && <div testId="silence-notice"><Label color={muted(t)} lineHeight={TEXT.lineHeight}>{`· ${silence}`}</Label></div>}
       {silence && <Button size="sm" variant="ghost" testId="silence-stop" disabled={stopping} onClick={() => { setStopping(true); void interrupt(threadId).catch(() => setStopping(false)) }}>{stopping ? 'Stopping…' : 'Stop'}</Button>}
     </div>
@@ -306,6 +323,16 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
     const last = chunkRuns(roots, tasksByToolCall).at(-1)
     return last?.kind === 'run' && last.blocks.some(block => memberVisible(block, density, group.liveThinkingId, ctx.childrenByParent))
   }, [running, hasLiveWork, roots, tasksByToolCall, density, group.liveThinkingId, ctx.childrenByParent])
+  const sessionStartup = useSessionProgress(running ? threadId : null)
+  const startup =
+    sessionStartup &&
+    !waiting &&
+    !preparing &&
+    !hasLiveWork &&
+    roots.length === 0 &&
+    (!group.turnId || sessionStartup.turn_id === group.turnId)
+      ? sessionStartup
+      : undefined
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -328,14 +355,14 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
 
       {running && !palCalm && (
         <div testId="live-work" style={{ display: 'flex', flexDirection: 'column', paddingBottom: 8 }}>
-          <WorkingHeader since={group.startedAt || group.user?.at || group.work[0]?.at || ''} lastAt={lastActivityAt(group)} quiet={!hasLiveWork} threadId={threadId} doing={doing} />
+          <WorkingHeader since={group.startedAt || group.user?.at || group.work[0]?.at || ''} lastAt={lastActivityAt(group)} quiet={!hasLiveWork} threadId={threadId} doing={doing} startup={startup} />
           {roots.length > 0 && (
             <div style={{ marginTop: 4 }}>
               <WorkRows compact blocks={roots} ctx={ctx} tone="bright" liveTextId={group.liveTextId} liveThinkingId={group.liveThinkingId} waiting={endsInRun} />
             </div>
           )}
           {/* `thinkingRow`: `t-row-enter` each time it mounts. */}
-          {!hasLiveWork && !endsInRun && (
+          {!hasLiveWork && !endsInRun && !startup && (
             <Rise kind="row" style={{ marginTop: 6 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                 <Working mark={preparing && !waiting ? 'setup' : undefined} size={14} label={waiting ?? (preparing ? (progress ? workspaceProgressLabel(progress) : PREPARING_WORKTREE) : 'Thinking')} color={muted(t)} lineHeight={TEXT.lineHeight} />

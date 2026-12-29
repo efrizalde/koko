@@ -19,6 +19,8 @@ import { useTheme } from '../ui.tsx'
 import { Label } from '../ui.tsx'
 import { maskSensitiveText } from '../privacy/mask.ts'
 import { useMaskSensitive } from '../privacy/setting.ts'
+import { convergeOwnBubbleFill, useOwnBubbleColor } from './bubbleColor.ts'
+import { rgbToHex } from '../theme/catalog.ts'
 import { Button } from '../kit/Button.tsx'
 import { MessageAction } from './MessageAction.tsx'
 import { useControls } from '../kit/controls.ts'
@@ -176,6 +178,7 @@ export const UserBubble = memo(function UserBubble({ steered, parts, at, id, pen
   const text = useMemo(() => messageText(parts), [parts])
   // Masking paints over detected secrets in the sent message; copy actions keep the original.
   const masking = useMaskSensitive()
+  const ownColor = useOwnBubbleColor()
   const shown = (value: string) => masking ? maskSensitiveText(value) : value
   // Short one-line messages with `code` spans get chips like desktop's inline code.
   const chips = useMemo(() => {
@@ -200,7 +203,10 @@ export const UserBubble = memo(function UserBubble({ steered, parts, at, id, pen
   // Keep the file reachable when a quote replaces the inline token renderer.
   const inline = inlinePreviews(hasFileQuote ? null : tokens)
   const files = parts.filter((p): p is Extract<ContentPart, { type: 'image' | 'media' | 'attachment' }> => !inline.images.has(p) && (p.type === 'image' || p.type === 'media' || (p.type === 'attachment' && !inline.files.has(p.asset_id))))
-  const bubbleFill = raisedFill(g, t.variant === 'dark' ? t.composer : 'rgba(255, 255, 255, 0.743)')
+  // Your message color (#270): a picked tint paints solid, converged so the ink reads on it; no pick keeps the theme fill.
+  const bubbleFill = ownColor
+    ? convergeOwnBubbleFill(ownColor, rgbToHex([t.inkRgb[0], t.inkRgb[1], t.inkRgb[2]]))
+    : raisedFill(g, t.variant === 'dark' ? t.composer : 'rgba(255, 255, 255, 0.743)')
   const shut = !expanded
   const openSchedule = () => {
     if (!schedule?.schedule_id) return

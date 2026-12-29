@@ -78,3 +78,70 @@ test('an opened folder stays open after its page unmounts, and only in its own r
     resetRowState()
   }
 })
+
+test('command output shows an omission cue only when earlier output is clipped', () => {
+  const texts: string[] = []
+  const renderer = {
+    applyBatch(json: string) {
+      for (const [op, , value] of JSON.parse(json)) if (op === 'setText') texts.push(value)
+      return []
+    },
+    setWindowKeyEvents() {}, setWindowSelectionChange() {},
+    addLayoutObserver: () => 1, removeLayoutObserver() {}, isLayoutObserverActive: () => true,
+  }
+  const root = createRoot(renderer)
+  const render = (text: string) => {
+    texts.length = 0
+    flushSync(() => root.render(<ThemeProvider><ToolPreviewBody stateKey={text.length > 100 ? 'long' : 'short'} preview={{ kind: 'command', command: 'git diff', text }} threadId="thread" /></ThemeProvider>))
+    return texts.join('\n')
+  }
+  try {
+    const short = render('line 1\nline 2')
+    expect(short).not.toContain('Earlier output omitted')
+    expect(short).toContain('line 1')
+
+    const longText = `${'x'.repeat(100)}BROKEN_HEAD\n` + Array.from({ length: 40 }, (_, i) => `row-${i} ${'a'.repeat(220)}`).join('\n')
+    const long = render(longText)
+    expect(long).toContain('Earlier output omitted')
+    expect(long).not.toContain('BROKEN_HEAD')
+    expect(long).toContain('row-39')
+  } finally {
+    root.unmount()
+    resetRowState()
+  }
+})
+
+test('gitLog renders short hash, subject, author, and date as separate fields', () => {
+  const texts: string[] = []
+  const renderer = {
+    applyBatch(json: string) {
+      for (const [op, , value] of JSON.parse(json)) if (op === 'setText') texts.push(value)
+      return []
+    },
+    setWindowKeyEvents() {}, setWindowSelectionChange() {},
+    addLayoutObserver: () => 1, removeLayoutObserver() {}, isLayoutObserverActive: () => true,
+  }
+  const root = createRoot(renderer)
+  try {
+    flushSync(() => root.render(
+      <ThemeProvider>
+        <ToolPreviewBody
+          stateKey="git-log-fields"
+          threadId="thread"
+          preview={{
+            kind: 'gitLog',
+            commits: [
+              { hash: 'abcdef1234567890abcdef1234567890abcdef12', message: 'Route git blob reads', author: 'Jane Doe', date: '2 days ago' },
+            ],
+          }}
+        />
+      </ThemeProvider>
+    ))
+    expect(texts).toContain('abcdef1')
+    expect(texts).toContain('Route git blob reads')
+    expect(texts).toContain('Jane Doe · 2 days ago')
+  } finally {
+    root.unmount()
+    resetRowState()
+  }
+})

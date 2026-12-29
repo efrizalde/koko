@@ -107,7 +107,7 @@ export function isTextAttachment(name: string, mediaType?: string | null): boole
  * sniffs the content at upload, storing `audio/webm` for an audio-only
  * file. Mirrors the daemon's audio classification.
  */
-export const AUDIO_ATTACHMENT_EXTENSIONS: readonly string[] = ["wav", "mp3", "m4a", "ogg", "opus"];
+export const AUDIO_ATTACHMENT_EXTENSIONS: readonly string[] = ["wav", "mp3", "m4a", "ogg", "opus", "flac"];
 
 const AUDIO_MEDIA_TYPES: Record<string, string> = {
   wav: "audio/wav",
@@ -115,6 +115,7 @@ const AUDIO_MEDIA_TYPES: Record<string, string> = {
   m4a: "audio/mp4",
   ogg: "audio/ogg",
   opus: "audio/ogg",
+  flac: "audio/flac",
 };
 
 /** Whether a path or file name has a `.pdf` extension. */

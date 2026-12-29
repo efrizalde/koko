@@ -47,7 +47,7 @@ pub const ASSET_PIN_LEASE: std::time::Duration = std::time::Duration::from_secs(
 #[derive(Default)]
 pub(crate) struct StorageState {
     /// Held by a rewrite step, a sweep and a compaction, so they never overlap.
-    job: Mutex<()>,
+    pub(super) job: Mutex<()>,
     /// Keep read-only scans off the database file during the final compaction swap.
     readers: std::sync::RwLock<()>,
     reclaiming: AtomicBool,
@@ -531,7 +531,7 @@ impl Store {
     /// possible after a crash, and rows without files also need cleanup.
     fn asset_candidates(&self, dir: &crate::MediaDir, grace: std::time::Duration) -> Result<HashMap<Uuid, Vec<PathBuf>>> {
         let mut candidates = upload_files(dir)?;
-        self.with_upload_reader(|c| {
+        self.with_scan_reader(|c| {
             let mut statement = c.prepare("SELECT id, created_at FROM assets")?;
             let mut rows = statement.query([])?;
             while let Some(row) = rows.next()? {
@@ -554,7 +554,7 @@ impl Store {
         if candidates.is_empty() {
             return Ok(());
         }
-        self.with_upload_reader(|c| {
+        self.with_scan_reader(|c| {
             for table in store_tables(c)? {
                 let mut statement = c.prepare(&format!("SELECT * FROM main.{}", quote_ident(&table)))?;
                 let columns = statement.column_count();
@@ -574,14 +574,18 @@ impl Store {
         })
     }
 
-    fn with_upload_reader<T>(&self, scan: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    pub(super) fn with_scan_reader<T>(&self, scan: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let Some(path) = &self.path else {
             // A private in-memory database cannot be reopened.
             return self.with(scan);
         };
         let _reader = self.storage.readers.read().map_err(|_| anyhow!("storage reader lock poisoned"))?;
         let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        scan(&reader)
+        // Keep multi-statement scans on one WAL snapshot while the writer proceeds.
+        let snapshot = reader.unchecked_transaction()?;
+        let result = scan(&snapshot)?;
+        snapshot.commit()?;
+        Ok(result)
     }
 
     pub fn storage_stats(&self) -> Result<StorageStats> {
@@ -871,8 +875,9 @@ pub(crate) fn clear_reclaim_leftovers(path: &Path) -> Result<()> {
 /// Bring what was written during `VACUUM INTO` into the copy. Events only
 /// append (the media rewrite is paused meanwhile), so newer rows are copied by
 /// sequence and the rows of deleted threads dropped. Every other table is small
-/// and is copied whole. Triggers and foreign keys are off so the copy holds
-/// exactly the live values.
+/// and is copied whole. The storage job lock freezes history_fts while
+/// copying, so only its pending queue needs catching up. Triggers and
+/// foreign keys are off so the copy holds exactly the live values.
 fn catch_up(copy: &Connection, live: &Path) -> Result<()> {
     copy.pragma_update(None, "foreign_keys", "OFF")?;
     copy.execute("ATTACH DATABASE ?1 AS live", [live.to_string_lossy()])?;
@@ -889,7 +894,7 @@ fn catch_up(copy: &Connection, live: &Path) -> Result<()> {
         tx.execute("INSERT INTO main.events SELECT * FROM live.events WHERE seq > (SELECT COALESCE(MAX(seq), 0) FROM main.events)", [])?;
         let tables: Vec<String> = {
             let mut statement =
-                tx.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'events'")?;
+                tx.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'events' AND name NOT GLOB 'history_fts*'")?;
             statement.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
         };
         for table in tables.iter().map(String::as_str).chain(["sqlite_sequence"]) {
@@ -1005,10 +1010,11 @@ fn distinct_bytes(files: &[PathBuf]) -> u64 {
 }
 
 /// Every table a reference can live in: all of them except the assets
-/// registry, whose ids are the uploads themselves, not references to them.
+/// registry and the contentless search index (including FTS shadow tables).
+/// Neither can contain upload references or accept the asset watcher triggers.
 fn store_tables(c: &Connection) -> Result<Vec<String>> {
     let mut statement =
-        c.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name != 'assets'")?;
+        c.prepare("SELECT name FROM main.sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' AND name != 'assets' AND name NOT GLOB 'history_fts*'")?;
     let tables = statement.query_map([], |r| r.get(0))?.collect::<Result<Vec<_>, _>>()?;
     Ok(tables)
 }

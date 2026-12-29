@@ -57,8 +57,11 @@ export function onceParts(iso: string): { date: string; time: string } {
 export function onceFromParts(date: string, time: string): string | null {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time)) return null;
   const at = new Date(`${date}T${time}:00`);
-  // A rolled-over date (Feb 31) is not the date that was typed.
-  if (Number.isNaN(at.getTime()) || onceParts(at.toISOString()).date !== date) return null;
+  // A rolled-over date (Feb 31) is not the date that was typed, and a time
+  // inside a daylight saving gap rolls forward an hour instead of naming
+  // the time that was picked. Neither is the instant that was asked for.
+  const parts = Number.isNaN(at.getTime()) ? null : onceParts(at.toISOString());
+  if (!parts || parts.date !== date || parts.time !== time) return null;
   return at.toISOString();
 }
 

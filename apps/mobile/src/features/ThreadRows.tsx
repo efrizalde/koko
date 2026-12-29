@@ -3,6 +3,7 @@
 // agent · state, time), the latest reply's preview under the subtitle, and
 // its attention (a waiting request badge, an unread dot), plus nested
 // delegated/subagent children and their disclosure.
+import type { ThreadSearchHit } from "../state/protocol";
 import { canMarkUnread, threadAttention } from "../../../../packages/koko-client/src/threadAttention";
 import { visibleTurnRecap } from "../../../../packages/koko-client/src/turnRecap";
 import { searchSegments, searchTextMatch } from "../../../../packages/koko-client/src/searchText";
@@ -35,6 +36,7 @@ import { archiveThread, threadMenuItems, togglePinThread } from "./threadActions
 import { isSnoozed, wakeLabel } from "../../../../packages/koko-client/src/snooze";
 import { THREAD_PROBLEM_LABEL, threadHasProblem } from "../../../../packages/koko-client/src/threadProblem";
 import { threadMachineWord } from "../state/threadMachineModel";
+import { nextTurnListLabel } from "../../../../packages/koko-client/src/harnessSwitch";
 import { sameThreadRowShown, threadRowShown } from "../state/threadRowEquality";
 
 const untitled = (thread: Thread) => thread.title.trim() || "Untitled thread";
@@ -254,6 +256,7 @@ export type ThreadRowContext = {
   variant: "list" | "sidebar";
   /** The active search query; title matches highlight while it is set. */
   query?: string;
+  messageHits?: ReadonlyMap<string, ThreadSearchHit>;
   /** Shelf and flat rows sit outside a project group, so the subtitle names the project too. */
   showProject?: boolean;
   activeId?: string;
@@ -269,7 +272,8 @@ export type ThreadRowContext = {
   onError?: (message: string) => void;
 };
 
-function open(thread: Thread, variant: ThreadRowContext["variant"]) {
+function open(thread: Thread, variant: ThreadRowContext["variant"], hit?: ThreadSearchHit) {
+  if (hit?.matched_seq != null) requestPinJump(thread.id, { seq: hit.matched_seq, matchedItemId: hit.matched_item_id ?? undefined });
   markThreadTap(thread.id, isThreadCached(thread.id));
   const target = { pathname: "/thread/[id]" as const, params: { id: thread.id } };
   if (variant === "sidebar") router.navigate(target);
@@ -288,6 +292,7 @@ export const ThreadListRow = memo(ThreadListRowView, sameRow);
  * stay correct. Activity the row subscribes to itself re-renders it directly.
  */
 function sameRow(a: { row: ThreadRow; ctx: ThreadRowContext }, b: { row: ThreadRow; ctx: ThreadRowContext }) {
+  if (a.ctx.messageHits?.get(a.row.thread.id) !== b.ctx.messageHits?.get(b.row.thread.id)) return false;
   const shown = ({ row, ctx }: { row: ThreadRow; ctx: ThreadRowContext }) =>
     threadRowShown({
       row,
@@ -321,6 +326,8 @@ function ThreadListRowView({
   const agent = providerDisplayName(thread.provider.kind) ?? thread.provider.kind;
   const fail = (e: unknown) => ctx.onError?.(errorText(e, "change the thread"));
   // The latest reply's preview: the daemon's when the list carries it, else the transcript already on the device.
+  const hit = ctx.messageHits?.get(thread.id);
+  const excerpt = hit?.snippet?.replace(/\s+/g, " ");
   const previewInputs = useThreadPreviewInputs(thread.id);
   const preview = useMemo(
     () => rowPreview({ daemonPreview: thread.latest_reply_preview, fallbackReply: previewInputs.reply, prNumbers: previewInputs.prNumbers }),
@@ -388,6 +395,9 @@ function ThreadListRowView({
     const parts = withProject ? [ctx.projectName(thread), agent] : [agent];
     const compare = ctx.compareLabel?.(thread);
     if (compare) parts.push(compare);
+    // A pending next-turn pick (#496) beside the agent it will replace.
+    const nextTurn = nextTurnListLabel(thread);
+    if (nextTurn) parts.push(nextTurn);
     // A thread another machine started by a fork or a delegation says where it came from.
     const from = originLabel(thread);
     if (from) parts.push(from);
@@ -402,7 +412,7 @@ function ThreadListRowView({
     subtitle = shown.join(" · ");
     // The spoken label says the pull-request fact in words and carries the preview's shortened spoken form.
     const spokenParts = parts.map((part) => (part === preview.prFact ? preview.prSpoken! : part));
-    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, mentionCount ? `${mentionCount} mention${mentionCount === 1 ? "" : "s"} of you` : "", unread && !recapLine ? "Finished, to review" : "", thread.pinned ? "Pinned" : "", thread.tags?.length ? `Tagged ${thread.tags.join(", ")}` : ""]
+    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", excerpt ?? preview.spoken, badge, mentionCount ? `${mentionCount} mention${mentionCount === 1 ? "" : "s"} of you` : "", unread && !recapLine ? "Finished, to review" : "", thread.pinned ? "Pinned" : "", thread.tags?.length ? `Tagged ${thread.tags.join(", ")}` : ""]
       .filter(Boolean)
       .join(", ");
 
@@ -480,7 +490,7 @@ function ThreadListRowView({
           title={untitled(thread)}
           titleRanges={ctx.query ? searchTextMatch(untitled(thread), ctx.query)?.ranges : undefined}
           subtitle={subtitle}
-          preview={preview.text}
+          preview={excerpt ?? preview.text}
           tags={child ? undefined : thread.tags}
           mark={mark}
           unread={unread}
@@ -491,7 +501,7 @@ function ThreadListRowView({
           dimmed={home?.offline}
           label={label}
           menu={menu}
-          onPress={() => open(thread, ctx.variant)}
+          onPress={() => open(thread, ctx.variant, hit)}
           onPressIn={() => warmPressedThread(thread.id)}
         />
         {childCount > 0 ? (
@@ -507,7 +517,7 @@ function ThreadListRowView({
         titleRanges={ctx.query ? searchTextMatch(untitled(thread), ctx.query)?.ranges : undefined}
         subtitle={subtitle}
         subtitleLines={1}
-        preview={preview.text ?? undefined}
+        preview={excerpt ?? preview.text ?? undefined}
         chips={child ? undefined : <TagChips tags={thread.tags} />}
         leading={leading}
         meta={child ? undefined : relativeTime(restoredSortTime(thread))}
@@ -522,7 +532,7 @@ function ThreadListRowView({
         dimmed={home?.offline}
         selected={ctx.activeId === thread.id}
         label={label}
-        onPress={() => open(thread, ctx.variant)}
+        onPress={() => open(thread, ctx.variant, hit)}
         onPressIn={() => warmPressedThread(thread.id)}
         menu={menu.length ? menu : undefined}
         menuTitle={untitled(thread)}

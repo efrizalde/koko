@@ -33,9 +33,10 @@ fn modified_at(meta: &std::fs::Metadata) -> Option<chrono::DateTime<chrono::Utc>
 struct CachedIndex {
     loaded_at: Instant,
     files: Arc<Vec<String>>,
+    folders: std::sync::OnceLock<Vec<String>>,
 }
 
-type IndexSlot = Arc<tokio::sync::Mutex<Option<CachedIndex>>>;
+type IndexSlot = Arc<tokio::sync::Mutex<Option<Arc<CachedIndex>>>>;
 
 struct SlotEntry {
     last_used: Instant,
@@ -74,17 +75,22 @@ impl FileIndexCache {
 
     /// Relative paths of files under `root`.
     pub async fn list(&self, root: &Path) -> Result<Arc<Vec<String>>> {
+        Ok(Arc::clone(&self.index(root).await?.files))
+    }
+
+    async fn index(&self, root: &Path) -> Result<Arc<CachedIndex>> {
         let slot = self.slot(root).await;
         let mut cached = slot.lock().await;
         if let Some(index) = cached.as_ref()
             && index.loaded_at.elapsed() < INDEX_CACHE_TTL
         {
-            return Ok(Arc::clone(&index.files));
+            return Ok(Arc::clone(index));
         }
 
         let files = Arc::new(list_uncached(root).await?);
         let loaded_at = Instant::now();
-        *cached = Some(CachedIndex { loaded_at, files: Arc::clone(&files) });
+        let index = Arc::new(CachedIndex { loaded_at, files, folders: Default::default() });
+        *cached = Some(Arc::clone(&index));
         drop(cached);
 
         // Expire the payload even if this repository is never searched again.
@@ -98,7 +104,7 @@ impl FileIndexCache {
                 Self::expire(&slot, loaded_at).await;
             }
         });
-        Ok(files)
+        Ok(index)
     }
 
     async fn expire(slot: &IndexSlot, loaded_at: Instant) {
@@ -494,7 +500,7 @@ fn folder_candidates(files: &[String]) -> Vec<String> {
             if parent.is_empty() {
                 break;
             }
-            if seen.insert(parent.to_string()) {
+            if seen.insert(parent) {
                 folders.push(parent.to_string());
             }
             dir = parent;
@@ -540,11 +546,11 @@ async fn deliverable_path(canon_root: &Path, rel: &str, want_dir: bool) -> bool 
 /// pass are skipped and the next matches fill the limit, so a revoked or
 /// deleted top match neither appears nor crowds out the rest.
 pub async fn search(indexes: &FileIndexCache, root: &Path, query: &str, limit: usize) -> Result<(Vec<String>, Vec<String>, u32)> {
-    let files = indexes.list(root).await?;
-    let total = files.len() as u32;
+    let index = indexes.index(root).await?;
+    let total = index.files.len() as u32;
     let canon_root = tokio::fs::canonicalize(root).await?;
     let mut found_files = Vec::new();
-    for path in rank_refs(&files, query) {
+    for path in rank_refs(&index.files, query) {
         if found_files.len() >= limit {
             break;
         }
@@ -552,9 +558,9 @@ pub async fn search(indexes: &FileIndexCache, root: &Path, query: &str, limit: u
             found_files.push(path.to_string());
         }
     }
-    let folders = folder_candidates(&files);
+    let folders = index.folders.get_or_init(|| folder_candidates(&index.files));
     let mut found_folders = Vec::new();
-    for path in rank_refs(&folders, query) {
+    for path in rank_refs(folders, query) {
         if found_folders.len() >= limit {
             break;
         }
@@ -2299,6 +2305,10 @@ mod tests {
         let first = cache.list(&dir).await.unwrap();
         let second = cache.list(&dir).await.unwrap();
         assert!(Arc::ptr_eq(&first, &second));
+        let index = cache.index(&dir).await.unwrap();
+        assert!(index.folders.get().is_none());
+        super::search(&cache, &dir, "one", 10).await.unwrap();
+        assert!(index.folders.get().is_some());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2342,12 +2352,17 @@ mod tests {
         let cache = FileIndexCache::default();
         let slot = cache.slot(std::path::Path::new("/project")).await;
         let first_at = std::time::Instant::now();
-        *slot.lock().await = Some(CachedIndex { loaded_at: first_at, files: Arc::new(vec!["large/file.txt".into()]) });
+        *slot.lock().await = Some(Arc::new(CachedIndex {
+            loaded_at: first_at,
+            files: Arc::new(vec!["large/file.txt".into()]),
+            folders: Default::default(),
+        }));
         FileIndexCache::expire(&slot, first_at).await;
         assert!(slot.lock().await.is_none());
 
         let newer_at = std::time::Instant::now();
-        *slot.lock().await = Some(CachedIndex { loaded_at: newer_at, files: Arc::new(vec!["new/file.txt".into()]) });
+        *slot.lock().await =
+            Some(Arc::new(CachedIndex { loaded_at: newer_at, files: Arc::new(vec!["new/file.txt".into()]), folders: Default::default() }));
         FileIndexCache::expire(&slot, first_at).await;
         assert_eq!(slot.lock().await.as_ref().unwrap().files[0], "new/file.txt");
     }

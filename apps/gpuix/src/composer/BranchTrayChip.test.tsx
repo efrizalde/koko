@@ -54,6 +54,42 @@ const checkout = {
   ],
 }
 
+test('reset stays outside search results and drops the checkout switch at send time', () => {
+  const h = harness()
+  const previous = getState()
+  try {
+    selectDraft('project-a')
+    patchDraft({ baseBranch: 'main' })
+    h.render(<ThemeProvider><BranchTrayChip branches={checkout} baseBranch={getState().draft.baseBranch} useWorktree={false}
+      onOpen={() => {}} onBranch={baseBranch => patchDraft({ baseBranch })} onWorktree={() => {}} /></ThemeProvider>)
+    h.fire(h.find('tray-branch')!, { eventType: 'click' })
+    h.fire(h.find('tray-branch-search')!, { eventType: 'change', value: 'missing' })
+    expect(h.text()).toContain('No branches match')
+    const reset = h.find('tray-branch-current')!
+    expect(h.textOf(reset)).toContain(checkout.current)
+    h.fire(reset, { eventType: 'click' })
+    expect(h.props(h.find('tray-branch')!)['aria-expanded']).toBe(false)
+    expect(draftBranchParams(false, getState().draft.baseBranch)).toEqual({ use_worktree: false, fresh_base: false })
+  } finally {
+    h.close()
+    set({ draft: previous.draft, selectedId: previous.selectedId, open: previous.open })
+  }
+})
+
+test('using the current branch in worktree mode overrides the remembered base', () => {
+  const h = harness()
+  const selected: (string | null)[] = []
+  try {
+    h.render(<ThemeProvider><BranchTrayChip branches={checkout} baseBranch={null} useWorktree
+      onOpen={() => {}} onBranch={name => selected.push(name)} onWorktree={() => {}} /></ThemeProvider>)
+    h.fire(h.find('tray-branch')!, { eventType: 'click' })
+    h.fire(h.find('tray-branch-current')!, { eventType: 'click' })
+    expect(selected).toEqual([checkout.current])
+  } finally {
+    h.close()
+  }
+})
+
 test('checkout follows HEAD, worktrees remember their base, and an explicit pick wins', () => {
   const h = harness()
   const render = (useWorktree: boolean, baseBranch: string | null) => {

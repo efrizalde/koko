@@ -413,6 +413,33 @@ fn group_project_wire_shape_is_stable() {
     insta::assert_json_snapshot!("threads_workspace_progress", schema_for!(ThreadsWorkspaceProgress));
     assert_eq!(THREADS_WORKSPACE_PROGRESS_NOTIFICATION, "threads.workspace_progress");
 
+    insta::assert_json_snapshot!("threads_session_progress", schema_for!(ThreadsSessionProgress));
+    assert_eq!(THREADS_SESSION_PROGRESS_NOTIFICATION, "threads.session_progress");
+    let starting = serde_json::to_value(ThreadsSessionProgress {
+        thread_id: uuid::Uuid::nil(),
+        turn_id: uuid::Uuid::nil(),
+        provider: ProviderKind::Antigravity,
+        provider_name: None,
+        phase: SessionStartupPhase::Starting,
+        finished: false,
+    })
+    .unwrap();
+    assert!(starting.get("provider_name").is_none());
+    assert!(starting.get("finished").is_none());
+    assert_eq!(starting["phase"], "starting");
+    let finished = serde_json::to_value(ThreadsSessionProgress {
+        thread_id: uuid::Uuid::nil(),
+        turn_id: uuid::Uuid::nil(),
+        provider: ProviderKind::Acp,
+        provider_name: Some("Gemini CLI".into()),
+        phase: SessionStartupPhase::Waking,
+        finished: true,
+    })
+    .unwrap();
+    assert_eq!(finished["provider_name"], "Gemini CLI");
+    assert_eq!(finished["phase"], "waking");
+    assert_eq!(finished["finished"], true);
+
     // A single project from an older daemon has none of the group fields, and
     // a single project still serializes without them.
     let at = "2026-10-24T00:00:00Z";
@@ -845,4 +872,80 @@ fn a_project_from_an_older_daemon_reads_with_no_additional_folders() {
     assert_eq!(project.roots_revision, 0);
     let back = serde_json::to_value(&project).unwrap();
     assert!(back.get("roots").is_none() && back.get("roots_revision").is_none(), "{back}");
+}
+
+#[test]
+fn swarm_wire_shape_is_stable() {
+    assert_eq!(scope_for("threads.swarm.get"), Some(Some(Scope::OrchestrationRead)));
+    insta::assert_json_snapshot!("threads_swarm_get_params", schema_for!(ThreadsSwarmGetParams));
+    insta::assert_json_snapshot!("threads_swarm_get_result", schema_for!(ThreadsSwarmGetResult));
+    let snapshot = ThreadSwarmSnapshot {
+        id: "ec34f5b3-5e4e-41f1-8c05-37153f062dde".into(),
+        title: "API refactor".into(),
+        provider: ProviderKind::Antigravity,
+        head: 3,
+        created_at: Some("2026-12-28T10:00:00Z".into()),
+        plan: Some(SwarmPlan {
+            goal: Some(SwarmGoal { title: "Ship swarm view".into(), line: "Show board and roster cleanly.".into() }),
+            tasks: std::collections::BTreeMap::from([("schema".into(), "Define protocol types".into())]),
+            threads: vec![SwarmPlanThread {
+                id: "t-schema".into(),
+                title: "Protocol types".into(),
+                goal: "Match client and daemon wire shapes.".into(),
+                tasks: vec!["schema".into()],
+            }],
+        }),
+        overview: None,
+        channels: vec![],
+        members: vec![SwarmMember {
+            name: "schema".into(),
+            role: "worker".into(),
+            conversation_id: "d428df9b-ea39-46dc-868c-37cd8aae26ea".into(),
+            thread_id: Some(uuid::Uuid::nil()),
+            model: Some("gemini-helium-high".into()),
+            status: SwarmMemberStatus::Working,
+            wake_mode: Some("mentions".into()),
+            workspace_mode: Some("inherit".into()),
+            steps: 12,
+            posts: 1,
+            unread: 0,
+            last_read_seq: 3,
+            last_post_seq: 2,
+            last_post_time: Some("2026-12-28 17:42:00".into()),
+            activity: Some("Running unit tests".into()),
+            activity_kind: Some("tool".into()),
+            failure: None,
+            channels: vec![],
+        }],
+        messages: vec![SwarmMessage {
+            seq: 2,
+            agent: "schema".into(),
+            text: "@coordinator [done] Types ready".into(),
+            time: Some("2026-12-28 17:42:00".into()),
+            kind: None,
+            channel: "main".into(),
+            mentions: vec!["coordinator".into()],
+            all: false,
+            done: true,
+        }],
+        attention: vec![SwarmAttentionItem {
+            id: "sys-schema-quota".into(),
+            kind: SwarmAttentionKind::Quota,
+            member: Some("schema".into()),
+            conversation_id: Some("d428df9b-ea39-46dc-868c-37cd8aae26ea".into()),
+            thread_id: Some(uuid::Uuid::nil()),
+            text: "schema: last step failed (quota)".into(),
+            detail: Some("RESOURCE_EXHAUSTED".into()),
+            since_ms: None,
+        }],
+    };
+    let result = ThreadsSwarmGetResult { swarm: Some(snapshot), unchanged: false, etag: Some("etag-1".into()) };
+    let encoded = serde_json::to_value(&result).unwrap();
+    assert_eq!(encoded["swarm"]["members"][0]["status"], "working");
+    assert_eq!(encoded["swarm"]["messages"][0]["done"], true);
+    let decoded: ThreadsSwarmGetResult = serde_json::from_value(encoded).unwrap();
+    assert_eq!(decoded, result);
+
+    let unchanged: ThreadsSwarmGetResult = serde_json::from_value(serde_json::json!({ "unchanged": true, "etag": "etag-1" })).unwrap();
+    assert!(unchanged.unchanged && unchanged.swarm.is_none());
 }

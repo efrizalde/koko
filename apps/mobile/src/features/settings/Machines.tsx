@@ -1,7 +1,7 @@
 import { MagicProgress } from "../../ui/MagicLoading";
 import { UpdateDot } from "../../ui/UpdateDot";
 import { useUpdateRun } from "../../machines/updateRun";
-import { isUpdating, updateRunSummary } from "../../../../../packages/koko-client/src/updateRun";
+import { isUpdating, updateAllConfirmation, updateRunSummary } from "../../../../../packages/koko-client/src/updateRun";
 import { retryMachineUpdate } from "../../state/machineActions";
 // Settings → Machines (design §5.3): every machine this phone sees, with its
 // status, Pause and Remove; the machines Koko found on your tailnet to add;
@@ -14,7 +14,7 @@ import { Platform, View } from "react-native";
 import type { FoundMachine, MachineId, NetworkStatus } from "../../../../../packages/koko-client/src/types";
 import { parityFooter } from "../../machines/gate";
 import { machineStatusLine, sameNameAddresses } from "../../machines/labels";
-import { cancelOutboxText, deviceSubtitle, groupDevices, MACHINES_COPY, outboxEntries, type DeviceGroup, type OutboxEntry } from "../../machines/settingsModel";
+import { cancelOutboxText, deviceSubtitle, groupDevices, machineUpdateIdleText, machineUpdateOffer, MACHINES_COPY, outboxEntries, type DeviceGroup, type OutboxEntry } from "../../machines/settingsModel";
 import {
   addFoundMachine,
   canAdminMachine,
@@ -124,10 +124,18 @@ export function MachinesSettings() {
 
   const networkPaused = (id: MachineId) => network?.members.find((card) => card.machine_id === id)?.status === "paused";
   const updateAll = () => {
-    setUpdating(true);
-    updateAllMachines(network?.members ?? [])
-      .catch((e) => setError(errorText(e, "update your machines")))
-      .finally(() => setUpdating(false));
+    const members = network?.members ?? [];
+    // Name the version change, busy machines, and unverified offline ones before anything starts (#563).
+    confirm({
+      ...updateAllConfirmation(members),
+      destructive: false,
+      onConfirm: () => {
+        setUpdating(true);
+        updateAllMachines(members)
+          .catch((e) => setError(errorText(e, "update your machines")))
+          .finally(() => setUpdating(false));
+      },
+    });
   };
   const turnOff = () =>
     confirm({
@@ -296,11 +304,12 @@ export function MachinesSettings() {
       {adminGated ? <Section title="Updates">
         <ListRow title={MACHINES_COPY.updateAll} subtitle={Object.keys(updates).length ? updateRunSummary(updates, now) : "Check for updates on your machines."} leading="square.and.arrow.down" trailing={updating ? <Busy /> : undefined} disabled={updating || active} onPress={updateAll} />
         {(network?.members ?? []).map(machine => {
-          const row = updates[machine.machine_id] ?? { machineId: machine.machine_id, name: machine.name, phase: "skipped" as const, currentVersion: machine.version ?? "", startedAt: 0, text: "Check for updates", targetVersion: undefined, progress: undefined };
+          const offer = machineUpdateOffer(machine);
+          const row = updates[machine.machine_id] ?? { machineId: machine.machine_id, name: machine.name, phase: "skipped" as const, currentVersion: machine.version ?? "", startedAt: 0, text: machineUpdateIdleText(machine), targetVersion: undefined, progress: undefined };
           return <View key={row.machineId}>
-            <ListRow title={row.name} subtitle={row.phase === "failed" ? `Failed: ${row.text}` : row.text} subtitleLines={3}
+            <ListRow title={row.name} subtitle={row.phase === "failed" ? `Failed: ${row.text}` : offer && row.phase === "skipped" ? offer.subtitle : row.text} subtitleLines={3}
               leading={row.phase === "updated" ? <Icon name="checkmark.circle.fill" size={18} /> : <UpdateDot busy={isUpdating(row)} failed={row.phase === "failed"} />}
-              trailing={<View style={{ alignItems: "flex-end", gap: space.xs }}><T variant="footnote" tone="muted">{isUpdating(row) && row.targetVersion ? `${row.currentVersion} → ${row.targetVersion}` : row.currentVersion}</T>{row.phase === "failed" && canAdminMachine(machine.machine_id) ? <Button size="small" role="plain" onPress={() => run(() => retryMachineUpdate(machine))}>Retry</Button> : null}</View>} />
+              trailing={<View style={{ alignItems: "flex-end", gap: space.xs }}><T variant="footnote" tone="muted">{isUpdating(row) && row.targetVersion ? `${row.currentVersion} → ${row.targetVersion}` : row.currentVersion}</T>{row.phase === "failed" && canAdminMachine(machine.machine_id) ? <Button size="small" role="plain" onPress={() => run(() => retryMachineUpdate(machine))}>Retry</Button> : offer && !isUpdating(row) && canAdminMachine(machine.machine_id) ? <Button size="small" role="plain" label={`Update ${machine.name}`} onPress={() => confirm({ title: offer.title, message: offer.message, confirm: "Update", destructive: false, onConfirm: () => run(() => retryMachineUpdate(machine)) })}>Update</Button> : null}</View>} />
             {row.phase === "downloading" && row.progress !== undefined ? <View style={{ marginHorizontal: space.lg }}><MagicProgress fraction={row.progress / 100} /></View> : null}
           </View>;
         })}

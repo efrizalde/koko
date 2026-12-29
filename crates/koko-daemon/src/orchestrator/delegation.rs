@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail, ensure};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use koko_git::Repo;
 use koko_protocol::*;
 use serde::Deserialize;
@@ -85,6 +85,162 @@ pub(super) fn delivery_retry_delay(base: Duration, failures: u32) -> Duration {
     base.saturating_mul(1u32 << doublings).min(base.saturating_mul(60))
 }
 
+/// One provider account and model whose delegate launches are paused (#918).
+/// The account instance is part of the key: a limit on one account or model
+/// must not stall another. Foreground turns never read this map.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct LaunchPauseKey {
+    kind: ProviderKind,
+    instance: String,
+    model: Option<String>,
+}
+
+impl LaunchPauseKey {
+    fn new(provider: &ProviderInstance, model: Option<&str>) -> Self {
+        Self {
+            kind: provider.kind,
+            instance: provider.instance.clone(),
+            model: model.map(str::trim).filter(|model| !model.is_empty()).map(str::to_owned),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LaunchPause {
+    /// No delegate launch for this key before this time.
+    until: DateTime<Utc>,
+    /// Next staggered launch slot once `until` passes, so resumption is
+    /// gradual instead of every waiting delegate firing at once.
+    next_slot: Option<DateTime<Utc>>,
+}
+
+/// Gap between staggered delegate launches while a pause lifts.
+const LAUNCH_RAMP_GAP_SECONDS: i64 = 2;
+/// Pause used when a limit signal names no retry or reset time.
+const LAUNCH_PAUSE_DEFAULT_SECONDS: i64 = 60;
+/// Longest pause kept from one signal, so a misread date cannot stall
+/// delegates for months. Weekly windows reset inside this.
+const LAUNCH_PAUSE_MAX_SECONDS: i64 = 8 * 24 * 60 * 60;
+/// How long a lifted pause still staggers launches before it is forgotten.
+const LAUNCH_RAMP_KEEP_SECONDS: i64 = 10 * 60;
+
+/// Whether `text` or its classified `problem` reports a rate, usage, or
+/// overload limit a delegate launch should slow down for.
+pub(super) fn is_limit_signal(text: &str, problem: Option<&koko_protocol::rpc::Problem>) -> bool {
+    if problem.is_some_and(|problem| problem.subject.as_deref() == Some("rate_limit")) {
+        return true;
+    }
+    let lower = text.to_ascii_lowercase();
+    ["overloaded", "overload", "529", "rate limit", "rate_limit", "usage limit", "too many requests", "resource_exhausted"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+/// The retry or reset time a limit signal names, if it names one. Reads the
+/// shapes providers already send: an RFC 3339 reset stamp, a Go-style delay
+/// field, an epoch `resets_at`, and plain waits like "retry after 60
+/// seconds" or "resets in 2 hours".
+pub(super) fn limit_retry_at(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let lower = text.to_ascii_lowercase();
+    // RFC 3339 stamp after a reset or retry marker.
+    for marker in ["quotaresettimestamp:", "resets at ", "reset at ", "retry at ", "resets_at:", "resets_at="] {
+        if let Some(at) = lower.find(marker) {
+            let rest = text[at + marker.len()..].trim_start();
+            let token: String = rest.chars().take_while(|c| !c.is_whitespace() && *c != ']' && *c != '"' && *c != ',').collect();
+            if let Ok(parsed) = DateTime::parse_from_rfc3339(&token) {
+                return Some(parsed.with_timezone(&Utc));
+            }
+            if let Ok(epoch) = token.parse::<i64>()
+                && epoch > 1_000_000_000
+            {
+                return DateTime::from_timestamp(epoch, 0);
+            }
+        }
+    }
+    // Go-style delay fields, such as retryDelay:42s or quotaResetDelay:1h30m.
+    for marker in ["quotaresetdelay:", "retrydelay:", "retry_after:", "retry-after:"] {
+        if let Some(at) = lower.find(marker) {
+            let rest = text[at + marker.len()..].trim_start();
+            let token: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '.').collect();
+            if let Some(seconds) = parse_delay_seconds(&token) {
+                return Some(now + chrono::TimeDelta::seconds(seconds));
+            }
+            if let Ok(seconds) = token.parse::<i64>()
+                && seconds > 0
+            {
+                return Some(now + chrono::TimeDelta::seconds(seconds));
+            }
+        }
+    }
+    // Plain waits: "retry after 60 seconds", "retrying in 13 s",
+    // "try again in 5 minutes", "resets in 2 hours", "wait 30 seconds".
+    for marker in ["retry after ", "retrying in ", "retry in ", "try again in ", "resets in ", "reset in ", "wait "] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(marker) {
+            let rest = &lower[from + at + marker.len()..];
+            if let Some(seconds) = parse_plain_wait(rest) {
+                return Some(now + chrono::TimeDelta::seconds(seconds));
+            }
+            from += at + marker.len();
+        }
+    }
+    None
+}
+
+/// `42s`, `1h30m`, `500ms` as whole seconds, rounded up.
+fn parse_delay_seconds(token: &str) -> Option<i64> {
+    let mut rest = token;
+    let mut total = 0.0f64;
+    let mut parts = 0;
+    while !rest.is_empty() {
+        let digits = rest.bytes().take_while(|b| b.is_ascii_digit() || *b == b'.').count();
+        if digits == 0 {
+            return None;
+        }
+        let amount: f64 = rest[..digits].parse().ok()?;
+        rest = &rest[digits..];
+        let (unit, scale) = if let Some(stripped) = rest.strip_prefix("ms") {
+            (stripped, 0.001)
+        } else if let Some(stripped) = rest.strip_prefix('s') {
+            (stripped, 1.0)
+        } else if let Some(stripped) = rest.strip_prefix('m') {
+            (stripped, 60.0)
+        } else {
+            let stripped = rest.strip_prefix('h')?;
+            (stripped, 3600.0)
+        };
+        total += amount * scale;
+        parts += 1;
+        rest = unit;
+    }
+    (parts > 0 && total > 0.0).then(|| total.ceil() as i64)
+}
+
+/// A wait at the start of `rest`: `60 seconds`, `5 minutes`, `2 hours`,
+/// `13 s`, or a bare count of seconds.
+fn parse_plain_wait(rest: &str) -> Option<i64> {
+    let rest = rest.trim_start();
+    let digits = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits == 0 {
+        return None;
+    }
+    let amount: i64 = rest[..digits].parse().ok()?;
+    if amount <= 0 {
+        return None;
+    }
+    let unit = rest[digits..].trim_start();
+    let scale = if unit.starts_with("hour") || unit.starts_with("hr") || unit.starts_with('h') && !unit.starts_with("http") {
+        3600
+    } else if unit.starts_with("minute") || unit.starts_with("min") || unit == "m" || unit.starts_with("m ") || unit.starts_with("m.") {
+        60
+    } else if unit.starts_with("second") || unit.starts_with("sec") || unit.starts_with('s') || unit.is_empty() {
+        1
+    } else {
+        return None;
+    };
+    Some(amount.saturating_mul(scale))
+}
+
 /// How long `koko_agent_capabilities` waits for a fresh catalog before it
 /// answers from the last one it has.
 const CATALOG_BUDGET_MS: u64 = 10_000;
@@ -143,6 +299,8 @@ pub(super) struct DelegationState {
     /// Names each scheduled flush, so a superseded timer cannot flush a
     /// newer batch early or twice.
     flush_generation: std::sync::atomic::AtomicU64,
+    /// Provider limit pauses for new delegate launches, in memory only (#918).
+    launch_pauses: std::sync::Mutex<HashMap<LaunchPauseKey, LaunchPause>>,
     /// Deliveries left to fail on purpose (tests only).
     #[cfg(test)]
     delivery_failures: std::sync::atomic::AtomicU64,
@@ -161,6 +319,7 @@ impl Default for DelegationState {
             catalog_budget_ms: std::sync::atomic::AtomicU64::new(CATALOG_BUDGET_MS),
             retry_base_ms: std::sync::atomic::AtomicU64::new(DELIVERY_RETRY_BASE_MS),
             flush_generation: Default::default(),
+            launch_pauses: Default::default(),
             #[cfg(test)]
             delivery_failures: Default::default(),
         }
@@ -534,6 +693,164 @@ impl Orchestrator {
     #[cfg(test)]
     pub(crate) fn delegation_delivery_failures_left(&self) -> u64 {
         self.inner.delegation.delivery_failures.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    // ---- delegate launch pauses (#918) ----
+
+    /// Record a provider limit signal from any turn on `thread`: new delegate
+    /// launches for the same account and model pause until the retry or
+    /// reset time it names, or a short default when it names none. The
+    /// reporting turn itself, and every foreground turn, keep running.
+    pub(super) fn note_limit_signal(&self, thread: &Thread, text: &str, problem: Option<&koko_protocol::rpc::Problem>) {
+        if !is_limit_signal(text, problem) {
+            return;
+        }
+        let now = Utc::now();
+        let until = limit_retry_at(text, now)
+            .filter(|at| *at > now)
+            .unwrap_or(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_DEFAULT_SECONDS))
+            .min(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_MAX_SECONDS));
+        self.pause_delegate_launches(&thread.provider, thread.model.as_deref(), until);
+    }
+
+    /// Record a full usage window with a known reset, from a usage update.
+    pub(super) fn note_usage_limit(&self, thread: &Thread, limits: &[UsageLimit]) {
+        let now = Utc::now();
+        let Some(until) = limits
+            .iter()
+            .filter(|limit| limit.used_percent >= 100.0)
+            .filter_map(|limit| limit.resets_at)
+            .filter_map(|reset| DateTime::from_timestamp(reset, 0))
+            .filter(|at| *at > now)
+            .max()
+        else {
+            return;
+        };
+        // A minute past the reset, so the provider has counted it.
+        let until = (until + chrono::TimeDelta::seconds(60)).min(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_MAX_SECONDS));
+        self.pause_delegate_launches(&thread.provider, thread.model.as_deref(), until);
+    }
+
+    fn pause_delegate_launches(&self, provider: &ProviderInstance, model: Option<&str>, until: DateTime<Utc>) {
+        let key = LaunchPauseKey::new(provider, model);
+        let mut pauses = self.inner.delegation.launch_pauses.lock().unwrap_or_else(|error| error.into_inner());
+        let entry = pauses.entry(key).or_insert(LaunchPause { until, next_slot: None });
+        if until > entry.until {
+            entry.until = until;
+            entry.next_slot = None;
+        }
+        drop(pauses);
+        self.inner.delegation.changed.notify_waiters();
+    }
+
+    /// A turn on this account and model finished cleanly after the pause
+    /// lifted: launches are succeeding again, so waiting delegates stop
+    /// staggering and launch now. A turn that was already running when the
+    /// limit hit finishing during the pause proves nothing and clears
+    /// nothing.
+    pub(super) fn clear_limit_pause(&self, thread: &Thread) {
+        let key = LaunchPauseKey::new(&thread.provider, thread.model.as_deref());
+        let mut pauses = self.inner.delegation.launch_pauses.lock().unwrap_or_else(|error| error.into_inner());
+        let cleared = pauses.get(&key).is_some_and(|pause| pause.until <= Utc::now()) && pauses.remove(&key).is_some();
+        drop(pauses);
+        if cleared {
+            self.inner.delegation.changed.notify_waiters();
+        }
+    }
+
+    /// Claim this delegate's launch time: `None` to start now, or the time
+    /// to wait until. While a pause holds, each launch claims the next
+    /// staggered slot after it lifts, in claim order.
+    fn claim_delegate_launch(&self, provider: &ProviderInstance, model: Option<&str>) -> Option<DateTime<Utc>> {
+        let now = Utc::now();
+        let key = LaunchPauseKey::new(provider, model);
+        let mut pauses = self.inner.delegation.launch_pauses.lock().unwrap_or_else(|error| error.into_inner());
+        let pause = pauses.get_mut(&key)?;
+        if pause.until <= now - chrono::TimeDelta::seconds(LAUNCH_RAMP_KEEP_SECONDS) {
+            pauses.remove(&key);
+            return None;
+        }
+        let slot = pause.next_slot.unwrap_or(pause.until).max(pause.until);
+        pause.next_slot = Some(slot + chrono::TimeDelta::seconds(LAUNCH_RAMP_GAP_SECONDS));
+        (slot > now).then_some(slot)
+    }
+
+    /// Pause delegate launches for a key until `until` (tests only).
+    #[cfg(test)]
+    pub(crate) fn pause_delegate_launches_for_test(&self, provider: &ProviderInstance, model: Option<&str>, until: DateTime<Utc>) {
+        self.pause_delegate_launches(provider, model, until);
+    }
+
+    /// Start a created delegate once its launch pause lifts. The child keeps
+    /// its identity while it waits, so cancelling it (or stopping a thread
+    /// above it) settles it as cancelled and this task never sends the
+    /// brief. A pause extended by a newer signal pushes the start out.
+    fn spawn_delayed_delegate_launch(&self, child_id: ThreadId, message_id: MessageId, message: UserMessage, launch_at: DateTime<Utc>) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            let mut launch_at = launch_at;
+            loop {
+                let Some(child) = this.inner.store.thread_get(child_id).ok().flatten() else { return };
+                if child.delegation.as_ref().is_none_or(|info| info.status != DelegationStatus::Running)
+                    || this.delegation_is_stopping(child_id)
+                {
+                    return;
+                }
+                let now = Utc::now();
+                if launch_at <= now {
+                    // A newer signal may have pushed the pause itself out
+                    // while this delegate waited; claim a fresh slot then.
+                    // The ramp slots of other delegates do not move this one:
+                    // it already claimed its place in line.
+                    let pushed = this
+                        .inner
+                        .delegation
+                        .launch_pauses
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .get(&LaunchPauseKey::new(&child.provider, child.model.as_deref()))
+                        .map(|pause| pause.until)
+                        .filter(|until| *until > now);
+                    match pushed {
+                        Some(until) => {
+                            launch_at = this.claim_delegate_launch(&child.provider, child.model.as_deref()).unwrap_or(until);
+                            continue;
+                        }
+                        None => break,
+                    }
+                }
+                let wait = (launch_at - now).to_std().unwrap_or_default().min(Duration::from_secs(30));
+                // Wake early on a cancel or a cleared pause, not only on time.
+                let changed = this.inner.delegation.changed.notified();
+                tokio::pin!(changed);
+                let _ = tokio::time::timeout(wait, &mut changed).await;
+                if this.inner.store.thread_get(child_id).ok().flatten().is_some_and(|child| {
+                    !this
+                        .inner
+                        .delegation
+                        .launch_pauses
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .contains_key(&LaunchPauseKey::new(&child.provider, child.model.as_deref()))
+                }) {
+                    launch_at = Utc::now();
+                }
+            }
+            if let Err(error) = this.send_with_id(child_id, message_id, message, false, false, None).await {
+                let reason = cap_error(format!("The agent could not start: {error}"));
+                let kind = this.inner.store.thread_get(child_id).ok().flatten().map(|child| child.provider.kind);
+                let _ = this.delegation_update(child_id, |info| {
+                    if info.status != DelegationStatus::Running {
+                        return false;
+                    }
+                    info.status = DelegationStatus::Failed;
+                    info.error = Some(reason.clone());
+                    info.terminal_reason = kind.and_then(|kind| koko_drivers::failure::terminal_reason(kind, &reason));
+                    info.completed_at = Some(Utc::now());
+                    true
+                });
+            }
+        });
     }
 
     // ---- stopping and per-parent creation ----
@@ -1146,6 +1463,7 @@ impl Orchestrator {
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
+            next_turn_target: None,
             quoted_from: None,
             comparison_group_id: None,
             read_only: false,
@@ -1208,6 +1526,30 @@ impl Orchestrator {
                 body: brief,
             }],
         };
+        // A provider limit pause holds this launch, not its identity: the
+        // child exists, says why it waits in its own thread, and stays
+        // cancellable until the pause lifts (#918).
+        if let Some(launch_at) = self.claim_delegate_launch(&thread.provider, thread.model.as_deref()) {
+            let model = thread.model.as_deref().map(|model| format!(" on {model}")).unwrap_or_default();
+            let _ = self.emit(
+                child_id,
+                None,
+                EventPayload::ProviderNotice {
+                    level: NoticeLevel::Warning,
+                    text: format!(
+                        "Waiting to start: {} reported a rate or usage limit{model}. This agent starts at {} UTC. Cancel it to stop waiting.",
+                        thread.provider.kind,
+                        launch_at.format("%Y-%m-%d %H:%M")
+                    ),
+                    data: None,
+                    problem: None,
+                },
+            );
+            self.spawn_delayed_delegate_launch(child_id, message_id, message, launch_at);
+            let created = self.inner.store.thread_get(child_id)?.unwrap_or(thread);
+            drop(_creating);
+            return self.delegate_response(created, parent.id, mode, timeout).await;
+        }
         if let Err(error) = self.send_with_id(child_id, message_id, message, false, false, None).await {
             let reason = cap_error(format!("The agent could not start: {error}"));
             let terminal_reason = koko_drivers::failure::terminal_reason(thread.provider.kind, &reason);
@@ -1289,10 +1631,34 @@ impl Orchestrator {
                 json!("The agent is still running. End your turn: Koko wakes you with its result when it finishes."),
             );
         } else if info.status == DelegationStatus::Running {
-            object.insert(
-                "note".into(),
-                json!("The agent is working. End your turn instead of polling; Koko wakes you with its result when it finishes."),
-            );
+            // A delegate held by a limit pause has not started yet; say so
+            // instead of claiming it is working (#918).
+            let waiting_until = (thread.status == ThreadStatus::Idle)
+                .then(|| {
+                    self.inner
+                        .delegation
+                        .launch_pauses
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .get(&LaunchPauseKey::new(&thread.provider, thread.model.as_deref()))
+                        .map(|pause| pause.until)
+                        .filter(|until| *until > Utc::now())
+                })
+                .flatten();
+            if let Some(until) = waiting_until {
+                object.insert("waiting_until".into(), json!(until.to_rfc3339()));
+                object.insert(
+                    "note".into(),
+                    json!(
+                        "The agent is waiting to start: its provider reported a rate or usage limit. It starts when the limit lifts and can be cancelled while it waits. End your turn instead of polling."
+                    ),
+                );
+            } else {
+                object.insert(
+                    "note".into(),
+                    json!("The agent is working. End your turn instead of polling; Koko wakes you with its result when it finishes."),
+                );
+            }
         }
         Ok(response)
     }

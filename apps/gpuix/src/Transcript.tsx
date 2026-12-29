@@ -701,7 +701,6 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   const lead = 1
   const count = lead + rows.length + 1
   surfaceLive.current = { surfaceNode, count }
-  const freshUntil = useMemo(() => new Map(turns.map(turn => [turn, dates.timestamp(turn, turnTimestamp(turn)).ms + 3000])), [dates, turns])
   const now = Date.now()
   const rowKeys = useMemo(() => rows.map(row => row.key), [rows])
   const estimates = useMemo(() => rows.map(row => row.estimate ?? 160), [rows])
@@ -733,11 +732,25 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   // from resending every historical estimate through the native bridge.
   const logicalEstimates = useMemo(() => [hasEarlier ? 48 : 16, ...estimates, OVERLAY_FALLBACK + OVERLAY_GAP], [estimates, hasEarlier])
   const nativeWindow = useSparseList(logicalKeys, logicalEstimates, `${threadId}:${paneWidth}:${t.variant}`)
-  const pinnedCandidates = useMemo(() => rows.flatMap((row,index) => {
-    const live = (row.turn === turns.at(-1) && (row.turn.running || threadRunning))
-    const until = freshUntil.get(row.turn) ?? 0
-    return live || (until > now && until < now + 6000) ? [{ index: index + 1, live, until }] : []
-  }), [rows, threadRunning, turns, freshUntil])
+  // Only fresh and live rows need a lease outside the reading window. Avoid
+  // a Map of every turn and an empty array per historical row on each delta.
+  const pinnedCandidates = useMemo(() => {
+    const pins: { index: number; live: boolean; until: number }[] = []
+    const last = turns.at(-1)
+    const at = Date.now()
+    let previous: TurnGroup | undefined
+    let until = 0
+    for (let index = 0; index < rows.length; index++) {
+      const turn = rows[index]!.turn
+      if (previous !== turn) {
+        until = dates.timestamp(turn, turnTimestamp(turn)).ms + 3000
+        previous = turn
+      }
+      const live = turn === last && (turn.running || threadRunning)
+      if (live || (until > at && until < at + 6000)) pins.push({ index: index + 1, live, until })
+    }
+    return pins
+  }, [rows, threadRunning, turns, dates])
   const pinnedRows = pinnedCandidates.filter(pin => pin.live || pin.until > now).map(pin => pin.index)
   const windowIndices = sparse ? sparseIndices(mountWindow.range.start + 1, mountWindow.range.end + 1, count,
     [0, count - 1, ...pinnedRows, ...[...nativeWindow.retained, ...mountWindow.pinned].flatMap(key => { const index = nativeWindow.indices.get(key); return index === undefined ? [] : [index] })]) : undefined
@@ -754,6 +767,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
   }, [rows, windowIndices])
   const cacheSlots = process.env.KOKO_TRANSCRIPT_SLOT_CACHE !== '0'
   const windowed = process.env.KOKO_TRANSCRIPT_WINDOW !== '0'
+  const pinnedSlots = !sparse && windowed ? new Set(pinnedRows) : null
   useEffect(() => {
     if (!windowIndices) return
     const active = new Set(windowIndices.flatMap(index => logicalKeys[index] ? [logicalKeys[index]!] : []))
@@ -1106,7 +1120,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
           ...(windowIndices ? windowIndices.filter(i => i > 0 && i < count - 1).map(i => i - 1) : rows.map((_,i) => i)).map(index => {
             const row = rows[index]!
             const height = mountWindow.height(row.key, row.estimate)
-            const mounted = row.deferred === undefined && (sparse || !windowed || ((freshUntil.get(row.turn) ?? 0) > now && (freshUntil.get(row.turn) ?? 0) < now + 6000) || mountWindow.pinned.has(row.key) || (row.turn === turns.at(-1) && (row.turn.running || threadRunning)) || (index >= mountWindow.range.start && index < mountWindow.range.end))
+            const mounted = row.deferred === undefined && (sparse || !windowed || pinnedSlots?.has(index + 1) || mountWindow.pinned.has(row.key) || (index >= mountWindow.range.start && index < mountWindow.range.end))
             const node = materializeRowNode(row.node)
             const cached = cacheSlots ? slotCache.get(row.key) : undefined
             // Only an unmounted placeholder uses the measured height.

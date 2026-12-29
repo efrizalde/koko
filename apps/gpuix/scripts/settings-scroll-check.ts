@@ -173,8 +173,8 @@ async function clicks(settings: Record<string, any>, theme: string) {
     })
     await step(`${theme}: "Check for updates" keeps the scroll position`, async () => {
       await a.getByTestId('agent-page-agents').click()
-      await a.getByTestId('agent-check-codex').waitFor({ timeoutMs: 10_000 })
-      await still('check for updates (agent)', 'agent-check-codex', () => a.getByTestId('agent-check-codex').click(), 2500)
+      await a.getByTestId('agents-check').waitFor({ timeoutMs: 10_000 })
+      await still('check for updates (agents)', 'agents-check', () => a.getByTestId('agents-check').click(), 2500)
       await a.getByTestId('agent-page-updates').click()
       await a.getByTestId('settings-daemon-check').waitFor({ timeoutMs: 10_000 })
       await still('check for updates (daemon)', 'settings-daemon-check', () => a.getByTestId('settings-daemon-check').click(), 1500)

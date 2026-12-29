@@ -124,12 +124,13 @@ pub async fn registry_list(state: &AppState, params: AcpRegistryListParams) -> R
     Ok(AcpRegistryList { agents, platform, fetched_at: cached.map(|cached| cached.fetched_at), problem })
 }
 
-/// Fetch the registry again when the daily harness version check runs, so Settings can offer newer versions.
-pub async fn refresh_registry(state: &AppState) {
+/// Fetch the registry again when the harness version check runs, so Settings can offer newer versions. `force` fetches it
+/// however fresh the saved copy is.
+pub async fn refresh_registry(state: &AppState, force: bool) {
     if !acp_settings(state).accounts.values().any(|account| account.acp.as_ref().is_some_and(|agent| agent.registry_id.is_some())) {
         return;
     }
-    let (_, error) = registry::load(&state.paths.root, false).await;
+    let (_, error) = registry::load(&state.paths.root, force).await;
     if let Some(error) = error {
         tracing::debug!(target: "koko::acp", %error, "could not refresh the ACP registry");
     }

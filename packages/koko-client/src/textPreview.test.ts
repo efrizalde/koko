@@ -36,5 +36,8 @@ test("the fetch bound and its wording stay plain", () => {
   assert.equal(formatBytes(1536), "1.5 KB");
   assert.equal(formatBytes(256 * 1024), "256 KB");
   assert.equal(formatBytes(3 * 1024 * 1024), "3 MB");
+  assert.equal(formatBytes(1023 * 1024), "1023 KB");
+  assert.equal(formatBytes(1024 * 1024 - 1), "1 MB");
+  assert.equal(formatBytes(1024 * 1024 * 1024 - 1), "1 GB");
   assert.equal(truncatedNote(TEXT_PREVIEW_BYTES, 3 * 1024 * 1024), "Showing the first 256 KB of 3 MB.");
 });

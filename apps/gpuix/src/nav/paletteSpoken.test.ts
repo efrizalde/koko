@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { paletteSpoken } from './paletteSpoken.ts'
 
-const empty = 'No matches. Try a thread title or a project name.'
+const empty = 'No matches. Try a title, a message, or a project name.'
 
 test('a query speaks its result count, singular and plural', () => {
   expect(paletteSpoken({ query: 'fix', results: 1, loadingArchived: false, emptyText: empty })).toBe('1 result.')
@@ -13,7 +13,8 @@ test('no results speaks the visible empty line word for word', () => {
   expect(paletteSpoken({ query: '', results: 0, loadingArchived: false, emptyText: 'No archived threads.' })).toBe('No archived threads.')
 })
 
-test('loading archived threads speaks before any count', () => {
+test('message search and archive browsing announce what is loading', () => {
+  expect(paletteSpoken({ query: 'fix', results: 0, loadingArchived: true, emptyText: empty })).toBe('Searching messages.')
   expect(paletteSpoken({ query: '', results: 0, loadingArchived: true, emptyText: empty })).toBe('Loading archived threads.')
 })
 

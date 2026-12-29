@@ -282,7 +282,7 @@ mod accounts_write_tests {
         ] {
             assert_eq!(crate::methods::scope_for(method), Some(Some(Scope::AccountsWrite)), "{method}");
         }
-        for method in ["harness_updates.run", "daemon_update.run", "network.remove", "login.broker.set"] {
+        for method in ["harness_updates.run", "harness_updates.cancel", "daemon_update.run", "network.remove", "login.broker.set"] {
             assert_eq!(crate::methods::scope_for(method), Some(Some(Scope::NetworkAdmin)), "{method}");
         }
         for method in [

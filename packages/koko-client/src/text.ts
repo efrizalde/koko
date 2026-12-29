@@ -36,6 +36,11 @@ export function firstGrapheme(text: string): string {
   return "";
 }
 
+/** Every grapheme cluster of `text`, in order. For short labels and paths cut from both ends. */
+export function graphemeClusters(text: string): string[] {
+  return [...graphemes(text)];
+}
+
 /** The first `limit` grapheme clusters of `text`, or all of it when shorter. */
 export function graphemePrefix(text: string, limit: number): string {
   let out = "";

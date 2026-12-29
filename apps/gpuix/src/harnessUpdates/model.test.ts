@@ -31,6 +31,11 @@ describe('update rows', () => {
     expect(updateRows([record('claude-code', { status: 'updated', latest_version: '2.1.330', update_available: false })], {}, false)).toEqual([])
   })
 
+  test('a running update carries how far it is, and Cursor has no row', () => {
+    expect(updateRows([newer('codex', '0.170.0', { status: 'updating', progress_percent: 42 })], {}, false)[0]).toMatchObject({ busy: true, percent: 42 })
+    expect(updateRows([newer('cursor', '2026.11.17-f532c45')], {}, false)).toEqual([])
+  })
+
   test('a failed attempt keeps its row, marked, for a retry', () => {
     expect(updateRows([newer('codex', '0.170.0', { status: 'failed' })], {}, false)[0]).toMatchObject({ kind: 'codex', failed: true, busy: false })
   })
@@ -79,7 +84,9 @@ describe('after an automatic update', () => {
   test('versions read as numbers', () => {
     expect(shortVersion('codex-cli 0.170.0')).toBe('0.170.0')
     expect(shortVersion('rust-v0.170.0')).toBe('0.170.0')
+    expect(shortVersion('omp/19.8.12')).toBe('19.8.12')
     expect(shortVersion('2026.11.17-f532c45')).toBe('2026.11.17-f532c45')
+    expect(shortVersion('grok 2.0.25 (d45bc0d81417, public 1.0.116) [unified]'), 'the number its feed counts in').toBe('1.0.116')
     expect(shortVersion(null)).toBeNull()
   })
 })
@@ -132,10 +139,10 @@ describe('settled update results', () => {
     ])
   })
 
-  test('a failure speaks the next step; the settings summary owns it only when no newer version is left to offer', () => {
+  test('a failure speaks the next step, which the settings summary owns', () => {
     const before = [newer('codex', '0.170.0', { status: 'updating' })]
     expect(updateResultLines(before, [newer('codex', '0.170.0', { status: 'failed' })], false))
-      .toEqual([{ text: 'Codex update didn’t finish. Try again, or run the updater in your terminal.', kinds: ['codex'], settingsOwnsKinds: [], updated: [] }])
+      .toEqual([{ text: 'Codex update didn’t finish. Try again, or run the updater in your terminal.', kinds: ['codex'], settingsOwnsKinds: ['codex'], updated: [] }])
     expect(updateResultLines(before, [record('codex', { status: 'failed' })], false)[0]?.settingsOwnsKinds).toEqual(['codex'])
     // A retry that fails again is a fresh result, not the old one repeating itself.
     const retry = [newer('codex', '0.170.0', { status: 'waiting' })]

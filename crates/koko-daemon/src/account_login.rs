@@ -326,10 +326,7 @@ impl AccountLogins {
         let host = host_name();
         let (binary, args) = if kind == ProviderKind::Cursor {
             let context = ProbeContext { binary: None, cwd: None, env: env.clone() };
-            ensure!(
-                koko_drivers::cursor::installed(&context),
-                "Cursor's SDK isn't installed on {host}. Install it in Settings › Agent providers."
-            );
+            ensure!(koko_drivers::cursor::installed(&context), "Cursor's SDK isn't installed on {host}. Run `koko cursor install` there.");
             (None, Vec::new())
         } else {
             let binary = koko_drivers::binary::resolve(kind, provider.binary.clone().map(PathBuf::from).as_ref())

@@ -54,6 +54,12 @@ export const SELECTION_COMMANDS: readonly BindableCommand[] = [
  * instead of holding to preview (`nav/threadSwitcher.ts`).
  */
 export const NAV_COMMANDS: readonly BindableCommand[] = [
+  // Show window (#741): a system-wide chord that raises the main window
+  // from any app, registered with the OS (`shell/globalShortcut.ts`), so
+  // it ships unassigned and only the person's own binding exists. Its
+  // on/off switch and registration failures live beside this row in
+  // Settings › Keyboard.
+  { id: 'show-window', label: 'Show Koko window', defaultChord: null, context: 'System-wide' },
   { id: 'recent-thread-switcher', label: 'Switch to recent thread', defaultChord: 'mod+o', context: 'Everywhere' },
   // New chat (#35): mod+n ships as the default, so a person whose terminal
   // or window manager owns it can move it or unassign it. A focused terminal
@@ -82,6 +88,8 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   // terminal off macOS keeps the shipped chord for its shell; an explicit
   // binding is the override that reaches the app (`nav/keys.ts`).
   { id: 'toggle-dock', label: 'Toggle dock', defaultChord: 'mod+j', context: 'Thread' },
+  // Antigravity swarm board: Alt+S matches Antigravity's own shortcut.
+  { id: 'toggle-swarm', label: 'Toggle Swarm board', defaultChord: 'alt+s', context: 'Thread' },
   // Find in thread (#35): mod+f ships as the default, so a person whose
   // terminal or window manager owns it can move or unassign it. A focused
   // terminal keeps the shipped chord for its own find; an explicit binding

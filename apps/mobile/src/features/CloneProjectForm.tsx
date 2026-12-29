@@ -14,8 +14,8 @@ import { InsetGroup, SectionHeader } from "../ui/List";
 import { Button, ErrorBanner, Field, Page, T } from "../ui/primitives";
 import { space } from "../ui/theme";
 
-export function CloneProjectForm({ header, target, where }: { header: React.ReactNode; target?: MachineId; where: string }) {
-  const [url, setUrl] = useState("");
+export function CloneProjectForm({ header, target, where, initialUrl }: { header: React.ReactNode; target?: MachineId; where: string; initialUrl?: string }) {
+  const [url, setUrl] = useState(initialUrl ?? "");
   const [folder, setFolder] = useState("");
   const [shallow, setShallow] = useState(false);
   const [busy, setBusy] = useState(false);

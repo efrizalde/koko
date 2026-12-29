@@ -290,7 +290,7 @@ Muse's skills appear when you type `/`, with `/goal` to set, pause, resume or cl
 
 ### Keep older Cursor chats signed in
 
-Install Node.js 22.13+ and npm on the daemon host. **Settings → Agent providers → Cursor** installs and signs in the local SDK. The browser opens on the client machine. The process uses the official SDK login independent from Cursor app or CLI sign-in, or the configured `CURSOR_API_KEY`, which takes precedence.
+Install Node.js 22.13+ and npm on the daemon host. The commands below install and sign in the local SDK; a chat that needs its sign-in back also offers it, and **Settings → Accounts** lists it. The process uses the official SDK login independent from Cursor app or CLI sign-in, or the configured `CURSOR_API_KEY`, which takes precedence.
 
 ```sh
 koko cursor install
