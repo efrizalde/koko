@@ -184,6 +184,27 @@ export function acceptUpdates(run: UpdateRun, result: NetworkUpdateAllResult, ma
   return next
 }
 
+/**
+ * What tapping Update all machines will do, named before it starts (#563): the version change where one is
+ * known, a busy machine waiting for its work, and an offline machine whose version is not verified, never
+ * counted as up to date.
+ */
+export function updateAllConfirmation(machines: readonly MachineCard[]): { title: string; message: string; confirm: string } {
+  const lines = machines.map(m => {
+    const current = m.version || m.update?.current_version || ''
+    const latest = m.update?.latest_version || m.update?.target_version || ''
+    if (m.status === 'offline') return `${m.name} is offline, so its version is not verified.`
+    if (m.update?.busy_thread) return `${m.name} is busy with “${m.update.busy_thread}” and waits for it to finish.`
+    if (m.update?.status === 'waiting') return `${m.name} is busy and waits for running work to finish.`
+    if (current && latest && isNewer(latest, current)) return `${m.name} updates from ${current} to ${latest}.`
+    if (m.update?.status === 'current' && current) return `${m.name} is already on ${current}.`
+    return current ? `${m.name} checks for an update. It is on ${current} now.` : `${m.name} checks for an update.`
+  })
+  const shown = lines.length > 6 ? [...lines.slice(0, 6), `And ${lines.length - 6} more.`] : lines
+  const message = [...shown, 'A machine with running work waits for it to finish, then restarts to finish updating.'].join('\n')
+  return { title: 'Update all machines?', message, confirm: 'Update all' }
+}
+
 export function updateRunSummary(run: UpdateRun, now = Date.now()): string {
   const rows = Object.values(run), busy = rows.filter(isUpdating)
   const failed = rows.filter(r => r.phase === 'failed').length
@@ -192,6 +213,12 @@ export function updateRunSummary(run: UpdateRun, now = Date.now()): string {
     return now - slowest.startedAt >= 180_000 ? `Waiting for ${slowest.name}…` : `Updating ${busy.length} ${busy.length === 1 ? 'machine' : 'machines'}${failed ? ` · ${failed} needs a retry` : '…'}`
   }
   if (failed) return `${failed} ${failed === 1 ? 'machine needs' : 'machines need'} a retry`
+  // A skipped machine that was not already current (offline, unsupported) was never verified, so the
+  // summary must not read as every machine being up to date (#563).
+  const unchecked = rows.filter(r => r.phase === 'skipped' && !r.text.startsWith('Already on ')).length
+  if (unchecked) return rows.some(r => r.phase === 'updated' || r.phase === 'legacy')
+    ? `Updates finished, ${unchecked} ${unchecked === 1 ? 'machine was' : 'machines were'} not checked`
+    : `${unchecked} ${unchecked === 1 ? 'machine was' : 'machines were'} not checked`
   const version = rows[0]?.currentVersion
   if (version && rows.every(r => r.currentVersion === version && (r.phase === 'updated' || r.text === `Already on ${version}`))) return `All machines on ${version}`
   if (rows.some(r => r.phase === 'legacy')) return 'Updates started'
