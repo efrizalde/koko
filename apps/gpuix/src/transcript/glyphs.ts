@@ -19,6 +19,7 @@ export const T = {
   /** Fork from here (#277): one conversation becoming two. */
   fork: glyph('git-fork'),
   globe: glyph('globe-02'), // GlobeIcon, WebSearchIcon
+  agentBrowser: glyph('browser'),
   mcp: MCP, // McpIcon
   laptop: glyph('laptop'), // DeviceLaptopIcon
   skill: glyph('cube'), // SkillCubeIcon

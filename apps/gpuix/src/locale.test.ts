@@ -9,7 +9,10 @@ describe('webKitLocale', () => {
     expect(webKitLocale('en-AU')).toBe('en-AU')
     expect(webKitLocale('id-ID')).toBe('id-ID')
     expect(webKitLocale('fr')).toBe('fr')
-    expect(webKitLocale('zh-Hans-CN')).toBe('zh-CN')
+    expect(webKitLocale('zh-Hans-CN')).toBe('zh-Hans-CN')
+    expect(webKitLocale('zh-hant-TW')).toBe('zh-Hant-TW')
+    expect(webKitLocale('sr-Latn-RS')).toBe('sr-Latn-RS')
+    expect(webKitLocale('sr-Latn')).toBe('sr-Latn')
   })
 })
 

@@ -26,7 +26,7 @@ impl Repo {
         if !matches!(url.scheme(), "https" | "ssh") || url.host_str() != Some("bitbucket.org") || url.password().is_some() {
             return None;
         }
-        let path = url.path().trim_matches('/').trim_end_matches(".git");
+        let path = crate::forge::without_git_suffix(url.path().trim_matches('/'));
         (path.split('/').count() == 2
             && path
                 .split('/')
@@ -717,6 +717,8 @@ mod tests {
             assert_eq!(pr.head, "feature");
             assert_eq!(pr.review_decision.as_deref(), Some("APPROVED"));
         }
+        // A repository named with the suffix itself keeps it: only the clone suffix comes off.
+        assert_eq!(Repo::parse("https://bitbucket.org/team/api.git.git").unwrap().0, "team/api.git");
         for url in
             ["https://bitbucket.org.invalid/team/api", "https://bitbucket.org@evil.test/team/api", "git@bitbucket.org:team/api/extra"]
         {

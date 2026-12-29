@@ -51,18 +51,27 @@ export function permanentMissKind(failure: unknown): PermanentMissKind | null {
   return kind === "not_found" || kind === "permission" ? kind : null;
 }
 
-/** A remote path in one spelling: forward slashes, no duplicate or trailing separators, `.`/`..` folded lexically. */
+/**
+ * A remote path in one spelling: forward slashes, no duplicate or trailing separators, `.`/`..` folded lexically.
+ * The prefix keeps its kind, so a network share, a root-relative path and a drive-relative path never share a
+ * key with the absolute paths they resemble: a miss remembered for one must not answer for another.
+ */
 export function normalizeRemotePath(path: string): string {
-  const absolute = /^[a-z]:[\\/]/i.test(path) || path.startsWith("/") || path.startsWith("\\");
   const drive = /^[a-z]:/i.test(path) ? path.slice(0, 2).toLowerCase() : "";
+  const unc = !drive && /^[\\/]{2}/.test(path);
+  const driveAbsolute = /^[a-z]:[\\/]/i.test(path);
+  const absolute = unc || driveAbsolute || path.startsWith("/") || path.startsWith("\\");
   const parts: string[] = [];
+  // The share is the root of a network path, so `..` cannot climb past server and share.
+  const floor = unc ? 2 : 0;
   for (const part of path.slice(drive.length).split(/[\\/]+/)) {
     if (!part || part === ".") continue;
-    if (part === "..") { if (parts.length && parts[parts.length - 1] !== "..") parts.pop(); else if (!absolute) parts.push(part); continue; }
+    if (part === "..") { if (parts.length > floor && parts[parts.length - 1] !== "..") parts.pop(); else if (!absolute) parts.push(part); continue; }
     parts.push(part);
   }
   const joined = parts.join("/");
-  return drive ? `${drive}/${joined}` : absolute ? `/${joined}` : joined;
+  if (drive) return driveAbsolute ? `${drive}/${joined}` : `${drive}${joined}`;
+  return unc ? `//${joined}` : absolute ? `/${joined}` : joined;
 }
 
 /** The cache key of a directory probe, scoped to the account, the device and the normalized path. */

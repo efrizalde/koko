@@ -101,6 +101,26 @@ test("quote chips carry to the continued thread, merged beside chips already the
   assert.equal(carryQuoteChips("thread-1", "thread-2"), false);
 });
 
+test("carried quote chips stop at the draft cap, held chips first", () => {
+  const chip = (messageId) =>
+    makeQuoteChip(`words ${messageId}`, {
+      threadId: "thread-4",
+      seq: 1,
+      messageId,
+      turnId: "turn-1",
+      role: "assistant",
+    });
+  for (let i = 0; i < 7; i++) addQuoteToDraft("thread-5", chip(`held-${i}`));
+  for (let i = 0; i < 3; i++) addQuoteToDraft("thread-4", chip(`carried-${i}`));
+  assert.equal(carryQuoteChips("thread-4", "thread-5"), true);
+  assert.deepEqual(quoteChipsFor("thread-4"), []);
+  assert.deepEqual(
+    quoteChipsFor("thread-5").map((entry) => entry.sourceMessageId),
+    ["held-0", "held-1", "held-2", "held-3", "held-4", "held-5", "held-6", "carried-0"],
+    "the merged draft holds the cap, not every chip from both drafts",
+  );
+});
+
 test("a staged upload detaches whole, staged copy kept for the receiving queue", async () => {
   const cleaned = [];
   const queue = new AttachmentUploadQueue({
