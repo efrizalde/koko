@@ -18,6 +18,7 @@ import { actionParts } from './action.ts'
 import { Shimmer } from '../transcript/motion.tsx'
 import { Icon } from '../icons.tsx'
 import { FramePoller } from './poll.ts'
+import { interruptThread } from '../composer/store.ts'
 import { A } from '../motion/actionGlyphs.ts'
 /** koko.css `.computer-live-view`: black backing, a 1px white-10% ring and the two-layer shadow. */
 export const LIVE_CARD = { backgroundColor: '#000000', borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)', boxShadow: { offsetX: 0, offsetY: 16, blurRadius: 56, spreadRadius: -16, color: 'rgba(0,0,0,0.5)' } } as const
@@ -68,9 +69,16 @@ function Live({ threadId, machineId, running, insetBottom }: { threadId: string;
   const [overBody, setOverBody] = useState(false), [overControls, setOverControls] = useState(false)
   const hovered = overBody || overControls
   const [dismissed, setDismissed] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  const stop = () => {
+    if (stopping) return
+    setStopping(true)
+    // The same interrupt as the composer's Stop: the turn ends and no queued agent input lands after it.
+    void interruptThread(threadId).catch(() => setStopping(false))
+  }
   // Hiding (the ✕ or the 12 s after a task ends) fades the card out first; `closing` carries which one it is.
   const [closing, setClosing] = useState<'dismiss' | 'idle' | null>(null)
-  useEffect(() => { if (running) { setDismissed(false); setClosing(null); setFrame(null); setPrevious(null); setPaused(null); setVeilSeen(false) } }, [running])
+  useEffect(() => { if (running) { setDismissed(false); setClosing(null); setFrame(null); setPrevious(null); setPaused(null); setVeilSeen(false) } else setStopping(false) }, [running])
   const left = () => { if (closing === 'dismiss') setDismissed(true); setClosing(null); setFrame(null); setPrevious(null); setPaused(null); setVeilSeen(false) }
   // `.computer-live-marker`: a ring ripples out from where the agent clicked (480 ms, at most three alive, none under Reduce Motion).
   const [ripples, setRipples] = useState<{ id: number; x: number; y: number }[]>([])
@@ -102,6 +110,7 @@ function Live({ threadId, machineId, running, insetBottom }: { threadId: string;
       <div style={{ position: 'absolute', left: 12, right: 12, bottom: 10, display: 'flex', flexDirection: 'column', gap: 1, pointerEvents: 'none' }}>{frame && width >= 260 && <Label color="rgba(255,255,255,0.72)" size={11} lineHeight={14} weight={500} truncate>{frame.app}</Label>}{frame && <Caption action={frame.action ?? (running ? 'Working' : 'Done')} live={running} />}</div>
       {veilSeen && <PausedVeil shown={!!paused} reason={paused ?? lastReason.current} dimmed={!!frame} />}
       {ripples.map(ripple => <Ripple key={ripple.id} x={ripple.x * width} y={ripple.y * width / aspect} onDone={() => setRipples(list => list.filter(item => item.id !== ripple.id))} />)}
+      {running && <StopControl stopping={stopping} onStop={stop} />}
       <LiveControls hovered={hovered} expanded={expanded} onEnter={() => setOverControls(true)} onLeave={() => setOverControls(false)} onToggle={() => setExpanded(!expanded)} onClose={() => setClosing('dismiss')} />
     </div>
   </Floating>
@@ -157,6 +166,18 @@ export function Ripple({ x, y, onDone }: { x: number; y: number; onDone: () => v
     onMotionComplete={onDone}
     style={{ position: 'absolute', left: x - 12, top: y - 12, width: 24, height: 24, borderRadius: 12, borderWidth: 2, borderColor: '#ffffff', pointerEvents: 'none' }}
   />
+}
+
+/** The emergency stop: always visible while the agent drives, never behind hover. One labeled pill, top-left,
+ * clear of the caption and the hover controls. A failed interrupt puts the label back so it can be pressed again. */
+export function StopControl({ stopping, onStop }: { stopping: boolean; onStop: () => void }) {
+  const t = useTheme()
+  return <div testId="computer-live-stop" role="button" aria-label={stopping ? 'Stopping computer use' : 'Stop computer use'} aria-disabled={stopping} tabIndex={0}
+    onClick={onStop} onKeyDown={event => { if (event.key === 'enter' || event.key === 'space') onStop() }}
+    style={{ position: 'absolute', top: 8, left: 8, display: 'flex', alignItems: 'center', gap: 5, height: 24, paddingLeft: 8, paddingRight: 9, borderRadius: 8, backgroundColor: BACKDROP_ALLOWED ? 'rgba(0,0,0,.45)' : t.popover, cursor: stopping ? 'default' : 'pointer', opacity: stopping ? 0.65 : 1, hover: stopping ? undefined : { backgroundColor: BACKDROP_ALLOWED ? 'rgba(0,0,0,.65)' : t.surface }, focusVisible: { outlineWidth: 2, outlineColor: '#ffffff' } }}>
+    <Icon source={N.stop} size={11} color={BACKDROP_ALLOWED ? '#ffffff' : t.text} />
+    <Label color={BACKDROP_ALLOWED ? '#ffffff' : t.text} size={12} lineHeight={16} weight={500}>{stopping ? 'Stopping' : 'Stop'}</Label>
+  </div>
 }
 
 /** The hover buttons in the card's top-right corner: they rise into place when the pointer is over the card or themselves. */
