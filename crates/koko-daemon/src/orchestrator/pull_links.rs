@@ -94,7 +94,7 @@ pub(super) fn pull_urls(text: &str) -> Vec<(String, String, u64)> {
         if !valid_name(owner) || !valid_name(repo) || number == 0 {
             continue;
         }
-        let repo = repo.trim_end_matches(".git").to_owned();
+        let repo = repo.to_owned();
         if !found.iter().any(|(o, r, n)| o == owner && *r == repo && *n == number) {
             found.push((owner.to_owned(), repo, number));
         }
@@ -272,7 +272,7 @@ fn github_repo(url: &str) -> Option<(String, String)> {
     let rest = rest.strip_prefix(':').or_else(|| rest.strip_prefix('/'))?;
     let mut parts = rest.trim_end_matches('/').split('/');
     let owner = parts.next()?;
-    let repo = parts.next()?.trim_end_matches(".git");
+    let repo = crate::forge::without_git_suffix(parts.next()?);
     (!owner.is_empty() && !repo.is_empty()).then(|| (owner.to_owned(), repo.to_owned()))
 }
 
@@ -567,6 +567,8 @@ mod tests {
         assert_eq!(pick_pull(&json!([ours(5, "feat"), fork(9, "feat", "threeanra")]), "feat", Some(&mine)).map(|l| l.number), Some(9));
         assert_eq!(github_repo("git@github.com:efrizalde/koko.git"), Some(origin.clone()));
         assert_eq!(github_repo("https://github.com/efrizalde/koko"), Some(origin));
+        // A repository named with the suffix itself keeps it: only the clone suffix comes off.
+        assert_eq!(github_repo("git@github.com:efrizalde/koko.git.git"), Some(("efrizalde".to_owned(), "koko.git".to_owned())));
     }
 
     #[test]
@@ -574,5 +576,7 @@ mod tests {
         let printed = "remote: Create a pull request for 'feat' on GitHub by visiting:\nremote:   https://github.com/acme/app/pull/new/feat\n\
                        https://github.com/acme/app/pull/42\nSee https://github.com/acme/app/pull/42.";
         assert_eq!(pull_urls(printed), vec![("acme".to_owned(), "app".to_owned(), 42)]);
+        // The web URL names the repository literally, suffix included.
+        assert_eq!(pull_urls("https://github.com/acme/app.git/pull/43"), vec![("acme".to_owned(), "app.git".to_owned(), 43)]);
     }
 }
