@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canCompactThread, harnessCompaction, harnessCompactionDetail } from "./compaction";
+import { canCompactThread, harnessCompaction, harnessCompactionDetail, tokenSize } from "./compaction";
 
 const command = (name: string) => ({ name, description: "" });
 
@@ -39,5 +39,14 @@ describe("harnessCompaction trigger", () => {
     const plain = harnessCompaction("context compacted", null);
     expect(plain?.trigger).toBeNull();
     expect(harnessCompactionDetail(plain!, null)).toBe("Compacted");
+  });
+});
+
+describe("tokenSize", () => {
+  test("a count that rounds up to a million reads as 1M, never 1000K", () => {
+    expect(tokenSize(999_499)).toBe("999K");
+    expect(tokenSize(999_500)).toBe("1M");
+    expect(tokenSize(999_999)).toBe("1M");
+    expect(tokenSize(1_000_000)).toBe("1M");
   });
 });
