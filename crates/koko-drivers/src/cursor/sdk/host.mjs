@@ -965,9 +965,9 @@ async function loadSdk() {
   const [major, minor] = process.versions.node.split(".").map(Number);
   if (major < 22 || (major === 22 && minor < 13)) throw new Error("Cursor SDK requires Node.js 22.13 or newer.");
   const root = process.env.KOKO_CURSOR_SDK_DIR;
-  if (!root) throw new Error("Cursor’s SDK isn’t installed. Install it in Settings → Agent providers, or run `koko cursor install`.");
+  if (!root) throw new Error("Cursor’s SDK isn’t installed. Run `koko cursor install` in a terminal.");
   const manifest = JSON.parse(await readFile(join(root, "node_modules/@cursor/sdk/package.json"), "utf8"));
-  if (manifest.version !== SDK_VERSION) throw new Error(`Koko requires @cursor/sdk ${SDK_VERSION}. Install it in Settings → Agent providers, or run \`koko cursor install\`.`);
+  if (manifest.version !== SDK_VERSION) throw new Error(`Koko requires @cursor/sdk ${SDK_VERSION}. Run \`koko cursor install\` in a terminal.`);
   return createRequire(join(resolve(root), "package.json"))("@cursor/sdk");
 }
 
@@ -1015,7 +1015,7 @@ async function main(mode) {
   runtimeSecrets.push(apiKey);
   const store = process.env.KOKO_CURSOR_STATE_DIR ? new sdk.JsonlLocalAgentStore(process.env.KOKO_CURSOR_STATE_DIR) : undefined;
   if (mode === "probe") {
-    if (!apiKey) throw new Error("Sign in to Cursor in Settings → Agent providers, or run `koko cursor login`. Signing in to the Cursor app or CLI doesn’t carry over.");
+    if (!apiKey) throw new Error("Sign in to Cursor in Settings → Accounts, or run `koko cursor login`. Signing in to the Cursor app or CLI doesn’t carry over.");
     const models = await sdk.Cursor.models.list({ apiKey });
     await emit({ version: SDK_VERSION, models: modelCatalog(models) });
     return;
@@ -1034,7 +1034,7 @@ async function main(mode) {
       try {
         if (line.length > 32 * 1024 * 1024) throw new Error("Cursor SDK request exceeds the 32 MB limit.");
         request = JSON.parse(line);
-        if (request.type === "open" && !apiKey) throw new Error("Sign in to Cursor in Settings → Agent providers, or run `koko cursor login`.");
+        if (request.type === "open" && !apiKey) throw new Error("Sign in to Cursor in Settings → Accounts, or run `koko cursor login`.");
         const result = await host.request(request);
         await emit({ id: request.id, result });
         if (request.type === "shutdown") await stop();

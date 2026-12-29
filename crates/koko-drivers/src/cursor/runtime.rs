@@ -19,7 +19,7 @@ use crate::{DriverError, ProbeContext, Result};
 
 pub const SDK_VERSION: &str = "1.4.2";
 const NODE_MINIMUM: &str = "22.13";
-const SETUP_HINT: &str = "Install it in Settings → Agent providers, or run `koko cursor install`.";
+const SETUP_HINT: &str = "Run `koko cursor install` in a terminal.";
 const HOST: &str = include_str!("sdk/host.mjs");
 const PACKAGE: &str = include_str!("sdk/package.json");
 const LOCK: &str = include_str!("sdk/package-lock.json");
@@ -61,7 +61,7 @@ fn node(context: &ProbeContext) -> Result<PathBuf> {
     }
     which::which_in("node", env(context, "PATH"), context.cwd.clone().unwrap_or_else(|| PathBuf::from("."))).map_err(|_| {
         DriverError::BinaryNotFound(format!(
-            "Cursor’s SDK needs Node.js {NODE_MINIMUM} or newer. Install Node.js, then set up Cursor in Settings → Agent providers"
+            "Cursor’s SDK needs Node.js {NODE_MINIMUM} or newer. Install Node.js, then run `koko cursor install` in a terminal"
         ))
     })
 }
@@ -110,7 +110,7 @@ pub(super) fn diagnostic(bytes: &[u8]) -> String {
     }
     let text: String = text.chars().take(4000).collect();
     if text.trim().is_empty() {
-        "Cursor SDK host exited unexpectedly. Check Node.js, then install Cursor’s SDK again in Settings → Agent providers or with `koko cursor install`.".into()
+        "Cursor SDK host exited unexpectedly. Check Node.js, then install Cursor’s SDK again with `koko cursor install`.".into()
     } else {
         text.trim().into()
     }
@@ -253,7 +253,7 @@ pub fn previous_version(context: &ProbeContext) -> Option<String> {
 /// Why Cursor can't run when only an earlier release's SDK is installed.
 pub fn outdated(previous: &str) -> String {
     format!(
-        "This machine has Cursor’s SDK {previous}, and this Koko release uses {SDK_VERSION}. Update it in Settings → Agent providers, or run `koko cursor install`."
+        "This machine has Cursor’s SDK {previous}, and this Koko release uses {SDK_VERSION}. Run `koko cursor install` in a terminal to update it."
     )
 }
 

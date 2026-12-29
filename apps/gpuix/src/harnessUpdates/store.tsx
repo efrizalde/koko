@@ -1,7 +1,7 @@
 // This machine's harness update records (`harness_updates.list`, then `harness_updates.changed`), what the person
 // dismissed, and the actions behind the rail's update card and Settings › Agent providers. Rules live in `model.ts`.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { HARNESS_UPDATES_CHANGED_NOTIFICATION, type HarnessUpdate, type HarnessUpdatesRunAllResult, type ProviderKind } from '../../../../packages/koko-client/src/types.ts'
+import { HARNESS_UPDATE_CONTROL_FEATURE, HARNESS_UPDATES_CHANGED_NOTIFICATION, type HarnessUpdate, type HarnessUpdatesRunAllResult, type ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { getClient, requireClient, useApp } from '../state.ts'
 import { latestSettings, useSettings } from '../settings/store.ts'
 import { load, save } from '../shell/persist.ts'
@@ -11,6 +11,9 @@ import { AGENT_NAMES } from '../onboarding/model.ts'
 import { cedeUpdateResultLines, dismiss, justUpdated, queueUpdateResultLines, runAllSummary, updateResultLines, updatedText, updateRows, type Dismissed, type SettingsAnnouncerSection, type UpdateResultLine, type UpdateRow } from './model.ts'
 
 const DISMISSED_KEY = 'koko.harnessUpdates.dismissed'
+
+/** Whether this daemon checks every feed on request, stops an update, and pushes each change. */
+export const canControlUpdates = (): boolean => !!getClient()?.info?.features?.includes(HARNESS_UPDATE_CONTROL_FEATURE)
 
 interface State {
   records: HarnessUpdate[]
@@ -183,6 +186,30 @@ export async function updateHarnesses(kinds: readonly ProviderKind[]) {
     await loadHarnessUpdates()
   } finally {
     for (const ask of asks) ask.clearBusy()
+  }
+}
+
+/** Ask every agent's release feed for its newest version now. Installs nothing. */
+export async function checkForHarnessUpdates() {
+  try {
+    if (!canControlUpdates()) return await loadHarnessUpdates()
+    const { updates, unreachable = [] } = await requireClient().call('harness_updates.check', {})
+    receive(updates)
+    if (unreachable.length === 0) return
+    const names = new Intl.ListFormat('en-US', { type: 'conjunction' }).format(unreachable.map((kind) => AGENT_NAMES[kind] ?? kind))
+    toast.problem(`Couldn’t check ${names}`, { id: 'harness-check', tone: 'warning', icon: 'alert', description: 'The release feed didn’t answer. Check your connection, then try again.' })
+  } catch (error) {
+    toastProblem(error, { action: 'check for updates' })
+  }
+}
+
+/** Stop an update that is waiting or running. */
+export async function stopHarnessUpdate(kind: ProviderKind) {
+  try {
+    await requireClient().call('harness_updates.cancel', { kind })
+    await loadHarnessUpdates()
+  } catch (error) {
+    toastProblem(error, { action: `stop the ${AGENT_NAMES[kind] ?? kind} update` })
   }
 }
 

@@ -1444,6 +1444,18 @@ pub struct HarnessUpdateParams {
 }
 method!(HarnessUpdatesRun, "harness_updates.run", Some(Scope::NetworkAdmin), HarnessUpdateParams, HarnessUpdate);
 
+/// `harness_updates.check`: ask every harness's release feed now, whatever the daily check last found. Installs nothing.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HarnessUpdatesCheckResult {
+    pub updates: Vec<HarnessUpdate>,
+    /// Harnesses whose feed did not answer; their records keep what the last check found.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreachable: Vec<ProviderKind>,
+}
+method!(HarnessUpdatesCheck, "harness_updates.check", Some(Scope::OrchestrationOperate), Empty, HarnessUpdatesCheckResult);
+// Stops an update that is waiting or running. One that already ended is left as it is.
+method!(HarnessUpdatesCancel, "harness_updates.cancel", Some(Scope::NetworkAdmin), HarnessUpdateParams, HarnessUpdate);
+
 /// Sent with the whole list whenever a harness's update record changes: a version check found a newer
 /// version, or an update started, waited or finished.
 pub const HARNESS_UPDATES_CHANGED_NOTIFICATION: &str = "harness_updates.changed";
@@ -9817,6 +9829,8 @@ registry!(
     ThreadsSwitchContinue,
     HarnessUpdatesList,
     HarnessUpdatesRun,
+    HarnessUpdatesCheck,
+    HarnessUpdatesCancel,
     HarnessUpdatesRunAll,
     HelperModelsHealth,
     DaemonUpdateStatusMethod,

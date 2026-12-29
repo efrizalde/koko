@@ -2144,6 +2144,7 @@ async fn harness_updates_wait_for_turns_and_block_new_sends_during_installation(
         thread.status = status;
         host.state.store.thread_upsert(&thread).unwrap();
         assert!(host.state.orchestrator.idle_harness_for_update(thread.provider.kind).await.unwrap().is_none());
+        assert_eq!(host.state.orchestrator.running_chats(thread.provider.kind).unwrap(), 1);
     }
     thread.status = ThreadStatus::Idle;
     host.state.store.thread_upsert(&thread).unwrap();

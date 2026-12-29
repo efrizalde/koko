@@ -5255,6 +5255,8 @@ export const QUEUE_EDIT_LOCK_FEATURE = "queue.edit_lock.v1";
 export const QUEUE_HOLD_FEATURE = "queue.hold.v1";
 /** The daemon pauses one queued follow-up on its own (`queue.set_paused`, `QueuedMessage.paused`). */
 export const QUEUE_PAUSE_FEATURE = "queue.pause.v1";
+/** `harness_updates.check` (ask every release feed now) and `harness_updates.cancel` (stop a waiting or running update). */
+export const HARNESS_UPDATE_CONTROL_FEATURE = "harness.update.control.v1";
 /** The daemon hands a Pal chat's queued message into the running turn itself. */
 export const PAL_QUEUE_JOIN_FEATURE = "pals.queue.join.v1";
 /** The daemon supports tagging Pals in regular threads (`threads.pal.stop`, `threads.pal.retry`, consultation events). */
@@ -8434,6 +8436,8 @@ export interface Methods {
   "picker.refusals": [{ provider: ProviderInstance; project_id?: string; session_id?: string }, PickerRefusals];
   "harness_updates.list": [Empty, { updates: HarnessUpdate[] }];
   "harness_updates.run": [{ kind: ProviderKind }, HarnessUpdate];
+  "harness_updates.check": [Empty, HarnessUpdatesCheckResult];
+  "harness_updates.cancel": [{ kind: ProviderKind }, HarnessUpdate];
   "harness_updates.run_all": [HarnessUpdatesRunAllParams, HarnessUpdatesRunAllResult];
   "helper_models.health": [Empty, HelperHealthResult];
   "daemon_update.status": [Empty, DaemonUpdate];
@@ -9049,10 +9053,20 @@ export interface HarnessUpdate {
   install?: HarnessInstall;
   /** When the version check last asked the feed. */
   latest_checked_at?: DateTime;
+  /** When the updater that is running now started. Absent unless `status` is `updating`, and from older daemons. */
+  started_at?: DateTime;
+  /** How far the running step is, for an updater that prints a percentage. */
+  progress_percent?: number;
+}
+
+/** `harness_updates.check`: `unreachable` names the harnesses whose release feed did not answer. */
+export interface HarnessUpdatesCheckResult {
+  updates: HarnessUpdate[];
+  unreachable?: ProviderKind[];
 }
 
 /** How a harness was installed on a machine. */
-export type HarnessInstall = "native" | "standalone" | "script" | "npm" | "homebrew" | "version_manager" | "other";
+export type HarnessInstall = "native" | "standalone" | "script" | "npm" | "homebrew" | "scoop" | "version_manager" | "other";
 
 /** `harness_updates.changed`: the whole list, after any record changed. */
 export const HARNESS_UPDATES_CHANGED_NOTIFICATION = "harness_updates.changed";

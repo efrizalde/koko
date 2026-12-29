@@ -5,7 +5,6 @@ import { AntigravitySetup } from './Antigravity.tsx'
 import { MuseSetup } from './Muse.tsx'
 import { CompactionSection } from './Compaction.tsx'
 import { HelperHealthNotice } from './HelperHealth.tsx'
-import { CursorAccountSection, useCursorSetup } from './Cursor.tsx'
 import { InstalledAgents } from './InstalledAgents.tsx'
 import { DiagnosticsSection } from './Diagnostics.tsx'
 import { daemonUpdateSpoken } from './daemonUpdateSpoken.ts'
@@ -205,12 +204,13 @@ export function Agents({ page }: { page: AgentPage }) {
 function ProviderList() {
   const { settings: s } = useSettings()
   const providers = useNav((s) => s.providers)
-  const cursor = useCursorSetup()
+  // One check covers the page: the added agents below read again after it.
+  const [checks, setChecks] = useState(0)
   if (!s) return null
   return <>
-    <InstalledAgents providers={selectableProviders(providers).filter((p) => p.kind !== 'acp')} customBinary={(kind) => !!s.providers[kind]?.binary} cursor={cursor} />
-    <AcpAgents />
-    <CursorAccountSection setup={cursor} />
+    {/* Cursor is Grok Build now. Chats that began on it keep its sign-in in Accounts. */}
+    <InstalledAgents providers={providers.filter((p) => p.kind !== 'acp' && p.kind !== 'cursor')} customBinary={(kind) => !!s.providers[kind]?.binary} onRefresh={() => setChecks((n) => n + 1)} />
+    <AcpAgents checks={checks} />
     <AntigravitySetup />
     <MuseSetup />
   </>

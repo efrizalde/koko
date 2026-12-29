@@ -112,6 +112,10 @@ expression: scopes
   - "orchestration:read"
 - - harness_updates.run
   - "network:admin"
+- - harness_updates.check
+  - "orchestration:operate"
+- - harness_updates.cancel
+  - "network:admin"
 - - harness_updates.run_all
   - "network:admin"
 - - helper_models.health

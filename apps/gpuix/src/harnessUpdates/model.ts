@@ -15,6 +15,8 @@ export interface UpdateRow {
   text: string
   /** Waiting for its agents to be idle, or updating: the row stays, with a busy button, until the new version is in. */
   busy: boolean
+  /** How far a running update is, when its updater says so. */
+  percent?: number
   /** The last attempt did not finish. */
   failed: boolean
 }
@@ -25,7 +27,8 @@ export const FAILED_UPDATE_LINE = 'The last update didn’t finish. Try again, o
 const waiting = (record: HarnessUpdate) => record.status === 'waiting' || record.status === 'updating'
 
 const newer = (record: HarnessUpdate, dismissed: Dismissed) =>
-  !!record.update_available && !!record.latest_version && dismissed[record.kind] !== record.latest_version
+  // Cursor's chats run on the SDK Koko pins, and new ones on Grok Build: its CLI has nothing to update here.
+  record.kind !== 'cursor' && !!record.update_available && !!record.latest_version && dismissed[record.kind] !== record.latest_version
 
 /**
  * The harness rows of the rail's update card. Automatic updates install on their own, so they need none. A row that was
@@ -35,7 +38,7 @@ export function updateRows(records: readonly HarnessUpdate[], dismissed: Dismiss
   if (autoUpdate) return []
   return records.filter((record) => newer(record, dismissed)).map((record) => {
     const name = AGENT_NAMES[record.kind] ?? record.kind
-    return { kind: record.kind, name, text: `${name} ${record.latest_version} is out`, busy: waiting(record), failed: record.status === 'failed' }
+    return { kind: record.kind, name, text: `${name} ${record.latest_version} is out`, busy: waiting(record), failed: record.status === 'failed', ...(record.progress_percent === undefined ? {} : { percent: record.progress_percent }) }
   })
 }
 
@@ -54,7 +57,8 @@ export function dismiss(records: readonly HarnessUpdate[], dismissed: Dismissed,
 /** The version to show for an installed harness: the number from its `--version` line. */
 export function shortVersion(line: string | null | undefined): string | null {
   if (!line) return null
-  const token = line.split(/[\s(),]+/).map((part) => part.replace(/^rust-v/, '').replace(/^v(?=\d)/, '')).find((part) => /^\d+\.\d/.test(part))
+  // Grok Build counts its unified CLI apart from what it publishes, and names both: the published one is what its feed offers.
+  const token = (/\bpublic (\d.*)/.exec(line)?.[1] ?? line).split(/[\s(),/]+/).map((part) => part.replace(/^rust-v/, '').replace(/^v(?=\d)/, '')).find((part) => /^\d+\.\d/.test(part))
   return token ?? null
 }
 
@@ -144,7 +148,7 @@ export function updateResultLines(before: readonly HarnessUpdate[], after: reado
       lines.push({
         text: `${name} update didn’t finish. Try again, or run the updater in your terminal.`,
         kinds: [record.kind],
-        settingsOwnsKinds: record.update_available && record.latest_version ? [] : [record.kind],
+        settingsOwnsKinds: [record.kind],
         updated: [],
       })
     } else if (record.status === 'unsupported') {
