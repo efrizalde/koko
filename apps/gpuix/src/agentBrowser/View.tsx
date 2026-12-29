@@ -124,7 +124,7 @@ function Pointer({ view, page }: { view: BrowserView; page: Box }) {
   }, [px, py, !!view.point, view.action])
   const x = clamp(px) * page.width, y = clamp(py) * page.height
   // The page shrinks in the corner preview, so the cursor shrinks with it instead of covering the label it points at.
-  const size = Math.max(14, Math.min(24, page.width / 20))
+  const size = Math.max(14, Math.min(24, page.width / 24))
   const cursor = { position: 'absolute', left: x - size / 12, top: y - size / 12, width: size, height: size, pointerEvents: 'none' } as const
   return <>
     {ring && <Ripple key={`${x},${y},${view.action}`} x={x} y={y} onDone={() => setRing(false)} />}
