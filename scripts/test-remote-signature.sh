@@ -29,6 +29,11 @@ sh "$script" --version v1.2.3
 grep -Fq '/releases/download/v1.2.3/' "$root/calls"
 sh "$script" --version v1.2.3-dev.1
 grep -Fq '/releases/download/v1.2.3-dev.1/' "$root/calls"
+sh "$script" --version nightly-v1.2.4-nightly.20261221.1
+grep -Fq '/releases/download/nightly-v1.2.4-nightly.20261221.1/' "$root/calls"
+sh "$script" --version 1.2.4-nightly.20261221.1
+grep -Fq '/releases/download/nightly-v1.2.4-nightly.20261221.1/' "$root/calls"
+if sh "$script" --version release-v1.2.4-nightly.20261221.1; then echo 'stable nightly version accepted' >&2; exit 1; fi
 if sh "$script" --version staging-v1.2.3; then echo 'staging tag accepted' >&2; exit 1; fi
 printf bad > "$root/sig"
 if sh "$script" --version 1.2.3; then echo 'invalid signature accepted' >&2; exit 1; fi

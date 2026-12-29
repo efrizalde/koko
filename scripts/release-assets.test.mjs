@@ -48,3 +48,13 @@ test('a missing SBOM or integrity manifest blocks publication', () => {
     'integrity.json.koko.sig',
   ])
 })
+
+test('a dated nightly gates on its prerelease asset names and nightly feed only', () => {
+  const version = '0.3.9-nightly.20261221.1'
+  const expected = expectedAssets(version, { apk: true, channel: 'nightly' })
+  assert.ok(expected.includes(`koko-gpuix_${version}_x64-setup.exe`))
+  assert.ok(expected.includes(`koko-mobile_${version}.apk`))
+  assert.ok(expected.includes('latest-nightly.json'))
+  assert.ok(!expected.includes('latest.json'))
+  assert.equal(checkAssets(version, expected, { apk: true, channel: 'nightly' }), expected.length)
+})

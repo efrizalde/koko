@@ -1,0 +1,734 @@
+Daily nightly workflow changes. The automation token has no workflow scope,
+so these files travel as a patch inside the pull request instead of a push.
+
+Apply on this branch with a workflow-scope token, then commit and push:
+
+  git apply scripts/nightly-automation.patch
+  rm scripts/nightly-automation.patch
+  git add -A
+  git commit
+  git push
+
+The patch adds .github/workflows/nightly.yml (daily schedule plus manual
+dispatch, tags main, dispatches Release on the nightly tag), lets Release
+run from workflow_dispatch on a tag, stamps the dated nightly version in
+every build job, publishes the Dev feed manifest after each nightly
+release (the fixed dev-feed prerelease asset latest-nightly.json that
+Dev clients read, replaced by scripts/publish-dev-feed.mjs, never
+Latest, stable untouched), updates the check-release-ci guard for that
+step, and updates scripts/release-workflow.patch so
+node scripts/check-release-workflow.mjs still matches dist output.
+Stable releases stay manual. Nothing here schedules a stable tag.
+
+diff --git a/.github/workflows/android.yml b/.github/workflows/android.yml
+index d7fb0cd9..c6bf2d2a 100644
+--- a/.github/workflows/android.yml
++++ b/.github/workflows/android.yml
+@@ -61,24 +61,28 @@ jobs:
+         run: |
+           set -euo pipefail
+           archs="${INPUT_ARCHS:-arm64-v8a,armeabi-v7a}"
++          # A tag ref decides the channel however the run started: the daily
++          # nightly dispatches the Release workflow on its tag, so this
++          # reusable workflow sees workflow_dispatch on a nightly tag.
++          if [ "$REF_TYPE" = tag ]; then
++            case "$REF_NAME" in
++              release-v*|nightly-v*)
++                echo "channel=release" >> "$GITHUB_OUTPUT"
++                echo "env_name=koko-android-release-signing" >> "$GITHUB_OUTPUT"
++                ;;
++              staging-v*)
++                echo "channel=staging" >> "$GITHUB_OUTPUT"
++                echo "env_name=koko-android-staging-signing" >> "$GITHUB_OUTPUT"
++                ;;
++              *)
++                echo "Unsupported tag: $REF_NAME" >&2
++                exit 1
++                ;;
++            esac
++            echo "architectures=$archs" >> "$GITHUB_OUTPUT"
++            exit 0
++          fi
+           case "$EVENT_NAME" in
+-            push)
+-              test "$REF_TYPE" = tag
+-              case "$REF_NAME" in
+-                release-v*|nightly-v*)
+-                  echo "channel=release" >> "$GITHUB_OUTPUT"
+-                  echo "env_name=koko-android-release-signing" >> "$GITHUB_OUTPUT"
+-                  ;;
+-                staging-v*)
+-                  echo "channel=staging" >> "$GITHUB_OUTPUT"
+-                  echo "env_name=koko-android-staging-signing" >> "$GITHUB_OUTPUT"
+-                  ;;
+-                *)
+-                  echo "Unsupported tag: $REF_NAME" >&2
+-                  exit 1
+-                  ;;
+-              esac
+-              ;;
+             workflow_dispatch)
+               ch="${INPUT_CHANNEL:-staging}"
+               echo "channel=$ch" >> "$GITHUB_OUTPUT"
+@@ -110,6 +114,8 @@ jobs:
+       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+         with:
+           node-version: 22
++      - name: Stamp the nightly version
++        run: node scripts/stamp-nightly-version.mjs
+       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+         with:
+           distribution: temurin
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index b22b3fe8..13544e9d 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -158,7 +158,7 @@ jobs:
+         with:
+           node-version: 22
+       - name: Release gate and updater manifest regression tests
+-        run: node --test scripts/ci-paths.test.mjs scripts/check-release-ci.test.mjs scripts/report-flaky-tests.test.mjs scripts/updater-manifest.test.mjs scripts/release-tag.test.mjs scripts/check-release-protection.test.mjs
++        run: node --test scripts/ci-paths.test.mjs scripts/check-release-ci.test.mjs scripts/report-flaky-tests.test.mjs scripts/updater-manifest.test.mjs scripts/release-tag.test.mjs scripts/check-release-protection.test.mjs scripts/stamp-nightly-version.test.mjs scripts/release-assets.test.mjs scripts/release-sbom.test.mjs scripts/publish-dev-feed.test.mjs
+       - name: Verify the remote installer's pinned archive and signature
+         run: sh scripts/test-remote-signature.sh
+       - name: Install verified cargo-dist
+diff --git a/.github/workflows/desktop.yml b/.github/workflows/desktop.yml
+index f8261921..1e0815d6 100644
+--- a/.github/workflows/desktop.yml
++++ b/.github/workflows/desktop.yml
+@@ -35,6 +35,8 @@ jobs:
+         with:
+           fetch-depth: 0
+           persist-credentials: false
++      - name: Stamp the nightly version
++        run: node scripts/stamp-nightly-version.mjs
+       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+         with:
+           bun-version: 1.4.3
+@@ -57,7 +59,7 @@ jobs:
+     # addon is cross-built on the arm64 runner; its load check runs under
+     # Rosetta.
+     name: bundle (gpuix ${{ matrix.target }})
+-    if: github.event_name == 'push' && github.ref_type == 'tag' && (startsWith(github.ref_name, 'release-v') || startsWith(github.ref_name, 'nightly-v'))
++    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && (startsWith(github.ref_name, 'release-v') || startsWith(github.ref_name, 'nightly-v'))
+     strategy:
+       fail-fast: false
+       matrix:
+@@ -82,6 +84,8 @@ jobs:
+       PYTHONUTF8: "1"
+     steps:
+       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++      - name: Stamp the nightly version
++        run: node scripts/stamp-nightly-version.mjs
+       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+         with:
+           name: artifacts-daemon-compatibility
+@@ -151,7 +155,7 @@ jobs:
+     # then simply has no `linux-x86_64-gpuix` entry (scripts/updater-manifest.mjs
+     # skips a missing AppImage). It runs whatever `gpuix-wpe` did, so a failed
+     # WPE build fails this job instead of skipping it.
+-    if: github.event_name == 'push' && github.ref_type == 'tag' && (startsWith(github.ref_name, 'release-v') || startsWith(github.ref_name, 'nightly-v'))
++    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && (startsWith(github.ref_name, 'release-v') || startsWith(github.ref_name, 'nightly-v'))
+     continue-on-error: true
+     name: bundle (gpuix x86_64-unknown-linux-gnu)
+     runs-on: ubuntu-22.04
+@@ -172,6 +176,8 @@ jobs:
+       PYTHONUTF8: "1"
+     steps:
+       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++      - name: Stamp the nightly version
++        run: node scripts/stamp-nightly-version.mjs
+       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+         with:
+           name: artifacts-daemon-compatibility
+@@ -268,7 +274,7 @@ jobs:
+     # beta handling once this job has shipped cleanly.
+     continue-on-error: true
+     name: bundle (gpuix x86_64-pc-windows-msvc)
+-    if: github.event_name == 'push' && github.ref_type == 'tag' && (startsWith(github.ref_name, 'release-v') || startsWith(github.ref_name, 'nightly-v'))
++    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && (startsWith(github.ref_name, 'release-v') || startsWith(github.ref_name, 'nightly-v'))
+     runs-on: windows-2022
+     environment: koko-desktop-release-signing
+     timeout-minutes: 120
+@@ -291,6 +297,8 @@ jobs:
+           git config --global core.longpaths true
+           git config --global core.autocrlf false
+       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++      - name: Stamp the nightly version
++        run: node scripts/stamp-nightly-version.mjs
+       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+         with:
+           name: artifacts-daemon-compatibility
+diff --git a/.github/workflows/nightly.yml b/.github/workflows/nightly.yml
+new file mode 100644
+index 00000000..d1a5da19
+--- /dev/null
++++ b/.github/workflows/nightly.yml
+@@ -0,0 +1,94 @@
++# Daily nightly prerelease from main.
++#
++# Plans today's dated nightly tag (nightly-vX.Y.Z-nightly.YYYYMMDD.N) from
++# the workspace version and existing tags, tags the main commit, and
++# dispatches the Release workflow on that tag. A tag pushed with the
++# workflow token cannot trigger Release by itself, so the dispatch is what
++# starts the build; dispatching Release on a branch fails its tag
++# validation. Stable releases are never scheduled here.
++name: Nightly
++
++on:
++  schedule:
++    # 00:00 Asia/Jakarta. The version date is the Asia/Jakarta date.
++    - cron: '0 17 * * *'
++  workflow_dispatch:
++    inputs:
++      force:
++        description: Tag and build even when main has not moved since the newest nightly
++        required: false
++        type: boolean
++        default: false
++
++permissions:
++  contents: write
++  actions: write
++
++concurrency:
++  group: nightly
++  cancel-in-progress: false
++
++jobs:
++  nightly:
++    if: github.ref == 'refs/heads/main'
++    runs-on: ubuntu-24.04
++    timeout-minutes: 15
++    env:
++      GH_TOKEN: ${{ github.token }}
++      GH_REPO: ${{ github.repository }}
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          fetch-depth: 0
++          fetch-tags: true
++      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
++        with:
++          node-version: 22
++      - id: plan
++        env:
++          FORCE: ${{ inputs.force }}
++        shell: bash
++        run: |
++          set -euo pipefail
++          if [ "$FORCE" = "true" ]; then
++            node scripts/release-tag.mjs nightly-plan --force
++          else
++            node scripts/release-tag.mjs nightly-plan
++          fi
++      - name: Tag main and dispatch the nightly release
++        if: steps.plan.outputs.skip != 'true'
++        env:
++          TAG: ${{ steps.plan.outputs.tag }}
++          VERSION: ${{ steps.plan.outputs.version }}
++          COMMIT: ${{ steps.plan.outputs.commit }}
++        shell: bash
++        run: |
++          set -euo pipefail
++          git config user.name 'github-actions[bot]'
++          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
++          git tag -a "$TAG" -m "Koko $VERSION" "$COMMIT"
++          git push origin "refs/tags/$TAG"
++          gh workflow run release.yml --ref "$TAG"
++          echo "Tagged $TAG at $COMMIT and dispatched Release on it." >> "$GITHUB_STEP_SUMMARY"
++      - name: Dispatch a tagged nightly that never published
++        # An earlier run may have tagged main and then failed before the
++        # dispatch. If that tag has no release and no Release run is active,
++        # dispatch it now instead of skipping forever.
++        if: steps.plan.outputs.skip == 'true' && steps.plan.outputs.tag != ''
++        env:
++          TAG: ${{ steps.plan.outputs.tag }}
++        shell: bash
++        run: |
++          set -euo pipefail
++          if gh release view "$TAG" >/dev/null 2>&1; then
++            echo "$TAG is already published; nothing to do." >> "$GITHUB_STEP_SUMMARY"
++            exit 0
++          fi
++          active="$(gh run list --workflow release.yml --branch "$TAG" --limit 20 \
++            --json status --jq '[.[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending" or .status == "requested")] | length')"
++          if [ "$active" != "0" ]; then
++            echo "A Release run for $TAG is already active; nothing to do." >> "$GITHUB_STEP_SUMMARY"
++            exit 0
++          fi
++          gh workflow run release.yml --ref "$TAG"
++          echo "Dispatched Release on the unpublished $TAG." >> "$GITHUB_STEP_SUMMARY"
+diff --git a/.github/workflows/release-assets.yml b/.github/workflows/release-assets.yml
+index 3285c302..dea7bda1 100644
+--- a/.github/workflows/release-assets.yml
++++ b/.github/workflows/release-assets.yml
+@@ -9,7 +9,7 @@ permissions:
+ 
+ jobs:
+   check:
+-    if: github.event_name == 'push' && github.ref_type == 'tag'
++    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag'
+     runs-on: ubuntu-24.04
+     steps:
+       - name: Verify published asset inventory
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+index 4c07c8c2..c3a2124d 100644
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -13,7 +13,12 @@ on:
+     tags:
+       - 'release-v[0-9]+.[0-9]+.[0-9]+'
+       - 'nightly-v[0-9]+.[0-9]+.[0-9]+'
++      - 'nightly-v[0-9]+.[0-9]+.[0-9]+-nightly.[0-9]+.[0-9]+'
+       - 'staging-v[0-9]+.[0-9]+.[0-9]+'
++  # The Nightly workflow tags main with the workflow token, which cannot
++  # trigger this workflow by tag push, so it dispatches this workflow on the
++  # nightly tag instead. Dispatching on a branch fails tag validation.
++  workflow_dispatch:
+ 
+ jobs:
+   plan:
+@@ -44,6 +49,11 @@ jobs:
+         env:
+           KOKO_RELEASE_PROTECTION_WAIVER: ${{ vars.KOKO_RELEASE_PROTECTION_WAIVER }}
+         run: node scripts/check-release-protection.mjs
++      - name: Stamp the nightly version
++        # Dated nightlies tag main without a bump commit; stamp the prerelease
++        # version into this checkout so builds and manifests carry it. Other
++        # tags are left untouched.
++        run: node scripts/stamp-nightly-version.mjs
+       - name: Install dist
+         # we specify bash to get pipefail; it guards against the `curl` command
+         # failing. otherwise `sh` won't catch that `curl` returned non-0
+@@ -101,6 +111,14 @@ jobs:
+         with:
+           persist-credentials: false
+           submodules: recursive
++      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
++        with:
++          node-version: 22
++      - name: Stamp the nightly version
++        # Dated nightlies tag main without a bump commit; stamp the prerelease
++        # version into this checkout so builds and manifests carry it. Other
++        # tags are left untouched.
++        run: node scripts/stamp-nightly-version.mjs
+       - name: Install Rust non-interactively if not already installed
+         if: ${{ matrix.container }}
+         run: |
+@@ -176,6 +194,14 @@ jobs:
+         with:
+           persist-credentials: false
+           submodules: recursive
++      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
++        with:
++          node-version: 22
++      - name: Stamp the nightly version
++        # Dated nightlies tag main without a bump commit; stamp the prerelease
++        # version into this checkout so builds and manifests carry it. Other
++        # tags are left untouched.
++        run: node scripts/stamp-nightly-version.mjs
+       - name: Install cached dist
+         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+         with:
+@@ -281,6 +307,11 @@ jobs:
+       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+         with:
+           node-version: 22
++      - name: Stamp the nightly version
++        # Dated nightlies tag main without a bump commit; stamp the prerelease
++        # version into this checkout so builds and manifests carry it. Other
++        # tags are left untouched.
++        run: node scripts/stamp-nightly-version.mjs
+       - name: Generate release notes and manifests
+         shell: bash
+         run: |
+@@ -335,6 +366,15 @@ jobs:
+           done
+           [[ "$kind" == commit && "$object" == "$RELEASE_COMMIT" ]]
+           gh release create "$tag" --verify-tag --target "$RELEASE_COMMIT" "${flags[@]}" --title "$tag" --notes-file "$RUNNER_TEMP/release-notes.md" target/distrib/*
++      - name: Publish the Dev feed manifest
++        # Dev clients read the fixed dev-feed prerelease asset. Replace it
++        # with this nightly manifest, creating the prerelease when absent.
++        # Stable never runs this step and latest.json stays untouched.
++        if: needs.plan.outputs.channel == 'nightly'
++        env:
++          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
++        shell: bash
++        run: node scripts/publish-dev-feed.mjs --tag "$GITHUB_REF_NAME" --manifest target/distrib/latest-nightly.json --commit "$RELEASE_COMMIT"
+ 
+   custom-release-assets:
+     needs: host
+diff --git a/scripts/check-release-ci.test.mjs b/scripts/check-release-ci.test.mjs
+index 20473914..56716a91 100644
+--- a/scripts/check-release-ci.test.mjs
++++ b/scripts/check-release-ci.test.mjs
+@@ -330,11 +330,14 @@ test('nightly is never Latest and stable and nightly use the same signed publish
+   assert.match(host, /release\) flags=\(--latest=true\)/)
+   assert.match(host, /nightly\) flags=\(--prerelease --latest=false\)/)
+   assert.match(host, /Sign release assets[\s\S]*Attest release assets[\s\S]*gh release create .*--notes-file/)
+-  // The Dev feed step travels in scripts/nightly-automation.patch until a
+-  // workflow-scope token applies it. That patch replaces this guard with
+-  // assertions that the nightly host job publishes dev-feed. Until then
+-  // the checked-in workflow must not mention the feed at all.
+-  assert.doesNotMatch(readWorkflow('release.yml'), /dev-feed|latest-dev\.json/)
++  // Dev clients subscribe to the fixed dev-feed prerelease asset. The
++  // nightly host job replaces it after creating the nightly release, and
++  // no other job or channel touches the feed. The legacy latest-dev.json
++  // name never comes back.
++  assert.match(host, /gh release create[\s\S]*Publish the Dev feed manifest[\s\S]*?if: needs\.plan\.outputs\.channel == 'nightly'[\s\S]*?publish-dev-feed\.mjs --tag "\$GITHUB_REF_NAME" --manifest target\/distrib\/latest-nightly\.json/)
++  assert.equal(readWorkflow('release.yml').match(/publish-dev-feed\.mjs/g).length, 1)
++  assert.doesNotMatch(readWorkflow('release.yml'), /latest-dev\.json/)
++  assert.match(readWorkflow('ci.yml'), /scripts\/publish-dev-feed\.test\.mjs/)
+ })
+ 
+ 
+@@ -345,7 +348,7 @@ test('publication lock covers baseline selection, signing and creation; only rel
+   assert.match(jobs.host, /release-tag\.mjs notes[\s\S]*updater-manifest\.mjs[\s\S]*Sign release assets[\s\S]*gh release create/)
+   assert.doesNotMatch(jobs.plan, /release-tag\.mjs notes/)
+   const desktop = readWorkflow('desktop.yml')
+-  assert.doesNotMatch(desktop, /workflow_dispatch|secrets: inherit/)
++  assert.doesNotMatch(desktop, /^\s+workflow_dispatch:|secrets: inherit/m)
+   const required = new Map([
+     ['TAURI_SIGNING_PRIVATE_KEY', 'true'],
+     ['TAURI_SIGNING_PRIVATE_KEY_PASSWORD', 'false'],
+@@ -360,6 +363,22 @@ test('publication lock covers baseline selection, signing and creation; only rel
+   assert.equal(signing.length, 3)
+   for (const job of signing) {
+     assert.match(job, /environment: koko-desktop-release-signing/)
+-    assert.match(job, /github\.event_name == 'push' && github\.ref_type == 'tag'/)
++    assert.match(job, /\(github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'\) && github\.ref_type == 'tag'/)
+   }
+ })
++
++test('the daily nightly schedules only a nightly tag dispatch, never a stable release', () => {
++  const nightly = readWorkflow('nightly.yml')
++  assert.match(nightly, /schedule:[\s\S]*?- cron: '0 17 \* \* \*'/)
++  assert.match(nightly, /workflow_dispatch:/)
++  assert.match(nightly, /release-tag\.mjs nightly-plan/)
++  assert.match(nightly, /gh workflow run release\.yml --ref "\$TAG"/)
++  assert.doesNotMatch(nightly, /release-v|latest\.json/)
++  const release = readWorkflow('release.yml')
++  assert.match(release, /'nightly-v\[0-9\]\+\.\[0-9\]\+\.\[0-9\]\+-nightly\.\[0-9\]\+\.\[0-9\]\+'/)
++  assert.match(release, /^\s+workflow_dispatch:$/m)
++  // Every job that builds or publishes stamps the dated nightly version.
++  assert.equal(release.match(/stamp-nightly-version\.mjs/g).length, 4)
++  assert.equal(readWorkflow('desktop.yml').match(/stamp-nightly-version\.mjs/g).length, 4)
++  assert.equal(readWorkflow('android.yml').match(/stamp-nightly-version\.mjs/g).length, 1)
++})
+diff --git a/scripts/release-workflow.patch b/scripts/release-workflow.patch
+index 0b096247..d26546de 100644
+--- a/scripts/release-workflow.patch
++++ b/scripts/release-workflow.patch
+@@ -1,6 +1,6 @@
+ --- a/.github/workflows/release.yml
+ +++ b/.github/workflows/release.yml
+-@@ -3,83 +3,64 @@
++@@ -3,83 +3,74 @@
+  # Copyright 2022-2024, axodotdev
+  # SPDX-License-Identifier: MIT or Apache-2.0
+  #
+@@ -18,7 +18,8 @@
+  name: Release
+  permissions:
+ -  "contents": "write"
+--
+++  contents: read
++ 
+ -# This task will run whenever you push a git tag that looks like a version
+ -# like "1.0.0", "v0.1.0-prerelease.1", "my-app/0.1.0", "releases/v1.0.0", etc.
+ -# Various formats will be parsed into a VERSION and an optional PACKAGE_NAME, where
+@@ -40,8 +41,6 @@
+ -#
+ -# If there's a prerelease-style suffix to the version, then the release(s)
+ -# will be marked as a prerelease.
+-+  contents: read
+-+
+  on:
+ -  pull_request:
+    push:
+@@ -49,7 +48,12 @@
+ -      - '**[0-9]+.[0-9]+.[0-9]+*'
+ +      - 'release-v[0-9]+.[0-9]+.[0-9]+'
+ +      - 'nightly-v[0-9]+.[0-9]+.[0-9]+'
+++      - 'nightly-v[0-9]+.[0-9]+.[0-9]+-nightly.[0-9]+.[0-9]+'
+ +      - 'staging-v[0-9]+.[0-9]+.[0-9]+'
+++  # The Nightly workflow tags main with the workflow token, which cannot
+++  # trigger this workflow by tag push, so it dispatches this workflow on the
+++  # nightly tag instead. Dispatching on a branch fails tag validation.
+++  workflow_dispatch:
+  
+  jobs:
+ -  # Run 'dist plan' (or host) to determine what tasks we need to do
+@@ -84,6 +88,11 @@
+ +        env:
+ +          KOKO_RELEASE_PROTECTION_WAIVER: ${{ vars.KOKO_RELEASE_PROTECTION_WAIVER }}
+ +        run: node scripts/check-release-protection.mjs
+++      - name: Stamp the nightly version
+++        # Dated nightlies tag main without a bump commit; stamp the prerelease
+++        # version into this checkout so builds and manifests carry it. Other
+++        # tags are left untouched.
+++        run: node scripts/stamp-nightly-version.mjs
+        - name: Install dist
+          # we specify bash to get pipefail; it guards against the `curl` command
+          # failing. otherwise `sh` won't catch that `curl` returned non-0
+@@ -101,20 +110,19 @@
+ -      # (PRs run on the *source* but secrets are usually on the *target* -- that's *good*
+ -      # but also really annoying to build CI around when it needs secrets to work right.)
+        - id: plan
+--        run: |
+--          dist ${{ (!github.event.pull_request && format('host --steps=create --tag={0}', github.ref_name)) || 'plan' }} --output-format=json > plan-dist-manifest.json
+--          echo "dist ran successfully"
+--          cat plan-dist-manifest.json
+ +        env:
+ +          DIST_TAG_FLAG: ${{ steps.tag.outputs.tag-flag }}
+ +        shell: bash
+-+        run: |
++         run: |
++-          dist ${{ (!github.event.pull_request && format('host --steps=create --tag={0}', github.ref_name)) || 'plan' }} --output-format=json > plan-dist-manifest.json
++-          echo "dist ran successfully"
++-          cat plan-dist-manifest.json
+ +          dist plan "$DIST_TAG_FLAG" --output-format=json > plan-dist-manifest.json
+ +          jq -e '.ci.github.artifacts_matrix.include | length > 0' plan-dist-manifest.json >/dev/null
+            echo "manifest=$(jq -c "." plan-dist-manifest.json)" >> "$GITHUB_OUTPUT"
+        - name: "Upload dist-manifest.json"
+          uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+-@@ -93,7 +74,7 @@
++@@ -93,7 +84,7 @@
+      # Let the initial task tell us to not run (currently very blunt)
+      needs:
+        - plan
+@@ -123,7 +131,19 @@
+      strategy:
+        fail-fast: false
+        # Target platforms/runners are computed by dist in create-release.
+-@@ -124,7 +105,7 @@
++@@ -120,11 +111,19 @@
++         with:
++           persist-credentials: false
++           submodules: recursive
+++      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+++        with:
+++          node-version: 22
+++      - name: Stamp the nightly version
+++        # Dated nightlies tag main without a bump commit; stamp the prerelease
+++        # version into this checkout so builds and manifests carry it. Other
+++        # tags are left untouched.
+++        run: node scripts/stamp-nightly-version.mjs
++       - name: Install Rust non-interactively if not already installed
+          if: ${{ matrix.container }}
+          run: |
+            if ! command -v cargo > /dev/null 2>&1; then
+@@ -132,7 +152,7 @@
+              echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+            fi
+        - name: "Cache cargo builds"
+-@@ -133,7 +114,7 @@
++@@ -133,7 +132,7 @@
+            "save-if": false
+            "shared-key": "dist-${{ join(matrix.targets, '-') }}"
+        - name: Install dist
+@@ -141,7 +161,7 @@
+        # Get the dist-manifest
+        - name: Fetch local artifacts
+          uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+-@@ -173,11 +154,9 @@
++@@ -173,13 +172,11 @@
+    custom-release-ci:
+      needs:
+        - plan
+@@ -150,13 +170,29 @@
+      with:
+ -      plan: ${{ needs.plan.outputs.val }}
+ -    secrets: inherit
+--    permissions:
+--      "actions": "read"
+ +      commit: ${{ needs.plan.outputs.commit }}
+-+    permissions:
++     permissions:
++-      "actions": "read"
+ +      "actions": "write"
+        "contents": "read"
+-@@ -230,36 +209,61 @@
++ 
++   # Build and package all the platform-agnostic(ish) things
++@@ -197,6 +194,14 @@
++         with:
++           persist-credentials: false
++           submodules: recursive
+++      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+++        with:
+++          node-version: 22
+++      - name: Stamp the nightly version
+++        # Dated nightlies tag main without a bump commit; stamp the prerelease
+++        # version into this checkout so builds and manifests carry it. Other
+++        # tags are left untouched.
+++        run: node scripts/stamp-nightly-version.mjs
++       - name: Install cached dist
++         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
++         with:
++@@ -230,36 +235,61 @@
+              ${{ steps.cargo-dist.outputs.paths }}
+              ${{ env.BUILD_MANIFEST_NAME }}
+  
+@@ -225,19 +261,22 @@
+            submodules: recursive
+        - name: Install cached dist
+          uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+-@@ -274,66 +277,111 @@
++@@ -274,66 +304,125 @@
+            pattern: artifacts-*
+            path: target/distrib/
+            merge-multiple: true
+ -      - id: host
+--        shell: bash
+--        run: |
+ +      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+ +        with:
+ +          node-version: 22
+++      - name: Stamp the nightly version
+++        # Dated nightlies tag main without a bump commit; stamp the prerelease
+++        # version into this checkout so builds and manifests carry it. Other
+++        # tags are left untouched.
+++        run: node scripts/stamp-nightly-version.mjs
+ +      - name: Generate release notes and manifests
+-+        shell: bash
+-+        run: |
++         shell: bash
++         run: |
+ +          set -euo pipefail
+ +          node scripts/release-tag.mjs notes "$RUNNER_TEMP/release-notes.md"
+ +          node scripts/updater-manifest.mjs --tag "$GITHUB_REF_NAME" --dist target/distrib --notes-file "$RUNNER_TEMP/release-notes.md"
+@@ -259,9 +298,6 @@
+ -          path: artifacts
+ -          merge-multiple: true
+ -      - name: Cleanup
+--        run: |
+--          # Remove the granular manifests
+--          rm -f artifacts/*-dist-manifest.json
+ +          rm -f target/distrib/*-dist-manifest.json
+ +          node scripts/release-tag.mjs manifest dist-manifest.json "$RUNNER_TEMP/release-notes.md"
+ +          cp dist-manifest.json target/distrib/dist-manifest.json
+@@ -274,7 +310,9 @@
+ +        env:
+ +          RELEASE_SIGNING_KEY: ${{ secrets.KOKO_RELEASE_SIGNING_KEY }}
+ +        shell: bash
+-+        run: |
++         run: |
++-          # Remove the granular manifests
++-          rm -f artifacts/*-dist-manifest.json
+ +          set -euo pipefail
+ +          test -n "$RELEASE_SIGNING_KEY" || { echo 'KOKO_RELEASE_SIGNING_KEY is required' >&2; exit 1; }
+ +          key=$(mktemp "$RUNNER_TEMP/koko-signing-key.XXXXXX")
+@@ -296,32 +334,12 @@
+ -          ANNOUNCEMENT_TITLE: "${{ fromJson(steps.host.outputs.manifest).announcement_title }}"
+ -          ANNOUNCEMENT_BODY: "${{ fromJson(steps.host.outputs.manifest).announcement_github_body }}"
+ -          RELEASE_COMMIT: "${{ github.sha }}"
+--        run: |
+--          # Write and read notes from a file to avoid quoting breaking things
+--          echo "$ANNOUNCEMENT_BODY" > $RUNNER_TEMP/notes.txt
+--
+--          gh release create "${{ needs.plan.outputs.tag }}" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" artifacts/*
+--
+--  announce:
+--    needs:
+--      - plan
+--      - host
+--    # use "always() && ..." to allow us to wait for all publish jobs while
+--    # still allowing individual publish jobs to skip themselves (for prereleases).
+--    # "host" however must run to completion, no skipping allowed!
+--    if: ${{ always() && needs.host.result == 'success' }}
+--    runs-on: "ubuntu-22.04"
+--    env:
+--      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+--    steps:
+--      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+--        with:
+--          persist-credentials: false
+--          submodules: recursive
+ +          CHANNEL: ${{ needs.plan.outputs.channel }}
+ +          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+ +        shell: bash
+-+        run: |
++         run: |
++-          # Write and read notes from a file to avoid quoting breaking things
++-          echo "$ANNOUNCEMENT_BODY" > $RUNNER_TEMP/notes.txt
+ +          set -euo pipefail
+ +          case "$CHANNEL" in
+ +            release) flags=(--latest=true) ;;
+@@ -335,19 +353,32 @@
+ +          done
+ +          [[ "$kind" == commit && "$object" == "$RELEASE_COMMIT" ]]
+ +          gh release create "$tag" --verify-tag --target "$RELEASE_COMMIT" "${flags[@]}" --title "$tag" --notes-file "$RUNNER_TEMP/release-notes.md" target/distrib/*
+++      - name: Publish the Dev feed manifest
+++        # Dev clients read the fixed dev-feed prerelease asset. Replace it
+++        # with this nightly manifest, creating the prerelease when absent.
+++        # Stable never runs this step and latest.json stays untouched.
+++        if: needs.plan.outputs.channel == 'nightly'
+++        env:
+++          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
+++        shell: bash
+++        run: node scripts/publish-dev-feed.mjs --tag "$GITHUB_REF_NAME" --manifest target/distrib/latest-nightly.json --commit "$RELEASE_COMMIT"
+  
+-   custom-release-assets:
++-          gh release create "${{ needs.plan.outputs.tag }}" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" artifacts/*
+++  custom-release-assets:
+++    needs: host
+++    uses: ./.github/workflows/release-assets.yml
+++    permissions:
+++      "contents": "read"
++ 
++-  announce:
+ -    needs:
+ -      - plan
+--      - announce
+-+    needs: host
+-     uses: ./.github/workflows/release-assets.yml
+--    with:
+--      plan: ${{ needs.plan.outputs.val }}
+--    secrets: inherit
+-     permissions:
+-       "contents": "read"
+-+
++-      - host
++-    # use "always() && ..." to allow us to wait for all publish jobs while
++-    # still allowing individual publish jobs to skip themselves (for prereleases).
++-    # "host" however must run to completion, no skipping allowed!
++-    if: ${{ always() && needs.host.result == 'success' }}
++-    runs-on: "ubuntu-22.04"
+ +  android-publish:
+ +    name: attach signed APK to GitHub Release
+ +    needs: [host, custom-release-assets, android-build]
+@@ -358,14 +389,28 @@
+ +      contents: write
+ +      id-token: write
+ +      attestations: write
+-+    env:
+-+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
++     env:
++       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+ +      GH_REPO: ${{ github.repository }}
+ +      TAG: ${{ github.ref_name }}
+ +      APK_NAME: ${{ needs.android-build.outputs.apk_name }}
+-+    steps:
++     steps:
++-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+ +      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+-+        with:
++         with:
++-          persist-credentials: false
++-          submodules: recursive
++-
++-  custom-release-assets:
++-    needs:
++-      - plan
++-      - announce
++-    uses: ./.github/workflows/release-assets.yml
++-    with:
++-      plan: ${{ needs.plan.outputs.val }}
++-    secrets: inherit
++-    permissions:
++-      "contents": "read"
+ +          name: koko-android-apk
+ +          path: dist
+ +      - name: Sign APK with KOKO_RELEASE_SIGNING_KEY

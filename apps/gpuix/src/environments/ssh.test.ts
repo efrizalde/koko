@@ -120,6 +120,9 @@ describe('trusted network SSH setup', () => {
         expect(f.paired).toHaveLength(1)
       }
       expect(() => writePackagedReleaseTag(resources, '0.9.1', 'nightly-v2.0.0')).toThrow('does not match')
+      writePackagedReleaseTag(resources, '0.9.2-nightly.20261221.1', 'nightly-v0.9.2-nightly.20261221.1')
+      expect(readPackagedReleaseTag(resources)).toBe('nightly-v0.9.2-nightly.20261221.1')
+      expect(() => writePackagedReleaseTag(resources, '0.9.2-nightly.20261221.1', 'release-v0.9.2-nightly.20261221.1')).toThrow('does not match')
     } finally { await rm(resources, { recursive: true, force: true }) }
   })
   test('Windows provides a precise setup blocker without executing the Unix installer', async () => {

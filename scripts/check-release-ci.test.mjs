@@ -330,6 +330,10 @@ test('nightly is never Latest and stable and nightly use the same signed publish
   assert.match(host, /release\) flags=\(--latest=true\)/)
   assert.match(host, /nightly\) flags=\(--prerelease --latest=false\)/)
   assert.match(host, /Sign release assets[\s\S]*Attest release assets[\s\S]*gh release create .*--notes-file/)
+  // The Dev feed step travels in scripts/nightly-automation.patch until a
+  // workflow-scope token applies it. That patch replaces this guard with
+  // assertions that the nightly host job publishes dev-feed. Until then
+  // the checked-in workflow must not mention the feed at all.
   assert.doesNotMatch(readWorkflow('release.yml'), /dev-feed|latest-dev\.json/)
 })
 

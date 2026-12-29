@@ -1,6 +1,7 @@
 import { appendFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
+import { releaseTag } from './release-tag.mjs'
 
 // Publish gate for #6: a stable or nightly release is published only while the repository
 // protections RELEASING.md relies on are in place. Read with the workflow token (repository
@@ -16,6 +17,10 @@ import { execFileSync } from 'node:child_process'
 // A single release may proceed without them only when the repository variable
 // KOKO_RELEASE_PROTECTION_WAIVER names that exact tag. The waiver is per tag on purpose, so it
 // can never become a standing bypass, and the run summary records that it was used.
+// One standing exception, opt-in by the same variable: the value `nightly-daily`
+// waives dated nightly prereleases only (nightly-vX.Y.Z-nightly.YYYYMMDD.N), so
+// the daily automation can publish while stable and plain nightly tags still
+// need protections or a waiver naming their exact tag.
 
 export const ENVIRONMENT = 'koko-release-publication'
 export const PROTECTED_TAGS = ['release-v', 'nightly-v']
@@ -93,7 +98,9 @@ export async function evaluate(api, repo) {
 export function decide(tag, problems, waiver) {
   if (tag.startsWith('staging-v')) return { ok: true, waived: false, problems: [] }
   if (!problems.length) return { ok: true, waived: false, problems }
-  if ((waiver ?? '').trim() === tag) return { ok: true, waived: true, problems }
+  const named = (waiver ?? '').trim()
+  if (named === tag) return { ok: true, waived: true, problems }
+  if (named === 'nightly-daily' && releaseTag(tag)?.nightlyDate) return { ok: true, waived: true, problems }
   return { ok: false, waived: false, problems }
 }
 
@@ -116,7 +123,7 @@ async function main() {
     ? `Release protections verified for ${tag}.`
     : result.waived
       ? [`**Published under a waiver for ${tag}.** Missing protections:`, ...lines].join('\n')
-      : [`**Publishing ${tag} refused: release protections are missing.**`, ...lines, '', `Fix them (see RELEASING.md), or set the repository variable KOKO_RELEASE_PROTECTION_WAIVER to ${tag} to publish this one tag anyway.`].join('\n')
+      : [`**Publishing ${tag} refused: release protections are missing.**`, ...lines, '', `Fix them (see RELEASING.md), or set the repository variable KOKO_RELEASE_PROTECTION_WAIVER to ${tag} to publish this one tag anyway${releaseTag(tag)?.nightlyDate ? ', or to nightly-daily to waive dated nightly prereleases' : ''}.`].join('\n')
   console.log(summary)
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`)
   if (!result.ok) process.exitCode = 1

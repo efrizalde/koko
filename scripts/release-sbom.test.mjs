@@ -207,3 +207,16 @@ test('generation refuses a short commit or a tag that disagrees with the version
   assert.throws(() => generateSboms({ root, out: tmpdir(), ...identity, commit: 'abc' }), /full 40-hex/)
   assert.throws(() => generateSboms({ root, out: tmpdir(), ...identity, version: '9.9.9' }), /does not match version/)
 })
+
+test('a dated nightly identity generates SBOMs under its prerelease version', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'koko-sbom-nightly-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const nightly = {
+    version: '0.3.9-nightly.20261221.1', tag: 'nightly-v0.3.9-nightly.20261221.1',
+    commit, workflow: '.github/workflows/release.yml',
+  }
+  const written = generateSboms({ root, out: dir, ...nightly })
+  const sbom = JSON.parse(readFileSync(join(dir, written[0]), 'utf8'))
+  assert.equal(sbom.metadata.component.version, nightly.version)
+  assert.throws(() => generateSboms({ root, out: dir, ...nightly, version: '0.3.9' }), /does not match/)
+})
