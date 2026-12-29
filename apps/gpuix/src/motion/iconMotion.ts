@@ -78,7 +78,7 @@ export type IconMotion =
   'refreshContext' | 'threadGoal' | 'closePane' | 'recap' | 'findInThread' | 'forkThread' | 'refreshSessions' |
   'appMenu' | 'add' | 'attachFiles' | 'addFolder' | 'stashPrompt' | 'stashList' |
   'closeStash' | 'deleteStash' | 'send' | 'stopGeneration' | 'resetDefaults' | 'copyPreview' |
-  'removeTask' | 'branchPicker' | 'checkoutPicker' | 'folderPicker' | 'repoPicker' | 'envFile' |
+  'removeTask' | 'useCurrentBranch' | 'branchPicker' | 'checkoutPicker' | 'folderPicker' | 'repoPicker' | 'envFile' |
   'addProvider' | 'permissionPicker' | 'interactionPicker' | 'machinePicker' | 'modelPicker' | 'copyMessage' |
   'saveNote' | 'editFromHere' | 'regenerate' | 'forkHere' | 'quote' | 'newChatSelection' |
   'sideChat' | 'discardedToggle' | 'exitFullscreen' | 'openDiagram' | 'copyImage' | 'diagramSource' |
@@ -369,6 +369,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   resetDefaults: ARCHETYPES.spinCCW,
   copyPreview: ARCHETYPES.nudgeDiag,
   removeTask: ARCHETYPES.press,
+  useCurrentBranch: ARCHETYPES.spinCCW,
   branchPicker: ARCHETYPES.pop,
   checkoutPicker: ARCHETYPES.nudgeLeft,
   folderPicker: ARCHETYPES.lift,
