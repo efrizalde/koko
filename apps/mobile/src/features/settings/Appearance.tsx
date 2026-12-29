@@ -5,7 +5,7 @@ import { SvgXml } from "react-native-svg";
 import { Segmented } from "../../ui/Segmented";
 import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../../ui/List";
 import { Toggle } from "../../ui/Toggle";
-import { Icon, IconButton, T } from "../../ui/primitives";
+import { Icon, IconButton, T, Tap } from "../../ui/primitives";
 import { StepSlider } from "../../ui/StepSlider";
 import { TEXT_SCALES, textScaleLabel } from "../../ui/textScale";
 import { iconSetPreviews } from "../../ui/iconArtwork/previews";
@@ -40,6 +40,12 @@ import type { DiffPalette } from "../../state/diffDisplayModel";
 import { MATERIAL_MODES } from "../../ui/materialModel";
 import { useMaterial } from "../../ui/useMaterial";
 import { ToggleRow } from "./common";
+import { useOwnBubbleColor } from "../../state/ownBubbleColor";
+import {
+  OWN_BUBBLE_PRESETS,
+  ownBubbleFill,
+  ownBubblePresetFor,
+} from "../../../../../packages/koko-client/src/ownBubbleColor";
 
 export const APPEARANCE_LABELS: Record<Appearance, string> = {
   system: "Match device",
@@ -94,6 +100,7 @@ export function AppearanceSettings() {
   const { mathEnabled, setMathEnabled } = useMathSetting();
   const { iconSet, setIconSet, installedIndex, setInstalledIndex, iconAnimation, setIconAnimation } = useIconSetSetting();
   const { density, setDensity } = useTranscriptDensity();
+  const { color: ownColor, setColor: setOwnColor } = useOwnBubbleColor();
   const [moreOpen, setMoreOpen] = useState(false);
   const [downloading, setDownloading] = useState<Record<string, PackDownloadProgress>>({});
   const [remotePreviews, setRemotePreviews] = useState<Record<string, string | null>>({});
@@ -415,6 +422,44 @@ export function AppearanceSettings() {
       </InsetGroup>
       <SectionFooter inset>
         {`${DENSITY_DESCRIPTIONS[density]} Approvals, questions, and errors always show. Applies on this phone only.`}
+      </SectionFooter>
+      <SectionHeader title="Your message color" inset />
+      <InsetGroup>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", padding: space.md, gap: space.xs }}>
+          {OWN_BUBBLE_PRESETS.map((preset) => {
+            const selected = preset.hex === ownColor;
+            const fill = ownBubbleFill(preset.hex, colors.ink, colors.raised);
+            return (
+              <Tap
+                key={preset.id}
+                role="radio"
+                checked={selected}
+                label={`${preset.label} message color`}
+                onPress={() => setOwnColor(preset.hex)}
+                style={{ width: 44, minHeight: 56, alignItems: "center", gap: 4 }}
+              >
+                <View
+                  style={{
+                    width: 30,
+                    height: 30,
+                    borderRadius: 15,
+                    backgroundColor: fill,
+                    borderWidth: selected ? 2 : 1,
+                    borderColor: selected ? colors.accent : colors.line,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  {selected ? <Icon name="checkmark" size={14} color={colors.ink} /> : null}
+                </View>
+                <T variant="caption" tone={selected ? "ink" : "secondary"}>{preset.label}</T>
+              </Tap>
+            );
+          })}
+        </View>
+      </InsetGroup>
+      <SectionFooter inset>
+        {`Tints only the bubbles of messages you send, on this phone. ${ownBubblePresetFor(ownColor)?.label ?? "Custom"} is picked. Colors soften so your text stays readable in light and dark.`}
       </SectionFooter>
       <SectionHeader title="Diffs" inset />
       <InsetGroup>
