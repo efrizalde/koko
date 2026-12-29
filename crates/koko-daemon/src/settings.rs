@@ -505,10 +505,18 @@ pub fn diagnose_settings(path: &Path) -> SettingsDiagnosis {
     }
 }
 
+/// Settings text without a leading UTF-8 byte order mark. Windows editors add one when a person
+/// saves a hand-edited file, and the JSON parser rejects it, so a valid file would refuse to
+/// load and push the user toward a reset. The next save writes the file without the mark.
+fn without_byte_order_mark(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 /// Parse and validate settings text. On success returns the settings (network values normalized)
 /// and any unknown top-level entries, which are kept as written for forward compatibility but
 /// worth a warning, since a typo looks the same.
 fn parse_and_validate(path: &Path, text: &str) -> std::result::Result<(Settings, serde_json::Map<String, Value>), Box<SettingsDiagnosis>> {
+    let text = without_byte_order_mark(text);
     let rejected = |kind, field, line, column, reason, detail, unknown_keys| {
         Box::new(SettingsDiagnosis {
             path: path.display().to_string(),
@@ -710,7 +718,7 @@ fn set_aside_unreadable_accounts(path: &Path, text: String) -> String {
 /// unknown provider entry is kept whole under `settings`, with its reason under `problems`.
 /// Changes nothing on disk.
 fn split_unreadable_accounts(path: &Path, text: &str) -> Option<(String, serde_json::Map<String, Value>)> {
-    let mut document = serde_json::from_str::<Value>(text).ok()?;
+    let mut document = serde_json::from_str::<Value>(without_byte_order_mark(text)).ok()?;
     let providers = document.get_mut("providers").and_then(Value::as_object_mut)?;
     let mut aside = serde_json::Map::new();
     let names: Vec<String> = providers.keys().cloned().collect();
@@ -781,7 +789,10 @@ fn split_unreadable_accounts(path: &Path, text: &str) -> Option<(String, serde_j
 /// id, and a newer unknown provider entry replaces the older one whole.
 fn keep_unreadable_accounts(file: &Path, aside: serde_json::Map<String, Value>) -> Result<()> {
     let mut kept = match std::fs::read_to_string(file) {
-        Ok(text) => serde_json::from_str::<Value>(&text).ok().and_then(|value| value.as_object().cloned()).unwrap_or_default(),
+        Ok(text) => serde_json::from_str::<Value>(without_byte_order_mark(&text))
+            .ok()
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_default(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
         Err(error) => return Err(error.into()),
     };
@@ -1388,6 +1399,27 @@ mod diagnosis_tests {
         assert_eq!(diagnosis.status, SettingsStatus::Healthy);
         assert!(diagnosis.unknown_keys.is_empty(), "{diagnosis:?}");
         assert_eq!(diagnosis.render(), format!("{} is valid.", path.display()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A settings file saved by a Windows editor carries a byte order mark. It is still the
+    /// same settings, so diagnosis and startup accept it, including the set-aside pass for an
+    /// entry this version cannot read.
+    #[test]
+    fn a_byte_order_mark_does_not_reject_the_settings_file() {
+        let text = format!("\u{feff}{}", serde_json::to_string_pretty(&default_json()).unwrap());
+        let (dir, path) = temp_settings(&text);
+        assert_eq!(diagnose_settings(&path).status, SettingsStatus::Healthy);
+        assert_eq!(SettingsStore::load(&path).unwrap().get(), Settings::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let mut json = default_json();
+        json["providers"] = serde_json::json!({ "future-harness": { "accounts": {}, "model": "future-model" } });
+        let text = format!("\u{feff}{}", serde_json::to_string_pretty(&json).unwrap());
+        let (dir, path) = temp_settings(&text);
+        assert_eq!(diagnose_settings(&path).status, SettingsStatus::Healthy);
+        assert!(SettingsStore::load(&path).is_ok(), "the unknown entry is set aside, mark or not");
+        assert!(unreadable_accounts_path(&path).exists(), "the set-aside copy was kept");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
