@@ -9066,6 +9066,8 @@ method!(SchedulesMove, "schedules.move", Some(Scope::OrchestrationOperate), Sche
 method!(PeerSchedulesAdopt, "peer.schedules.adopt", Some(Scope::MachineDelegate), PeerSchedulesAdoptParams, Schedule);
 // Another member reads the schedules this machine keeps (`schedules.list.v1`), for its agent's list.
 method!(PeerSchedulesList, "peer.schedules.list", Some(Scope::MachineTools), PeerSchedulesListParams, PeerSchedulesListResult);
+// Another member's agent pauses or deletes a schedule this machine keeps (`schedules.pause_delete.v1`).
+method!(PeerSchedulesAct, "peer.schedules.act", Some(Scope::MachineTools), PeerSchedulesActParams, PeerSchedulesActResult);
 // The home machine asks the machine a run started on to stop, archive or delete that run's thread (#301;
 // `schedules.sessions.v1`).
 method!(
@@ -10192,6 +10194,7 @@ registry!(
     SchedulesMove,
     PeerSchedulesAdopt,
     PeerSchedulesList,
+    PeerSchedulesAct,
     PeerSchedulesSessions,
     SchedulesApprove,
     SchedulesShare,

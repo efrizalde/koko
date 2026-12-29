@@ -779,6 +779,58 @@ pub struct PeerSchedulesListResult {
     pub truncated: bool,
 }
 
+/// What an agent may do to a schedule that already exists (#1713): only make it run less.
+/// Editing, resuming, approving and running one now stay with the person, so no variant names them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerScheduleAction {
+    Pause,
+    Delete,
+}
+
+/// `peer.schedules.act` (`schedules.pause_delete.v1`): another member's agent pauses or deletes a
+/// schedule this machine keeps, for its copy of the project named as `peer.schedules.list` names
+/// it. This machine checks the same guards itself: the schedule belongs to that project, and its
+/// permission mode is no wider than `caller_permission_mode`, the calling thread's mode. Delete
+/// keeps the threads past runs started.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PeerSchedulesActParams {
+    /// The project's repository identity on the asking machine. Absent with `all_projects`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<RepoIdentity>,
+    /// The project's name on the asking machine, to choose between several checkouts.
+    #[serde(default)]
+    pub project_name: String,
+    /// Set for a group project, as `PeerSchedulesStartParams::group`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<GroupMatch>,
+    /// Every project's schedules, not one project's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_projects: bool,
+    pub schedule_id: ScheduleId,
+    pub action: PeerScheduleAction,
+    /// The calling thread's permission mode. The schedule's own mode must be no wider.
+    pub caller_permission_mode: PermissionMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PeerSchedulesActResult {
+    /// The schedule's name, kept for a delete, whose row is gone.
+    pub name: String,
+    /// The schedule as it now stands after a pause. Absent after a delete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<Schedule>,
+    /// It was on before this call, so a pause stopped a timer that was going to fire.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub was_enabled: bool,
+    /// In-progress runs a delete stopped. Their threads stay.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stopped: u32,
+    /// Machines whose in-progress run a delete could not stop, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreachable: Vec<String>,
+}
+
 /// `peer.schedules.adopt`: another machine hands this one a schedule to keep and fire (`schedules.home.v1`), new
 /// or moved with its run history. This machine finds its own checkout of the project, as `peer.schedules.start`
 /// does, and stores the schedule under the same id; a repeated request replaces the copy it stored. Machine ids in
