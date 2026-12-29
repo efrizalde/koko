@@ -1160,6 +1160,7 @@ impl Orchestrator {
             branch: None,
             tags: normalize_thread_tags(&params.tags),
             latest_reply_preview: None,
+            next_turn_target: None,
             quoted_from: None,
             comparison_group_id: None,
             read_only: false,

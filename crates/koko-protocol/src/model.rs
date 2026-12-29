@@ -1024,6 +1024,13 @@ pub struct Thread {
     /// inside an event (`thread_created`, `thread_updated`) never carries it. Absent when unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_reply_preview: Option<String>,
+    /// The manually chosen next-turn target (#496), set only while it differs
+    /// from what the thread runs now. The daemon fills it on `threads.list`,
+    /// `threads.get` and the peer list snapshot only; it is not stored with
+    /// the row, so a thread inside an event never carries it. Absent when no
+    /// pick is pending and on older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_turn_target: Option<SessionTarget>,
     /// Set when this thread was started from a quoted selection in another
     /// thread (#290): the source thread and message, so clients can render
     /// the linkage and jump back. Written once at creation.

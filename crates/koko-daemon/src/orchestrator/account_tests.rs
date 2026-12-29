@@ -1250,6 +1250,11 @@ async fn a_pending_next_turn_pick_is_stored_shown_and_consumed_once() {
     // The record is in the store, so it survives a restart and is restored.
     assert!(fixture.store.meta_get(&format!("target:{}", thread.id)).unwrap().is_some_and(|saved| !saved.is_empty()));
     assert_eq!(fixture.orchestrator.thread_target(thread.id).unwrap().target, pick);
+    // The thread list carries the same pending pick beside the current model.
+    let mut listed = vec![fixture.store.thread_get(thread.id).unwrap().unwrap()];
+    fixture.orchestrator.fill_next_turn_targets(&mut listed);
+    assert_eq!(listed[0].next_turn_target.as_ref(), Some(&pick));
+    assert_eq!(listed[0].model.as_deref(), Some("opus"));
 
     fixture
         .orchestrator
@@ -1269,6 +1274,9 @@ async fn a_pending_next_turn_pick_is_stored_shown_and_consumed_once() {
         "the send consumed the pending record"
     );
     assert!(!fixture.orchestrator.thread_target(thread.id).unwrap().pending_next_turn);
+    let mut listed = vec![fixture.store.thread_get(thread.id).unwrap().unwrap()];
+    fixture.orchestrator.fill_next_turn_targets(&mut listed);
+    assert_eq!(listed[0].next_turn_target, None, "a consumed pick leaves the list");
 }
 
 #[tokio::test]
