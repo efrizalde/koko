@@ -34,20 +34,34 @@ pub fn parse_pmset(output: &str) -> Option<bool> {
     }
 }
 
-/// On battery when at least one battery exists and no mains supply is online.
+/// On battery when at least one battery exists and no external supply is online.
+///
+/// The kernel names every charger kind a laptop can draw from, and only some
+/// of them say `Mains`: a USB-C charger reports `USB_C` or `USB_PD`, older USB
+/// charging ports report `USB_DCP`, `USB_CDP` or `USB_ACA`, and wireless pads
+/// report `Wireless`. A supply scoped to a `Device` is a peripheral, such as
+/// a wireless mouse battery or a tablet adapter, never the computer itself.
+/// A missing scope still counts, as laptop batteries usually report none.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn parse_sysfs(root: &str) -> Option<bool> {
     let mut has_battery = false;
-    let mut mains_online = false;
+    let mut external_online = false;
     for entry in std::fs::read_dir(root).ok()?.flatten() {
         let read = |name: &str| std::fs::read_to_string(entry.path().join(name)).ok().map(|s| s.trim().to_string());
+        if read("scope").as_deref() == Some("Device") {
+            continue;
+        }
         match read("type").as_deref() {
             Some("Battery") => has_battery = true,
-            Some("Mains") | Some("USB") if read("online").as_deref() == Some("1") => mains_online = true,
+            Some("Mains" | "USB" | "USB_DCP" | "USB_CDP" | "USB_ACA" | "USB_C" | "USB_PD" | "USB_PD_DRP" | "BrickID" | "Wireless")
+                if read("online").as_deref() == Some("1") =>
+            {
+                external_online = true
+            }
             _ => {}
         }
     }
-    has_battery.then_some(!mains_online)
+    has_battery.then_some(!external_online)
 }
 
 #[cfg(test)]
@@ -65,22 +79,41 @@ mod tests {
     #[test]
     fn sysfs_needs_a_battery_and_no_live_mains() {
         let root = std::env::temp_dir().join(format!("koko-power-{}", uuid::Uuid::now_v7()));
-        let supply = |name: &str, kind: &str, online: Option<&str>| {
+        let supply = |name: &str, kind: &str, online: Option<&str>, scope: Option<&str>| {
             let dir = root.join(name);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("type"), kind).unwrap();
-            if let Some(online) = online {
-                std::fs::write(dir.join("online"), online).unwrap();
+            match online {
+                Some(online) => std::fs::write(dir.join("online"), online).unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(dir.join("online"));
+                }
+            }
+            match scope {
+                Some(scope) => std::fs::write(dir.join("scope"), scope).unwrap(),
+                None => {
+                    let _ = std::fs::remove_file(dir.join("scope"));
+                }
             }
         };
         std::fs::create_dir_all(&root).unwrap();
         assert_eq!(parse_sysfs(root.to_str().unwrap()), None, "no supplies at all");
-        supply("AC", "Mains", Some("1"));
+        supply("AC", "Mains", Some("1"), None);
         assert_eq!(parse_sysfs(root.to_str().unwrap()), None, "a desktop has no battery");
-        supply("BAT0", "Battery", None);
+        supply("BAT0", "Battery", None, None);
         assert_eq!(parse_sysfs(root.to_str().unwrap()), Some(false), "plugged in");
-        supply("AC", "Mains", Some("0"));
+        supply("AC", "Mains", Some("0"), None);
         assert_eq!(parse_sysfs(root.to_str().unwrap()), Some(true), "unplugged");
+        for kind in ["USB", "USB_DCP", "USB_CDP", "USB_ACA", "USB_C", "USB_PD", "USB_PD_DRP", "BrickID", "Wireless"] {
+            supply("PD", kind, Some("1"), None);
+            assert_eq!(parse_sysfs(root.to_str().unwrap()), Some(false), "an online {kind} charger is plugged in");
+        }
+        supply("PD", "USB_PD", Some("0"), None);
+        assert_eq!(parse_sysfs(root.to_str().unwrap()), Some(true), "an offline USB-C port is not a charger");
+        supply("WACOM", "Mains", Some("1"), Some("Device"));
+        assert_eq!(parse_sysfs(root.to_str().unwrap()), Some(true), "a peripheral adapter does not power the computer");
+        supply("BAT0", "Battery", None, Some("Device"));
+        assert_eq!(parse_sysfs(root.to_str().unwrap()), None, "a peripheral battery is not the computer battery");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
