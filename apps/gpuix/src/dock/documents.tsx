@@ -16,7 +16,7 @@ import { DiffPane } from './Diff.tsx'
 import { FileViewer } from './Explorer.tsx'
 import { ReviewPane } from './Review.tsx'
 import { DOCK_ICONS } from './icons.ts'
-import { chooseTab, closeTab, dirtyDockBuffer, dockDocument, getDock, moveTab, setDock, useDock, type DockTab } from './store.ts'
+import { chooseTab, closeTab, dirtyDockBuffer, dockDocument, dockTabLabel, getDock, moveTab, setDock, useDock, type DockTab } from './store.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
 export function documentLabel(tab: DockTab) {
@@ -84,7 +84,7 @@ export function DockTabMenu({ id, menu, dismiss }: { id: string; menu: TabMenu; 
   const [name, setName] = useState(menu.label)
   if (index < 0) return null
   const rename = () => {
-    const labels: Partial<Record<DockTab, string>> = { ...dock.labels, [tab]: name.trim().slice(0, 80) }
+    const labels: Partial<Record<DockTab, string>> = { ...dock.labels, [tab]: dockTabLabel(name) }
     if (!labels[tab]) delete labels[tab]
     setDock(id, { labels, preview: dock.preview === tab ? undefined : dock.preview })
     dismiss()
