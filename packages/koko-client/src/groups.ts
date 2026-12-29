@@ -5,6 +5,7 @@
 import type { CloneProgress, Diff, FileChange, OutsideEdits, Project, ThreadMember, ThreadsWorkspaceProgress } from "./types.ts";
 import { formatBytes } from "./textPreview.ts";
 import { isGeneratedFile } from "./generatedFiles.ts";
+import { exceedsGraphemes, graphemePrefix } from "./text.ts";
 
 /** "." is the group folder itself when it is a repository. */
 export const GROUP_FOLDER_MEMBER = ".";
@@ -175,7 +176,7 @@ export function workspaceProgressLabel(
   >,
 ): string {
   const trimmed = progress.name?.trim() ? progress.name.trim() : null;
-  const name = trimmed && trimmed.length > 32 ? `${trimmed.slice(0, 31)}…` : trimmed;
+  const name = trimmed && exceedsGraphemes(trimmed, 32) ? `${graphemePrefix(trimmed, 31)}…` : trimmed;
   if (progress.step === "seeding" || progress.phase === "seeding") {
     return name && progress.total > 1 ? `Seeding dependencies for ${name}…` : "Seeding dependencies…";
   }

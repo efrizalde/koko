@@ -47,6 +47,8 @@ const DISCOVERY_TARGET: &str = "koko::network::discovery";
 pub const PORT_RANGE: std::ops::RangeInclusive<u16> = DEFAULT_PORT..=DEFAULT_PORT + 6;
 const MAX_CONCURRENT_PROBES: usize = 8;
 /// How long the session with a removed machine stays open for it to take the operations that removed it.
+/// How long an answer may take before it counts as lost.
+const ANSWER_WAIT: Duration = Duration::from_secs(60);
 const FAREWELL_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_INBOUND_REQUESTS: usize = 16;
 /// Requests that wait for one of the [`MAX_INBOUND_REQUESTS`] places instead of being refused.
@@ -253,6 +255,9 @@ impl PeerLink {
             }
         }
 
+        // A tool that waits for the user says how long the other machine may take.
+        let longer = (method == PeerToolCall::NAME).then(|| params.get("deadline_ms").and_then(Value::as_u64)).flatten();
+        let limit = longer.map_or(ANSWER_WAIT, |ms| ANSWER_WAIT.max(Duration::from_millis(ms) + Duration::from_secs(5)));
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending().insert(id, tx);
@@ -267,7 +272,7 @@ impl PeerLink {
         let answer = tokio::select! {
             answer = exchange => answer?,
             _ = self.closed.cancelled() => return Err(RpcError::internal("the session is closed")),
-            _ = tokio::time::sleep(Duration::from_secs(60)) => return Err(RpcError::internal("the machine did not answer in time")),
+            _ = tokio::time::sleep(limit) => return Err(RpcError::internal("the machine did not answer in time")),
         };
         pending.id = None;
         match (answer.result, answer.error) {

@@ -103,8 +103,8 @@ export function commandSummary(command: string): { text: string; folder: string 
   for (;;) {
     const cd = text.match(/^cd\s+("[^"]+"|'[^']+'|\S+)\s*(?:&&|;)\s*/);
     if (!cd) break;
-    const dir = cd[1]!.replace(/^["']|["']$/g, "").replace(/\/+$/, "");
-    folder = dir.split("/").filter(Boolean).pop() ?? dir;
+    const dir = cd[1]!.replace(/^["']|["']$/g, "").replace(/[\\/]+$/, "");
+    folder = dir.split(/[\\/]/).filter(Boolean).pop() ?? dir;
     text = text.slice(cd[0].length);
   }
   if (text === "@'" || text === '@"') return { text: "PowerShell here-string", folder };

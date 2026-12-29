@@ -86,6 +86,13 @@ fn cron_lines_follow_the_classic_rules() {
     assert_eq!(next(&cron("0 12 * * 7"), "UTC", "2026-11-29T13:00:00Z"), Some(utc("2026-12-06T12:00:00Z")));
     assert_eq!(next(&cron("0 0 29 2 *"), "UTC", "2026-03-01T00:00:00Z"), Some(utc("2028-02-29T00:00:00Z")));
     assert_eq!(next(&cron("@daily"), "UTC", "2026-11-29T00:00:00Z"), Some(utc("2026-11-30T00:00:00Z")));
+    // A step on a day field restricts it: every second day of the month, and every second
+    // weekday (Sunday, Tuesday, Thursday, Saturday), not every day.
+    assert_eq!(next(&cron("0 0 */2 * *"), "UTC", "2026-11-29T01:00:00Z"), Some(utc("2026-12-01T00:00:00Z")));
+    assert_eq!(next(&cron("0 0 * * */2"), "UTC", "2026-11-29T01:00:00Z"), Some(utc("2026-12-01T00:00:00Z")));
+    // With a step on one day field and a value on the other, both must match: a Monday
+    // that is also an odd day of the month (30 November is even, 7 December is odd).
+    assert_eq!(next(&cron("0 0 */2 * 1"), "UTC", "2026-11-29T01:00:00Z"), Some(utc("2026-12-07T00:00:00Z")));
 }
 
 #[test]

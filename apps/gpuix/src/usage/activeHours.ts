@@ -8,7 +8,7 @@ export type HourCell = {
   row?: UsageRow
   hour: number
   turns: number
-  /** Input + output tokens of the turns that reported usage. */
+  /** Total tokens including cache reads and writes of the turns that reported usage. */
   tokens: number
   /** Turns that reported no usage at all: the cell is active, but how much is unknown. */
   unmeasured: number

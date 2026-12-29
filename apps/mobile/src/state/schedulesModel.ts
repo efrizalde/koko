@@ -3,6 +3,7 @@
 // (`apps/gpuix/src/schedules/format.ts`), with day names joined by hand: Hermes has no `Intl.ListFormat`. Pure, so the
 // rules are tested alone.
 import { cronDayAndTime } from "../../../../packages/koko-client/src/cronTiming";
+import { clipGraphemesWithin } from "../../../../packages/koko-client/src/text.ts";
 import { proposalApproved, type MachineId, type Schedule, type ScheduleRun, type SchedulesChangedNotification, type ScheduleTiming } from "../../../../packages/koko-client/src/types";
 
 /** A schedule as the phone lists it: the machine that keeps it, and whether that list is the last known copy. */
@@ -239,7 +240,8 @@ export function mergeLists(lists: Readonly<Record<MachineId, { schedules: readon
 /** Why the last run failed, one bounded line, or "" when the daemon recorded none. */
 export function failedReason(schedule: Pick<Schedule, "last_run">): string {
   const reason = schedule.last_run?.outcome === "failed" ? (schedule.last_run.reason ?? "").replace(/\s+/g, " ").trim() : "";
-  return reason.length > 120 ? `${reason.slice(0, 119)}…` : reason;
+  // Cut on a grapheme boundary so an emoji at the limit stays whole.
+  return clipGraphemesWithin(reason, 120);
 }
 
 export type ScheduleLists = Readonly<Record<MachineId, { schedules: readonly Schedule[]; offline: boolean }>>;

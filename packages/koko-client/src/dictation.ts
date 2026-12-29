@@ -237,7 +237,9 @@ export function applyDictionary(text: string, entries: readonly DictionaryEntry[
         `(?<![\\p{L}\\p{M}\\p{N}_])${escapeRegExp(alias)}(?![\\p{L}\\p{M}\\p{N}_])`,
         "giu",
       );
-      result = result.replace(pattern, entry.term);
+      // A function replacement keeps the term literal: a spelling like
+      // "Bada$$" must not collapse to "Bada$" through replacement patterns.
+      result = result.replace(pattern, () => entry.term);
     }
   }
   return result;

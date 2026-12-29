@@ -18,7 +18,7 @@
 //! problem naming the file. The daemon's other work is never blocked: the gate is async, and the
 //! abandoned blocking thread is the only resource a stuck mount keeps.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -59,30 +59,44 @@ pub(crate) fn display_name(path: &std::path::Path) -> String {
     path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
 }
 
-/// One gate: a slot semaphore plus the set of paths whose blocking work outlived its deadline.
+/// One gate: a slot semaphore plus, per path, how many abandoned reads are still parked on it.
+/// A path stays marked until the last of them returns, so one read finishing never clears the
+/// mark another parked read still needs.
 pub(crate) struct ReadGate {
     slots: Arc<Semaphore>,
-    stuck: Arc<Mutex<HashSet<String>>>,
+    stuck: Arc<Mutex<HashMap<String, usize>>>,
 }
 
 impl ReadGate {
     pub(crate) fn new(permits: usize) -> Self {
-        Self { slots: Arc::new(Semaphore::new(permits)), stuck: Arc::new(Mutex::new(HashSet::new())) }
+        Self { slots: Arc::new(Semaphore::new(permits)), stuck: Arc::new(Mutex::new(HashMap::new())) }
     }
 
     fn is_stuck(&self, key: &str) -> bool {
-        self.stuck.lock().is_ok_and(|stuck| stuck.contains(key))
+        self.stuck.lock().is_ok_and(|stuck| stuck.contains_key(key))
     }
 
-    fn mark_stuck(&self, key: &str) {
-        if let Ok(mut stuck) = self.stuck.lock() {
-            stuck.insert(key.to_string());
+    /// Mark one abandoned read, unless its work already returned. The done check and the
+    /// count change under the one lock the guard's clear also takes, so a return racing
+    /// the deadline either prevents the mark or takes exactly its own mark back off.
+    fn mark_stuck(&self, key: &str, done: &AtomicBool, marked: &AtomicBool) {
+        if let Ok(mut stuck) = self.stuck.lock()
+            && !done.load(Ordering::SeqCst)
+        {
+            marked.store(true, Ordering::SeqCst);
+            *stuck.entry(key.to_string()).or_default() += 1;
         }
     }
 
-    fn clear_stuck(&self, key: &str) {
-        if let Ok(mut stuck) = self.stuck.lock() {
-            stuck.remove(key);
+    fn clear_stuck(&self, key: &str, marked: &AtomicBool) {
+        if let Ok(mut stuck) = self.stuck.lock()
+            && marked.swap(false, Ordering::SeqCst)
+            && let Some(parked) = stuck.get_mut(key)
+        {
+            *parked -= 1;
+            if *parked == 0 {
+                stuck.remove(key);
+            }
         }
     }
 
@@ -97,7 +111,8 @@ impl ReadGate {
             return Err(FileNotResponding { name: name.to_string() }.into());
         }
         let done = Arc::new(AtomicBool::new(false));
-        let guard = StuckGuard { gate: self.clone_handle(), key: key.to_string(), done: done.clone() };
+        let marked = Arc::new(AtomicBool::new(false));
+        let guard = StuckGuard { gate: self.clone_handle(), key: key.to_string(), done: done.clone(), marked: marked.clone() };
         let slots = self.slots.clone();
         let run = async move {
             let _permit = slots.acquire_owned().await.map_err(|_| FileNotResponding { name: name.to_string() })?;
@@ -113,12 +128,7 @@ impl ReadGate {
                 // The blocking work may still be parked in the kernel. Mark the path so the next
                 // read fails fast instead of parking another thread; the guard clears the mark
                 // when the work returns. The slot frees now, at the deadline.
-                if !done.load(Ordering::SeqCst) {
-                    self.mark_stuck(key);
-                    if done.load(Ordering::SeqCst) {
-                        self.clear_stuck(key);
-                    }
-                }
+                self.mark_stuck(key, &done, &marked);
                 Err(FileNotResponding { name: name.to_string() }.into())
             }
         }
@@ -151,17 +161,20 @@ impl ReadGate {
     }
 }
 
-/// Clears the stuck mark when abandoned blocking work finally returns.
+/// Takes this read's stuck mark off when its blocking work returns. A read that never
+/// marked (it finished, or timed out still queued for a slot) takes nothing off, so it
+/// cannot clear a mark another parked read of the same path still needs.
 struct StuckGuard {
     gate: ReadGate,
     key: String,
     done: Arc<AtomicBool>,
+    marked: Arc<AtomicBool>,
 }
 
 impl Drop for StuckGuard {
     fn drop(&mut self) {
         self.done.store(true, Ordering::SeqCst);
-        self.gate.clear_stuck(&self.key);
+        self.gate.clear_stuck(&self.key, &self.marked);
     }
 }
 
@@ -247,6 +260,53 @@ mod tests {
         let _ = release.send(());
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(gate.blocking("cloud.md", "cloud.md", SHORT, || Ok(3)).await.unwrap(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_finishing_read_never_clears_another_parked_reads_mark() {
+        let gate = Arc::new(ReadGate::new(2));
+        let (release_parked, parked_released) = mpsc::channel::<()>();
+        let (release_finishing, finishing_released) = mpsc::channel::<()>();
+        let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        // Both reads of the one path start together; the parked one outlives its deadline
+        // and marks the path while the other is still running.
+        let parked = {
+            let gate = gate.clone();
+            let started_tx = started_tx.clone();
+            tokio::spawn(async move {
+                gate.blocking("cloud.md", "cloud.md", SHORT, move || {
+                    let _ = started_tx.send(());
+                    let _ = parked_released.recv();
+                    Ok(1)
+                })
+                .await
+            })
+        };
+        let finishing = {
+            let gate = gate.clone();
+            tokio::spawn(async move {
+                gate.blocking("cloud.md", "cloud.md", Duration::from_secs(30), move || {
+                    let _ = started_tx.send(());
+                    let _ = finishing_released.recv();
+                    Ok(2)
+                })
+                .await
+            })
+        };
+        assert!(tokio::time::timeout(Duration::from_secs(5), started_rx.recv()).await.is_ok_and(|started| started.is_some()));
+        assert!(tokio::time::timeout(Duration::from_secs(5), started_rx.recv()).await.is_ok_and(|started| started.is_some()));
+        assert!(not_responding(&parked.await.unwrap().unwrap_err()));
+        // The second read now finishes. It never marked the path, so its return must not
+        // clear the parked read's mark: the next read still fails fast.
+        let _ = release_finishing.send(());
+        assert_eq!(finishing.await.unwrap().unwrap(), 2);
+        let started = std::time::Instant::now();
+        let next = gate.blocking("cloud.md", "cloud.md", Duration::from_secs(30), || Ok(3)).await;
+        assert!(not_responding(&next.unwrap_err()), "the parked read still holds the mark");
+        assert!(started.elapsed() < SHORT, "fast fail, not another deadline wait");
+        let _ = release_parked.send(());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(gate.blocking("cloud.md", "cloud.md", SHORT, || Ok(4)).await.unwrap(), 4);
     }
 
     #[tokio::test]
