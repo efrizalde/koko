@@ -84,7 +84,8 @@ export function checkBudget(current: BudgetUsage, adding: BudgetUsage): BudgetVe
 /** `12 MB` / `1.5 MB` / `48 KB`: the budget's own words, shared by the display and the refusal. */
 export function formatBudgetBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  // Just under a megabyte rounds to 1024 KB; read it as 1.0 MB instead.
+  if (bytes < 1024 * 1024 - 512) return `${Math.round(bytes / 1024)} KB`;
   const mb = bytes / (1024 * 1024);
   return `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB`;
 }
