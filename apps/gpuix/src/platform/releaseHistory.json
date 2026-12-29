@@ -1,5 +1,241 @@
 [
   {
+    "version": "0.5.4",
+    "channel": "Stable",
+    "date": "2026-12-29",
+    "summary": "Agents can now use a private browser you can watch and drive, with a password card that names the exact site and keeps the value out of agent text, off by default per computer. Pals can be tagged in regular threads, Activity timestamps sit apart from titles, and Usage totals include cached tokens with billions shown as B. A security update moves a mobile dependency past high advisories, and a long run of small fixes keeps names, previews, schedules, paths, and text whole across desktop, mobile, and daemon, across 57 updates.",
+    "links": [
+      {
+        "label": "Let agents use a private browser you can watch and drive",
+        "url": "https://github.com/efrizalde/koko/pull/2141"
+      },
+      {
+        "label": "Keep an emoji whole when shortening a repo name",
+        "url": "https://github.com/efrizalde/koko/pull/2254"
+      },
+      {
+        "label": "Keep arrow file names whole in git status",
+        "url": "https://github.com/efrizalde/koko/pull/2255"
+      },
+      {
+        "label": "Strip only one clone suffix from repository names",
+        "url": "https://github.com/efrizalde/koko/pull/2256"
+      },
+      {
+        "label": "Refuse a computer address on port zero",
+        "url": "https://github.com/efrizalde/koko/pull/2257"
+      },
+      {
+        "label": "Never split a character in a shortened name",
+        "url": "https://github.com/efrizalde/koko/pull/2258"
+      },
+      {
+        "label": "Keep a stuck path marked while any read is parked",
+        "url": "https://github.com/efrizalde/koko/pull/2259"
+      },
+      {
+        "label": "Refuse a preview address on port zero",
+        "url": "https://github.com/efrizalde/koko/pull/2260"
+      },
+      {
+        "label": "Keep an emoji whole in a failed reason",
+        "url": "https://github.com/efrizalde/koko/pull/2261"
+      },
+      {
+        "label": "Never split a character in a shortened repository name",
+        "url": "https://github.com/efrizalde/koko/pull/2262"
+      },
+      {
+        "label": "Keep dollar signs in a dictionary term literal",
+        "url": "https://github.com/efrizalde/koko/pull/2263"
+      },
+      {
+        "label": "Restore a failed send hidden inside a longer word",
+        "url": "https://github.com/efrizalde/koko/pull/2264"
+      },
+      {
+        "label": "Keep a cron day step restricting its days",
+        "url": "https://github.com/efrizalde/koko/pull/2265"
+      },
+      {
+        "label": "Tag Pals in regular threads",
+        "url": "https://github.com/efrizalde/koko/pull/2266"
+      },
+      {
+        "label": "Separate Activity timestamps from titles and keep the wave in subagent previews",
+        "url": "https://github.com/efrizalde/koko/pull/2267"
+      },
+      {
+        "label": "Keep a character whole in a shortened merge label",
+        "url": "https://github.com/efrizalde/koko/pull/2268"
+      },
+      {
+        "label": "Refuse an external href spaced around its equals",
+        "url": "https://github.com/efrizalde/koko/pull/2269"
+      },
+      {
+        "label": "Include cached tokens in Usage totals and show billions as B",
+        "url": "https://github.com/efrizalde/koko/pull/2270"
+      },
+      {
+        "label": "Keep carried quote chips under the draft cap",
+        "url": "https://github.com/efrizalde/koko/pull/2271"
+      },
+      {
+        "label": "Keep network and drive-relative paths apart",
+        "url": "https://github.com/efrizalde/koko/pull/2273"
+      },
+      {
+        "label": "Read a thread link seq only from its query",
+        "url": "https://github.com/efrizalde/koko/pull/2274"
+      },
+      {
+        "label": "Keep workflow comments after apostrophes",
+        "url": "https://github.com/efrizalde/koko/pull/2275"
+      },
+      {
+        "label": "Keep the idle clock out of the future",
+        "url": "https://github.com/efrizalde/koko/pull/2276"
+      },
+      {
+        "label": "Read a checkout cloned over SSH on port 443",
+        "url": "https://github.com/efrizalde/koko/pull/2277"
+      },
+      {
+        "label": "Keep an out of range heading entity as written",
+        "url": "https://github.com/efrizalde/koko/pull/2278"
+      },
+      {
+        "label": "Name the tiebreak that picked a machine",
+        "url": "https://github.com/efrizalde/koko/pull/2279"
+      },
+      {
+        "label": "Refetch a thread invalidated while its prefetch ran",
+        "url": "https://github.com/efrizalde/koko/pull/2280"
+      },
+      {
+        "label": "Keep a fence line with an info string inside its fence",
+        "url": "https://github.com/efrizalde/koko/pull/2281"
+      },
+      {
+        "label": "Keep non-ASCII file names readable in diff and status",
+        "url": "https://github.com/efrizalde/koko/pull/2282"
+      },
+      {
+        "label": "Keep Greek final sigma matching its capital",
+        "url": "https://github.com/efrizalde/koko/pull/2283"
+      },
+      {
+        "label": "Keep escaped quotes inside quoted frontmatter values",
+        "url": "https://github.com/efrizalde/koko/pull/2284"
+      },
+      {
+        "label": "Ask before a carriage return runs a second command",
+        "url": "https://github.com/efrizalde/koko/pull/2285"
+      },
+      {
+        "label": "Read the real program from a desktop Exec line",
+        "url": "https://github.com/efrizalde/koko/pull/2286"
+      },
+      {
+        "label": "Count a note or task link written in capitals as mentioned",
+        "url": "https://github.com/efrizalde/koko/pull/2287"
+      },
+      {
+        "label": "Refuse a local image host written with a root dot",
+        "url": "https://github.com/efrizalde/koko/pull/2288"
+      },
+      {
+        "label": "Keep the script in the system locale",
+        "url": "https://github.com/efrizalde/koko/pull/2289"
+      },
+      {
+        "label": "Look past the first hundred comments for a private upload",
+        "url": "https://github.com/efrizalde/koko/pull/2290"
+      },
+      {
+        "label": "Keep an unquoted video source whole",
+        "url": "https://github.com/efrizalde/koko/pull/2291"
+      },
+      {
+        "label": "Read an encoded declared icon href",
+        "url": "https://github.com/efrizalde/koko/pull/2292"
+      },
+      {
+        "label": "Keep only the folder from a Windows cd path",
+        "url": "https://github.com/efrizalde/koko/pull/2293"
+      },
+      {
+        "label": "Show a duplicate issue as not planned",
+        "url": "https://github.com/efrizalde/koko/pull/2294"
+      },
+      {
+        "label": "Accept Windows forward-slash and UNC repository paths",
+        "url": "https://github.com/efrizalde/koko/pull/2295"
+      },
+      {
+        "label": "Keep a character whole in a shortened list line",
+        "url": "https://github.com/efrizalde/koko/pull/2296"
+      },
+      {
+        "label": "Keep a character whole in a shortened title",
+        "url": "https://github.com/efrizalde/koko/pull/2297"
+      },
+      {
+        "label": "Keep a character whole in a shortened preview",
+        "url": "https://github.com/efrizalde/koko/pull/2298"
+      },
+      {
+        "label": "Count characters at the driver title limit",
+        "url": "https://github.com/efrizalde/koko/pull/2299"
+      },
+      {
+        "label": "Resize only GitHub avatar hosts",
+        "url": "https://github.com/efrizalde/koko/pull/2300"
+      },
+      {
+        "label": "Refuse a page address on port zero",
+        "url": "https://github.com/efrizalde/koko/pull/2301"
+      },
+      {
+        "label": "Treat private IPv6 and link-local addresses as local servers",
+        "url": "https://github.com/efrizalde/koko/pull/2302"
+      },
+      {
+        "label": "Update node-forge past high advisories",
+        "url": "https://github.com/efrizalde/koko/pull/2303"
+      },
+      {
+        "label": "Resend a send dropped during a reconnect flush",
+        "url": "https://github.com/efrizalde/koko/pull/2304"
+      },
+      {
+        "label": "Keep a character whole in a shortened preview",
+        "url": "https://github.com/efrizalde/koko/pull/2305"
+      },
+      {
+        "label": "Shorten a Windows home path",
+        "url": "https://github.com/efrizalde/koko/pull/2306"
+      },
+      {
+        "label": "Keep a huge cron step from wrapping",
+        "url": "https://github.com/efrizalde/koko/pull/2307"
+      },
+      {
+        "label": "Keep a drive root apart from its current folder",
+        "url": "https://github.com/efrizalde/koko/pull/2308"
+      },
+      {
+        "label": "Upload avif, heic, bmp and tiff names as images",
+        "url": "https://github.com/efrizalde/koko/pull/2309"
+      },
+      {
+        "label": "Read Windows group folder paths",
+        "url": "https://github.com/efrizalde/koko/pull/2310"
+      }
+    ]
+  },
+  {
     "version": "0.5.3",
     "channel": "Stable",
     "date": "2026-12-28",
@@ -2854,7 +3090,7 @@
         "url": "https://github.com/efrizalde/koko/pull/1487"
       },
       {
-        "label": "Show “Show more” immediately after sending long messages",
+        "label": "Show \u201cShow more\u201d immediately after sending long messages",
         "url": "https://github.com/efrizalde/koko/pull/1492"
       },
       {
@@ -3966,7 +4202,7 @@
         "url": "https://github.com/efrizalde/koko/pull/1028"
       },
       {
-        "label": "Diagram zoom: 50–300% of fit, percentage resets, separate full-screen zoom",
+        "label": "Diagram zoom: 50\u2013300% of fit, percentage resets, separate full-screen zoom",
         "url": "https://github.com/efrizalde/koko/pull/1029"
       },
       {
@@ -3978,7 +4214,7 @@
         "url": "https://github.com/efrizalde/koko/pull/1031"
       },
       {
-        "label": "Reach a project’s folders from files, search, terminals and new chats",
+        "label": "Reach a project\u2019s folders from files, search, terminals and new chats",
         "url": "https://github.com/efrizalde/koko/pull/1032"
       },
       {
@@ -6147,7 +6383,7 @@
     "version": "0.1.3",
     "channel": "Stable",
     "date": null,
-    "summary": "The published files and release notes describe this build. Use the 0.1.2 → 0.1.3 comparison to inspect the source changes.",
+    "summary": "The published files and release notes describe this build. Use the 0.1.2 \u2192 0.1.3 comparison to inspect the source changes.",
     "links": []
   },
   {
