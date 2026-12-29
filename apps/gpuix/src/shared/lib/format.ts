@@ -73,7 +73,12 @@ export function elapsedSince(iso: string, now = Date.now()): number {
 
 export function tokens(n: number): string {
   if (n < 1000) return String(n)
-  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`
+  // Promote at the rounding boundary, so 999,500 reads 1.0M, never 1000k,
+  // and a count that rounds to 10k drops the decimal 10,000 never shows.
+  if (n < 999_500) {
+    const k = n / 1000
+    return `${k.toFixed(k >= 9.95 ? 0 : 1)}k`
+  }
   if (n >= 999_950_000) return `${(n / 1_000_000_000).toFixed(2)}B`
   return `${(n / 1_000_000).toFixed(1)}M`
 }

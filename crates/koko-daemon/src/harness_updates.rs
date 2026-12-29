@@ -1,35 +1,48 @@
 //! Scheduled, daemon-owned harness maintenance, isolated from active conversations.
 //!
-//! Two jobs share one worker:
-//! * **Version check** (`check_harness_versions`, on by default): once a day per harness, ask the feed its
-//!   installation names (`koko_drivers::latest`) for the newest version, and mark the record
-//!   `update_available` when it is newer than the installed one. Feeds sit behind [`LatestFeed`], so tests
+//! * **Version check** (`check_harness_versions`, on by default): once a day per harness, or for all of them on
+//!   request, ask the feed its installation names (`koko_drivers::latest`) for the newest version, and mark the
+//!   record `update_available` when it is newer than the installed one. Feeds sit behind [`LatestFeed`], so tests
 //!   use fakes and never reach the network; answers are cached for an hour.
 //! * **Updater** (`auto_update_harnesses`, or a request): run the harness's own updater once that harness is
-//!   idle on this machine.
+//!   idle on this machine. Harnesses update side by side, so a slow download or a busy agent holds up nobody
+//!   else; only package managers, which write one shared folder, take turns.
 //!
 //! Every change to a record goes to clients as `harness_updates.changed`.
-use crate::orchestrator::AgentUpdateRefused;
+use crate::orchestrator::{AgentUpdateRefused, HarnessUpdateGuard};
 use crate::state::AppState;
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
-use koko_drivers::latest::{self, Source};
+use koko_drivers::{
+    latest::{self, Source},
+    update::UpdateCommand,
+};
 use koko_protocol::{
     AgentUpdateWaitOutcome, HarnessInstall, HarnessUpdate, HarnessUpdateStatus as Status, PeerHarnessUpdatesRunResult, ProviderKind,
 };
 use koko_store::Store;
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, RwLock},
+    path::PathBuf,
+    sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock},
     time::{Duration, Instant},
 };
+use tokio_util::sync::CancellationToken;
 
 /// How long a feed's answer is reused.
 const CACHE_FOR: Duration = Duration::from_secs(60 * 60);
 /// How often each harness's feed is asked.
 const CHECK_EVERY_HOURS: i64 = 24;
+/// How soon a feed that did not answer is asked again.
+const RETRY_FEED: Duration = Duration::from_secs(10 * 60);
+/// How often a waiting update looks for its agent to be idle, and for its turn with the package manager.
+const IDLE_POLL: Duration = Duration::from_secs(3);
+/// The same while only background work is left: finding it reads every thread of the agent.
+const BACKGROUND_POLL: Duration = Duration::from_secs(15);
 /// How long one feed request may take.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
+/// What a record says when its updater had nothing to do.
+const UP_TO_DATE: &str = "Up to date for its configured release channel";
 /// The largest feed body read; Cursor's install script is the biggest, a few kilobytes.
 const MAX_BODY: usize = 1 << 20;
 
@@ -130,34 +143,74 @@ fn default_feed() -> Arc<dyn LatestFeed> {
 
 pub struct HarnessUpdates {
     records: Mutex<HashMap<ProviderKind, HarnessUpdate>>,
+    /// Updates somebody asked for, until they end.
     requested: Mutex<HashSet<ProviderKind>>,
-    worker: tokio::sync::Mutex<()>,
+    /// The one attempt each harness may have, waiting or updating, and what stops it.
+    running: Mutex<HashMap<ProviderKind, CancellationToken>>,
+    /// Held by the update that is using a package manager.
+    packages: Arc<tokio::sync::Mutex<()>>,
+    /// Held by the version check that is running.
+    checking: tokio::sync::Mutex<()>,
     feed: RwLock<Arc<dyn LatestFeed>>,
     cache: Mutex<HashMap<Source, (Instant, Option<String>)>>,
+    /// When each harness's feed last failed to answer.
+    unanswered: Mutex<HashMap<ProviderKind, Instant>>,
     changed: tokio::sync::broadcast::Sender<Vec<HarnessUpdate>>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Ends an attempt's claim on its harness, however the attempt ends.
+struct Attempt<'a> {
+    updates: &'a HarnessUpdates,
+    kind: ProviderKind,
+    stop: CancellationToken,
+}
+
+impl Drop for Attempt<'_> {
+    fn drop(&mut self) {
+        locked(&self.updates.running).remove(&self.kind);
+    }
 }
 
 impl HarnessUpdates {
     pub fn new(store: &Store) -> anyhow::Result<Self> {
         let mut records = HashMap::new();
+        let mut requested = HashSet::new();
         for kind in ProviderKind::ALL {
             let mut record = store
                 .meta_get(&key(kind))?
                 .and_then(|value| serde_json::from_str::<HarnessUpdate>(&value).ok())
                 .unwrap_or_else(|| HarnessUpdate::unchecked(kind));
-            if matches!(record.status, Status::Updating | Status::Waiting) {
-                record.status = Status::Failed;
-                record.message = "The daemon restarted during an update request. Check the installation and retry.".into();
-                record.checked_at = Some(Utc::now());
+            match record.status {
+                // It had not started, so it is still wanted.
+                Status::Waiting => {
+                    requested.insert(kind);
+                }
+                Status::Updating => {
+                    record.status = Status::Failed;
+                    record.message = "Koko restarted while this was updating.".into();
+                    record.checked_at = Some(Utc::now());
+                    record.started_at = None;
+                    record.progress_percent = None;
+                    // The next check finds out which version is in.
+                    record.latest_checked_at = None;
+                }
+                _ => {}
             }
             records.insert(kind, record);
         }
         Ok(Self {
             records: Mutex::new(records),
-            requested: Mutex::new(HashSet::new()),
-            worker: tokio::sync::Mutex::new(()),
+            requested: Mutex::new(requested),
+            running: Mutex::default(),
+            packages: Arc::default(),
+            checking: tokio::sync::Mutex::new(()),
             feed: RwLock::new(default_feed()),
             cache: Mutex::new(HashMap::new()),
+            unanswered: Mutex::default(),
             changed: tokio::sync::broadcast::channel(16).0,
         })
     }
@@ -177,18 +230,70 @@ impl HarnessUpdates {
     fn record(&self, kind: ProviderKind) -> HarnessUpdate {
         self.records.lock().unwrap()[&kind].clone()
     }
+    #[cfg(test)]
     pub(crate) fn save(&self, store: &Store, record: HarnessUpdate) {
-        {
-            let mut records = self.records.lock().unwrap();
-            if records.get(&record.kind) == Some(&record) {
-                return;
+        self.edit(store, record.kind, |current| *current = record);
+    }
+    /// Change a record in place and tell clients. A version check and an update of the same harness run at the same
+    /// time, so neither may write back a copy it read earlier.
+    fn edit(&self, store: &Store, kind: ProviderKind, change: impl FnOnce(&mut HarnessUpdate)) -> HarnessUpdate {
+        let after = {
+            let mut records = locked(&self.records);
+            let record = records.entry(kind).or_insert_with(|| HarnessUpdate::unchecked(kind));
+            let before = record.clone();
+            change(record);
+            if *record == before {
+                return before;
             }
-            if let Err(error) = store.meta_set(&key(record.kind), &serde_json::to_string(&record).expect("serializable record")) {
-                tracing::error!(%error, "could not persist harness update status");
+            // Progress is only worth sending: a restart ends the update it describes.
+            if !(before.status == Status::Updating && record.status == Status::Updating) {
+                let saved = serde_json::to_string(record).map_err(anyhow::Error::from).and_then(|text| store.meta_set(&key(kind), &text));
+                if let Err(error) = saved {
+                    tracing::error!(%error, "could not persist harness update status");
+                }
             }
-            records.insert(record.kind, record);
+            record.clone()
+        };
+        self.publish();
+        after
+    }
+    /// End an attempt. The request goes first, so whoever hears the result can ask again.
+    fn settle(&self, store: &Store, kind: ProviderKind, change: impl FnOnce(&mut HarnessUpdate)) -> HarnessUpdate {
+        locked(&self.requested).remove(&kind);
+        let record = self.edit(store, kind, |record| {
+            record.checked_at = Some(Utc::now());
+            record.started_at = None;
+            record.progress_percent = None;
+            change(record);
+        });
+        self.publish();
+        record
+    }
+    /// Claim `kind` for one attempt; `None` while another has it.
+    fn begin(&self, kind: ProviderKind) -> Option<Attempt<'_>> {
+        let mut running = locked(&self.running);
+        if running.contains_key(&kind) {
+            return None;
         }
-        let _ = self.changed.send(self.list());
+        let stop = CancellationToken::new();
+        running.insert(kind, stop.clone());
+        Some(Attempt { updates: self, kind, stop })
+    }
+    /// Stop an update that is waiting or running; one that already ended stays as it ended. `None` for an agent that
+    /// is not updated here.
+    pub fn cancel(&self, store: &Store, kind: ProviderKind) -> Option<HarnessUpdate> {
+        if !ProviderKind::ALL.contains(&kind) {
+            return None;
+        }
+        let running = locked(&self.running).get(&kind).cloned();
+        match running {
+            Some(stop) => stop.cancel(),
+            None if locked(&self.requested).contains(&kind) => {
+                self.settle(store, kind, stopped);
+            }
+            None => {}
+        }
+        Some(self.record(kind))
     }
     /// Send the whole list to clients now, even when the record did not
     /// change: an update ending always publishes its refreshed status.
@@ -201,15 +306,13 @@ impl HarnessUpdates {
         if !ProviderKind::ALL.contains(&kind) {
             return Err(AgentUpdateRefused::Disabled { kind });
         }
-        let mut record = self.record(kind);
-        if record.status == Status::Updating || self.requested.lock().unwrap().contains(&kind) {
+        if self.record(kind).status == Status::Updating || !locked(&self.requested).insert(kind) {
             return Err(AgentUpdateRefused::AlreadyRunning { kind });
         }
-        self.requested.lock().unwrap().insert(kind);
-        record.status = Status::Waiting;
-        record.message = "Waiting for this agent to become idle".into();
-        self.save(store, record.clone());
-        Ok(record)
+        Ok(self.edit(store, kind, |record| {
+            record.status = Status::Waiting;
+            record.message = "Getting ready to update".into();
+        }))
     }
 
     /// The feed's answer for `source`, from the cache when it is under an hour old.
@@ -229,8 +332,17 @@ fn key(kind: ProviderKind) -> String {
     format!("harness_update:{kind}")
 }
 
+/// How a record reads once its update was stopped: nothing failed, and the version it had is still on offer.
+fn stopped(record: &mut HarnessUpdate) {
+    record.status = Status::NotChecked;
+    record.message = "Update stopped".into();
+}
+
+/// Whether an automatic update runs: once a day, and not when the version check knows there is nothing newer, since even
+/// an updater with nothing to do closes the agent's idle sessions.
 fn due(record: &HarnessUpdate) -> bool {
-    record.checked_at.is_none_or(|at| Utc::now().signed_duration_since(at).num_hours() >= 24)
+    let nothing_newer = record.latest_version.is_some() && !record.update_available;
+    !nothing_newer && record.checked_at.is_none_or(|at| Utc::now().signed_duration_since(at).num_hours() >= 24)
 }
 
 /// Whether the version check asks this harness's feed again.
@@ -246,67 +358,91 @@ fn compare(record: &HarnessUpdate) -> bool {
     }
 }
 
-/// One pass of the version check: each harness whose last check is a day old, or every harness when `force`.
-/// With the setting off it asks nothing and clears what earlier checks found.
-pub async fn check_versions(state: &AppState, force: bool) {
+/// Check every harness now (`harness_updates.check`), past the cache and the daily schedule. Returns the harnesses whose
+/// feed did not answer.
+pub async fn check_now(state: &AppState) -> Vec<ProviderKind> {
+    let _checking = state.harness_updates.checking.lock().await;
+    locked(&state.harness_updates.cache).clear();
+    check_versions(state, true).await
+}
+
+/// One pass of the version check: each harness whose last check is a day old, or every harness when `force`. Returns the
+/// harnesses whose feed did not answer. With the setting off it asks nothing and clears what earlier checks found.
+pub async fn check_versions(state: &AppState, force: bool) -> Vec<ProviderKind> {
     // ACP agents' newer versions come from the registry, offered in Settings → Agents.
-    crate::acp_agents::refresh_registry(state).await;
     let settings = state.settings.get();
-    for kind in ProviderKind::ALL {
-        if state.shutdown.is_cancelled() {
-            break;
-        }
-        let mut record = state.harness_updates.record(kind);
-        if !settings.check_harness_versions {
-            if record.latest_version.is_some() || record.update_available || record.latest_checked_at.is_some() {
+    crate::acp_agents::refresh_registry(state, force && settings.check_harness_versions).await;
+    let updates = &state.harness_updates;
+    if !settings.check_harness_versions {
+        for kind in ProviderKind::ALL {
+            updates.edit(&state.store, kind, |record| {
                 record.latest_version = None;
                 record.update_available = false;
                 record.latest_checked_at = None;
-                state.harness_updates.save(&state.store, record);
-            }
-            continue;
+            });
         }
-        let now = Utc::now();
-        if !force && !version_check_due(&record, now) {
-            continue;
-        }
-        let config = settings.providers.get(&kind).cloned().unwrap_or_default();
-        check_one(state, &mut record, config.binary.is_some()).await;
-        record.latest_checked_at = Some(now);
-        record.update_available = compare(&record);
-        state.harness_updates.save(&state.store, record);
+        return Vec::new();
     }
+    let now = Utc::now();
+    let wanted = ProviderKind::ALL.into_iter().filter(|kind| {
+        force
+            || (version_check_due(&updates.record(*kind), now)
+                && locked(&updates.unanswered).get(kind).is_none_or(|at| at.elapsed() >= RETRY_FEED))
+    });
+    let checks = wanted.map(|kind| {
+        let custom = settings.providers.get(&kind).is_some_and(|config| config.binary.is_some());
+        async move { (!check_one(state, kind, custom).await).then_some(kind) }
+    });
+    futures::future::join_all(checks).await.into_iter().flatten().collect()
 }
 
-async fn check_one(state: &AppState, record: &mut HarnessUpdate, custom_binary: bool) {
-    let kind = record.kind;
+/// Check one harness and record what was found. `false` when its feed did not answer: the record keeps the last answer and
+/// its age, and the feed is asked again soon instead of tomorrow.
+async fn check_one(state: &AppState, kind: ProviderKind, custom_binary: bool) -> bool {
+    let updates = &state.harness_updates;
     // A custom binary is the user's own to update; a harness that is not installed has nothing to compare.
-    let binary = match koko_drivers::binary::resolve(kind, None) {
-        Ok(binary) if !custom_binary => binary,
-        result => {
-            record.install = result.is_ok().then_some(HarnessInstall::Other);
-            record.latest_version = None;
-            return;
+    let binary = koko_drivers::binary::resolve(kind, None).ok();
+    let (install, source) = match &binary {
+        Some(binary) if !custom_binary => {
+            let install = latest::detect(kind, binary, &latest::Places::current());
+            (Some(install.method), install.source)
         }
+        found => (found.is_some().then_some(HarnessInstall::Other), None),
     };
-    let install = latest::detect(kind, &binary, &latest::Places::current());
-    record.install = Some(install.method);
-    let Some(source) = install.source else {
-        record.latest_version = None;
-        return;
+    let latest = match &source {
+        None => None,
+        Some(source) => match updates.latest(kind, source).await {
+            // `None` when the feed names no version (Cursor's install page can change shape): say nothing rather than
+            // something wrong.
+            Ok(version) => version,
+            Err(error) => {
+                tracing::debug!(%kind, error = format!("{error:#}"), "harness version feed did not answer");
+                locked(&updates.unanswered).insert(kind, Instant::now());
+                updates.edit(&state.store, kind, |record| record.install = install);
+                return false;
+            }
+        },
     };
-    match state.harness_updates.latest(kind, &source).await {
-        Ok(Some(version)) => record.latest_version = Some(version),
-        // Cursor's install page can change shape; say nothing rather than something wrong.
-        Ok(None) => record.latest_version = None,
-        // A feed that is down keeps the last answer; the next daily check tries again.
-        Err(error) => tracing::debug!(%kind, error = format!("{error:#}"), "harness version feed did not answer"),
-    }
-    if record.latest_version.is_some()
-        && let Some(installed) = koko_drivers::binary::version_of(&binary, &["--version"]).await
-    {
-        record.version = Some(installed);
-    }
+    let installed = match &binary {
+        Some(binary) if latest.is_some() => koko_drivers::binary::version_of(binary, &["--version"]).await,
+        _ => None,
+    };
+    locked(&updates.unanswered).remove(&kind);
+    updates.edit(&state.store, kind, |record| {
+        record.install = install;
+        record.latest_version = latest;
+        record.latest_checked_at = Some(Utc::now());
+        if installed.is_some() && record.status != Status::Updating {
+            record.version = installed;
+        }
+        record.update_available = compare(record);
+        // The newest version is in after all: finished by hand, or by an updater that was cut off at its end.
+        if record.status == Status::Failed && record.latest_version.is_some() && record.version.is_some() && !record.update_available {
+            record.status = Status::Current;
+            record.message = UP_TO_DATE.into();
+        }
+    });
+    true
 }
 
 /// Run the version check and any due or requested update in the background.
@@ -369,155 +505,230 @@ pub fn start_local(state: &AppState, kinds: &[ProviderKind]) -> PeerHarnessUpdat
     PeerHarnessUpdatesRunResult { started, reason: None }
 }
 
+/// Start every update that is due or was asked for, and the version check, and wait for the ones this call started.
 pub async fn tick(state: AppState) {
-    let Ok(_worker) = state.harness_updates.worker.try_lock() else { return };
-    if !state.saving_power() {
-        check_versions(&state, false).await;
+    let check = async {
+        if !state.saving_power()
+            && let Ok(_checking) = state.harness_updates.checking.try_lock()
+        {
+            check_versions(&state, false).await;
+        }
+    };
+    tokio::join!(check, futures::future::join_all(ProviderKind::ALL.map(|kind| attempt(&state, kind))));
+}
+
+/// Update `kind` if somebody asked, or automatic updates are on and it is due. Returns once that update ended.
+async fn attempt(state: &AppState, kind: ProviderKind) {
+    let updates = &state.harness_updates;
+    if !is_requested(state, kind) && !(automatic(state) && due(&updates.record(kind))) {
+        return;
     }
-    for kind in ProviderKind::ALL {
-        if state.shutdown.is_cancelled() {
-            break;
-        }
-        let manual = state.harness_updates.requested.lock().unwrap().contains(&kind);
-        let settings = state.settings.get();
-        let mut record = state.harness_updates.record(kind);
-        if !manual && (!settings.auto_update_harnesses || !due(&record) || state.saving_power()) {
-            if record.status == Status::Waiting && !settings.auto_update_harnesses {
-                record.status = Status::NotChecked;
-                record.message = "Automatic updates are off".into();
-                state.harness_updates.save(&state.store, record);
-            }
-            continue;
-        }
-        let config = settings.providers.get(&kind).cloned().unwrap_or_default();
-        let disabled = |name: &str| {
-            config.env.get(name).cloned().or_else(|| std::env::var(name).ok()).is_some_and(|v| matches!(v.as_str(), "1" | "true"))
-        };
-        let outcome = async {
-            if settings.disabled_providers.contains(&kind) {
-                anyhow::bail!(
-                    "{} is disabled on this machine. Enable it in Settings \u{203a} Agent providers before updating it.",
-                    kind.display_name()
-                );
-            }
-            if config.binary.is_some() {
-                anyhow::bail!("Custom executable. Update it through its owner or remove the binary override.");
-            }
-            if disabled("DISABLE_UPDATES") || (!manual && disabled("DISABLE_AUTOUPDATER")) {
-                anyhow::bail!("Updates are disabled by this harness's environment settings.");
-            }
-            let binary = koko_drivers::binary::resolve(kind, None)?;
-            let plan = koko_drivers::update::plan(kind, &binary, &config.env, &state.paths.root).await?;
-            Ok::<_, anyhow::Error>((binary, plan))
-        }
-        .await;
-        let (binary, plan) = match outcome {
-            Ok(value) => value,
-            Err(error) => {
+    let Some(attempt) = updates.begin(kind) else { return };
+    let (binary, env, plan) = match prepare(state, kind).await {
+        Ok(ready) => ready,
+        Err(error) => {
+            updates.settle(&state.store, kind, |record| {
                 record.status = Status::Unsupported;
                 record.message = error.to_string();
-                record.checked_at = Some(Utc::now());
-                state.harness_updates.save(&state.store, record);
-                state.harness_updates.publish();
-                state.harness_updates.requested.lock().unwrap().remove(&kind);
-                continue;
-            }
-        };
-        let mut guard = match state.orchestrator.idle_harness_for_update(kind).await {
-            Ok(Some(guard)) => guard,
-            Ok(None) => {
-                record.status = Status::Waiting;
-                record.message = "Waiting for active turns and background work to finish".into();
-                state.harness_updates.save(&state.store, record);
-                continue;
-            }
-            Err(error) => {
-                record.status = Status::Failed;
-                record.message = error.to_string();
-                record.checked_at = Some(Utc::now());
-                state.harness_updates.save(&state.store, record);
-                state.harness_updates.publish();
-                state.harness_updates.requested.lock().unwrap().remove(&kind);
-                continue;
-            }
-        };
-        // Recheck after probing, when the queued update actually starts: it
-        // may have been disabled while waiting for the agent to go idle.
-        let settings_now = state.settings.get();
-        if settings_now.disabled_providers.contains(&kind) {
-            record.status = Status::Unsupported;
-            record.message = format!(
-                "{} is disabled on this machine. Enable it in Settings \u{203a} Agent providers before updating it.",
-                kind.display_name()
-            );
-            record.checked_at = Some(Utc::now());
-            state.harness_updates.save(&state.store, record);
-            state.harness_updates.publish();
-            state.harness_updates.requested.lock().unwrap().remove(&kind);
-            drop(guard);
-            continue;
+            });
+            return;
         }
-        // Disabling automatic updates cancels unscheduled automatic work.
-        if !manual && !settings_now.auto_update_harnesses {
-            record.status = Status::NotChecked;
-            record.message = "Automatic updates are off".into();
-            state.harness_updates.save(&state.store, record);
-            state.harness_updates.publish();
-            drop(guard);
-            continue;
-        }
-        let before = koko_drivers::binary::version_of(&binary, &["--version"]).await;
-        record.status = Status::Updating;
-        record.message = "Checking and installing updates…".into();
-        record.version = before.clone();
-        state.harness_updates.save(&state.store, record.clone());
-        // A test build never runs a real harness's updater: the binary on PATH belongs to whoever runs the tests.
-        #[cfg(test)]
-        let run = async { Err::<(), _>(anyhow::anyhow!("Test builds never run a harness updater.")) };
-        #[cfg(not(test))]
-        let run = koko_drivers::update::run(&plan, &config.env, &state.paths.root);
-        #[cfg(test)]
-        let _ = &plan;
-        let result = tokio::select! {
-            result = run => result,
-            _ = state.shutdown.cancelled() => Err(anyhow::anyhow!("Update interrupted by daemon shutdown. Check the installation and retry.")),
-        };
-        record.checked_at = Some(Utc::now());
-        match result {
-            Ok(()) => {
-                record.version = koko_drivers::binary::version_of(&binary, &["--version"]).await;
-                if record.version.is_none() {
-                    record.status = Status::Failed;
-                    record.message = "The updater exited, but the CLI did not report a version. Check the installation and retry.".into();
-                } else if record.version == before {
-                    record.status = Status::Current;
-                    record.message = "Up to date for its configured release channel".into();
-                } else {
-                    record.status = Status::Updated;
-                    record.message = "Updated. New turns use this version.".into();
-                }
-            }
-            Err(error) => {
-                record.status = Status::Failed;
-                record.message = error.to_string();
-                // Publish what is actually installed now, failure included.
-                if let Some(version) = koko_drivers::binary::version_of(&binary, &["--version"]).await {
-                    record.version = Some(version);
-                }
-            }
-        }
-        state.provider_catalogs.invalidate().await;
-        record.update_available = compare(&record);
-        // A waiting send proceeds only when the update really finished;
-        // anything else refuses it cleanly instead of launching the agent.
-        guard.finish(match record.status {
-            Status::Updated | Status::Current => AgentUpdateWaitOutcome::Succeeded,
-            _ => AgentUpdateWaitOutcome::Failed,
+    };
+    if let Some((guard, _turn)) = wait_until_idle(state, kind, plan.shared, &attempt.stop).await {
+        install(state, kind, &binary, &env, &plan, guard, &attempt.stop).await;
+    }
+}
+
+fn is_requested(state: &AppState, kind: ProviderKind) -> bool {
+    locked(&state.harness_updates.requested).contains(&kind)
+}
+
+/// Whether updates nobody asked for run now.
+fn automatic(state: &AppState) -> bool {
+    state.settings.get().auto_update_harnesses && !state.saving_power()
+}
+
+fn disabled_reason(kind: ProviderKind) -> String {
+    format!("{} is disabled on this machine. Enable it in Settings \u{203a} Agent providers before updating it.", kind.display_name())
+}
+
+type Env = std::collections::BTreeMap<String, String>;
+
+/// The program, environment and updater for `kind`, or why Koko does not update it.
+async fn prepare(state: &AppState, kind: ProviderKind) -> anyhow::Result<(PathBuf, Env, UpdateCommand)> {
+    let settings = state.settings.get();
+    let config = settings.providers.get(&kind).cloned().unwrap_or_default();
+    let set =
+        |name: &str| config.env.get(name).cloned().or_else(|| std::env::var(name).ok()).is_some_and(|v| matches!(v.as_str(), "1" | "true"));
+    if settings.disabled_providers.contains(&kind) {
+        anyhow::bail!(disabled_reason(kind));
+    }
+    if config.binary.is_some() {
+        anyhow::bail!("Custom executable. Update it through its owner or remove the binary override.");
+    }
+    if set("DISABLE_UPDATES") || (!is_requested(state, kind) && set("DISABLE_AUTOUPDATER")) {
+        anyhow::bail!("Updates are disabled by this harness's environment settings.");
+    }
+    let binary = koko_drivers::binary::resolve(kind, None)?;
+    let plan = koko_drivers::update::plan(kind, &binary, &config.env, &state.paths.root).await?;
+    Ok((binary, config.env, plan))
+}
+
+/// Wait until nothing uses `kind`, and for the package manager when the update needs it (`shared`). The record says what
+/// it waits for. `None` when the update ended instead: stopped, disabled, no longer wanted, or the daemon is closing.
+async fn wait_until_idle(
+    state: &AppState,
+    kind: ProviderKind,
+    shared: bool,
+    stop: &CancellationToken,
+) -> Option<(HarnessUpdateGuard, Option<tokio::sync::OwnedMutexGuard<()>>)> {
+    let updates = &state.harness_updates;
+    let failed = |error: anyhow::Error| {
+        updates.settle(&state.store, kind, |record| {
+            record.status = Status::Failed;
+            record.message = error.to_string();
         });
-        state.harness_updates.save(&state.store, record);
-        state.harness_updates.publish();
-        state.harness_updates.requested.lock().unwrap().remove(&kind);
-        drop(guard);
+    };
+    loop {
+        if stop.is_cancelled() {
+            updates.settle(&state.store, kind, stopped);
+            return None;
+        }
+        // Settings may change while it waits.
+        if state.settings.get().disabled_providers.contains(&kind) {
+            updates.settle(&state.store, kind, |record| {
+                record.status = Status::Unsupported;
+                record.message = disabled_reason(kind);
+            });
+            return None;
+        }
+        if !is_requested(state, kind) && !automatic(state) {
+            updates.edit(&state.store, kind, |record| {
+                record.status = Status::NotChecked;
+                record.message = "Automatic updates are off".into();
+            });
+            return None;
+        }
+        let (reason, look_again) = match state.orchestrator.running_chats(kind) {
+            Ok(0) => match shared.then(|| updates.packages.clone().try_lock_owned()).transpose() {
+                Err(_) => ("Waiting for another update to finish".into(), IDLE_POLL),
+                Ok(turn) => match state.orchestrator.idle_harness_for_update(kind).await {
+                    Ok(Some(guard)) => return Some((guard, turn)),
+                    Ok(None) => ("Waiting for background work to finish".into(), BACKGROUND_POLL),
+                    Err(error) => {
+                        failed(error);
+                        return None;
+                    }
+                },
+            },
+            Ok(1) => ("Updates when 1 running chat finishes".into(), IDLE_POLL),
+            Ok(count) => (format!("Updates when {count} running chats finish"), IDLE_POLL),
+            Err(error) => {
+                failed(error);
+                return None;
+            }
+        };
+        updates.edit(&state.store, kind, |record| {
+            record.status = Status::Waiting;
+            record.message = reason;
+        });
+        tokio::select! {
+            _ = stop.cancelled() => {}
+            // The record stays waiting, so the next start takes it up again.
+            _ = state.shutdown.cancelled() => return None,
+            _ = tokio::time::sleep(look_again) => {}
+        }
+    }
+}
+
+/// How a run of the updater ended.
+enum Ended {
+    Finished,
+    Stopped,
+    Failed(String),
+}
+
+/// What an ended update leaves on its record: judged by the version that is in, not by the updater's word. `before` and
+/// `after` are the installed version around the run.
+fn conclude(record: &mut HarnessUpdate, ended: Ended, before: Option<&str>, after: Option<String>) {
+    let changed = after.is_some() && after.as_deref() != before;
+    record.version = after;
+    record.update_available = compare(record);
+    let (status, message) = match (ended, &record.version, &record.latest_version) {
+        // An updater that failed or was cut off after it replaced the program still updated it.
+        (_, Some(_), _) if changed => (Status::Updated, "Updated. New turns use this version.".into()),
+        (Ended::Stopped, Some(_), _) => return stopped(record),
+        (Ended::Stopped, None, _) => {
+            (Status::Failed, "The update was stopped, and the CLI no longer reports a version. Check the installation and retry.".into())
+        }
+        (Ended::Failed(reason), ..) => (Status::Failed, reason),
+        (Ended::Finished, None, _) => {
+            (Status::Failed, "The updater exited, but the CLI did not report a version. Check the installation and retry.".into())
+        }
+        (Ended::Finished, Some(version), Some(latest)) if record.update_available => {
+            (Status::Failed, format!("The updater finished, but {version} is still installed and {latest} is out."))
+        }
+        (Ended::Finished, Some(_), _) => (Status::Current, UP_TO_DATE.into()),
+    };
+    record.status = status;
+    record.message = message;
+}
+
+async fn install(
+    state: &AppState,
+    kind: ProviderKind,
+    binary: &std::path::Path,
+    env: &Env,
+    plan: &UpdateCommand,
+    mut guard: HarnessUpdateGuard,
+    stop: &CancellationToken,
+) {
+    let updates = &state.harness_updates;
+    updates.edit(&state.store, kind, |record| {
+        record.status = Status::Updating;
+        record.message = "Starting the updater".into();
+        record.started_at = Some(Utc::now());
+        record.progress_percent = None;
+    });
+    let before = koko_drivers::binary::version_of(binary, &["--version"]).await;
+    updates.edit(&state.store, kind, |record| record.version = before.clone());
+    // A test build never runs a real harness's updater: the binary on PATH belongs to whoever runs the tests.
+    #[cfg(test)]
+    let run = async {
+        let _ = (env, plan);
+        Err::<(), _>(anyhow::anyhow!("Test builds never run a harness updater."))
+    };
+    #[cfg(not(test))]
+    let on_progress = |progress: koko_drivers::update::Progress| {
+        updates.edit(&state.store, kind, |record| {
+            if let Some(step) = progress.step
+                && record.message != step
+            {
+                record.message = step.into();
+                record.progress_percent = None;
+            }
+            record.progress_percent = progress.percent.or(record.progress_percent);
+        });
+    };
+    #[cfg(not(test))]
+    let run = koko_drivers::update::run(plan, env, &state.paths.root, &on_progress);
+    let ended = tokio::select! {
+        result = run => match result {
+            Ok(()) => Ended::Finished,
+            Err(error) => Ended::Failed(error.to_string()),
+        },
+        _ = stop.cancelled() => Ended::Stopped,
+        _ = state.shutdown.cancelled() => Ended::Failed("Koko closed while this was updating.".into()),
+    };
+    let after = koko_drivers::binary::version_of(binary, &["--version"]).await;
+    state.provider_catalogs.invalidate().await;
+    let record = updates.settle(&state.store, kind, |record| conclude(record, ended, before.as_deref(), after));
+    // A send that waited goes out once the update is over and the agent still runs; one that failed refuses it cleanly.
+    match record.status {
+        Status::Updated | Status::Current => guard.finish(AgentUpdateWaitOutcome::Succeeded),
+        // Stopped: nothing was replaced, and the send proceeds.
+        Status::NotChecked => {}
+        _ => guard.finish(AgentUpdateWaitOutcome::Failed),
     }
 }
 
@@ -525,13 +736,14 @@ pub async fn run(state: AppState) {
     let mut interval = tokio::time::interval(Duration::from_secs(30));
     let mut settings = state.settings.subscribe();
     loop {
+        // Not awaited: an update can take many minutes, and the others keep their schedule.
         tokio::select! {
             _ = state.shutdown.cancelled() => break,
-            _ = interval.tick() => tick(state.clone()).await,
+            _ = interval.tick() => spawn_tick(&state),
             // Turning version checks on or off shows at once, not on the next tick.
             changed = settings.recv() => {
                 if matches!(changed, Err(tokio::sync::broadcast::error::RecvError::Closed)) { break; }
-                tick(state.clone()).await;
+                spawn_tick(&state);
             }
         }
     }
@@ -553,6 +765,10 @@ mod tests {
             HarnessUpdate { status: Status::Failed, checked_at: Some(Utc::now()), ..HarnessUpdate::unchecked(ProviderKind::Codex) };
         assert!(!due(&record));
         record.checked_at = Some(Utc::now() - chrono::Duration::hours(25));
+        assert!(due(&record));
+        record.latest_version = Some("0.170.0".into());
+        assert!(!due(&record), "nothing newer is out");
+        record.update_available = true;
         assert!(due(&record));
     }
 
@@ -650,6 +866,97 @@ mod tests {
         state.settings.set(settings).unwrap();
         state.harness_updates.save(&state.store, HarnessUpdate::unchecked(ProviderKind::GrokBuild));
         assert_eq!(start_local(&state, &[]).reason.as_deref(), Some("Version checks are off on this machine"));
+    }
+
+    #[tokio::test]
+    async fn a_busy_agent_holds_up_only_its_own_update_and_can_be_stopped() {
+        let (state, _dir) = test_state();
+        let updates = &state.harness_updates;
+        let _busy = state.orchestrator.hold_harness_gate_for_test(ProviderKind::Codex).await;
+        for kind in [ProviderKind::Codex, ProviderKind::GrokBuild] {
+            updates.request(&state.store, kind).unwrap();
+        }
+        let codex = updates.begin(ProviderKind::Codex).unwrap();
+        assert!(updates.begin(ProviderKind::Codex).is_none(), "one attempt at a time");
+        let mut changes = updates.subscribe();
+        let waiting = wait_until_idle(&state, ProviderKind::Codex, false, &codex.stop);
+        let others = async {
+            while updates.record(ProviderKind::Codex).message != "Waiting for background work to finish" {
+                changes.recv().await.unwrap();
+            }
+            let grok = updates.begin(ProviderKind::GrokBuild).unwrap();
+            assert!(wait_until_idle(&state, ProviderKind::GrokBuild, false, &grok.stop).await.is_some(), "Grok Build is idle");
+            updates.cancel(&state.store, ProviderKind::Codex).unwrap();
+        };
+        let (codex_ready, ()) = tokio::join!(waiting, others);
+        assert!(codex_ready.is_none());
+        let record = updates.record(ProviderKind::Codex);
+        assert_eq!((record.status, record.message.as_str()), (Status::NotChecked, "Update stopped"));
+        drop(codex);
+        assert!(updates.request(&state.store, ProviderKind::Codex).is_ok(), "it can be asked for again");
+    }
+
+    #[tokio::test]
+    async fn package_managers_take_turns_and_nobody_else_waits_for_them() {
+        let (state, _dir) = test_state();
+        let updates = &state.harness_updates;
+        updates.request(&state.store, ProviderKind::Pi).unwrap();
+        let using = updates.packages.clone().try_lock_owned().unwrap();
+        let pi = updates.begin(ProviderKind::Pi).unwrap();
+        assert!(wait_until_idle(&state, ProviderKind::Pi, false, &pi.stop).await.is_some(), "an updater of its own needs no turn");
+        let mut changes = updates.subscribe();
+        let finish = async {
+            while updates.record(ProviderKind::Pi).message != "Waiting for another update to finish" {
+                changes.recv().await.unwrap();
+            }
+            drop(using);
+        };
+        let (ready, ()) = tokio::join!(wait_until_idle(&state, ProviderKind::Pi, true, &pi.stop), finish);
+        assert!(ready.is_some_and(|(_, turn)| turn.is_some()));
+    }
+
+    #[test]
+    fn an_ended_update_is_judged_by_the_version_that_is_in() {
+        let end = |ended, before: Option<&str>, after: Option<&str>| {
+            let mut record = HarnessUpdate {
+                status: Status::Updating,
+                latest_version: Some("1.6.5".into()),
+                ..HarnessUpdate::unchecked(ProviderKind::Antigravity)
+            };
+            conclude(&mut record, ended, before, after.map(str::to_string));
+            record
+        };
+        let failed = || Ended::Failed("Update timed out after 20 minutes.".into());
+        assert_eq!(end(Ended::Finished, Some("1.6.4"), Some("1.6.5")).status, Status::Updated);
+        assert_eq!(end(Ended::Finished, Some("1.6.5"), Some("1.6.5")).status, Status::Current);
+        // An updater that says it worked and changed nothing is no success.
+        let unchanged = end(Ended::Finished, Some("1.6.4"), Some("1.6.4"));
+        assert_eq!(unchanged.status, Status::Failed);
+        assert!(unchanged.update_available && unchanged.message.contains("1.6.4 is still installed"), "{unchanged:?}");
+        // One that was cut off after it replaced the program is.
+        assert_eq!(end(failed(), Some("1.6.4"), Some("1.6.5")).status, Status::Updated);
+        let timed_out = end(failed(), Some("1.6.4"), Some("1.6.4"));
+        assert!(timed_out.status == Status::Failed && timed_out.message.contains("timed out"));
+        assert_eq!(end(Ended::Finished, Some("1.6.4"), None).status, Status::Failed);
+        assert_eq!(end(Ended::Stopped, Some("1.6.4"), Some("1.6.4")).status, Status::NotChecked);
+        assert_eq!(end(Ended::Stopped, Some("1.6.4"), None).status, Status::Failed, "stopping broke it");
+    }
+
+    #[test]
+    fn a_restart_takes_up_a_waiting_update_and_checks_an_interrupted_one() {
+        let (state, _dir) = test_state();
+        let now = Some(Utc::now());
+        for (kind, status) in [(ProviderKind::Codex, Status::Waiting), (ProviderKind::GrokBuild, Status::Updating)] {
+            let record = HarnessUpdate { status, latest_checked_at: now, started_at: now, ..HarnessUpdate::unchecked(kind) };
+            state.harness_updates.save(&state.store, record);
+        }
+        let restarted = HarnessUpdates::new(&state.store).unwrap();
+        assert_eq!(restarted.record(ProviderKind::Codex).status, Status::Waiting);
+        assert!(restarted.requested.lock().unwrap().contains(&ProviderKind::Codex));
+        let interrupted = restarted.record(ProviderKind::GrokBuild);
+        assert_eq!((interrupted.status, interrupted.started_at), (Status::Failed, None));
+        assert!(version_check_due(&interrupted, Utc::now()), "the next check finds out which version is in");
+        assert!(!restarted.requested.lock().unwrap().contains(&ProviderKind::GrokBuild));
     }
 
     #[test]

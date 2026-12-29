@@ -94,6 +94,33 @@ fn a_command_asks_and_its_answer_names_a_choice_muse_offered() {
 }
 
 #[test]
+fn an_unanswered_approval_resolved_by_policy_or_system_keeps_its_cause() {
+    let ask = |id: &str| {
+        json!({
+            "sessionId": "id1", "approvalId": id, "toolName": "bash", "rawArgs": "{}",
+            "subject": { "kind": "shell", "command": "make test" },
+            "currentRequirementId": { "approvalId": id, "sourceIndex": 0 },
+            "availableChoices": [{ "choiceId": "allow_once", "decision": "approved", "scope": "once" }],
+        })
+    };
+    for (id, resolved, cause) in [
+        ("a1", json!({ "decision": "denied", "policyResult": "deny", "resolvedBy": "reviewer" }), "auto-blocked"),
+        ("a2", json!({ "decision": "cancelled", "resolvedBy": "system" }), "system abort"),
+        ("a3", json!({ "decision": "timedOut", "resolvedBy": "system" }), "timed out"),
+    ] {
+        let mut state = state(PermissionMode::Auto);
+        state.on("approval/requested", &ask(id));
+        let mut params = json!({ "sessionId": "id1", "approvalId": id });
+        params.as_object_mut().unwrap().extend(resolved.as_object().unwrap().clone());
+        let seen = events(state.on("approval/resolved", &params));
+        assert!(
+            matches!(&seen[..], [DriverEvent::PermissionWithdrawn { request_id, cause: Some(got) }] if request_id == id && got == cause),
+            "{id}: {seen:?}"
+        );
+    }
+}
+
+#[test]
 fn allowed_for_this_session_covers_that_exact_request_until_the_mode_changes() {
     let mut state = state(PermissionMode::AcceptEdits);
     let ask = |id: &str, command: &str| {

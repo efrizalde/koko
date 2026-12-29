@@ -78,6 +78,7 @@ import { ThreadCache } from "./threadCache";
 import { attachNotes, loadNotes, resetNotes } from "./notes";
 import { attachTasks, loadTasks, resetTasks } from "./tasks";
 import { attachRequestProgress, setRequestRouter } from "./requestProgress";
+import { attachSessionProgress, setSessionProgressRouter } from "./sessionProgress";
 import { attachPreviews } from "./previewRequests";
 import {
   KokoClient,
@@ -1482,11 +1483,14 @@ export function connect(id: string | null) {
   attachNotes(next, () => generation === thisGeneration, env.id);
   attachTasks(next, () => generation === thisGeneration, env.id);
   attachRequestProgress(next, () => generation === thisGeneration);
+  attachSessionProgress(next, () => generation === thisGeneration);
   // A card of another machine's thread is read and pressed there, as its approval is answered there.
-  setRequestRouter((threadId) => {
+  const routeThread = (threadId: string | null | undefined) => {
     const owner = threadMachine(threadId);
     return owner && hub ? hub.clientFor(owner) : null;
-  });
+  };
+  setRequestRouter(routeThread);
+  setSessionProgressRouter(routeThread);
   attachHooks.forEach((attach) => attach(next, () => generation === thisGeneration && client === next));
   attachPreviews(next, () => generation === thisGeneration);
   // Projects added or removed elsewhere (desktop, CLI) arrive as the whole list.

@@ -50,7 +50,7 @@ pub fn account_home(env: &BTreeMap<String, String>) -> Option<PathBuf> {
 }
 
 /// The folder whose `.gemini` holds this account's `agy` profile.
-pub(crate) fn agy_home(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+pub fn agy_home(env: &BTreeMap<String, String>) -> Option<PathBuf> {
     account_home(env).or_else(|| super::env_home(env))
 }
 

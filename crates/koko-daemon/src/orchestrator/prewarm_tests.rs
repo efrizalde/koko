@@ -317,3 +317,258 @@ async fn a_settings_change_during_composition_discards_the_prewarm() {
     prewarm_wait("a fresh spawn", || fx.spawns() == 2).await;
     assert_eq!(fx.closes(0), 1);
 }
+
+struct SessionProgressDriver {
+    kind: ProviderKind,
+    emit_bound_on_spawn: bool,
+    fail: Arc<AtomicBool>,
+    gate: Option<Arc<tokio::sync::Notify>>,
+    senders: Arc<std::sync::Mutex<Vec<tokio::sync::mpsc::Sender<DriverEvent>>>>,
+    messages: Arc<Mutex<Vec<UserMessage>>>,
+}
+
+#[async_trait::async_trait]
+impl koko_drivers::AgentDriver for SessionProgressDriver {
+    fn kind(&self) -> ProviderKind {
+        self.kind
+    }
+
+    async fn probe(&self, _binary: Option<&PathBuf>) -> ProviderStatus {
+        ProviderStatus {
+            kind: self.kind,
+            display_name: "Progress".into(),
+            available: true,
+            binary_path: None,
+            version: None,
+            unavailable_reason: None,
+            supported_permission_modes: PermissionMode::ALL.to_vec(),
+            supports_fork: false,
+            supports_model_switch: false,
+            supports_effort_switch: false,
+            supported_efforts: vec![],
+            models: vec![],
+            instances: vec!["default".into()],
+        }
+    }
+
+    async fn spawn(&self, _config: koko_drivers::SessionConfig) -> koko_drivers::Result<koko_drivers::SpawnedSession> {
+        if let Some(gate) = &self.gate {
+            gate.notified().await;
+        }
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(koko_drivers::DriverError::Unsupported("fixture spawn failure".into()));
+        }
+        let (tx, events) = tokio::sync::mpsc::channel(8);
+        if self.emit_bound_on_spawn {
+            let _ = tx.try_send(DriverEvent::SessionBound { session_id: "sess-1".into(), model: None });
+        }
+        self.senders.lock().unwrap().push(tx);
+        Ok(koko_drivers::SpawnedSession {
+            session: Box::new(TestSession { messages: self.messages.clone(), ..Default::default() }),
+            events,
+        })
+    }
+}
+
+async fn next_progress(
+    rx: &mut tokio::sync::broadcast::Receiver<methods::ThreadsSessionProgress>,
+    thread_id: ThreadId,
+) -> methods::ThreadsSessionProgress {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let item = rx.recv().await.unwrap();
+            if item.thread_id == thread_id {
+                return item;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for session progress")
+}
+
+#[tokio::test]
+async fn session_progress_emits_starting_on_cold_start_and_nothing_on_warm_reuse() {
+    let senders = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let mut drivers = DriverRegistry::default();
+    drivers.register(Arc::new(SessionProgressDriver {
+        kind: ProviderKind::Codex,
+        emit_bound_on_spawn: true,
+        fail: Arc::new(AtomicBool::new(false)),
+        gate: None,
+        senders: senders.clone(),
+        messages: messages.clone(),
+    }));
+    let fixture = Fixture::with_drivers(drivers);
+    let mut progress = fixture.orchestrator.subscribe_session_progress();
+    let mut thread = fixture.thread(ThreadStatus::Idle);
+    thread.provider = ProviderInstance::default_for(ProviderKind::Codex);
+    thread.provider_session_id = None;
+    fixture.store.thread_upsert(&thread).unwrap();
+
+    let (turn_id, _) = fixture.orchestrator.send(thread.id, UserMessage::text("first")).await.unwrap();
+    let started = next_progress(&mut progress, thread.id).await;
+    assert_eq!(started.turn_id, turn_id);
+    assert_eq!(started.provider, ProviderKind::Codex);
+    assert_eq!(started.phase, methods::SessionStartupPhase::Starting);
+    assert!(!started.finished);
+    assert!(started.provider_name.is_none());
+
+    let done = next_progress(&mut progress, thread.id).await;
+    assert_eq!(done.turn_id, turn_id);
+    assert!(done.finished);
+    assert!(fixture.orchestrator.active_session_progress().is_empty());
+
+    // Finish turn 1 and send turn 2 on the warm session: zero progress events.
+    let tx = senders.lock().unwrap()[0].clone();
+    tx.send(completed_response(StopReason::Completed)).await.unwrap();
+    prewarm_wait("turn 1 settled", || fixture.store.thread_get(thread.id).unwrap().is_some_and(|t| t.status == ThreadStatus::Idle)).await;
+    fixture.orchestrator.send(thread.id, UserMessage::text("second")).await.unwrap();
+    prewarm_wait("second message delivered", || messages.try_lock().is_ok_and(|m| m.len() == 2)).await;
+    assert!(tokio::time::timeout(Duration::from_millis(80), progress.recv()).await.is_err(), "warm reuse must not emit session progress");
+}
+
+#[tokio::test]
+async fn session_progress_emits_waking_on_cold_resume_and_waits_for_deferred_ready() {
+    let senders = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let mut drivers = DriverRegistry::default();
+    drivers.register(Arc::new(SessionProgressDriver {
+        kind: ProviderKind::ClaudeCode,
+        emit_bound_on_spawn: false,
+        fail: Arc::new(AtomicBool::new(false)),
+        gate: None,
+        senders: senders.clone(),
+        messages: messages.clone(),
+    }));
+    let fixture = Fixture::with_drivers(drivers);
+    let mut progress = fixture.orchestrator.subscribe_session_progress();
+    let mut thread = fixture.thread(ThreadStatus::Idle);
+    thread.provider = ProviderInstance::default_for(ProviderKind::ClaudeCode);
+    thread.provider_session_id = Some("saved-claude-session".into());
+    fixture.store.thread_upsert(&thread).unwrap();
+
+    let (turn_id, _) = fixture.orchestrator.send(thread.id, UserMessage::text("wake up")).await.unwrap();
+    let waking = next_progress(&mut progress, thread.id).await;
+    assert_eq!(waking.turn_id, turn_id);
+    assert_eq!(waking.provider, ProviderKind::ClaudeCode);
+    assert_eq!(waking.phase, methods::SessionStartupPhase::Waking);
+    assert!(!waking.finished);
+
+    // Even after the prompt is handed to the driver, startup stays active until SessionBound arrives.
+    prewarm_wait("message delivered", || messages.try_lock().is_ok_and(|m| m.len() == 1)).await;
+    assert_eq!(fixture.orchestrator.active_session_progress().len(), 1);
+
+    let tx = senders.lock().unwrap()[0].clone();
+    tx.send(DriverEvent::SessionBound { session_id: "saved-claude-session".into(), model: None }).await.unwrap();
+    let done = next_progress(&mut progress, thread.id).await;
+    assert_eq!(done.turn_id, turn_id);
+    assert_eq!(done.phase, methods::SessionStartupPhase::Waking);
+    assert!(done.finished);
+    assert!(fixture.orchestrator.active_session_progress().is_empty());
+}
+
+#[tokio::test]
+async fn session_progress_clears_on_spawn_failure() {
+    let mut drivers = DriverRegistry::default();
+    drivers.register(Arc::new(SessionProgressDriver {
+        kind: ProviderKind::Codex,
+        emit_bound_on_spawn: true,
+        fail: Arc::new(AtomicBool::new(true)),
+        gate: None,
+        senders: Default::default(),
+        messages: Default::default(),
+    }));
+    let fixture = Fixture::with_drivers(drivers);
+    let mut progress = fixture.orchestrator.subscribe_session_progress();
+    let mut thread = fixture.thread(ThreadStatus::Idle);
+    thread.provider = ProviderInstance::default_for(ProviderKind::Codex);
+    thread.provider_session_id = None;
+    fixture.store.thread_upsert(&thread).unwrap();
+
+    fixture.orchestrator.send(thread.id, UserMessage::text("boom")).await.unwrap();
+    let started = next_progress(&mut progress, thread.id).await;
+    assert_eq!(started.phase, methods::SessionStartupPhase::Starting);
+    assert!(!started.finished);
+    let finished = next_progress(&mut progress, thread.id).await;
+    assert!(finished.finished);
+    assert!(fixture.orchestrator.active_session_progress().is_empty());
+}
+
+#[tokio::test]
+async fn session_progress_skips_ready_prewarm_and_shows_spawning_prewarm() {
+    let fx = prewarm_fixture();
+    let mut progress = fx.fixture.orchestrator.subscribe_session_progress();
+    let ready_id = Uuid::now_v7();
+    assert!(fx.fixture.orchestrator.prewarm_thread(fx.params(ready_id, "model-a")).await.prewarmed);
+    prewarm_wait("ready prewarm spawn", || fx.spawns() == 1).await;
+    fx.fixture.orchestrator.create_thread(fx.create(ready_id, "model-a")).await.unwrap();
+    let messages = fx.launches.lock().unwrap()[0].messages.clone();
+    prewarm_wait("ready prewarm message", || messages.try_lock().is_ok_and(|m| m.len() == 1)).await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), progress.recv()).await.is_err(),
+        "ready prewarm with buffered SessionBound must not emit session progress"
+    );
+
+    // A spawning prewarm blocked in spawn() emits Starting and clears once released.
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let mut drivers = DriverRegistry::default();
+    drivers.register(Arc::new(SessionProgressDriver {
+        kind: ProviderKind::Codex,
+        emit_bound_on_spawn: true,
+        fail: Arc::new(AtomicBool::new(false)),
+        gate: Some(gate.clone()),
+        senders: Default::default(),
+        messages: Default::default(),
+    }));
+    let gated = Fixture::with_drivers(drivers);
+    let mut gated_progress = gated.orchestrator.subscribe_session_progress();
+    let spawning_id = Uuid::now_v7();
+    assert!(
+        gated
+            .orchestrator
+            .prewarm_thread(methods::ThreadsPrewarmParams {
+                thread_id: spawning_id,
+                pin_account: false,
+                project_id: Some(gated.project.id),
+                provider: ProviderInstance::default_for(ProviderKind::Codex),
+                model: Some("model-a".into()),
+                effort: None,
+                permission_mode: Some(PermissionMode::Supervised),
+                use_worktree: Some(false),
+                base_branch: None,
+            })
+            .await
+            .prewarmed
+    );
+    let create = methods::ThreadsCreateParams {
+        pin_account: false,
+        project_id: Some(gated.project.id),
+        provider: ProviderInstance::default_for(ProviderKind::Codex),
+        model: Some("model-a".into()),
+        effort: None,
+        permission_mode: Some(PermissionMode::Supervised),
+        use_worktree: Some(false),
+        base_branch: None,
+        title: None,
+        message: Some(UserMessage::text("go")),
+        thread_id: Some(spawning_id),
+        message_id: Some(Uuid::now_v7()),
+        members: None,
+        base_branches: None,
+        roots: None,
+        quoted_from: None,
+        comparison_group_id: None,
+        fresh_base: false,
+        interaction_mode: None,
+    };
+    gated.orchestrator.create_thread(create).await.unwrap();
+    let started = next_progress(&mut gated_progress, spawning_id).await;
+    assert_eq!(started.phase, methods::SessionStartupPhase::Starting);
+    assert!(!started.finished);
+    assert_eq!(gated.orchestrator.active_session_progress().len(), 1);
+    gate.notify_waiters();
+    let done = next_progress(&mut gated_progress, spawning_id).await;
+    assert!(done.finished);
+    assert!(gated.orchestrator.active_session_progress().is_empty());
+}

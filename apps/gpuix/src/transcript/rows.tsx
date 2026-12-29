@@ -801,9 +801,10 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
     return <Para color={muted(t, 0.7)} size={13} lineHeight={19.5}>Loading the saved result.</Para>
   const { preview, hidden } = view
   const path = !raw && rich?.kind === 'read' ? rich.path : undefined
+  const isDiff = !raw && (!!diff || (rich?.kind === 'text' && rich.format === 'diff' && !target))
   const numberedDiff = !!diff && typeof record(record(block.output).details).diff === 'string'
   const title = raw ? 'Raw output' : diff ? shellWrite ? 'Lines written' : 'Changes' : previewTitle(rich)
-  const glyph = raw ? T.eye : diff ? T.changes : path ? ICONS.file : structured?.kind === 'list' ? ICONS.folder : structured?.kind === 'tests' ? T.listChecks : workIcon(visual, false)
+  const glyph = raw ? T.eye : isDiff ? T.changes : path ? ICONS.file : structured?.kind === 'list' ? ICONS.folder : structured?.kind === 'tests' ? T.listChecks : structured?.kind === 'command' ? T.terminal : workIcon(visual, false)
   return (
     <div style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 8, minWidth: 0 }}>
       {screenshots.length > 0 && (
@@ -839,7 +840,7 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
           </div>
           {structured ? <div style={{ display: 'flex', flexDirection: 'column', padding: 12, minWidth: 0 }}>
             <ToolPreviewBody stateKey={block.id} preview={structured} threadId={threadId} commandShown={structured.kind === 'command' && label.includes(structured.command)} />
-          </div> : !raw && (diff || (rich?.kind === 'text' && rich.format === 'diff' && !target)) ? <DiffChunk text={preview} wrap numbered={numberedDiff} /> : <code
+          </div> : isDiff ? <DiffChunk text={preview} wrap numbered={numberedDiff} /> : <code
             showLineNumbers={!!path && !target && rich?.kind === 'read' && rich.startLine === 1}
             code={path && !target && rich?.kind === 'read' && rich.startLine > 1
               ? numberedSource(preview, rich.startLine)

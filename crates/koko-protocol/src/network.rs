@@ -113,6 +113,9 @@ pub mod features {
     /// persistent per-thread goal the daemon supplies on every turn.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].
     pub const THREAD_GOAL_V1: &str = "thread.goal.v1";
+    /// `threads.swarm.get`: read-only live snapshot of an Antigravity `/swarm`
+    /// board, roster, plan, and overview. A daemon feature, not a network one.
+    pub const THREAD_SWARM_V1: &str = "threads.swarm.v1";
     /// `threads.pal.*`, `ThreadsSendParams.pal_mentions`, and the
     /// `pal_mention_sent` / `pal_consultation_*` events: tag Pals in regular
     /// threads for inline consultations. A daemon feature, not a network one,
@@ -130,6 +133,9 @@ pub mod features {
     /// follow-up pauses on its own while later ones still send.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].
     pub const QUEUE_PAUSE_V1: &str = "queue.pause.v1";
+    /// `harness_updates.check` and `harness_updates.cancel`.
+    /// A daemon feature, not a network one, so it is not part of [`ALL`].
+    pub const HARNESS_UPDATE_CONTROL_V1: &str = "harness.update.control.v1";
     /// The daemon hands a Pal chat's queued message into the running turn
     /// itself, so clients offer no Steer for it.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].

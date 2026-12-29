@@ -31,6 +31,8 @@ import { threadSyncKey, useApp } from '../state.ts'
 import { EASE_OUT, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { Activity, isActiveTask, useRuntimeTasks } from './Activity.tsx'
 import { Agents } from './Agents.tsx'
+import { SwarmPane } from './Swarm.tsx'
+import { useSwarm } from './swarmStore.ts'
 import { DiffPane } from './Diff.tsx'
 import { Explorer } from './Explorer.tsx'
 import { explorerRoot } from './explorerSelection.ts'
@@ -53,6 +55,7 @@ import { beginTabDrag, isDraggingTab, consumeTabDrag, endTabPending, setTabConte
 import { AgentBrowserPanel } from '../agentBrowser/Panel.tsx'
 import { useAgentBrowser } from '../agentBrowser/store.ts'
 import { chooseTab, closeTab, dirtyDockBuffer, dockBufferKey, dockDocument, dockGeometry, finishDockDrag, moveDockDrag, setDock, sideThreadId, startDockDrag, useDock, useDockDrag, type DockTab } from './store.ts'
+import { swarmMemberCounts } from '../../../../packages/koko-client/src/swarm.ts'
 import { terminalAttention, terminalMarker } from '../terminal/attention.ts'
 import { A } from '../motion/actionGlyphs.ts'
 import { PalDetailPane } from '../pals/PalDetailPane.tsx'
@@ -72,6 +75,7 @@ const dockSlide = () => ({ type: 'spring' as const, duration: panelDuration(0.3)
 const dockExitGuardMs = () => Math.max(420, Math.round(panelDuration(0.3) * 1000) + 120)
 const PANELS: { id: DockTab; label: string; icon: string; motion: IconMotion; width: number }[] = [
   { id: 'agents', label: 'Lineage', icon: A.panelLineage, motion: 'panelLineage', width: 102 },
+  { id: 'swarm', label: 'Swarm', icon: A.panelSwarm, motion: 'panelSwarm', width: 96 },
   { id: 'side', label: 'New side chat', icon: T.chatBubble, motion: 'panelSideChat', width: 132 },
   { id: 'project', label: 'Project', icon: A.panelProject, motion: 'panelProject', width: 104 },
   { id: 'map', label: 'Map', icon: DOCK_ICONS.map, motion: 'panelMap', width: 90 },
@@ -90,7 +94,13 @@ const PANELS: { id: DockTab; label: string; icon: string; motion: IconMotion; wi
 /** Panels that exist only on a project's Coordinator thread. */
 const COORDINATOR_ONLY = new Set<DockTab | null>(['project', 'map'])
 /** `agentBrowser`: the chat's machine lets agents use a browser. */
-export const dockPanels = (coordinator: boolean, agentBrowser: boolean) => PANELS.filter(panel => (coordinator || !COORDINATOR_ONLY.has(panel.id)) && (agentBrowser || panel.id !== 'agent-browser'))
+export const dockPanels = (coordinator: boolean, agentBrowser = false, hasSwarm = false) =>
+  PANELS.filter(
+    (panel) =>
+      (coordinator || !COORDINATOR_ONLY.has(panel.id)) &&
+      (agentBrowser || panel.id !== 'agent-browser') &&
+      (hasSwarm || panel.id !== 'swarm'),
+  )
 
 export function Dock({ sidebarOpen }: { sidebarOpen: boolean }) {
   const t = useTheme()
@@ -172,7 +182,7 @@ function DockContent({ threadId, thread, width }: { threadId: string | null; thr
   const pal = usePalForThread(thread?.id)
   if (openGroupRecord) return <GroupDetailPane key={openGroupRecord.id} group={openGroupRecord} width={width} />
   if (!thread) return <>
-    <TabStrip threadId={threadId} width={width} coordinator={false} activeTasks={0} stats={[0, 0]} />
+    <TabStrip threadId={threadId} width={width} coordinator={false} hasSwarm={false} swarmWorking={0} activeTasks={0} stats={[0, 0]} />
     <DockEmpty icon={N.panelRight} title="Open a thread" body="Open a thread to see its agents, activity and files." />
   </>
   if (pal) return <PalDetailPane key={pal.id} pal={pal} thread={thread} width={width} />
@@ -184,9 +194,9 @@ function DockContent({ threadId, thread, width }: { threadId: string | null; thr
  * `Empty` (icon card, title, description) plus the `+` menu's panels as quick actions, from the same `PANELS` list and `chooseTab`,
  * so they stay in step with the menu. A deliberate divergence from the desktop.
  */
-function NoPanels({ threadId, coordinator, instant }: { threadId: string; coordinator: boolean; instant: boolean }) {
+function NoPanels({ threadId, coordinator, hasSwarm, instant }: { threadId: string; coordinator: boolean; hasSwarm: boolean; instant: boolean }) {
   const machine = useApp(s => s.selectedMachineId)
-  const panels = dockPanels(coordinator, useAgentBrowser(threadId, machine).enabled)
+  const panels = dockPanels(coordinator, useAgentBrowser(threadId, machine).enabled, hasSwarm)
   return (
     <Empty testId="dock-empty" style={{ padding: 24 }}>
       <EmptyHeader play={!instant}>
@@ -210,9 +220,13 @@ function ThreadDock({ thread, width }: { thread: Thread; width: number }) {
   const t = useTheme()
   const dock = useDock(thread.id)
   const tasks = useRuntimeTasks(thread.id)
+  const swarmState = useSwarm(thread, { open: dock.tab === 'swarm' })
+  const hasSwarm = !!swarmState.swarm || thread.provider.kind === 'antigravity' && swarmState.supported && dock.tabs.includes('swarm')
+  const swarmWorking = swarmMemberCounts(swarmState.swarm).working
   const [stats, setStats] = useState<[number, number]>([0, 0])
   const onStats = useCallback((adds: number, dels: number) => setStats((previous) => previous[0] === adds && previous[1] === dels ? previous : [adds, dels]), [])
-  const tab = COORDINATOR_ONLY.has(dock.tab) && !thread.coordinator_project_id ? dock.tabs.find((id) => !COORDINATOR_ONLY.has(id)) ?? null : dock.tab
+  const hiddenTab = (COORDINATOR_ONLY.has(dock.tab) && !thread.coordinator_project_id) || (dock.tab === 'swarm' && !hasSwarm)
+  const tab = hiddenTab ? dock.tabs.find((id) => !COORDINATOR_ONLY.has(id) && (id !== 'swarm' || hasSwarm)) ?? null : dock.tab
   const sideId = sideThreadId(tab)
   const keyboard = useNav((s) => s.keyboardNav)
   // `t-pane`: only a pane switched to after the dock was up, by pointer, enters (the first pane, keyboard and instant changes do not).
@@ -223,10 +237,11 @@ function ThreadDock({ thread, width }: { thread: Thread; width: number }) {
     seen.current = tab
   }
   return <>
-    <TabStrip threadId={thread.id} width={width} coordinator={!!thread.coordinator_project_id} activeTasks={tasks.tasks.filter(isActiveTask).length} stats={stats} />
+    <TabStrip threadId={thread.id} width={width} coordinator={!!thread.coordinator_project_id} hasSwarm={hasSwarm} swarmWorking={swarmWorking} activeTasks={tasks.tasks.filter(isActiveTask).length} stats={stats} />
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0, overflow: 'hidden', borderBottomRightRadius: 12 }}>
-      {tab === null ? <NoPanels threadId={thread.id} coordinator={!!thread.coordinator_project_id} instant={dock.instant || keyboard} /> : <PaneEnter key={tab} tab={tab} play={entering.current === tab}>
+      {tab === null ? <NoPanels threadId={thread.id} coordinator={!!thread.coordinator_project_id} hasSwarm={hasSwarm} instant={dock.instant || keyboard} /> : <PaneEnter key={tab} tab={tab} play={entering.current === tab}>
         {tab === 'agents' ? <Agents thread={thread} runtime={tasks} />
+        : tab === 'swarm' ? <SwarmPane thread={thread} width={width} />
         : tab === 'links' ? <LinkedItems thread={thread} width={width} />
         : tab === 'devices' ? <DevicePanel threadId={thread.id} />
         : tab === 'agent-browser' ? <AgentBrowserPanel thread={thread} machineId={machineId} />
@@ -265,7 +280,7 @@ function PaneEnter({ tab, play, children }: { tab: DockTab; play: boolean; child
 }
 
 /** The dock's strip: the kit `Tabs` (closable panels), reordered by drag (`reorder.tsx`), then + and collapse. */
-function TabStrip({ threadId, width: _width, coordinator, activeTasks, stats }: { threadId: string | null; width: number; coordinator: boolean; activeTasks: number; stats: [number, number] }) {
+function TabStrip({ threadId, width: _width, coordinator, hasSwarm, swarmWorking, activeTasks, stats }: { threadId: string | null; width: number; coordinator: boolean; hasSwarm: boolean; swarmWorking: number; activeTasks: number; stats: [number, number] }) {
   const t = useTheme()
   const dock = useDock(threadId)
   const [menu, setMenu] = useState<TabMenu | null>(null)
@@ -278,7 +293,8 @@ function TabStrip({ threadId, width: _width, coordinator, activeTasks, stats }: 
   const strip = useRef<PublicInstance | null>(null)
   const machine = useApp(s => s.selectedMachineId)
   // An open panel keeps its tab when the setting goes off, so it can be closed.
-  const panels = dockPanels(coordinator, useAgentBrowser(threadId, machine).enabled || dock.tabs.includes('agent-browser'))
+  const hasAgentBrowser = useAgentBrowser(threadId, machine).enabled || dock.tabs.includes('agent-browser')
+  const panels = dockPanels(coordinator, hasAgentBrowser, hasSwarm)
   const hasSide = dock.tabs.some(sideThreadId)
   const threads = useApp(s => hasSide ? s.threads : null)
   const children = useNav(s => hasSide ? s.children : null)
@@ -294,8 +310,8 @@ function TabStrip({ threadId, width: _width, coordinator, activeTasks, stats }: 
     if (document) return [{ id, ...document, width: 120 }]
     const panel = panels.find(p => p.id === id)
     return panel ? [panel] : []
-  }).map(panel => dock.labels?.[panel.id] ? { ...panel, label: dock.labels[panel.id]! } : panel), [dock.tabs, dock.labels, panels.length, coordinator, threads, children, machine])
-  const tab = COORDINATOR_ONLY.has(dock.tab) && !coordinator ? liveTabs[0]?.id ?? null : dock.tab
+  }).map(panel => dock.labels?.[panel.id] ? { ...panel, label: dock.labels[panel.id]! } : panel), [dock.tabs, dock.labels, coordinator, hasAgentBrowser, hasSwarm, threads, children, machine])
+  const tab = (COORDINATOR_ONLY.has(dock.tab) && !coordinator) || (dock.tab === 'swarm' && !hasSwarm) ? liveTabs[0]?.id ?? null : dock.tab
   const widths = liveTabs.map((panel) => { const node = nodes.current.get(panel.id); return (node && renderer?.getElementBounds?.(node.id)?.width) || panel.width })
   setTabContext({ threadId, ids: liveTabs.map((p) => p.id), widths, icons: liveTabs.map((p) => p.icon), labels: liveTabs.map((p) => p.label), scroll: strip.current, row: strip.current })
   const select = (id: DockTab, instant = false) => chooseTab(threadId, id, instant)
@@ -315,6 +331,7 @@ function TabStrip({ threadId, width: _width, coordinator, activeTasks, stats }: 
     testId: `dock-tab-${panel.id}`,
     closeTestId: `dock-tab-close-${panel.id}`,
     ...(panel.id === 'activity' && activeTasks > 0 ? { extra: <Label key={activeTasks} color={t.textSecondary} size={10} paintAnimation={popAnimation()}>{String(activeTasks)}</Label> } : {}),
+    ...(panel.id === 'swarm' && swarmWorking > 0 ? { extra: <Label key={swarmWorking} color={t.textSecondary} size={10} paintAnimation={popAnimation()}>{String(swarmWorking)}</Label> } : {}),
     ...(panel.id === 'changes' && stats[0] + stats[1] > 0 ? { extra: <div key={`${stats[0]}:${stats[1]}`} style={{ display: 'flex', gap: 3, flexShrink: 0 }}><Label color={t.green} size={10} paintAnimation={popAnimation()}>{`+${stats[0]}`}</Label><Label color={t.red} size={10} paintAnimation={popAnimation()}>{`−${stats[1]}`}</Label></div> } : {}),
     }
   })

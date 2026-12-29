@@ -69,3 +69,29 @@ test('the level defaults to status and rejects unknown values', () => {
   expect(normalizeSpokenStatusLevel('loud')).toBe('status')
   expect(normalizeSpokenStatusLevel('off')).toBe('off')
 })
+
+test('lowering the level mid-turn drops a held message instead of speaking it beside status', () => {
+  let level: SpokenStatusLevel = 'messages'
+  const a = new TurnAnnouncer(() => level)
+  a.handle(message('First finding.'), open)
+  level = 'status'
+  expect(a.handle(event({ kind: 'approval_requested' }), open)).toEqual(['Needs approval.'])
+  level = 'messages'
+  expect(a.handle(event({ kind: 'user_input_requested' }), open)).toEqual(['Needs your input.'])
+})
+
+test('a step waiting when the level drops or its thread goes silent never speaks', () => {
+  let level: SpokenStatusLevel = 'everything'
+  const a = new TurnAnnouncer(() => level)
+  a.handle(tool('Read', { file_path: '/tmp/a.ts' }), open)
+  level = 'status'
+  expect(a.flushStep()).toBeNull()
+  level = 'everything'
+  a.handle(tool('Read', { file_path: '/tmp/b.ts' }), open)
+  a.handle(tool('Read', { file_path: '/tmp/c.ts' }), { ...open, silenced: true })
+  expect(a.flushStep()).toBeNull()
+  level = 'messages'
+  a.handle(message('First finding.'), open)
+  a.handle(event({ kind: 'approval_requested' }), { ...open, silenced: true })
+  expect(a.handle(event({ kind: 'approval_requested' }), open)).toEqual(['Needs approval.'])
+})

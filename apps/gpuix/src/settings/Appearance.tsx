@@ -1,5 +1,6 @@
 import { setComposerShape } from '../composer/surface.ts'
 import { ComposerStyle } from './ComposerStyle.tsx'
+import { OwnBubbleColorRow } from './OwnBubbleColor.tsx'
 import { IconSetPicker } from './IconPacks.tsx'
 import { ThemePicker } from './ThemePicker.tsx'
 import { BackgroundSettings } from './BackgroundSettings.tsx'
@@ -300,6 +301,7 @@ function TranscriptDensitySetting() {
     <Row searchId="event-lines" title="Event lines" testId="settings-event-lines-row" customized={customizedProp(eventDensity, 'all' as EventDensity, setEventDensity)} description={EVENT_DENSITY_DESCRIPTIONS[eventDensity]}>
       <Segmented testId="settings-event-lines" aria-label="Event lines" options={EVENT_DENSITY_OPTIONS} value={eventDensity} onChange={(value) => setEventDensity(value as EventDensity)} />
     </Row>
+    <OwnBubbleColorRow />
   </Section>
 }
 

@@ -11,6 +11,7 @@
 // carries the versioned on-device format (`quoteChips.ts` owns the file),
 // so unsent chips and their comments survive the app restarting too.
 import { capQuoteChars, MAX_QUOTE_CHARS, serializeQuoteText, type QuoteRole } from "../../../../packages/koko-client/src/quoteText.ts";
+import { clipGraphemesWithin } from "../../../../packages/koko-client/src/text.ts";
 
 export type { QuoteRole };
 
@@ -270,10 +271,10 @@ export function quoteChipJumpAvailable(
   return false;
 }
 
-/** The chip's one-line face: the quote's first line, clipped. */
+/** The chip's one-line face: the quote's first line, clipped on a grapheme boundary so an emoji at the cut stays whole. */
 export function quoteChipPreview(text: string, width = 64): string {
   const line = text.split("\n").find((part) => part.trim())?.trim() ?? "";
-  return line.length > width ? `${line.slice(0, width - 1)}…` : line;
+  return clipGraphemesWithin(line, width);
 }
 
 /** One chip as it is sent: the attributed blockquote, then the comment in the user's voice. */

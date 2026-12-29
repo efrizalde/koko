@@ -88,6 +88,14 @@ test("a long-pressed message becomes a chip naming its source", () => {
   assert.equal(makeQuoteChip("   ", source(7)), null);
 });
 
+test("a chip preview clips on a grapheme boundary, never inside an emoji", () => {
+  const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}";
+  assert.equal(quoteChipPreview(`${"a".repeat(62)}${family} and more words`), `${"a".repeat(62)}${family}…`);
+  assert.equal(quoteChipPreview("e\u0301".repeat(70)), `${"e\u0301".repeat(63)}…`);
+  assert.equal(quoteChipPreview("\u{1F44D}".repeat(64)), "\u{1F44D}".repeat(64));
+  assert.equal(quoteChipPreview("x".repeat(70)), `${"x".repeat(63)}…`);
+});
+
 test("chips serialize attributed and blockquoted, comment outside the quote", () => {
   const chip = { ...makeQuoteChip("the cache is warm", source(7)), comment: "this claim is wrong" };
   const own = makeQuoteChip("use the warm cache", { ...source(3), role: "user" });

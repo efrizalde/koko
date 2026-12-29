@@ -43,7 +43,7 @@ import {
   matchPalSchedules,
   type PalApprovalCategory,
 } from './palDetailHelpers.ts'
-import { hasExplicitPalModel, palModelLabel } from './PalModelControl.tsx'
+import { hasExplicitPalModel, usePalModelLabel } from './PalModelControl.tsx'
 import { SavedMemories } from './SavedMemories.tsx'
 import {
   openPal,
@@ -282,7 +282,8 @@ export function PalDetailPane({
   const paused = pal.status === 'paused'
   const model = pal.profile.capabilities.model
   const modelChosen = hasExplicitPalModel(model)
-  const modelText = modelChosen ? palModelLabel(model) : 'Select a model'
+  const modelName = usePalModelLabel(model)
+  const modelText = modelChosen ? modelName : 'Select a model'
 
   const amber = dark ? '#DFBD7C' : '#856014'
   const positive = dark ? '#40C977' : '#008A38'

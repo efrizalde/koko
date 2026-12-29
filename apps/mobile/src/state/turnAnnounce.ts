@@ -108,7 +108,8 @@ export function startTurnAnnouncer() {
     );
   };
   const handle = (event: ThreadEvent) => {
-    if (level === "off") return;
+    // Events reach the announcer while off too, so it can drop a held
+    // message instead of speaking it after the level comes back.
     // Replayed history never speaks, and a backgrounded app queues nothing
     // stale for the return.
     if (Date.parse(event.at) < startedAt) return;

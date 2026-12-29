@@ -3,6 +3,7 @@
 // entering fullscreen off-panel exits at once, entering in the panel stays, and leaving the panel exits.
 import { expect, test } from 'bun:test'
 import { THEMES } from '../theme.ts'
+import { playerScript } from '../transcript/ThreadVideo.tsx'
 import { figureTheme } from '../transcript/Visual.tsx'
 import { webDocument } from './webview.ts'
 
@@ -65,4 +66,22 @@ test('visuals keep the surface color for inverted labels while the wrapper stays
     expect(visual.document.documentElement.style.background).toBe('transparent')
     expect(file.document.documentElement.style.background).toBe(t.surface)
   }
+})
+
+// A playing video on Windows: the page's full screen only fills its own box, so it has to tell Koko to open the viewer.
+test('a video page reports entering and leaving full screen, and keeps quiet where it has its own', () => {
+  const run = (ownFullScreen: boolean) => {
+    const sent: unknown[] = [], handlers: (() => void)[] = []
+    const frame = { dataset: {} as Record<string, string>, setAttribute() {}, src: '', allowFullscreen: false }
+    const document = { querySelector: () => frame, fullscreenElement: null as unknown, addEventListener: (_: string, handler: () => void) => handlers.push(handler) }
+    const window = { webkit: { messageHandlers: { koko: { postMessage: (data: unknown) => sent.push(data) } } } }
+    const script = new Function('window', 'document', playerScript('http://127.0.0.1:1/video/x', ownFullScreen))
+    // The wrapper reports `loaded` for the held page and again for the player: one listener, one load.
+    script(window, document); script(window, document)
+    for (const element of [frame, null]) { document.fullscreenElement = element; for (const handler of handlers) handler() }
+    expect(frame).toMatchObject({ src: 'http://127.0.0.1:1/video/x', allowFullscreen: true })
+    return sent
+  }
+  expect(run(false)).toEqual([{ kind: 'koko-video-full-screen', on: true }, { kind: 'koko-video-full-screen', on: false }])
+  expect(run(true)).toEqual([])
 })

@@ -82,6 +82,29 @@ export interface FileNode {
   children: Map<string, FileNode>
 }
 
+/** Tail slice for command output, dropping a broken leading line after a char cut. */
+export function commandOutputWindow(
+  text: string,
+  maxChars: number,
+  maxLines: number,
+): { text: string; truncated: boolean } {
+  let body = text.trimEnd()
+  if (!body) return { text: "", truncated: false }
+  let truncated = false
+  if (body.length > maxChars) {
+    truncated = true
+    const slice = body.slice(-maxChars)
+    const newline = slice.indexOf("\n")
+    body = newline >= 0 && newline < slice.length - 1 ? slice.slice(newline + 1) : slice
+  }
+  const lines = body.split("\n")
+  if (lines.length > maxLines) {
+    truncated = true
+    body = lines.slice(-maxLines).join("\n")
+  }
+  return { text: body, truncated }
+}
+
 /** Keep source line numbers separate from the text used by Copy and Find. */
 export function numberedSource(text: string, first: number): string {
   const lines = text.replace(/\r?\n$/, "").split(/\r?\n/)

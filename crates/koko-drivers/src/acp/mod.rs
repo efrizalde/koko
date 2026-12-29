@@ -32,6 +32,7 @@ mod idle_tests;
 mod ingress;
 #[cfg(all(test, unix))]
 mod mcp_skip_tests;
+mod nested;
 pub(crate) mod permission;
 mod startup;
 mod turn;
@@ -256,6 +257,11 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     /// The agent's subagents send their own updates on this connection, under their own session ids: they
     /// belong to the subagent ([`AcpFlavor::child_task`]), never to the reply. Off, every update is the reply's.
     const CHILD_SESSIONS: bool = false;
+    /// Subagents in nested sessions (updates under a session id that is not
+    /// the root's) get a runtime task and child thread from the core, keyed
+    /// on that structure alone. Off for a flavor that reports its subagents
+    /// itself some other way, so they are never reported twice.
+    const NESTED_SESSIONS: bool = true;
     /// Show the agent's plan updates as calls of a plan tool, which every client draws as one checklist.
     const PLAN_AS_TOOL: bool = false;
     /// The agent takes a message into its running turn through a method of its own
@@ -1249,6 +1255,9 @@ impl<F: AcpFlavor> Connection<F> {
         let messages = Arc::new(Mutex::new(MessageIds::default()));
         // Each subagent streams its own messages (`CHILD_SESSIONS`).
         let children: Arc<Mutex<HashMap<String, MessageIds>>> = Arc::default();
+        // Nested sessions a plain ACP agent runs its subagents in. A resumed
+        // root is known before the load replays; a new one binds below.
+        let nested = Arc::new(std::sync::Mutex::new(nested::NestedSessions::new(config.resume_session_id.clone())));
         // `session/load` replays the whole conversation as updates; those are history, not new output.
         // Their arrival times tell when the replay has gone quiet.
         let loading = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1257,7 +1266,7 @@ impl<F: AcpFlavor> Connection<F> {
         let (completions_tx, mut completions) = mpsc::channel::<F::Completion>(64);
 
         let on_update = {
-            let (flavor, shared, events, messages, children, loading, last_replay, wire) = (
+            let (flavor, shared, events, messages, children, loading, last_replay, wire, nested) = (
                 flavor.clone(),
                 shared.clone(),
                 shared.events.clone(),
@@ -1266,6 +1275,7 @@ impl<F: AcpFlavor> Connection<F> {
                 loading.clone(),
                 last_replay.clone(),
                 wire.clone(),
+                nested.clone(),
             );
             async move |n: SessionNotification, _cx| {
                 if F::CHILD_SESSIONS
@@ -1282,6 +1292,32 @@ impl<F: AcpFlavor> Connection<F> {
                         shared.events.emit(event);
                     }
                     return Ok(());
+                }
+                if F::NESTED_SESSIONS && !F::CHILD_SESSIONS {
+                    let observed = {
+                        let mut nested = nested.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        // A nested session replaying with the load is history,
+                        // like the root's own replay.
+                        if nested.is_child(&n.session_id.0) && loading.load(std::sync::atomic::Ordering::Relaxed) {
+                            return Ok(());
+                        }
+                        nested.observe(&n.session_id.0, &n.update)
+                    };
+                    if let Some((task_id, started)) = observed {
+                        if is_progress(&n.update) {
+                            shared.lock_activity().progressed();
+                        }
+                        for event in started {
+                            shared.events.emit(event);
+                        }
+                        let child = n.session_id.to_string();
+                        let mut children = children.lock().await;
+                        let ids = children.entry(child.clone()).or_default();
+                        for event in child_events(&*flavor, ids, &child, task_id, None, n.update) {
+                            shared.events.emit(event);
+                        }
+                        return Ok(());
+                    }
                 }
                 let v2 = wire.generation() == Some(wire::Generation::V2);
                 // The agent's config options are its state, whenever they change.
@@ -1467,7 +1503,7 @@ impl<F: AcpFlavor> Connection<F> {
         };
 
         let on_permission = {
-            let (flavor, shared) = (flavor.clone(), shared.clone());
+            let (flavor, shared, nested) = (flavor.clone(), shared.clone(), nested.clone());
             async move |req: RequestPermissionRequest, responder: Responder<RequestPermissionResponse>, cx: ConnectionTo<Agent>| {
                 if F::BACKGROUND_REPLIES && shared.open_background_turn() {
                     shared.events.emit(DriverEvent::ResponseStarted);
@@ -1491,7 +1527,10 @@ impl<F: AcpFlavor> Connection<F> {
                 }
                 let card = flavor.permission_card(&req, &shared.cwd);
                 // A subagent's call is shown under its session's id (`child_events`).
-                let child = F::CHILD_SESSIONS && flavor.child_task(&req.session_id.0).is_some();
+                let child = (F::CHILD_SESSIONS && flavor.child_task(&req.session_id.0).is_some())
+                    || (F::NESTED_SESSIONS
+                        && !F::CHILD_SESSIONS
+                        && nested.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_child(&req.session_id.0));
                 let tool_call_id = req.tool_call.tool_call_id.to_string();
                 let tool_call_id = if child { format!("{}:{tool_call_id}", req.session_id) } else { tool_call_id };
                 let rx = shared
@@ -1707,6 +1746,7 @@ impl<F: AcpFlavor> Connection<F> {
                     let protocol = wire.generation().unwrap_or(wire::Generation::V1).number();
                     flavor.session_bound(&init, protocol, state.modes.as_ref(), &state.options);
                 }
+                nested.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).bind(&session_id.0);
                 if let Some(b) = bound.take() {
                     let _ = b.send(Ok(Bound { steers: flavor.steers_with_prompt(&init), guide_in_system_prompt }));
                 }
@@ -1743,6 +1783,21 @@ impl<F: AcpFlavor> Connection<F> {
                         activity.end_turn_tools();
                     }
                     shared.withdraw_all().await;
+                    // Nested subagents settle with the turn that opened them,
+                    // before the turn's own end is reported.
+                    if F::NESTED_SESSIONS && !F::CHILD_SESSIONS {
+                        let status = match &event {
+                            DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, .. } => RuntimeTaskStatus::Stopped,
+                            DriverEvent::TurnCompleted { stop_reason: StopReason::Error, .. } | DriverEvent::TurnFailed { .. } => {
+                                RuntimeTaskStatus::Failed
+                            }
+                            _ => RuntimeTaskStatus::Completed,
+                        };
+                        let settled = nested.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).finish(status);
+                        for event in settled {
+                            shared.events.emit(event);
+                        }
+                    }
                     shared.events.emit(event);
                     messages.lock().await.close();
                 };

@@ -10,9 +10,12 @@ import { Linking, View } from "react-native";
 import { groupFilesByRepo, includedMembers, prButtonLabel } from "../../../../packages/koko-client/src/groups";
 import { shortBranch } from "../../../../packages/koko-client/src/delegations";
 import { gitStatusRefreshes } from "../../../../packages/koko-client/src/gitStatusRefresh";
+import { gitStatusMissKey, gitStatusMisses } from "../../../../packages/koko-client/src/negativeCache";
 import { useMenuSurface, type MenuItem } from "../ui/ActionMenu";
 import { measureTrigger } from "../ui/measure";
 import { openAgents } from "./AgentsSheet";
+import { openSwarm } from "./SwarmBoard";
+import { useSwarm } from "../state/useSwarm";
 import { openPullPage } from "./openPull";
 import { Alert, confirm } from "../ui/Alert";
 import { showToast } from "../ui/Toast";
@@ -71,7 +74,12 @@ function useWorkspaceState(thread?: Thread | null) {
       `workspace:${threadId}`,
       async () => {
         const [git, diff] = await Promise.all([
-          rpc("git.status", { thread_id: threadId }),
+          // A deleted working folder answers the same until it is restored (#479): remembered for a short window.
+          gitStatusMisses.read(
+            activeEnvironment()?.id ?? "local",
+            gitStatusMissKey(threadMachine(threadId) ?? "local", threadId),
+            () => rpc("git.status", { thread_id: threadId }),
+          ),
           rpc("threads.diff", { thread_id: threadId }),
         ]);
         return { git, diff };
@@ -103,6 +111,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
   // Every machine's projects: the thread's own project id may be another machine's checkout (#245).
   const lists = useLists(null);
   const projectLabel = thread ? lists.projectLabelOf(thread) : undefined;
+  const swarmState = useSwarm(thread, { active: thread?.provider.kind === "antigravity" });
 
   function navigate(tab: string) {
     const inspectorTab = INSPECTOR_TAB[tab];
@@ -284,6 +293,14 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
           : []),
         { title: "Details", icon: "info.circle", onPress: () => navigate("More") },
         { title: "Agents", subtitle: "Delegated agents and processes", icon: "person.2", onPress: () => openAgents(threadId!, "agents") },
+        ...(threadId && (swarmState.swarm || (thread?.provider.kind === "antigravity" && swarmState.supported))
+          ? [{
+              title: "Swarm",
+              subtitle: "Live workers, plan, and messages",
+              icon: "person.3" as const,
+              onPress: () => (wide ? openInspector("swarm") : openSwarm(threadId)),
+            }]
+          : []),
         { title: "Preview", subtitle: "Dev servers and pages", icon: "globe", onPress: () => navigate("Preview") },
         { title: "Artifacts", icon: "square.stack.3d.down.right", onPress: () => navigate("Artifacts") },
         { title: "Notes", icon: "doc.text", onPress: () => navigate("Notes") },

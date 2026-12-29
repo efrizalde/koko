@@ -126,6 +126,8 @@ describe('agent state', () => {
     expect(agentCommand('codex', 'update')).toBe('npm install -g @openai/codex@latest')
     expect(agentCommand('claude-code', 'login')).toBe('claude auth login')
     expect(agentCommand('cursor', 'install')).toBeNull()
+    expect(agentCommand('grok-build', 'install', 'win32')).toBe('irm https://x.ai/cli/install.ps1 | iex')
+    expect(agentCommand('grok-build', 'login')).toBe('grok login')
   })
   test('Antigravity installs with its script per OS and signs in with agy', () => {
     expect(agentCommand('antigravity', 'install', 'darwin')).toBeNull()

@@ -79,6 +79,7 @@ import { beginProjectDrag, consumeProjectDrag, endProjectPending, trackProjectDr
 import { leftSource } from '../drag/leave.ts'
 import { filterSummary, isFiltering, providerLabel, threadAgents, type Row } from './model.ts'
 import { pendingBadge } from '../../../../packages/koko-client/src/threadAttention.ts'
+import { nextTurnListLabel } from '../../../../packages/koko-client/src/harnessSwitch.ts'
 import { allThreadTags, formatThreadTags, parseThreadTags } from '../../../../packages/koko-client/src/threadTags.ts'
 import { popAnimation, popTransform, usePopOnChange } from '../kit/Pop.tsx'
 import { Chevron } from '../motion/Chevron.tsx'
@@ -1010,6 +1011,9 @@ export const ThreadRow = memo(function ThreadRow({
   // The pending badge, the snooze wake time, damage and a running turn each name the state already, so they win.
   const recapLine = visibleTurnRecap(thread.recap ?? undefined, unread || !!badge || thread.status === 'failed', !!badge || snoozed || problem || thread.status === 'running' || activity === 'working')
   const cue = rowAttentionCue({ badge, snoozed, wakeText, recap: thread.recap ?? undefined, recapLine, compareLabel })
+  // A pending next-turn pick (#496) reads beside the title, quiet like a tag;
+  // the provider mark already names what the thread runs now.
+  const nextTurn = nextTurnListLabel(thread)
   const statusLabel = threadStatusLabel(badge ? 'awaiting-approval' : thread.status, activity, unread, thread.pinned, badge, problem)
   // Spoken once: a shown recap already says Failed or that the turn finished unseen.
   const spokenStatus = recapLine && (statusLabel === 'Failed' || statusLabel === 'Unread') ? (thread.pinned ? 'Pinned' : null) : statusLabel
@@ -1076,7 +1080,7 @@ export const ThreadRow = memo(function ThreadRow({
           testId={`thread-${thread.id}`}
           ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
           {...rowFocus.props}
-          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', compareLabel ?? '', recapLine ?? '', snoozed ? `Snoozed ${wakeText}` : '', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : ''].filter(Boolean).join(', ')}
+          aria-label={[activityView && machineName ? `${thread.title || 'Untitled'}, ${activityProjectName ?? activityProject?.name ?? 'Free chat'}, remote machine: ${machineName}` : thread.title || 'Untitled', compareLabel ?? '', recapLine ?? '', snoozed ? `Snoozed ${wakeText}` : '', mentionCount > 0 ? `${mentionCount} mention${mentionCount === 1 ? '' : 's'} of you` : '', nextTurn ?? ''].filter(Boolean).join(', ')}
           aria-description={spokenStatus ?? undefined}
           onMouseDown={e => { setPressed(true); noteThreadRowPress(thread.id, !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.shift && !e.modifiers?.alt); beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null }); }}
           onMouseMove={trackThreadDrag}
@@ -1161,6 +1165,11 @@ export const ThreadRow = memo(function ThreadRow({
               </div>
             )}
             {showProjectLineExtras && <TagChips thread={thread} />}
+            {showProjectLineExtras && nextTurn && (
+              <Label color={secondary} size={11} truncate style={{ flexShrink: 0, maxWidth: wide ? 140 : 96, minWidth: 0 }}>
+                {nextTurn}
+              </Label>
+            )}
             {showProjectLineCue && cue && (
               cue.kind === 'compare' && compareLabel ? (
                 <CompareLabel label={compareLabel} color={secondary} testId={`compare-label-${thread.id}`} />

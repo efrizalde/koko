@@ -74,6 +74,14 @@ test("the spoken form is capped shorter than the shown preview", () => {
   assert.ok(preview.text.startsWith(preview.spoken.slice(0, -1)));
 });
 
+test("a preview that fits the grapheme cap stays whole, emoji included", () => {
+  const emoji = "🎉".repeat(60);
+  assert.ok(emoji.length > ROW_PREVIEW_SPOKEN_CHARS);
+  assert.equal(cutAtWord(emoji, ROW_PREVIEW_SPOKEN_CHARS), emoji);
+  const words = `${"🎉".repeat(46)} done now`;
+  assert.equal(cutAtWord(words, ROW_PREVIEW_SPOKEN_CHARS), words);
+});
+
 test("linked pull requests read as one number or a count", () => {
   assert.equal(rowPreview({ prNumbers: [] }).prFact, null);
   const one = rowPreview({ prNumbers: [123] });

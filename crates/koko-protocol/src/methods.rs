@@ -1444,6 +1444,18 @@ pub struct HarnessUpdateParams {
 }
 method!(HarnessUpdatesRun, "harness_updates.run", Some(Scope::NetworkAdmin), HarnessUpdateParams, HarnessUpdate);
 
+/// `harness_updates.check`: ask every harness's release feed now, whatever the daily check last found. Installs nothing.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct HarnessUpdatesCheckResult {
+    pub updates: Vec<HarnessUpdate>,
+    /// Harnesses whose feed did not answer; their records keep what the last check found.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreachable: Vec<ProviderKind>,
+}
+method!(HarnessUpdatesCheck, "harness_updates.check", Some(Scope::OrchestrationOperate), Empty, HarnessUpdatesCheckResult);
+// Stops an update that is waiting or running. One that already ended is left as it is.
+method!(HarnessUpdatesCancel, "harness_updates.cancel", Some(Scope::NetworkAdmin), HarnessUpdateParams, HarnessUpdate);
+
 /// Sent with the whole list whenever a harness's update record changes: a version check found a newer
 /// version, or an update started, waited or finished.
 pub const HARNESS_UPDATES_CHANGED_NOTIFICATION: &str = "harness_updates.changed";
@@ -2615,6 +2627,33 @@ method!(
 
 pub const THREADS_WORKSPACE_PROGRESS_NOTIFICATION: &str = "threads.workspace_progress";
 
+pub const THREADS_SESSION_PROGRESS_NOTIFICATION: &str = "threads.session_progress";
+
+/// Whether the daemon is starting a fresh provider process or waking a saved one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStartupPhase {
+    Starting,
+    Waking,
+}
+
+/// Params of the transient `threads.session_progress` notification, sent while
+/// a turn starts a fresh provider session or wakes a released one. Not an event;
+/// clients keep only the newest value per thread and clear it on `finished`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsSessionProgress {
+    pub thread_id: ThreadId,
+    pub turn_id: TurnId,
+    pub provider: ProviderKind,
+    /// Configured name for a custom ACP agent (`provider == acp`); absent for built-ins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
+    pub phase: SessionStartupPhase,
+    /// Startup ended (provider ready, failed, or cancelled): clear this thread's startup state.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finished: bool,
+}
+
 /// Params of the transient `threads.workspace_progress` notification, sent while
 /// a thread's worktrees are prepared: before creation starts, throttled while
 /// git reports checkout or fetch progress, and once at the end with
@@ -3210,6 +3249,8 @@ method!(ThreadsGoalGet, "threads.goal.get", Some(Scope::OrchestrationRead), Thre
 method!(ThreadsGoalSet, "threads.goal.set", Some(Scope::OrchestrationOperate), ThreadsGoalSetParams, ThreadGoal);
 // Clear the goal everywhere. Clearing a thread with no goal succeeds.
 method!(ThreadsGoalClear, "threads.goal.clear", Some(Scope::OrchestrationOperate), ThreadsGoalClearParams, Empty);
+// Read-only live snapshot of an Antigravity `/swarm` board, roster, plan, and overview.
+method!(ThreadsSwarmGet, "threads.swarm.get", Some(Scope::OrchestrationRead), crate::ThreadsSwarmGetParams, crate::ThreadsSwarmGetResult);
 
 /// Which side of the conversation a pinned message came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -9817,6 +9858,8 @@ registry!(
     ThreadsSwitchContinue,
     HarnessUpdatesList,
     HarnessUpdatesRun,
+    HarnessUpdatesCheck,
+    HarnessUpdatesCancel,
     HarnessUpdatesRunAll,
     HelperModelsHealth,
     DaemonUpdateStatusMethod,
@@ -9882,6 +9925,7 @@ registry!(
     ThreadsGoalGet,
     ThreadsGoalSet,
     ThreadsGoalClear,
+    ThreadsSwarmGet,
     ThreadRecapGet,
     ThreadRecapGenerate,
     ThreadAside,

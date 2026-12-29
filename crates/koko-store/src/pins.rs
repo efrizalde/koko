@@ -260,6 +260,7 @@ mod tests {
             problem: None,
             archived_with: None,
             latest_reply_preview: None,
+            next_turn_target: None,
             read_only: false,
             subagent: None,
             delegation: None,

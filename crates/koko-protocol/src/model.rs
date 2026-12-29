@@ -192,6 +192,9 @@ pub struct ProviderAccount {
 /// with no shell in between.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AcpAgent {
+    /// Where the program came from. A hand-registered or older record may not say; it reads as a
+    /// local command instead of making the record unreadable (#422).
+    #[serde(default)]
     pub source: AcpAgentSource,
     /// The ACP registry's id (`goose`, `gemini`), for an agent installed from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1021,6 +1024,13 @@ pub struct Thread {
     /// inside an event (`thread_created`, `thread_updated`) never carries it. Absent when unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_reply_preview: Option<String>,
+    /// The manually chosen next-turn target (#496), set only while it differs
+    /// from what the thread runs now. The daemon fills it on `threads.list`,
+    /// `threads.get` and the peer list snapshot only; it is not stored with
+    /// the row, so a thread inside an event never carries it. Absent when no
+    /// pick is pending and on older daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_turn_target: Option<SessionTarget>,
     /// Set when this thread was started from a quoted selection in another
     /// thread (#290): the source thread and message, so clients can render
     /// the linkage and jump back. Written once at creation.
@@ -5750,6 +5760,12 @@ pub struct HarnessUpdate {
     /// When the version check last asked the feed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_checked_at: Option<DateTime<Utc>>,
+    /// When the updater that is running now started. Absent unless `status` is `updating`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<DateTime<Utc>>,
+    /// How far the running step is, for an updater that prints a percentage. Absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_percent: Option<u8>,
 }
 
 impl HarnessUpdate {
@@ -5765,6 +5781,8 @@ impl HarnessUpdate {
             update_available: false,
             install: None,
             latest_checked_at: None,
+            started_at: None,
+            progress_percent: None,
         }
     }
 }
@@ -5783,6 +5801,8 @@ pub enum HarnessInstall {
     Npm,
     /// A Homebrew formula or cask.
     Homebrew,
+    /// A Scoop app (Windows).
+    Scoop,
     /// nix, mise, asdf or rtx: updated through the version manager.
     VersionManager,
     /// A custom binary or a layout Koko does not recognise.

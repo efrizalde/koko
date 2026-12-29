@@ -30,6 +30,9 @@ import { QuotedFromDivider, SubagentDivider, SubagentEndRow } from "../../src/fe
 import { onEditPending, sendWithPending, settlePending, usePendingSends, withPending } from "../../src/state/pendingSends";
 import { ThreadGoalBar } from "../../src/features/ThreadGoal";
 import { AgentsCapsule, openAgents, useAgents } from "../../src/features/AgentsSheet";
+import { openSwarm, SwarmCapsule } from "../../src/features/SwarmBoard";
+import { useSwarm } from "../../src/state/useSwarm";
+import { parseSwarmBoardCommand, swarmChipLabel, swarmHasWorking } from "../../../../packages/koko-client/src/swarm";
 import { agentsCapsuleLabel } from "../../src/state/agents";
 import { HeldBubbles, useHeldMessages, useSenderName } from "../../src/features/HeldMessages";
 import { ChildThreadBar } from "../../src/features/ChildThreadBar";
@@ -106,6 +109,9 @@ import {
 import { CONTENT_MAX_WIDTH, gutter, radius, space, useTheme } from "../../src/ui/theme";
 import { PREPARING_WORKTREE } from "../../../../packages/koko-client/src/newChat";
 import { waitingLabel } from "../../../../packages/koko-client/src/pendingSends";
+import { sessionProgressLabel } from "../../../../packages/koko-client/src/sessionProgress";
+import { followThreadSessionProgress, useSessionProgress } from "../../src/state/sessionProgress";
+import { ProviderMark } from "../../src/ui/ProviderMark";
 import { Working } from "../../src/ui/Working";
 import { useSendTransition } from "../../src/components/liquid/SendTransition";
 import { createOutgoingProjection } from "../../src/state/sendTransition";
@@ -805,6 +811,8 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
   const queued = app.queue.filter((q) => q.thread_id === id);
   const queuedPaused = app.queueHolds.some((h) => h.thread_id === id);
   const agents = useAgents(thread, snapshot.tasks, { active: focused });
+  const swarmState = useSwarm(thread, { active: focused && thread?.provider.kind === "antigravity" });
+  const swarmLabel = swarmState.swarm ? swarmChipLabel(swarmState.swarm) : null;
   // Held messages read as incoming bubbles at the transcript's end; the Agents capsule
   // badges the count (and reads "Waiting" when it has nothing else to say).
   const { held, resolved: heldResolved } = useHeldMessages(thread?.id, thread?.last_seq ?? 0);
@@ -1082,6 +1090,18 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
   const subagentAttempt = useRef<{ signature: string; id: string } | null>(null);
   const send = useCallback(
     async (message: UserMessage) => {
+      // Exact `/swarm board` opens the Swarm view locally; `/swarm <prompt>` passes through untouched.
+      if (
+        !subagent &&
+        thread?.provider.kind === "antigravity" &&
+        message.parts.length === 1 &&
+        message.parts[0]?.type === "text" &&
+        parseSwarmBoardCommand(message.parts[0].text)
+      ) {
+        if (wide && !pal) openInspector("swarm");
+        else openSwarm(id);
+        return undefined;
+      }
       // A provider subagent takes messages at its next tool call, not as a turn.
       if (subagent) {
         const signature = JSON.stringify([id, message]);
@@ -1131,7 +1151,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
       }
       jump(true);
     },
-    [id, thread?.status, queued.length, jump, subagent],
+    [id, thread?.status, thread?.provider.kind, queued.length, jump, subagent, wide, pal, openInspector],
   );
   useEffect(
     () =>
@@ -1170,6 +1190,17 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
     [chrome.top, chrome.bottom],
   );
   const running = thread?.status === "running" || thread?.status === "awaiting-approval";
+  const sessionStartup = useSessionProgress(running ? id : null);
+  useEffect(() => followThreadSessionProgress(id), [id]);
+  const startup =
+    sessionStartup &&
+    chat?.state !== "waiting" &&
+    !(chat?.worktree && chat.state === "creating") &&
+    !snapshot.pendingApprovals.length &&
+    thread?.status !== "awaiting-approval" &&
+    !snapshot.pendingQuestions?.length
+      ? sessionStartup
+      : undefined;
   // The working slot joins with the outgoing bubble (or the first running
   // render) and stays while the thread is open (#649), so the indicator
   // fading in and out inside it never changes the content height.
@@ -1356,16 +1387,23 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
                       exiting={FadeOut.duration(DURATION.exit)}
                     >
                     <Working
+                      leading={
+                        startup ? (
+                          <ProviderMark kind={startup.provider} size={15} />
+                        ) : undefined
+                      }
                       label={
-                        chat?.state === "waiting"
-                          ? waitingLabel(chat.machineName ?? "that machine")
-                          : chat?.worktree && chat.state === "creating"
-                          ? PREPARING_WORKTREE
-                          : snapshot.pendingApprovals.length || thread?.status === "awaiting-approval"
-                            ? "Waiting for your approval"
-                            : snapshot.pendingQuestions?.length
-                              ? "Waiting for your answer"
-                              : "Working on it"
+                        startup
+                          ? sessionProgressLabel(startup)
+                          : chat?.state === "waiting"
+                            ? waitingLabel(chat.machineName ?? "that machine")
+                            : chat?.worktree && chat.state === "creating"
+                            ? PREPARING_WORKTREE
+                            : snapshot.pendingApprovals.length || thread?.status === "awaiting-approval"
+                              ? "Waiting for your approval"
+                              : snapshot.pendingQuestions?.length
+                                ? "Waiting for your answer"
+                                : "Working on it"
                       }
                       active={focused}
                     />
@@ -1455,7 +1493,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
               <DamagedBanner thread={thread} />
               <SnoozeBanner thread={thread} />
               <AgentBrowserBar thread={thread} blocks={snapshot.blocks} />
-              {(capsule || queued.length > 0) && (
+              {(capsule || swarmLabel || queued.length > 0) && (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
                   {capsule && (
                     <AgentsCapsule
@@ -1463,6 +1501,13 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
                       running={agents.runningAgents + agents.runningProcesses > 0}
                       waiting={held.length}
                       onPress={() => (wide && !pal ? openInspector("tasks") : openAgents(id, held.length ? "agents" : undefined))}
+                    />
+                  )}
+                  {swarmLabel && (
+                    <SwarmCapsule
+                      label={swarmLabel}
+                      working={swarmHasWorking(swarmState.swarm)}
+                      onPress={() => (wide && !pal ? openInspector("swarm") : openSwarm(id))}
                     />
                   )}
                   <View style={{ flex: 1 }} />

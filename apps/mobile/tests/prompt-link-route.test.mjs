@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   findPromptProject,
   projectSwitchPatch,
+  promptLinkCloneAddress,
   promptLinkRouteParams,
   promptLinkToast,
   promptLinkWaits,
@@ -162,4 +163,28 @@ test("a tapped link naming a vendor pull request routes and resolves by origin",
     { id: "p1", name: "koko", path: "/Users/efri/dev/koko", repo: { remote: "github.com/efrizalde/koko" } },
   ];
   assert.equal(findPromptProject(withOrigin, link.repo)?.id, "p1");
+});
+
+test("a missing repo named by address offers its repository to clone, clean", () => {
+  // A vendor pull request URL offers the repository, not the pull request.
+  assert.equal(
+    promptLinkCloneAddress("https://github.com/efrizalde/koko/pull/45"),
+    "https://github.com/efrizalde/koko",
+  );
+  // A credential, query, or fragment in the link never reaches the form.
+  assert.equal(
+    promptLinkCloneAddress("https://user:secret@github.com/efrizalde/koko?token=secret#frag"),
+    "https://github.com/efrizalde/koko",
+  );
+  assert.equal(promptLinkCloneAddress("git@github.com:efrizalde/koko.git"), "https://github.com/efrizalde/koko");
+  assert.equal(promptLinkCloneAddress("github.com/efrizalde/koko?token=secret"), "https://github.com/efrizalde/koko");
+  // GitLab subgroups keep their path and stop at the web marker.
+  assert.equal(
+    promptLinkCloneAddress("https://gitlab.com/group/sub/repo/-/merge_requests/7"),
+    "https://gitlab.com/group/sub/repo",
+  );
+  // A plain name or path has no address to offer.
+  assert.equal(promptLinkCloneAddress("koko"), undefined);
+  assert.equal(promptLinkCloneAddress("dev/koko"), undefined);
+  assert.equal(promptLinkCloneAddress(undefined), undefined);
 });

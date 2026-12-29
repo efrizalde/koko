@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Linking, View } from "react-native";
 import { router } from "expo-router";
 import type { ToolPreview as Preview } from "../../../../packages/koko-client/src/toolPreviewTypes";
-import { failureParts, fileTree, numberedSource, type FileNode } from "../../../../packages/koko-client/src/toolPreviewDisplay";
+import { commandOutputWindow, failureParts, fileTree, numberedSource, type FileNode } from "../../../../packages/koko-client/src/toolPreviewDisplay";
 import { clipGraphemes } from "../../../../packages/koko-client/src/text";
 import { SourceCode } from "../ui/SourceCode";
 import { isRasterImagePath } from "../state/readPreview";
@@ -150,7 +150,8 @@ export function ToolPreview({ preview, threadId }: { preview: Preview; threadId:
           ))}
         </View>
       );
-    case "command":
+    case "command": {
+      const { text, truncated } = commandOutputWindow(preview.text, 12000, 80);
       return (
         <View style={{ gap: space.sm, minWidth: 0 }}>
           {(preview.exitCode != null || preview.durationMs != null) && <T variant="footnote" tone={preview.exitCode ? "negative" : "muted"}>
@@ -161,9 +162,11 @@ export function ToolPreview({ preview, threadId }: { preview: Preview; threadId:
               .filter(Boolean)
               .join(" · ")}
           </T>}
-          <CodeBody embedded text={preview.text.slice(-12000).split("\n").slice(-80).join("\n")} />
+          {truncated && <T variant="footnote" tone="muted">Earlier output omitted</T>}
+          <CodeBody embedded text={text} />
         </View>
       );
+    }
     case "tests":
       return (
         <View style={{ gap: space.sm, minWidth: 0 }}>

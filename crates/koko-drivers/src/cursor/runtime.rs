@@ -19,7 +19,7 @@ use crate::{DriverError, ProbeContext, Result};
 
 pub const SDK_VERSION: &str = "1.4.2";
 const NODE_MINIMUM: &str = "22.13";
-const SETUP_HINT: &str = "Install it in Settings → Agent providers, or run `koko cursor install`.";
+const SETUP_HINT: &str = "Run `koko cursor install` in a terminal.";
 const HOST: &str = include_str!("sdk/host.mjs");
 const PACKAGE: &str = include_str!("sdk/package.json");
 const LOCK: &str = include_str!("sdk/package-lock.json");
@@ -61,7 +61,7 @@ fn node(context: &ProbeContext) -> Result<PathBuf> {
     }
     which::which_in("node", env(context, "PATH"), context.cwd.clone().unwrap_or_else(|| PathBuf::from("."))).map_err(|_| {
         DriverError::BinaryNotFound(format!(
-            "Cursor’s SDK needs Node.js {NODE_MINIMUM} or newer. Install Node.js, then set up Cursor in Settings → Agent providers"
+            "Cursor’s SDK needs Node.js {NODE_MINIMUM} or newer. Install Node.js, then run `koko cursor install` in a terminal"
         ))
     })
 }
@@ -110,7 +110,7 @@ pub(super) fn diagnostic(bytes: &[u8]) -> String {
     }
     let text: String = text.chars().take(4000).collect();
     if text.trim().is_empty() {
-        "Cursor SDK host exited unexpectedly. Check Node.js, then install Cursor’s SDK again in Settings → Agent providers or with `koko cursor install`.".into()
+        "Cursor SDK host exited unexpectedly. Check Node.js, then install Cursor’s SDK again with `koko cursor install`.".into()
     } else {
         text.trim().into()
     }
@@ -253,7 +253,7 @@ pub fn previous_version(context: &ProbeContext) -> Option<String> {
 /// Why Cursor can't run when only an earlier release's SDK is installed.
 pub fn outdated(previous: &str) -> String {
     format!(
-        "This machine has Cursor’s SDK {previous}, and this Koko release uses {SDK_VERSION}. Update it in Settings → Agent providers, or run `koko cursor install`."
+        "This machine has Cursor’s SDK {previous}, and this Koko release uses {SDK_VERSION}. Run `koko cursor install` in a terminal to update it."
     )
 }
 
@@ -481,7 +481,7 @@ for line in sys.stdin:
         assert_eq!(previous_version(&context).as_deref(), Some("1.2.0"));
         // Model discovery says what happened instead of "isn't installed", without starting Node.
         let error = reason_of(probe(&context).await.unwrap_err());
-        assert!(error.contains("SDK 1.2.0") && error.contains(SDK_VERSION) && error.contains("Update it"), "{error}");
+        assert!(error.contains("SDK 1.2.0") && error.contains(SDK_VERSION) && error.contains("to update it"), "{error}");
         // An explicit directory is the only SDK Koko looks at.
         let explicit = ProbeContext {
             env: std::collections::BTreeMap::from([
@@ -531,7 +531,7 @@ out.mkdir(parents=True, exist_ok=True)
         assert!(!installed(&context));
         assert_eq!(previous_version(&context).as_deref(), Some("1.2.0"));
         let err = reason_of(probe(&context).await.unwrap_err());
-        assert!(err.contains("SDK 1.2.0") && err.contains(SDK_VERSION) && err.contains("Update it"), "{err}");
+        assert!(err.contains("SDK 1.2.0") && err.contains(SDK_VERSION) && err.contains("to update it"), "{err}");
 
         let destination = install(&context).await.unwrap();
         assert_eq!(destination, home.path().join(".koko/cache/cursor-sdk").join(SDK_VERSION));
