@@ -48,6 +48,10 @@ test('the preview names the tracked message, trimmed to one line', () => {
   expect(steerPreview([{ type: 'text', text: '  also\n check   the tests ' }])).toBe('also check the tests')
   expect(steerPreview([{ type: 'image' }])).toBe('Your follow-up')
   expect(steerPreview([{ type: 'text', text: 'x'.repeat(200) }]).length).toBeLessThanOrEqual(72)
+  // A character at the cut goes whole or not at all, never half a glyph.
+  expect(steerPreview([{ type: 'text', text: `${'x'.repeat(70)}\u{1F680} launch it` }])).toBe(`${'x'.repeat(70)}…`)
+  expect(steerPreview([{ type: 'text', text: `${'x'.repeat(69)}\u{1F1EE}\u{1F1E9} launch it` }])).toBe(`${'x'.repeat(69)}…`)
+  expect(steerPreview([{ type: 'text', text: `${'x'.repeat(70)}e\u0301 launch it` }])).toBe(`${'x'.repeat(70)}…`)
 })
 
 test('a confirmed steer reports success once and ends observation', () => {
