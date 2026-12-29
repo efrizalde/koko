@@ -10521,6 +10521,11 @@ impl Orchestrator {
                     }
                 });
                 self.maybe_generate_title(&t);
+                if stop_reason == StopReason::Completed {
+                    // A clean finish after the pause lifted ends the
+                    // stagger: waiting delegates launch now (#918).
+                    self.clear_limit_pause(&t);
+                }
                 self.delegation_turn_finished(thread_id, turn_id, delegation::TurnOutcome::Completed { stop_reason, terminal_message_id });
                 if t.coordinator_project_id.is_some() {
                     self.rotate_if_over_budget(thread_id, live.clone());
@@ -10685,6 +10690,10 @@ impl Orchestrator {
                     }
                     None => error,
                 };
+                // A limit failure pauses new delegate launches for this
+                // account and model until its retry time (#918). This turn
+                // and foreground turns are not held by it.
+                self.note_limit_signal(&t, &error, problem.as_ref());
                 self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: error.clone(), problem, usage, cost_usd })?;
                 // A failed turn may have hit a plan limit.
                 self.inner.usage.turn_finished(t.provider.kind);
@@ -10754,6 +10763,9 @@ impl Orchestrator {
                     {
                         self.inner.usage.observe_account(&thread.provider, limits);
                     }
+                    // A full window with a known reset pauses delegate
+                    // launches for this account and model (#918).
+                    self.note_usage_limit(&thread, limits);
                     self.inner.store.meta_set(
                         &format!("account_usage:{}:{}", thread.provider.kind, thread.provider.instance),
                         &serde_json::to_string(&usage)?,
@@ -10783,6 +10795,11 @@ impl Orchestrator {
                             .note_compacted(tokens("pre_tokens"), tokens("post_tokens"))
                     })
                     .flatten();
+                // A limit notice mid-turn (a retrying overload, say) pauses
+                // new delegate launches from the same signal (#918).
+                if let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) {
+                    self.note_limit_signal(&thread, &text, problem.as_ref());
+                }
                 self.emit(thread_id, turn_id, EventPayload::ProviderNotice { level, text, data, problem })?;
                 if let Some(error) = trip {
                     self.compaction_breaker_tripped(thread_id, turn_id, error, turn_id.is_some())?;
