@@ -36,6 +36,11 @@ export function audioFallbackReason(kind: 'local' | 'remote', opts: { platform?:
   return ''
 }
 
+/** Accessible name for the card's main control when it cannot play inline: it opens the clip elsewhere, so it is not Play. */
+export function audioOpenLabel(kind: 'local' | 'remote', title: string): string {
+  return kind === 'remote' ? `Open ${title} in browser` : `Open ${title} in system player`
+}
+
 const reference = (source: string) => source.replace(/^<(.*)>$/, '$1')
 const baseName = (value: string) => value.split(/[\\/]/).pop() || value
 
@@ -59,11 +64,15 @@ export function ThreadAudio({ threadId, source, alt, isAudio = false }: { thread
   })()
   const name = info.info?.name ?? urlName
   const title = alt && alt !== 'Audio' ? alt : name
-  const detail = [title !== name ? name : '', info.info ? formatBytes(info.info.size) : ''].filter(Boolean).join(' · ')
+  const detailName = title !== name ? name : ''
   const canInline = process.platform !== 'linux' && webHost.available && (audio.kind === 'remote' || (!!threadId && !!local && !info.legacy))
   const fallback = canInline ? '' : audioFallbackReason(audio.kind, { legacy: info.legacy })
   const failure = info.failure
   const canOpen = audio.kind === 'remote' || (!!threadId && !!local)
+  // Size and the fallback reason stay readable on the one detail line; the file name is what truncates.
+  const detailMeta = [info.info ? formatBytes(info.info.size) : '', fallback, canOpen ? '' : 'This audio cannot be opened here'].filter(Boolean).join(' · ')
+  // On failure the main control is disabled, so Play stays its name and the external control below is the open path.
+  const primaryLabel = canInline || failure ? `Play ${title}` : audioOpenLabel(audio.kind, title)
   const openExternal = () => {
     deactivateInlineVideo(slotId)
     if (audio.kind === 'remote') void openTarget(audio.value)
@@ -92,7 +101,7 @@ export function ThreadAudio({ threadId, source, alt, isAudio = false }: { thread
               style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 36, height: 36, borderRadius: 18, backgroundColor: t.text, cursor: 'pointer', flexShrink: 0, focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 2 } }}>
               <Icon source={N.x} size={14} color={t.surface} />
             </div>
-          : <div testId="thread-audio" role="button" aria-label={`Play ${title}`} aria-disabled={!!failure || !canOpen} tabIndex={0} onClick={play}
+          : <div testId="thread-audio" role="button" aria-label={primaryLabel} aria-disabled={!!failure || !canOpen} tabIndex={0} onClick={play}
               onKeyDown={(e: { key?: string; preventDefault(): void }) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault(); play() } }}
               style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 36, height: 36, borderRadius: 18, backgroundColor: t.text, cursor: failure || !canOpen ? 'default' : 'pointer', flexShrink: 0, opacity: failure || !canOpen ? 0.45 : 1, focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 2 } }}>
               <Icon source={PLAY} size={15} color={t.surface} />
@@ -101,11 +110,16 @@ export function ThreadAudio({ threadId, source, alt, isAudio = false }: { thread
           <Label color={t.text} size={13} weight={500} truncate>{title}</Label>
           {failure
             ? <Label color={muted(t)} size={12} lineHeight={16}>{failure.reason}</Label>
-            : (detail || fallback || !canOpen) && <Label color={muted(t)} size={12} lineHeight={16}>{[detail, fallback, canOpen ? '' : 'This audio cannot be opened here'].filter(Boolean).join(' · ')}</Label>}
+            : (detailName || detailMeta) && <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+                {detailName && <Label color={muted(t)} size={12} lineHeight={16} truncate style={{ flexShrink: 1, minWidth: 0 }}>{detailName}</Label>}
+                {detailMeta && <Label color={muted(t)} size={12} lineHeight={16} truncate style={{ flexShrink: 0 }}>{detailName ? `· ${detailMeta}` : detailMeta}</Label>}
+              </div>}
         </div>
         {failure && failure.retryable && <Button size="sm" testId="thread-audio-retry" onClick={info.retry}>Retry</Button>}
         {failure && threadId && local && <Button variant="ghost" size="sm" testId="thread-audio-reveal" onClick={() => void actOnThreadFile(threadId, local, 'reveal')}>{osLabels().reveal.replace('Reveal', 'Show')}</Button>}
-        {canOpen && iconButton('thread-audio-external', 'Open externally', A.openFileExternal, openExternal)}
+        {/* One action, one control: when inline play is unavailable the main control already opens externally,
+            so the quiet icon only appears beside inline play, or on failure where the main control is disabled. */}
+        {canOpen && (canInline || failure) && iconButton('thread-audio-external', 'Open externally', A.openFileExternal, openExternal)}
       </div>
       {playing && !failure && (
         <div style={{ height: STRIP_HEIGHT, borderTopWidth: 1, borderColor: t.border, position: 'relative' }}>

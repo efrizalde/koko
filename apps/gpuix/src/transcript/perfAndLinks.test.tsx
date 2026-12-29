@@ -10,7 +10,7 @@ import { getNotes, setNotes } from '../notes/store.ts'
 import { hasWindowSelection, noteWindowSelectionChange } from './quoteSelection.ts'
 import { isAnimatedWebpBytes, localImageMediaType } from './imageFiles.ts'
 import { activateInlineVideo, audioFailure, deactivateInlineVideo, getActiveInlineVideo, videoFallbackReason } from './ThreadVideo.tsx'
-import { audioFallbackReason } from './ThreadAudio.tsx'
+import { audioFallbackReason, audioOpenLabel } from './ThreadAudio.tsx'
 
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
@@ -134,6 +134,9 @@ test('audio fallback and failure wording are honest about where a clip plays (#1
   expect(audioFallbackReason('local', { platform: 'linux', webAvailable: true })).toBe('Opens in system player')
   expect(audioFallbackReason('remote', { platform: 'linux', webAvailable: true })).toBe('Opens in browser')
   expect(audioFallbackReason('local', { platform: 'darwin', webAvailable: true, legacy: true })).toBe('Update Koko on that machine to play here')
+  // The main control opens externally in the fallback, so its name says so instead of Play.
+  expect(audioOpenLabel('local', 'Standup summary')).toBe('Open Standup summary in system player')
+  expect(audioOpenLabel('remote', 'Voice note')).toBe('Open Voice note in browser')
   const problem = (kind: string) => Object.assign(new Error(kind), { data: { problem: { kind } } })
   expect(audioFailure(problem('not_found'))).toEqual({ reason: 'Audio not found. Retry once the agent has saved it.', retryable: true })
   expect(audioFailure(problem('invalid_input'))?.retryable).toBe(false)
