@@ -34,7 +34,12 @@ export function suggestedCommandText(text: string): string | null {
   return clean || null
 }
 
-/** More than one command line (a trailing newline alone does not make a block multi-line). */
+/**
+ * More than one command line (a trailing line break alone does not make a
+ * block multi-line). A carriage return counts as a line break: a terminal
+ * reads it as Enter, so `ls\rrm x` runs two commands and must ask first,
+ * the same way suggestedCommandText already refuses it as multi-line.
+ */
 export function isMultiLineCommand(text: string): boolean {
-  return text.replace(/\n+$/, '').includes('\n')
+  return text.replace(/\r\n|\r/g, '\n').replace(/\n+$/, '').includes('\n')
 }

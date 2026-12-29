@@ -13,10 +13,10 @@ test("each state reads as one line", () => {
 })
 
 test("addresses git takes pass, helpers and options do not", () => {
-  for (const ok of ["https://github.com/org/repo", "git@github.com:org/repo.git", "ssh://host/org/repo", "file:///srv/repo", "/srv/repo"]) {
+  for (const ok of ["https://github.com/org/repo", "git@github.com:org/repo.git", "ssh://host/org/repo", "file:///srv/repo", "/srv/repo", "C:\\repos\\koko", "C:/repos/koko", "\\\\server\\share\\koko"]) {
     assert.ok(looksLikeRepositoryAddress(ok), ok)
   }
-  for (const bad of ["", "ext::sh -c x", "--upload-pack=x", "https://host/a b", "just words"]) {
+  for (const bad of ["", "ext::sh -c x", "--upload-pack=x", "https://host/a b", "just words", "\\\\server"]) {
     assert.ok(!looksLikeRepositoryAddress(bad), bad)
   }
 })

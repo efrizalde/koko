@@ -1,9 +1,10 @@
 // Context-aware quiet activity phrases shown under a Pal's floating avatar (no pills in chat).
-// 10 categories × 10 phrases = 100 phrases adapted to whatever is happening in the background.
+// 11 categories × 10 phrases = 110 phrases adapted to whatever is happening in the background.
 
 export type PalActivityCategory =
   | 'working'
   | 'searching'
+  | 'browsing'
   | 'compacting'
   | 'tidying'
   | 'delegating'
@@ -37,6 +38,18 @@ export const PAL_ACTIVITY_PHRASES: Record<PalActivityCategory, readonly string[]
     'Peeking at git history…',
     'Scanning for clues…',
     'Reading between the lines…',
+  ],
+  browsing: [
+    'Browsing the web…',
+    'Opening a page…',
+    'Reading the site…',
+    'Clicking around…',
+    'Following a link…',
+    'Filling in a form…',
+    'Scrolling for the good part…',
+    'Looking at the page…',
+    'Waiting for a page to load…',
+    'Comparing tabs…',
   ],
   compacting: [
     'Compacting conversation…',
@@ -173,6 +186,7 @@ export function resolvePalActivityCategory(signals: PalActivitySignals): PalActi
   if (signals.reviewing) return 'tidying'
   const tool = (signals.toolName ?? '').toLowerCase()
   if (tool) {
+    if (/(^|_)koko_browser_/.test(tool)) return 'browsing'
     if (/(compact|summariz)/.test(tool)) return 'compacting'
     if (/(subagent|invoke_subagent|spawn)/.test(tool)) return 'subagents'
     if (/(delegate|send_message|thread_send)/.test(tool)) return 'delegating'

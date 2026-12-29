@@ -25,3 +25,15 @@ test("a thread file path stays a single parameter on the original file route", (
   assert.equal(url.pathname, "/threads/a%2Fb/file");
   assert.deepEqual([...url.searchParams], [["path", path]]);
 });
+
+test("a shortened download name never splits a character at the cut", () => {
+  const head = "a".repeat(54);
+  // Each of these characters is wider than the one code point left.
+  assert.equal(downloadName(head + "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}.zip"), head + ".zip");
+  assert.equal(downloadName(head + "\u{1F1EE}\u{1F1E9}.zip"), head + ".zip");
+  assert.equal(downloadName(head + "e\u0301" + "b".repeat(10) + ".zip"), head + ".zip");
+  // The cut leaves no space stranded before the extension.
+  assert.equal(downloadName(head + " " + "b".repeat(10) + ".zip"), head + ".zip");
+  // A single character wider than the whole stem still saves under a name.
+  assert.equal(downloadName("e" + "\u0301".repeat(60) + ".zip"), "Download.zip");
+});

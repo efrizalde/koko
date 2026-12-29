@@ -62,6 +62,18 @@ test("labels match the mockups", () => {
   assert.equal(uncommittedHint(0), null);
   assert.equal(workspaceProgressLabel({ done: 2, total: 3 }), "Preparing worktrees… 2 of 3");
   assert.equal(workspaceProgressLabel({ done: 0, total: 1 }), "Preparing worktree…");
+  // A long repository name shortens by character, never through one: a
+  // joined emoji at the cut stays whole, and a name within the limit in
+  // characters is not cut for its byte length.
+  const family = "👨‍👩‍👧‍👦";
+  assert.equal(
+    workspaceProgressLabel({ done: 0, total: 1, name: `${"a".repeat(30)}${family}bbbbb`, phase: "fetching" }),
+    `Fetching ${"a".repeat(30)}${family}……`,
+  );
+  assert.equal(
+    workspaceProgressLabel({ done: 0, total: 1, name: "🇯🇵".repeat(20), phase: "fetching" }),
+    `Fetching ${"🇯🇵".repeat(20)}…`,
+  );
   assert.equal(editedFilesTitle(6, ["api", "web"]), "Edited 6 files in 2 repositories");
   assert.equal(editedFilesTitle(1, ["api"]), "Edited 1 file in api");
   assert.equal(outsideChangeText(["infra"]), "infra changed outside this chat’s worktree");
