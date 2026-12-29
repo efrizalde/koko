@@ -295,3 +295,35 @@ test('select takes source offsets and lands on the painted chip text', () => {
   ref.current!.select(6, source.length)
   expect(h.native.text.slice(h.native.selection!.start, h.native.selection!.end)).toBe('hi')
 })
+
+test('an undo the native input refuses is reported, and the next one still works', () => {
+  const h = harness()
+  let id = 0, text = ''
+  const errors: string[] = []
+  const write = h.renderer.editInput
+  h.renderer.editInput = (element, edit) => {
+    if ((edit as typeof edit & { expectedValue: string }).expectedValue !== h.native.text) throw Error('Input changed before transaction')
+    write(element, edit)
+  }
+  const ref: { current: TokenTextareaHandle | null } = { current: null }
+  function Host() {
+    const [value, setValue] = useState('')
+    text = value
+    return <TokenTextarea testId="composer" editorRef={ref} nativeRef={element => { if (element) id = element.id }} value={value} references={[]}
+      onChange={e => setValue(e.value ?? '')} onEditorError={message => errors.push(message)} />
+  }
+  const undo = () => h.fire({ elementId: id, eventType: 'keyDown', key: 'z', modifiers: { ctrl: true } })
+  h.render(<Host />)
+  flushSync(() => { ref.current!.edit(0, 0, 'hello') })
+  // A keystroke the native input holds and has not reported yet.
+  h.native.text = 'hello!'
+  const log = console.error
+  console.error = () => {}
+  try { undo() } finally { console.error = log }
+  expect(errors).toEqual(['Unable to undo. Try the keyboard shortcut again.'])
+  expect(text).toBe('hello')
+  h.native.text = 'hello'
+  undo()
+  expect(text).toBe('')
+  expect(h.native.text).toBe('')
+})
