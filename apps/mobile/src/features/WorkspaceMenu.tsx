@@ -10,6 +10,7 @@ import { Linking, View } from "react-native";
 import { groupFilesByRepo, includedMembers, prButtonLabel } from "../../../../packages/koko-client/src/groups";
 import { shortBranch } from "../../../../packages/koko-client/src/delegations";
 import { gitStatusRefreshes } from "../../../../packages/koko-client/src/gitStatusRefresh";
+import { gitStatusMissKey, gitStatusMisses } from "../../../../packages/koko-client/src/negativeCache";
 import { useMenuSurface, type MenuItem } from "../ui/ActionMenu";
 import { measureTrigger } from "../ui/measure";
 import { openAgents } from "./AgentsSheet";
@@ -71,7 +72,12 @@ function useWorkspaceState(thread?: Thread | null) {
       `workspace:${threadId}`,
       async () => {
         const [git, diff] = await Promise.all([
-          rpc("git.status", { thread_id: threadId }),
+          // A deleted working folder answers the same until it is restored (#479): remembered for a short window.
+          gitStatusMisses.read(
+            activeEnvironment()?.id ?? "local",
+            gitStatusMissKey(threadMachine(threadId) ?? "local", threadId),
+            () => rpc("git.status", { thread_id: threadId }),
+          ),
           rpc("threads.diff", { thread_id: threadId }),
         ]);
         return { git, diff };
