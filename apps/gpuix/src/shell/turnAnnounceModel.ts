@@ -44,13 +44,25 @@ export class TurnAnnouncer {
   flushStep(): string | null {
     const step = this.pendingStep
     this.pendingStep = null
-    return step
+    // A level lowered while the step waited means it no longer speaks.
+    return this.getLevel() === 'everything' ? step : null
   }
 
   /** Lines to speak now for one event. Steps return none; they coalesce. */
   handle(event: ThreadEvent, ctx: AnnounceContext): string[] {
     const level = this.getLevel()
-    if (level === 'off' || ctx.silenced) return []
+    if (ctx.silenced) {
+      this.held.delete(event.thread_id)
+      this.pendingStep = null
+      return []
+    }
+    if (level === 'off' || level === 'status') {
+      // A level that does not speak messages drops a held one, so lowering
+      // the level mid-turn cannot let it speak beside the next status line.
+      this.held.delete(event.thread_id)
+      this.pendingStep = null
+      if (level === 'off') return []
+    }
     const prefix = ctx.background ? `${ctx.title || 'Thread'}: ` : ''
     const lines: string[] = []
     // Later work proves a held message was intermediate, so it can speak.
