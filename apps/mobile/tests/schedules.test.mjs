@@ -311,6 +311,11 @@ test("a failed row names the recorded reason and badges unseen failures", () => 
   assert.equal(row.line.tone, "danger");
   assert.equal(row.unseenFailed, 2);
   assert.equal(failedReason(schedule({ last_run: { ...run, outcome: "started" } })), "");
+  // A long reason is cut on a grapheme boundary, never half an emoji.
+  const long = (reason) => failedReason(schedule({ last_run: { ...run, reason } }));
+  assert.equal(long(`${"a".repeat(118)}\u{1F600}bbbbb`), `${"a".repeat(118)}\u{1F600}\u2026`);
+  assert.equal(long(`${"a".repeat(119)}\u{1F600}b`), `${"a".repeat(119)}\u2026`);
+  assert.equal(long(`${"a".repeat(118)}e\u0301bbbbb`), `${"a".repeat(118)}e\u0301\u2026`);
   assert.equal(scheduleRow(schedule(), "fedora", "Asia/Jakarta").unseenFailed, 0);
 });
 

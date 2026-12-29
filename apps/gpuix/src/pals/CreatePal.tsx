@@ -117,6 +117,7 @@ export function CreatePalForm() {
             tasks: true,
             automations: true,
             own_skills: true,
+            browser: true,
             model,
           },
         },

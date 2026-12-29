@@ -129,7 +129,8 @@ export const isSensitiveCard = (approval: ApprovalRequest): boolean => !!secretR
 export function holdTitle(approval: ApprovalRequest, provider: string | undefined): string {
   const agent = agentName(provider)
   const cap = agent === 'the agent' ? 'The agent' : agent
-  if (promptRequestInput(approval)) return `${cap} needs a password`
+  const prompt = promptRequestInput(approval)
+  if (prompt) return `${cap} needs a ${prompt.purpose === 'web_code' ? 'code' : 'password'}`
   if (secretRequestInput(approval)) return `${cap} needs a key`
   if (loginRequestInput(approval)) return `${cap} needs a sign-in code`
   const pick = pickRequestInput(approval)
