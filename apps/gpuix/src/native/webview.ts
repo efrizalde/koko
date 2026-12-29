@@ -268,7 +268,8 @@ export const webHost = {
   place(id: string, rect: LayoutRect, clip: LayoutRect, logical: { width: number; height: number; scale: number; left: number; top: number; radius?: number; roundedClips?: RoundedLayoutClip[] | null; slot?: string; slotRect?: LayoutRect; panel?: boolean; follow?: number }, visible = true, layer = 0) {
     placeLog({ op: 'place', id, rect, clip, visible, slot: logical.slot ?? '' })
     // `panel`: laid out in the preview panel, so the page may stay fullscreen (#476). A floating mini, a clipped-out
-    // slot and every non-preview document leave it unset, and their pages are put out of fullscreen at once.
+    // slot and every other document but a playing video (`ThreadVideo.tsx`) leave it unset, and their pages are put out
+    // of fullscreen at once.
     setPanel(id, visible && logical.panel === true && clip.width > 0 && clip.height > 0)
     if (!bridge) return
     placed.set(id, rect)
