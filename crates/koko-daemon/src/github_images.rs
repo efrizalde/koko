@@ -213,26 +213,58 @@ async fn full_json(gh: &str, cwd: &Path, endpoint: &str) -> Option<Value> {
     serde_json::from_str(&json).ok()
 }
 
+fn find_signed(urls: &[String], key: &str) -> Option<Url> {
+    urls.iter().find(|url| url.to_ascii_lowercase().contains(key)).and_then(|url| Url::parse(url).ok())
+}
+
+/// Later pages of one list endpoint, while the upload is still missing. A busy
+/// thread puts a recent image past the first hundred comments, so stopping at
+/// page one left that image broken. Bounded at ten pages per endpoint.
+async fn more_pages(gh: &str, cwd: &Path, base: &str, first_len: Option<usize>, key: &str, urls: &mut Vec<String>) {
+    let mut len = first_len;
+    for page in 2..=10 {
+        if len != Some(100) || find_signed(urls, key).is_some() {
+            return;
+        }
+        let endpoint = format!("{base}?per_page=100&page={page}");
+        let Some(value) = full_json(gh, cwd, &endpoint).await else { return };
+        len = value.as_array().map(Vec::len);
+        for url in signed_urls(&value) {
+            if !urls.contains(&url) {
+                urls.push(url);
+            }
+        }
+    }
+}
+
 /// The signed copy of upload `key` in issue or pull request `number`: its description and comments first, then a pull
 /// request's reviews and review comments. Read again when the remembered copies are older than `SIGNED_TTL`, or `fresh`.
 async fn signed_copy(gh: &str, cwd: &Path, number: u64, key: &str, fresh: bool) -> Option<Url> {
-    let find = |urls: &[String]| urls.iter().find(|url| url.to_ascii_lowercase().contains(key)).and_then(|url| Url::parse(url).ok());
     if !fresh && let Some(urls) = remembered(cwd, number) {
-        return find(&urls);
+        return find_signed(&urls, key);
     }
     let issue = format!("repos/{{owner}}/{{repo}}/issues/{number}");
-    let comments = format!("{issue}/comments?per_page=100");
+    let comments_base = format!("{issue}/comments");
+    let comments = format!("{comments_base}?per_page=100");
     let (issue, comments) = tokio::join!(full_json(gh, cwd, &issue), full_json(gh, cwd, &comments));
     // `gh` could not read the issue at all: try again next time rather than remember nothing.
     let read = issue.is_some() || comments.is_some();
+    let comments_len = comments.as_ref().and_then(Value::as_array).map(Vec::len);
     let mut urls: Vec<String> = [issue, comments].iter().flatten().flat_map(signed_urls).collect();
-    if find(&urls).is_none() {
-        let reviews = format!("repos/{{owner}}/{{repo}}/pulls/{number}/reviews?per_page=100");
-        let inline = format!("repos/{{owner}}/{{repo}}/pulls/{number}/comments?per_page=100");
+    more_pages(gh, cwd, &comments_base, comments_len, key, &mut urls).await;
+    if find_signed(&urls, key).is_none() {
+        let reviews_base = format!("repos/{{owner}}/{{repo}}/pulls/{number}/reviews");
+        let inline_base = format!("repos/{{owner}}/{{repo}}/pulls/{number}/comments");
+        let reviews = format!("{reviews_base}?per_page=100");
+        let inline = format!("{inline_base}?per_page=100");
         let (reviews, inline) = tokio::join!(full_json(gh, cwd, &reviews), full_json(gh, cwd, &inline));
+        let reviews_len = reviews.as_ref().and_then(Value::as_array).map(Vec::len);
+        let inline_len = inline.as_ref().and_then(Value::as_array).map(Vec::len);
         urls.extend([reviews, inline].iter().flatten().flat_map(signed_urls));
+        more_pages(gh, cwd, &reviews_base, reviews_len, key, &mut urls).await;
+        more_pages(gh, cwd, &inline_base, inline_len, key, &mut urls).await;
     }
-    let found = find(&urls);
+    let found = find_signed(&urls, key);
     if read {
         remember(cwd, number, urls);
     }
@@ -384,6 +416,33 @@ esac
         assert!(calls.contains("api -H Accept: application/vnd.github.full+json repos/{owner}/{repo}/issues/5"), "{calls}");
         assert!(signed_copy(&gh, &root, 5, "00000000-0000-0000-0000-000000000000", true).await.is_none());
         assert!(std::fs::read_to_string(&log).unwrap().contains("pulls/5/reviews"), "a missing upload looks in the reviews too");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A fake `gh` whose signed copy sits in comment 101, past the first page.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_private_upload_past_the_first_comment_page_is_found() {
+        let root = std::env::temp_dir().join(format!("koko-gh-images-pages-{}", uuid::Uuid::now_v7()));
+        let log = root.join("calls.log");
+        let script = format!(
+            r#"#!/bin/sh
+echo "$@" >> '{log}'
+case "$4" in
+  *"issues/6/comments"*"page=2"*) echo '[{{"body_html":"<img src=\"https://private-user-images.githubusercontent.com/1/2-{ID}.png?jwt=abc\">"}}]' ;;
+  *"issues/6/comments"*) printf '[{{}}'; i=1; while [ $i -lt 100 ]; do printf ',{{}}'; i=$((i+1)); done; echo ']' ;;
+  *"issues/6") echo '{{}}' ;;
+  *) echo '[]' ;;
+esac
+"#,
+            log = log.display()
+        );
+        let gh = crate::test_support::script(&root, "gh", &script, "").to_string_lossy().into_owned();
+        let found = signed_copy(&gh, &root, 6, ID, false).await.unwrap();
+        assert_eq!(found.as_str(), format!("https://private-user-images.githubusercontent.com/1/2-{ID}.png?jwt=abc"));
+        let calls = std::fs::read_to_string(&log).unwrap();
+        assert!(calls.contains("issues/6/comments?per_page=100&page=2"), "{calls}");
+        assert!(!calls.contains("pulls/6/reviews"), "found in comments, so reviews stay unread: {calls}");
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -100,6 +100,9 @@ pub struct PalCapabilities {
     /// The Pal may save methods as its own skills when asked.
     #[serde(default = "yes")]
     pub own_skills: bool,
+    /// The Pal may use the browser tools, while browser use is on in settings.
+    #[serde(default = "yes")]
+    pub browser: bool,
     #[serde(default)]
     pub model: PalModel,
 }
@@ -110,7 +113,7 @@ fn yes() -> bool {
 
 impl Default for PalCapabilities {
     fn default() -> Self {
-        Self { memory: true, tasks: true, automations: true, own_skills: true, model: PalModel::default() }
+        Self { memory: true, tasks: true, automations: true, own_skills: true, browser: true, model: PalModel::default() }
     }
 }
 
@@ -623,6 +626,10 @@ pub struct PalGroupRound {
     pub responders: Vec<PalId>,
     /// The Pals whose turn is running right now.
     pub speaking: Vec<PalId>,
+    /// The conversation each of them answers in, in the order of `speaking`: where it
+    /// waits for the user, and whose browser it uses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speaking_threads: Vec<ThreadId>,
     /// Pal messages posted so far in this round.
     pub posted: u32,
     pub started_at: DateTime<Utc>,

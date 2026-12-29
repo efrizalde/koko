@@ -51,6 +51,8 @@ test('a long file path keeps its folder and file name', () => {
 test('a command loses its cd prefix and keeps the folder', () => {
   expect(commandSummary('cd /Users/me/projects/ade-motion-fps/apps/gpuix && MOTION_SHOTS=1 bun scripts/x.ts')).toEqual({ text: 'MOTION_SHOTS=1 bun scripts/x.ts', folder: 'gpuix' })
   expect(commandSummary('cd "/tmp/with space/" ; cd sub && make')).toEqual({ text: 'make', folder: 'sub' })
+  expect(commandSummary('cd C:\\Users\\me\\koko && bun test')).toEqual({ text: 'bun test', folder: 'koko' })
+  expect(commandSummary('cd "C:\\with space\\koko\\" && bun test')).toEqual({ text: 'bun test', folder: 'koko' })
   expect(commandSummary('bun test')).toEqual({ text: 'bun test', folder: null })
   expect(commandSummary("@'").text).toBe('PowerShell here-string')
   expect(commandSummary('cd sub; @"')).toEqual({ text: 'PowerShell here-string', folder: 'sub' })

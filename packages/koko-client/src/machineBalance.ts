@@ -88,7 +88,7 @@ function compare(a: Candidate, b: Candidate, lastUsed: MachineId | null | undefi
 }
 
 /** Why the winner won, against the runner-up: the first rule that separated them. */
-function why(winner: Candidate, runnerUp: Candidate | undefined): string {
+function why(winner: Candidate, runnerUp: Candidate | undefined, lastUsed: MachineId | null | undefined): string {
   if (!runnerUp) return "the only machine that can take this";
   if (winner.tier !== runnerUp.tier) {
     if (winner.tier === 0 && runnerUp.tier === 1) return "the others are often offline";
@@ -102,7 +102,9 @@ function why(winner: Candidate, runnerUp: Candidate | undefined): string {
   if (winner.load !== runnerUp.load) {
     return winner.load === 0 ? "idle" : `fewest running threads (${winner.load})`;
   }
-  return "where this project last ran";
+  if (winner.choice.machineId === lastUsed) return "where this project last ran";
+  if (winner.choice.isLocal && !runnerUp.choice.isLocal) return "the machine you are at";
+  return "first in the list";
 }
 
 /**
@@ -123,7 +125,7 @@ export function balancedChoice(choices: readonly MachineChoice[], input: Balance
   if (!candidates.length) return undefined;
   candidates.sort((a, b) => compare(a, b, input.lastUsed));
   const winner = candidates[0]!;
-  return { machineId: winner.choice.machineId, reason: `Auto: ${winner.choice.name} — ${why(winner, candidates[1])}` };
+  return { machineId: winner.choice.machineId, reason: `Auto: ${winner.choice.name} — ${why(winner, candidates[1], input.lastUsed)}` };
 }
 
 /**
