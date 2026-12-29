@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{Store, THREAD_SELECT, parse_time, parse_uuid, row_to_thread};
 
+mod index;
+
 const MAX_SEARCH_LIMIT: u32 = 100;
 const MAX_READ_LIMIT: u32 = 200;
 const MAX_SNIPPET_BYTES: usize = 500;
@@ -99,6 +101,7 @@ struct MessageRow {
 /// long query cannot turn into an unbounded scan.
 #[derive(Debug)]
 struct SearchQuery {
+    indexed: bool,
     phrase: String,
     exact_phrase: String,
     terms: Vec<String>,
@@ -144,7 +147,7 @@ impl SearchQuery {
                 parts.clear();
             }
         }
-        Self { phrase, exact_phrase, terms, exact_terms, parts }
+        Self { indexed: false, phrase, exact_phrase, terms, exact_terms, parts }
     }
 
     fn is_empty(&self) -> bool {
@@ -204,9 +207,7 @@ impl Store {
             bail!("preferred_project_id is only valid for an all-project search");
         }
         let raw_query = query.unwrap_or_default().trim();
-        let parsed = SearchQuery::parse(raw_query);
-        let query = &parsed.phrase;
-        let exact_query = &parsed.exact_phrase;
+        let mut parsed = SearchQuery::parse(raw_query);
         // The fingerprint keeps the raw spelling, so a quoted query never
         // reuses a plain query cursor even when both parse alike.
         let scope = search_scope_fingerprint(project_id, preferred_project_id, filters, raw_query);
@@ -218,6 +219,9 @@ impl Store {
             if let Some(decoded) = &decoded {
                 ensure!(decoded.version == 1 && decoded.scope == scope, "thread search cursor belongs to another query or scope");
             }
+            parsed.indexed = parsed.prepare_candidates(connection)?;
+            let query = &parsed.phrase;
+            let exact_query = &parsed.exact_phrase;
             let (snapshot_second, snapshot_id) = match decoded.as_ref() {
                 Some(cursor) => (cursor.snapshot_second, cursor.snapshot_id.clone()),
                 None => search_snapshot(connection, project_id, filters, &parsed)?,
@@ -237,6 +241,7 @@ impl Store {
             let row_limit = limit + 1;
             let dynamic = parsed.binds();
             let mut binds: Vec<(&str, &dyn rusqlite::ToSql)> = vec![
+                (":indexed", &parsed.indexed),
                 (":project", &project),
                 (":preferred", &preferred),
                 (":include_archived", &filters.include_archived),
@@ -263,7 +268,7 @@ impl Store {
             let has_more = found.len() > limit as usize;
             found.truncate(limit as usize);
             let next_cursor = if has_more {
-                let last = found.last().expect("bounded nonempty search page");
+                let last = found.last().ok_or_else(|| anyhow!("missing search cursor row"))?;
                 Some(encode_cursor(&SearchCursor {
                     version: 1,
                     scope,
@@ -324,7 +329,7 @@ impl Store {
         ensure!(message_seq.is_none() || before_seq.is_none(), "before_seq cannot be combined with message_seq");
         ensure!(message_seq.is_none() || through_seq.is_some(), "through_seq is required when continuing an exact message");
 
-        self.with(|connection| {
+        self.with_scan_reader(|connection| {
             let mut thread = connection
                 .query_row(&format!("{THREAD_SELECT} WHERE id=?1"), [thread_id.to_string()], row_to_thread)
                 .optional()?
@@ -461,6 +466,7 @@ fn search_snapshot(
     let updated_before = filters.updated_before.map(|at| at.to_rfc3339());
     let dynamic = parsed.binds();
     let mut binds: Vec<(&str, &dyn rusqlite::ToSql)> = vec![
+        (":indexed", &parsed.indexed),
         (":project", &project),
         (":include_archived", &filters.include_archived),
         (":archived_only", &filters.archived_only),
@@ -482,8 +488,16 @@ fn message_match_sql(thread_column: &str, fold_function: &str, query_param: &str
     format!(
         "EXISTS (SELECT 1 FROM events e WHERE e.thread_id={thread_column}
           AND e.kind IN ('turn_started','assistant_message_completed')
-          AND instr({fold_function}(CASE WHEN e.kind='assistant_message_completed'
-            THEN COALESCE(json_extract(e.payload,'$.text'),'') ELSE {user_text} END),{query_param})>0)",
+          AND (:indexed=0 OR e.seq IN temp.history_candidates)
+          AND instr({fold_function}({text}),{query_param})>0)",
+        text = message_text_sql()
+    )
+}
+
+fn message_text_sql() -> String {
+    format!(
+        "CASE WHEN e.kind='assistant_message_completed'
+            THEN COALESCE(json_extract(e.payload,'$.text'),'') ELSE {user_text} END",
         user_text = user_text_sql("e.payload", false)
     )
 }
@@ -531,21 +545,22 @@ fn message_snippet(connection: &Connection, thread_id: ThreadId, parsed: &Search
     let mut needles: Vec<String> = vec![":query".to_owned()];
     needles.extend((0..parsed.terms.len()).map(|index| format!(":term{index}")));
     needles.extend((0..parsed.parts.len()).map(|index| format!(":part{index}")));
-    let positions =
-        needles.iter().map(|param| format!("SELECT instr(search_fold(text),{param}) AS pos")).collect::<Vec<_>>().join(" UNION ALL ");
-    let word_hits = needles[1..].iter().map(|param| format!("(instr(search_fold(text),{param})>0)")).collect::<Vec<_>>().join("+");
+    let positions = needles.iter().map(|param| format!("SELECT instr(folded,{param}) AS pos")).collect::<Vec<_>>().join(" UNION ALL ");
+    let word_hits = needles[1..].iter().map(|param| format!("(instr(folded,{param})>0)")).collect::<Vec<_>>().join("+");
     let word_hits = if word_hits.is_empty() { "0".to_owned() } else { word_hits };
-    let any_match = needles.iter().map(|param| format!("instr(search_fold(text),{param})>0")).collect::<Vec<_>>().join(" OR ");
+    let any_match = needles.iter().map(|param| format!("instr(folded,{param})>0")).collect::<Vec<_>>().join(" OR ");
     let sql = format!(
         "WITH texts AS (SELECT e.at,e.seq,json_extract(e.payload,'$.message_id') AS message_id,
            CASE WHEN e.kind='assistant_message_completed'
            THEN CASE WHEN :require_match THEN COALESCE(json_extract(e.payload,'$.text'),'') ELSE {assistant_text} END ELSE {user_text} END AS text
-         FROM events e WHERE e.thread_id=:thread_id AND e.kind IN ('turn_started','assistant_message_completed')),
+         FROM events e WHERE e.thread_id=:thread_id AND e.kind IN ('turn_started','assistant_message_completed')
+            AND (:indexed=0 OR e.seq IN temp.history_candidates)),
+         normalized AS MATERIALIZED (SELECT *,search_fold(text) AS folded FROM texts),
          scored AS (SELECT at,seq,message_id,text,
            (SELECT min(pos) FROM ({positions}) WHERE pos>0) AS match_pos,
-           (instr(search_fold(text),:query)>0) AS phrase_hit,
+           (instr(folded,:query)>0) AS phrase_hit,
            ({word_hits}) AS word_hits
-         FROM texts WHERE NOT :require_match OR ({any_match}))
+         FROM normalized WHERE NOT :require_match OR ({any_match}))
          SELECT CASE WHEN :require_match THEN CAST(substr(text,CASE WHEN match_pos>81 THEN match_pos-80 ELSE 1 END,240) AS BLOB)
                      ELSE CAST(substr(CAST(text AS BLOB),1,:bytes) AS BLOB) END,
            length(CAST(text AS BLOB)),
@@ -556,8 +571,14 @@ fn message_snippet(connection: &Connection, thread_id: ThreadId, parsed: &Search
     let thread = thread_id.to_string();
     let bytes = MAX_SNIPPET_BYTES as i64 + 4;
     let dynamic = parsed.binds();
-    let mut binds: Vec<(&str, &dyn rusqlite::ToSql)> =
-        vec![(":thread_id", &thread), (":bytes", &bytes), (":require_match", &require_match), (":query", &parsed.phrase)];
+    let indexed = parsed.indexed && require_match;
+    let mut binds: Vec<(&str, &dyn rusqlite::ToSql)> = vec![
+        (":indexed", &indexed),
+        (":thread_id", &thread),
+        (":bytes", &bytes),
+        (":require_match", &require_match),
+        (":query", &parsed.phrase),
+    ];
     // Exact-term binds are not referenced here; SQLite rejects surplus named
     // binds only when they are unknown to the statement, so pass just the
     // term and part binds this SQL names.
@@ -960,6 +981,78 @@ mod tests {
     }
 
     #[test]
+    fn postings_preserve_search_pages_and_track_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.sqlite");
+        let store = Store::open(&path).unwrap();
+        let project = uuid::Uuid::now_v7();
+        let now = Utc::now();
+        insert_project(&store, project, now);
+        let mut seqs = vec![];
+        for i in 0..35 {
+            let t = thread(project, "General", now - chrono::Duration::seconds(i));
+            store.thread_upsert(&t).unwrap();
+            let text = if i == 0 { "unique-before" } else { "r\u{e9}sum\u{e9} STRASSE a\"b \u{65e5}\u{672c}\u{8a9e} cache retry" };
+            let event = store
+                .event_append(
+                    t.id,
+                    Some(uuid::Uuid::now_v7()),
+                    EventPayload::TurnStarted {
+                        message_id: uuid::Uuid::now_v7(),
+                        message: UserMessage::text(text),
+                        interaction_mode: Default::default(),
+                    },
+                )
+                .unwrap();
+            seqs.push(event.seq);
+        }
+        let pages = |store: &Store| {
+            ["resume", "stra\u{df}e", "a\"b", "\u{65e5}\u{672c}\u{8a9e}", "cache_retry", "cache retry", "it", "unique-before", "nothing"]
+                .map(|q| {
+                    let first = store.search_thread_history(None, None, Some(q), &ThreadSearchFilters::default(), None, 4).unwrap();
+                    let second = first.next_cursor.as_deref().map(|cursor| {
+                        store.search_thread_history(None, None, Some(q), &ThreadSearchFilters::default(), Some(cursor), 4).unwrap()
+                    });
+                    serde_json::to_vec(&(first, second)).unwrap()
+                })
+        };
+        let before = pages(&store);
+        assert!(store.index_history_step().unwrap());
+        assert_eq!(pages(&store), before);
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        while store.index_history_step().unwrap() {}
+        assert_eq!(pages(&store), before);
+        let count = |q| store.search_thread_history(None, None, Some(q), &ThreadSearchFilters::default(), None, 10).unwrap().threads.len();
+        assert_eq!(count("unique-before"), 1);
+        store
+            .with(|conn| {
+                conn.execute("UPDATE events SET payload=json_set(payload,'$.message.parts[0].text','after-edit') WHERE seq=?", [seqs[0]])?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(count("after-edit"), 1);
+        assert_eq!(count("unique-before"), 0);
+        assert!(store.index_history_step().unwrap());
+        assert_eq!(count("after-edit"), 1);
+        store
+            .with(|conn| {
+                conn.execute("DELETE FROM events WHERE seq=?", [seqs[0]])?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(count("after-edit"), 0);
+        assert!(store.index_history_step().unwrap());
+        store
+            .with(|c| {
+                let n: i64 = c.query_row("SELECT count(*) FROM history_fts WHERE rowid=?", [seqs[0]], |r| r.get(0))?;
+                assert_eq!(n, 0);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn file_search_uses_the_message_index_and_a_separate_snapshot() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("history.sqlite")).unwrap();
@@ -972,9 +1065,13 @@ mod tests {
                 assert!(store.conn.try_lock().is_ok());
                 assert!(reader.is_readonly(rusqlite::MAIN_DB)?);
                 crate::search_fold::register_search_functions(reader)?;
-                let sql = format!("EXPLAIN QUERY PLAN SELECT t.id FROM threads t WHERE {}", message_match_sql("t.id", "search_fold", "?1"));
+                SearchQuery::parse("cafe").prepare_candidates(reader)?;
+                let sql =
+                    format!("EXPLAIN QUERY PLAN SELECT t.id FROM threads t WHERE {}", message_match_sql("t.id", "search_fold", ":query"));
                 let mut statement = reader.prepare(&sql)?;
-                let plan = statement.query_map(["cafe"], |row| row.get::<_, String>(3))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                let plan = statement
+                    .query_map(named_params! {":query":"cafe", ":indexed":true}, |row| row.get::<_, String>(3))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
                 assert!(plan.iter().any(|step| step.contains("events_history_messages")), "{plan:?}");
                 Ok(())
             })

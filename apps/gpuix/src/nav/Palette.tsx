@@ -29,6 +29,7 @@ import { STATUS_LABEL } from '@/state/tasksModel'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { relativeTime } from '@/lib/format'
+import { watchThreadHistory, type HistoryPage } from '../../../../packages/koko-client/src/threadHistorySearch.ts'
 import { isFreeChatProject } from '../../../../packages/koko-client/src/types.ts'
 import { matchSearchText, prepareSearchQuery, prepareSearchText, type SearchMatchRange } from '../../../../packages/koko-client/src/searchText.ts'
 import { HighlightedLabel } from '../kit/HighlightedLabel.tsx'
@@ -200,53 +201,19 @@ function PaletteDialog() {
   const term = query.trim()
   const searchHistory = !!term || tab !== 'active'
   const historyKey = JSON.stringify([localMachineId, machineFilter, onlineKey, term])
-  const [historyHits, setHistoryHits] = useState<{ key: string; entries: PaletteHit[]; done: boolean } | null>(null)
+  const [historyHits, setHistoryHits] = useState<HistoryPage>()
   const historyCache = useRef(new Map<string, Promise<PaletteHit[]>[]>())
   useEffect(() => {
     if (!searchHistory) return
-    let live = true
-    const cache = historyCache.current
-    const timer = setTimeout(() => {
-      let pending = cache.get(historyKey)
-      if (!pending) {
-        const targets: { machineId?: string; call: (archived: boolean) => Promise<{ threads: PaletteHit[] }> }[] = []
-        const params = (archived: boolean) => ({ all_projects: true, query: term || null, include_archived: archived, archived_only: archived, limit: PALETTE_ARCHIVED_LIMIT })
-        const local = getClient()
-        if (local && matchesPaletteMachine(machineFilter, undefined, localMachineId)) targets.push({ call: (archived) => local.call('threads.search', params(archived)) })
-        for (const machineId of onlineKey ? onlineKey.split(',') : []) {
-          if (!matchesPaletteMachine(machineFilter, machineId, localMachineId)) continue
-          try {
-            const remote = clientFor(machineId)
-            targets.push({ machineId, call: (archived) => remote.call('threads.search', params(archived)) })
-          } catch { /* went away between listing and asking */ }
-        }
-        pending = targets.flatMap(({ machineId, call }) => (term ? [false, true] : [true]).map(async (archived) => {
-          const { threads } = await call(archived)
-          return threads.map((hit) => ({ ...hit, machineId }))
-        }))
-        if (pending.length) {
-          // Bound history retained while typing, including the excerpts.
-          if (cache.size >= 8) cache.delete(cache.keys().next().value!)
-          cache.set(historyKey, pending)
-        }
-      }
-      // Show each machine's results immediately, even if another is slow.
-      let left = pending.length
-      let entries: PaletteHit[] = []
-      const publish = (hits: PaletteHit[]) => {
-        if (!live) return
-        entries = entries.concat(hits)
-        setHistoryHits({ key: historyKey, entries, done: --left <= 0 })
-      }
-      if (!left) publish([])
-      for (const request of pending) {
-        void request.then(publish, () => {
-          if (cache.get(historyKey) === pending) cache.delete(historyKey)
-          publish([])
-        })
-      }
-    }, term && !cache.has(historyKey) ? 180 : 0)
-    return () => { live = false; clearTimeout(timer) }
+    const machines = [undefined, ...(onlineKey ? onlineKey.split(',') : [])]
+      .filter((id) => matchesPaletteMachine(machineFilter, id, localMachineId))
+    return watchThreadHistory({
+      key: historyKey, term, machines, statuses: term ? [false, true] : [true], limit: PALETTE_ARCHIVED_LIMIT, delay: 180,
+    }, (id, params) => {
+      const client = id === undefined ? getClient() : clientFor(id)
+      if (!client) throw new Error('Disconnected')
+      return client.call('threads.search', params)
+    }, setHistoryHits, historyCache.current)
   }, [term, searchHistory, onlineKey, historyKey, machineFilter, localMachineId])
   const rowRefs = useRef(new Map<number, PublicInstance>())
   // The pointer's last position over the list: results streaming in (or the

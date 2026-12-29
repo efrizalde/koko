@@ -1304,6 +1304,26 @@ const MIGRATIONS: &[&str] = &[
     // History search and message paging skip streaming deltas and tool events.
     "CREATE INDEX events_history_messages ON events(thread_id, seq)
        WHERE kind IN ('turn_started','assistant_message_completed');",
+    // A dirty row stays searchable directly until its postings commit. Only the
+    // background indexer writes the virtual table, including during compaction.
+    "CREATE VIRTUAL TABLE history_fts USING fts5(
+       body, tokenize='trigram case_sensitive 1', content='', contentless_delete=1, detail=none
+     );
+     CREATE TABLE history_pending(seq INTEGER PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0);
+     INSERT INTO history_pending(seq) SELECT seq FROM events INDEXED BY events_history_messages
+       WHERE kind IN ('turn_started','assistant_message_completed');
+     CREATE TRIGGER history_insert AFTER INSERT ON events
+       WHEN NEW.kind IN ('turn_started','assistant_message_completed')
+       BEGIN INSERT INTO history_pending(seq) VALUES(NEW.seq)
+         ON CONFLICT(seq) DO UPDATE SET revision=revision+1; END;
+     CREATE TRIGGER history_update AFTER UPDATE OF payload,kind ON events
+       WHEN OLD.kind IN ('turn_started','assistant_message_completed') OR NEW.kind IN ('turn_started','assistant_message_completed')
+       BEGIN INSERT INTO history_pending(seq) VALUES(NEW.seq)
+         ON CONFLICT(seq) DO UPDATE SET revision=revision+1; END;
+     CREATE TRIGGER history_delete AFTER DELETE ON events
+       WHEN OLD.kind IN ('turn_started','assistant_message_completed')
+       BEGIN INSERT INTO history_pending(seq) VALUES(OLD.seq)
+         ON CONFLICT(seq) DO UPDATE SET revision=revision+1; END;",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

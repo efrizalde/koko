@@ -76,6 +76,7 @@ export const SLOW_METHODS: readonly string[] = [
   "files.search",
   "files.search_content",
   "threads.search",
+  "threads.read",
   "threads.find",
   "threads.export",
   "previews.probe",

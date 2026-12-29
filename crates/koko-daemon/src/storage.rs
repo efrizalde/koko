@@ -53,9 +53,30 @@ impl Storage {
     }
 }
 
-/// The background loop: the rewrite until it is done, then the hourly sweep.
 pub async fn run(state: AppState) {
-    if sleep_or_shutdown(&state, START_DELAY).await {
+    tokio::join!(index_history(&state), maintain_media(&state));
+}
+
+/// Index settled messages in small transactions. Search also reads the
+/// pending rows, so recent messages never have to wait for this worker.
+async fn index_history(state: &AppState) {
+    let mut pause = START_DELAY;
+    while !sleep_or_shutdown(state, pause).await {
+        let store = state.store.clone();
+        pause = match tokio::task::spawn_blocking(move || store.index_history_step()).await {
+            Ok(Ok(true)) => Duration::from_millis(25),
+            Ok(Ok(false)) => Duration::from_secs(15),
+            error => {
+                tracing::warn!(?error, "history indexing paused, retrying in a minute");
+                Duration::from_secs(60)
+            }
+        };
+    }
+}
+
+/// The background loop: the rewrite until it is done, then the hourly sweep.
+async fn maintain_media(state: &AppState) {
+    if sleep_or_shutdown(state, START_DELAY).await {
         return;
     }
     let mut next_sweep = tokio::time::Instant::now();
@@ -93,7 +114,7 @@ pub async fn run(state: AppState) {
             }
             Err(_) => Duration::from_secs(60),
         };
-        if sleep_or_shutdown(&state, pause).await {
+        if sleep_or_shutdown(state, pause).await {
             return;
         }
     }

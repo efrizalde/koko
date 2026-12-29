@@ -464,6 +464,13 @@ fn reclaim_compacts_the_database_and_keeps_writes_made_meanwhile() {
     assert!(before.reclaimable_bytes > NOTHING_TO_RECLAIM_BYTES, "{before:?}");
     let low = store.reclaim(1024, &|_| {});
     assert!(matches!(low, Err(ReclaimError::LowDisk { need, free: 1024 }) if need >= before.compacted_bytes), "{low:?}");
+    let message = |text| EventPayload::TurnStarted {
+        message_id: uuid::Uuid::now_v7(),
+        message: UserMessage::text(text),
+        interaction_mode: Default::default(),
+    };
+    store.event_append(thread.id, Some(uuid::Uuid::now_v7()), message("before-copy")).unwrap();
+    while store.index_history_step().unwrap() {}
     // A write while the copy is being written is carried over.
     let wrote = AtomicBool::new(false);
     let writer = store.clone();
@@ -472,6 +479,7 @@ fn reclaim_compacts_the_database_and_keeps_writes_made_meanwhile() {
             if matches!(phase, ReclaimPhase::Writing { .. }) && !wrote.swap(true, Ordering::AcqRel) {
                 let notice = EventPayload::ProviderNotice { level: NoticeLevel::Info, text: "during".into(), data: None, problem: None };
                 writer.event_append(thread.id, None, notice).unwrap();
+                writer.event_append(thread.id, Some(uuid::Uuid::now_v7()), message("during-copy")).unwrap();
             }
         })
         .unwrap();
@@ -481,6 +489,11 @@ fn reclaim_compacts_the_database_and_keeps_writes_made_meanwhile() {
     let events = store.events_for_thread(thread.id).unwrap();
     assert!(events.iter().any(|event| matches!(&event.payload, EventPayload::ProviderNotice { text, .. } if text == "during")));
     assert_eq!(events.iter().filter(|event| matches!(event.payload, EventPayload::ToolCallCompleted { .. })).count(), 100);
+    while store.index_history_step().unwrap() {}
+    for q in ["before-copy", "during-copy"] {
+        let hits = store.search_thread_history(None, None, Some(q), &crate::ThreadSearchFilters::default(), None, 1).unwrap();
+        assert_eq!(hits.threads.len(), 1);
+    }
     // The store keeps working on the new file.
     store.event_append(thread.id, None, EventPayload::ThreadArchived).unwrap();
     assert!(!dir.path().join("state.sqlite.compact").exists());

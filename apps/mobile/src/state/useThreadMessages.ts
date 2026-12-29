@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { watchThreadHistory, type HistoryPage } from "../../../../packages/koko-client/src/threadHistorySearch";
 import type { ListsView } from "./machineLists";
 import { useMachineFilter } from "./machineFilter";
 import type { ThreadSearchHit } from "./protocol";
@@ -14,46 +15,28 @@ export function useThreadMessages(lists: ListsView, query: string, archived: boo
   const scope = lists.machines.some((m) => m.machineId === selected) ? selected : null;
   const machines = lists.machines.length
     ? lists.machines.filter((m) => !m.offline && (!scope || scope === m.machineId)).map((m) => m.machineId)
-    : [null];
+    : [undefined];
   const key = JSON.stringify([term, archived, machines]);
-  const [result, setResult] = useState<{ key: string; byMachine: Map<string | null, Hits> }>();
+  const [result, setResult] = useState<HistoryPage>();
 
   useEffect(() => {
     if (!term) return;
-    let live = true;
-    const timer = setTimeout(() => {
-      for (const id of machines) {
-        void rpc("threads.search", {
-          query: term, all_projects: true, include_archived: archived, archived_only: archived, limit: 100,
-        }, id ?? undefined).catch(() => ({ threads: [] })).then(({ threads }) => {
-          if (!live) return;
-          const hits: Hits = new Map();
-          for (const hit of threads) {
-            if (hit.matched_seq != null) hits.set(hit.thread.id, hit);
-          }
-          setResult((old) => {
-            const byMachine = new Map(old?.key === key ? old.byMachine : undefined);
-            byMachine.set(id, hits);
-            return { key, byMachine };
-          });
-        });
-      }
-    }, 250);
-    return () => { live = false; clearTimeout(timer); };
+    return watchThreadHistory({
+      key, term, machines, statuses: [archived], limit: 100, delay: 250,
+    }, (id, params) => rpc("threads.search", params, id), setResult);
     // The key includes the machine ids without restarting on every activity update.
   }, [key]);
 
   const messageHits = useMemo(() => {
     if (!term || result?.key !== key) return empty;
     const hits: Hits = new Map();
-    for (const [machine, matches] of result.byMachine) {
-      for (const [id, hit] of matches) {
-        const owner = lists.ownerOf(id)?.machineId ?? (machine ? threadMachine(id) ?? machineHub().primaryMachineId : null);
-        if (owner === machine) hits.set(id, hit);
-      }
+    for (const hit of result.entries) {
+      if (hit.matched_seq == null) continue;
+      const id = hit.thread.id;
+      const owner = lists.ownerOf(id)?.machineId ?? (hit.machineId ? threadMachine(id) ?? machineHub().primaryMachineId : undefined);
+      if (owner === hit.machineId) hits.set(id, hit);
     }
     return hits;
   }, [result, lists, key, term]);
-  const answered = result?.key === key ? result.byMachine.size : 0;
-  return { messageHits, searching: !!term && answered < machines.length };
+  return { messageHits, searching: !!term && machines.length > 0 && (result?.key !== key || !result.done) };
 }
