@@ -75,7 +75,15 @@ test("a known image name reported with a generic type uploads as that image type
     assert.equal(uploadMediaType("photo.jpeg", generic), "image/jpeg", String(generic));
     assert.equal(uploadMediaType("anim.gif", generic), "image/gif", String(generic));
     assert.equal(uploadMediaType("pic.webp", generic), "image/webp", String(generic));
+    assert.equal(uploadMediaType("pic.avif", generic), "image/avif", String(generic));
+    assert.equal(uploadMediaType("photo.heic", generic), "image/heic", String(generic));
+    assert.equal(uploadMediaType("photo.heif", generic), "image/heif", String(generic));
+    assert.equal(uploadMediaType("scan.bmp", generic), "image/bmp", String(generic));
+    assert.equal(uploadMediaType("scan.tif", generic), "image/tiff", String(generic));
+    assert.equal(uploadMediaType("scan.tiff", generic), "image/tiff", String(generic));
   }
+  // SVG stays a plain file upload: the daemon does not claim it as an image.
+  assert.equal(uploadMediaType("diagram.svg", "application/octet-stream"), "application/octet-stream");
   assert.equal(uploadMediaType("SHOT.PNG", "Binary/Octet-Stream; charset=binary"), "image/png");
   assert.equal(uploadMediaType("dir/shot.png", "application/unknown"), "image/png");
 });
