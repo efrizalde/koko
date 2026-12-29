@@ -1145,6 +1145,8 @@ async fn send_from_client(l: &Lending, thread: ThreadId, text: &str) -> anyhow::
             message: UserMessage::text(text),
             message_id: None,
             interaction_mode: None,
+            pal_mentions: Vec::new(),
+            reply_to_consultation_id: None,
         })
         .await
 }

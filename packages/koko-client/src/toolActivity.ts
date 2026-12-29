@@ -5,6 +5,7 @@ import type { JsonValue, ToolCall } from "./types.ts"
 import { isPreviewOpenTool, previewToolLabel } from "./previewTool.ts"
 import { nativeName } from "./nativeToolResult.ts"
 import { orchestrationLabel, orchestrationTool } from "./orchestrationTools.ts"
+import { browserConsent, browserConsentCopy, browserTool, browserToolLabel } from "./browserTools.ts"
 import { agentItemLabel, agentItemTool } from "./agentItemTools.ts"
 import { clipGraphemesWithin } from "./text.ts"
 import { toolSurface } from "./toolSurface.ts"
@@ -1795,6 +1796,7 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
   const orchestration = orchestrationTool(name)
   if (orchestration) return line("delegate", "", complete, false, orchestrationLabel(orchestration, complete, false))
   if (isPreviewOpenTool(name)) return line("other", "", complete, false, previewToolLabel(input, complete, false))
+  if (browserTool(name)) return line("other", "", complete, false, browserToolLabel(call, null, complete))
   const native = nativeName(name)
   if (native === "read_file") return readLine(inputString(input, ["path"]) ?? "", complete)
   if (native === "list_files") return line("list", inputString(input, ["path"]) || ".", complete)
@@ -2082,6 +2084,7 @@ export type ToolVisualKind =
   | ToolActivityKind
   | "github"
   | "web"
+  | "browser"
   | "mcp"
   | "skill"
   | "computer"
@@ -2102,6 +2105,7 @@ export function toolVisualKind(
     inputString(call.input, ["command", "cmd"])
   if (name.includes("github") || isGitCommand(rawCommand)) return "github"
   if (toolSurface(call)?.kind === "computer") return "computer"
+  if (toolSurface(call)?.kind === "browser") return "browser"
   if (activity.image) return "image"
   const native = nativeName(name)
   if (native === "html_preview" || native === "html_publish" || native === "preview_open") return "web"
@@ -2144,7 +2148,7 @@ export interface ToolCallSummary {
   entryCount: number
 }
 
-type SummaryCategory = "command" | "edit" | "read" | "imageRead" | "search" | "agent" | "computer" | "item" | "itemWrite" | "tool"
+type SummaryCategory = "command" | "edit" | "read" | "imageRead" | "search" | "agent" | "computer" | "browser" | "item" | "itemWrite" | "tool"
 
 /** By importance: what changed, what ran, then what was looked at. */
 const SUMMARY_ORDER: readonly SummaryCategory[] = [
@@ -2155,6 +2159,7 @@ const SUMMARY_ORDER: readonly SummaryCategory[] = [
   "search",
   "agent",
   "computer",
+  "browser",
   "item",
   "itemWrite",
   "tool",
@@ -2185,7 +2190,7 @@ export function toolSummaryPhrases(items: readonly ToolSummaryItem[]): string[] 
   const fileKeys = new Map<SummaryCategory, Set<string>>()
   for (const item of items) {
     const activity = toolLine(item.call, true)
-    const category = toolSurface(item.call)?.kind === "computer" ? "computer" : agentItemCategory(item.call) ?? (orchestrationTool(item.call.name) ? "tool" : activity.image ? "imageRead" : summaryCategory(activity.kind))
+    const category = toolSurface(item.call)?.kind ?? agentItemCategory(item.call) ?? (orchestrationTool(item.call.name) ? "tool" : activity.image ? "imageRead" : summaryCategory(activity.kind))
     if (category === "read" || category === "imageRead" || category === "edit") {
       const keys = summaryFileKeys(item.call, activity)
       if (keys.length > 0) {
@@ -2266,6 +2271,8 @@ function summaryPhrase(category: SummaryCategory, count: number): string {
       return `delegated ${count} ${plural("task")}`
     case "computer":
       return `used your computer ${count} ${plural("time")}`
+    case "browser":
+      return `used the browser ${count} ${plural("time")}`
     case "item":
       return `read ${count} ${plural("note or task", "notes and tasks")}`
     case "itemWrite":
@@ -2463,6 +2470,8 @@ export function approvalHeadline(call: ToolCall, connector?: ApprovalHeadlineCon
     const app = connector.app?.trim()
     return app ? `Allow ${who} to use ${app}?` : `Allow ${who}?`
   }
+  const browser = browserConsent({ tool_name: call.name, input: call.input })
+  if (browser) return browserConsentCopy(browser).title
   const tool = normalized(call.name)
   const leaf = leafToolName(call.name)
   if (tool === "exitplanmode") return "Start implementing this plan?"

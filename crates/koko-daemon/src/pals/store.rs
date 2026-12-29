@@ -66,6 +66,15 @@ CREATE TABLE IF NOT EXISTS pal_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pal_thread_consultations (
+    parent_thread_id TEXT NOT NULL,
+    pal_id TEXT NOT NULL REFERENCES pals(id) ON DELETE CASCADE,
+    lane_thread_id TEXT NOT NULL,
+    last_seen_seq INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (parent_thread_id, pal_id)
+);
 ";
 
 /// What a thread is to its Pal.
@@ -85,6 +94,8 @@ pub(crate) enum LinkRole {
     Review,
     /// The Pal's conversation for one chat on Slack, Telegram or Discord.
     Channel,
+    /// A consultation lane created when the Pal is tagged in a regular thread.
+    ThreadConsultation,
 }
 
 impl LinkRole {
@@ -97,6 +108,7 @@ impl LinkRole {
             LinkRole::Group => "group",
             LinkRole::Review => "review",
             LinkRole::Channel => "channel",
+            LinkRole::ThreadConsultation => "thread_consultation",
         }
     }
 
@@ -108,6 +120,7 @@ impl LinkRole {
             "group" => LinkRole::Group,
             "review" => LinkRole::Review,
             "channel" => LinkRole::Channel,
+            "thread_consultation" => LinkRole::ThreadConsultation,
             _ => LinkRole::Thread,
         }
     }
@@ -508,5 +521,73 @@ impl PalDb {
             self.conn.prepare("SELECT version, identity_hash FROM pal_runtime_snapshots WHERE thread_id = ?1 ORDER BY id")?;
         let rows = statement.query_map([thread_id.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub(crate) fn thread_consultation_lane(
+        &self,
+        parent_thread_id: ThreadId,
+        pal_id: PalId,
+    ) -> Result<Option<(ThreadId, koko_protocol::EventSeq)>, PalError> {
+        let found: Option<(String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT lane_thread_id, last_seen_seq FROM pal_thread_consultations WHERE parent_thread_id = ?1 AND pal_id = ?2",
+                params![parent_thread_id.to_string(), pal_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(found.and_then(|(lane, seq)| uuid(&lane).map(|lane| (lane, seq.max(0)))))
+    }
+
+    pub(crate) fn set_thread_consultation_lane(
+        &self,
+        parent_thread_id: ThreadId,
+        pal_id: PalId,
+        lane_thread_id: ThreadId,
+        last_seen_seq: koko_protocol::EventSeq,
+    ) -> Result<(), PalError> {
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "INSERT INTO pal_thread_consultations (parent_thread_id, pal_id, lane_thread_id, last_seen_seq, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+             ON CONFLICT(parent_thread_id, pal_id) DO UPDATE SET
+                 lane_thread_id = excluded.lane_thread_id,
+                 last_seen_seq = excluded.last_seen_seq,
+                 updated_at = excluded.updated_at",
+            params![parent_thread_id.to_string(), pal_id.to_string(), lane_thread_id.to_string(), last_seen_seq, now],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn update_thread_consultation_seen(
+        &self,
+        parent_thread_id: ThreadId,
+        pal_id: PalId,
+        last_seen_seq: koko_protocol::EventSeq,
+    ) -> Result<(), PalError> {
+        let now = Utc::now().to_rfc3339();
+        self.conn.execute(
+            "UPDATE pal_thread_consultations SET last_seen_seq = ?3, updated_at = ?4 WHERE parent_thread_id = ?1 AND pal_id = ?2",
+            params![parent_thread_id.to_string(), pal_id.to_string(), last_seen_seq, now],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_thread_consultations_for_parent(&mut self, parent_thread_id: ThreadId) -> Result<Vec<ThreadId>, PalError> {
+        let tx = self.conn.transaction()?;
+        let lane_ids: Vec<ThreadId> = {
+            let mut statement = tx.prepare("SELECT lane_thread_id FROM pal_thread_consultations WHERE parent_thread_id = ?1")?;
+            let rows = statement.query_map([parent_thread_id.to_string()], |row| row.get::<_, String>(0))?;
+            let mut ids = Vec::new();
+            for row in rows {
+                if let Some(id) = uuid(&row?) {
+                    ids.push(id);
+                }
+            }
+            ids
+        };
+        tx.execute("DELETE FROM pal_thread_consultations WHERE parent_thread_id = ?1", [parent_thread_id.to_string()])?;
+        tx.commit()?;
+        Ok(lane_ids)
     }
 }

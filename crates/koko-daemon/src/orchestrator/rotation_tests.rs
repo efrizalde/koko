@@ -312,6 +312,8 @@ async fn a_manual_refresh_needs_an_idle_lead_and_messages_sent_meanwhile_wait_fo
             message: UserMessage::text("queued while refreshing"),
             message_id: None,
         interaction_mode: None,
+        pal_mentions: Vec::new(),
+        reply_to_consultation_id: None,
     })
         .await
         .unwrap();
@@ -652,6 +654,8 @@ async fn a_message_queued_during_a_harness_switch_starts_on_the_new_harness() {
             message: UserMessage::text("queued during the switch"),
             message_id: None,
         interaction_mode: None,
+        pal_mentions: Vec::new(),
+        reply_to_consultation_id: None,
     })
         .await
         .unwrap();
@@ -685,6 +689,8 @@ async fn a_send_queued_during_a_refresh_is_answered_as_queued_and_never_sent_twi
         message: UserMessage::text("only once"),
         message_id: Some(Uuid::now_v7()),
         interaction_mode: None,
+        pal_mentions: Vec::new(),
+        reply_to_consultation_id: None,
     };
     let sent = lead.fixture.orchestrator.send_client_message(params.clone()).await.unwrap();
     assert_eq!((sent.turn_id, sent.queued), (Uuid::nil(), true));

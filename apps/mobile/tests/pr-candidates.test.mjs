@@ -35,6 +35,16 @@ test("repository slugs come from the remotes daemons report", () => {
   assert.equal(repoSlug("git://github.com/acme/app.git"), "acme/app");
   assert.equal(repoSlug("ssh://git@github.com/acme/app.git"), "acme/app");
   assert.equal(repoSlug("https://www.github.com/acme/app"), "acme/app");
+  // A checkout cloned over SSH on port 443 reports the SSH host alias
+  // with the port; it is the same repository, as the daemon reads it.
+  assert.equal(repoSlug("ssh://git@ssh.github.com:443/acme/app.git"), "acme/app");
+  assert.equal(repoSlug("ssh://git@github.com:22/acme/app.git"), "acme/app");
+  assert.equal(repoSlug("https://github.com:443/acme/app"), "acme/app");
+  assert.equal(repoSlug("git@ssh.github.com:acme/app.git"), "acme/app");
+  // The alias does not widen the host: a lookalike suffix is not GitHub,
+  // and a non-numeric port is not a port.
+  assert.equal(repoSlug("ssh://git@ssh.github.com.evil.example/acme/app"), null);
+  assert.equal(repoSlug("https://github.com:abc/acme/app"), null);
   assert.equal(repoSlug(null), null);
 });
 

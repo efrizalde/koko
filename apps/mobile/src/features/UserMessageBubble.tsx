@@ -1,7 +1,7 @@
 import * as Clipboard from "expo-clipboard";
 import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ScrollView,
   View,
@@ -25,6 +25,7 @@ import { ContextMenu, type MenuItem } from "../ui/ActionMenu";
 import { showToast } from "../ui/Toast";
 import { radius, space } from "../ui/theme";
 import { groupInlineParts, inlineTextRuns } from "../state/inlineMessage";
+import { usePals } from "../state/pals";
 import { InlineRuns } from "./InlineToken";
 import { createNote } from "../state/notes";
 import { savedMessageMarkdown } from "../state/notesModel";
@@ -188,6 +189,17 @@ export function UserMessageBubble({
   threadId: string;
 }) {
   const { colors } = useTheme();
+  const pals = usePals();
+  const palNames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const mention of block.pal_mentions ?? []) {
+      if (mention.display_name.trim()) map.set(mention.pal_id, mention.display_name.trim());
+    }
+    for (const pal of pals.pals) {
+      if (pal.profile.name.trim()) map.set(pal.id, pal.profile.name.trim());
+    }
+    return map;
+  }, [block.pal_mentions, pals.pals]);
   const shareImage = useShareMessageAsImage();
   const pinned = useThreadValue(threadId, useCallback((snapshot: ThreadState) => isMessagePinned(snapshot.pins ?? [], block.id), [block.id]));
   const { height, width, fontScale } = useWindowDimensions();
@@ -271,6 +283,7 @@ export function UserMessageBubble({
     ? inlineTextRuns(
         groups[0]!.entries.map(({ part }) => part),
         block.message.parts,
+        palNames,
       )
     : null;
   const runNodes = runs ? <InlineRuns runs={runs} /> : null;
@@ -444,6 +457,7 @@ export function UserMessageBubble({
                         runs={inlineTextRuns(
                           entries.map(({ part }) => part),
                           block.message.parts,
+                          palNames,
                         )}
                       />
                     </T>

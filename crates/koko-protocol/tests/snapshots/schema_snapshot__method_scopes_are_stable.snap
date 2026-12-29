@@ -218,6 +218,10 @@ expression: scopes
   - "orchestration:operate"
 - - threads.send
   - "orchestration:operate"
+- - threads.pal.stop
+  - "orchestration:operate"
+- - threads.pal.retry
+  - "orchestration:operate"
 - - threads.steer
   - "orchestration:operate"
 - - threads.workspace_skip
@@ -416,6 +420,16 @@ expression: scopes
   - "access:write"
 - - computer.frame
   - "orchestration:read"
+- - browser.status
+  - "orchestration:read"
+- - browser.setup
+  - "orchestration:operate"
+- - browser.frame
+  - "orchestration:read"
+- - browser.command
+  - "orchestration:operate"
+- - browser.input
+  - "orchestration:operate"
 - - computer.notes.list
   - "orchestration:read"
 - - computer.notes.set

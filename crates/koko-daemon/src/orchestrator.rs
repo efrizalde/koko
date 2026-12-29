@@ -37,6 +37,7 @@ mod background_compaction;
 mod base_branch;
 pub(crate) mod branch_switch;
 mod browser_open;
+mod browser_use;
 mod change_report;
 mod child_questions;
 mod claude_sessions;
@@ -120,6 +121,7 @@ mod spaces;
 mod subagent_messaging;
 pub(crate) mod subagents;
 mod tasks;
+mod thread_pals;
 mod thread_rename;
 mod titles;
 mod tool_loop;
@@ -459,6 +461,9 @@ impl Orchestrator {
             if (!restrictions.allowed_tools.is_empty() && !restrictions.allowed_tools.iter().any(|allowed| allowed == name))
                 || restrictions.denied_tools.iter().any(|denied| denied == name)
             {
+                if self.is_thread_consultation_lane(thread_id) {
+                    return Err(anyhow!("This tool is unavailable during a read-only Pal consultation."));
+                }
                 return Err(anyhow!(
                     "This tool is unavailable to a project Coordinator. Delegate the task to a child with koko_agent_delegate."
                 ));
@@ -492,6 +497,7 @@ impl Orchestrator {
             let live = live.clone();
             // Defense in depth for forwarded and direct calls that reach
             // dispatch without the entry gate above.
+            self.refuse_consultation_tool(thread, name)?;
             self.refuse_plan_app_tool(thread, turn_id, name, &arguments)?;
             if matches!(name, "koko_html_preview" | "koko_html_publish") {
                 anyhow::ensure!(serde_json::to_vec(&arguments)?.len() <= 768 * 1024, "HTML tool arguments exceed 768 KiB.");
@@ -566,6 +572,9 @@ impl Orchestrator {
                     ready_elsewhere: self.computer_machines(thread),
                 };
                 return self.inner.computer.execute(ctx, name, arguments).await;
+            }
+            if crate::browser_use::BrowserUse::is_tool(name) {
+                return self.execute_browser_tool(thread, turn_id, session_instance_id, &live, name, arguments).await;
             }
             if crate::secrets::is_tool(name) {
                 return self.execute_request_secret(thread, turn_id, &live, arguments).await;
@@ -758,6 +767,7 @@ struct Inner {
     /// MCP servers configured on this machine for its threads (#201).
     mcp_gateway: crate::mcp_gateway::McpGateway,
     computer: crate::computer::ComputerUse,
+    browser: crate::browser_use::BrowserUse,
     sessions: Mutex<HashMap<ThreadId, Arc<LiveSession>>>,
     /// Draft sessions started before their first message was sent
     /// (`prewarm.rs`), by the client-chosen thread id they predict.
@@ -828,6 +838,8 @@ struct Inner {
     pals: crate::pals::PalService,
     /// Serializes creating a Pal's canonical conversation.
     pal_opens: Mutex<()>,
+    /// Active consultations and per-`(parent_thread_id, pal_id)` queue locks for tagged Pals.
+    thread_pals: thread_pals::ThreadPalRuntime,
     /// Note changes, forwarded to clients as `notes.changed`.
     notes_changed: tokio::sync::broadcast::Sender<methods::NotesChangedNotification>,
     /// Task changes, forwarded to clients as `tasks.items.changed`.
@@ -919,6 +931,8 @@ struct LiveSession {
     session: Box<dyn AgentSession>,
     /// Whether this process was spawned with the computer-use tools.
     computer_tools: bool,
+    /// The process was started with the browser tools.
+    browser_tools: bool,
     /// Last moment the user or the provider touched this session. Idle
     /// release is measured from here.
     last_activity: std::sync::Mutex<SessionActivityTime>,
@@ -1147,6 +1161,10 @@ impl Orchestrator {
         // The tools are in this session but not set up on this machine: they reach another one.
         let remote_only = live.computer_tools && !self.inner.computer.locally_offerable();
         let computer = crate::computer::ComputerUse::expand_mention(message, live.computer_tools, remote_only);
+        let remote_only = live.browser_tools && !self.inner.browser.locally_offerable();
+        let computer =
+            crate::browser_use::BrowserUse::expand_mention(computer.as_ref().unwrap_or(message), live.browser_tools, remote_only)
+                .or(computer);
         let items = match self.expand_item_mentions(computer.as_ref().unwrap_or(message)) {
             Some(expanded) => std::borrow::Cow::Owned(expanded),
             None => match computer {
@@ -1682,6 +1700,12 @@ impl Drop for AgentUpdateWaitAnnouncer {
     }
 }
 
+/// Whether a session with these restrictions sees this bridge tool.
+fn restrictions_allow(restrictions: &koko_drivers::NativeToolRestrictions, probe: &str) -> bool {
+    (restrictions.allowed_tools.is_empty() || restrictions.allowed_tools.iter().any(|tool| tool == probe))
+        && !restrictions.denied_tools.iter().any(|tool| tool == probe)
+}
+
 /// Computer-use consent for one tool call, bound to its owning turn.
 struct ComputerConsent<'a> {
     orchestrator: &'a Orchestrator,
@@ -2042,6 +2066,7 @@ impl Orchestrator {
     ) -> Self {
         let app_tools = crate::app_tools::AppTools::new(store.clone(), crate::terminal::TerminalManager::default());
         let computer = crate::computer::ComputerUse::new(settings.clone());
+        let browser = crate::browser_use::BrowserUse::new(settings.clone(), &paths.root);
         let mcp_gateway = crate::mcp_gateway::McpGateway::open(store.clone(), &paths.root);
         mcp_gateway.spawn_idle_stops();
         let catalog_file = paths.root.join("cache").join("provider-catalogs.json");
@@ -2073,6 +2098,7 @@ impl Orchestrator {
                 native_tools: None,
                 mcp_gateway,
                 computer,
+                browser,
                 sessions: Mutex::new(HashMap::new()),
                 prewarms: Mutex::new(HashMap::new()),
                 retained_sessions: Mutex::new(HashMap::new()),
@@ -2098,6 +2124,7 @@ impl Orchestrator {
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 pals,
                 pal_opens: Mutex::new(()),
+                thread_pals: Default::default(),
                 notes_changed: tokio::sync::broadcast::channel(1024).0,
                 tasks_changed: tokio::sync::broadcast::channel(1024).0,
                 projects_changed: tokio::sync::broadcast::channel(64).0,
@@ -2539,6 +2566,7 @@ impl Orchestrator {
         self.account_waits_recover_after_restart()?;
         self.messaging_recover_after_restart().await?;
         self.rotation_recover_after_restart().await?;
+        self.thread_pals_recover_after_restart()?;
         self.checkpoint_open_work(&damaged)?;
         Ok(())
     }
@@ -2649,6 +2677,7 @@ impl Orchestrator {
         }
         let _ = futures::future::join_all(sessions.iter().map(|(_, live)| live.session.close())).await;
         self.inner.computer.shutdown().await;
+        self.inner.browser.shutdown().await;
         self.inner.mcp_gateway.shutdown().await;
     }
 
@@ -3842,6 +3871,7 @@ impl Orchestrator {
         }
         // Machines this thread ran tools on archive their inbound threads for it.
         self.archive_forwarded(thread_id);
+        self.inner.browser.close(thread_id).await;
         let retained = self.close_retained_sessions(thread_id).await;
         if let Some(live) = self.inner.sessions.lock().await.remove(&thread_id) {
             live.mark_released();
@@ -3863,6 +3893,10 @@ impl Orchestrator {
     }
 
     pub async fn send_client_message(&self, params: methods::ThreadsSendParams) -> Result<methods::ThreadsSendResult> {
+        let mentions = thread_pals::extract_pal_mentions(&params);
+        if !mentions.is_empty() && self.pals().link_of(params.thread_id).is_none() {
+            return self.send_thread_pal_mentions(params, mentions).await;
+        }
         let retryable = params.message_id.is_some();
         let message_id = params.message_id.unwrap_or_else(Uuid::now_v7);
         // An account that is not usable on this machine fails before anything starts, naming one to use instead. A
@@ -3882,9 +3916,10 @@ impl Orchestrator {
             self.ensure_account_available(params.thread_id)?;
         }
         self.ensure_attachments_here(&params.message)?;
+        self.inner.browser.user_spoke(params.thread_id);
         let (turn_id, message_id, admission) =
             self.send_with_id(params.thread_id, message_id, params.message, false, retryable, params.interaction_mode).await?;
-        Ok(methods::ThreadsSendResult { turn_id, message_id, queued: admission == Admission::Queued })
+        Ok(methods::ThreadsSendResult { turn_id, message_id, queued: admission == Admission::Queued, pal_consultation_ids: Vec::new() })
     }
 
     /// Returns the turn the message started (nil when it was queued) and how it was taken.
@@ -4716,6 +4751,7 @@ impl Orchestrator {
         // the turn it would steer finishes (#305).
         self.inner.drain.refuse_if_closed()?;
         self.ensure_attachments_here(&params.message)?;
+        self.inner.browser.user_spoke(params.thread_id);
         let expected_turn_id = params.expected_turn_id;
         self.steer_from(params.queued_message(), SteerSource::Client, expected_turn_id).await
     }
@@ -4739,11 +4775,20 @@ impl Orchestrator {
     /// previous one already finished, or queue it for `drain_queues` while busy.
     async fn fallback_steer_to_followup(&self, message: methods::QueuedMessage) -> Result<methods::ThreadsSendResult> {
         match self.send_with_id(message.thread_id, message.id, message.message.clone(), false, true, None).await {
-            Ok((turn_id, message_id, Admission::Queued)) => Ok(methods::ThreadsSendResult { turn_id, message_id, queued: true }),
-            Ok((turn_id, message_id, _)) => Ok(methods::ThreadsSendResult { turn_id, message_id, queued: false }),
+            Ok((turn_id, message_id, Admission::Queued)) => {
+                Ok(methods::ThreadsSendResult { turn_id, message_id, queued: true, pal_consultation_ids: Vec::new() })
+            }
+            Ok((turn_id, message_id, _)) => {
+                Ok(methods::ThreadsSendResult { turn_id, message_id, queued: false, pal_consultation_ids: Vec::new() })
+            }
             Err(error) if error.downcast_ref::<ThreadBusy>().is_some() => {
                 self.enqueue(message.clone())?;
-                Ok(methods::ThreadsSendResult { turn_id: Uuid::nil(), message_id: message.id, queued: true })
+                Ok(methods::ThreadsSendResult {
+                    turn_id: Uuid::nil(),
+                    message_id: message.id,
+                    queued: true,
+                    pal_consultation_ids: Vec::new(),
+                })
             }
             Err(error) => Err(error),
         }
@@ -4768,7 +4813,12 @@ impl Orchestrator {
                 {
                     return Err(anyhow!("Message id already belongs to another request."));
                 }
-                return Ok(Some(methods::ThreadsSendResult { turn_id, message_id: params.id, queued: false }));
+                return Ok(Some(methods::ThreadsSendResult {
+                    turn_id,
+                    message_id: params.id,
+                    queued: false,
+                    pal_consultation_ids: Vec::new(),
+                }));
             }
             if let Some(waiting) = self.inner.store.queue_receipt(params.id)? {
                 if waiting.thread_id != params.thread_id
@@ -4777,12 +4827,22 @@ impl Orchestrator {
                     return Err(anyhow!("Message id already belongs to another request."));
                 }
                 if source != SteerSource::Queue && self.inner.store.queue_is_pending(params.id)? {
-                    return Ok(Some(methods::ThreadsSendResult { turn_id: Uuid::nil(), message_id: params.id, queued: true }));
+                    return Ok(Some(methods::ThreadsSendResult {
+                        turn_id: Uuid::nil(),
+                        message_id: params.id,
+                        queued: true,
+                        pal_consultation_ids: Vec::new(),
+                    }));
                 }
                 if let Some((thread, turn_id, _)) = self.inner.store.turn_started_receipt(params.thread_id, params.id)?
                     && thread == params.thread_id
                 {
-                    return Ok(Some(methods::ThreadsSendResult { turn_id, message_id: params.id, queued: false }));
+                    return Ok(Some(methods::ThreadsSendResult {
+                        turn_id,
+                        message_id: params.id,
+                        queued: false,
+                        pal_consultation_ids: Vec::new(),
+                    }));
                 }
             }
             Ok(None)
@@ -4900,6 +4960,8 @@ impl Orchestrator {
                     message: params.message,
                     message_id: Some(params.id),
                     interaction_mode: None,
+                    pal_mentions: Vec::new(),
+                    reply_to_consultation_id: None,
                 })
                 .await;
         }
@@ -4941,6 +5003,14 @@ impl Orchestrator {
             live.touch();
             let active_id = active.id;
             let provider_message = self.provider_message_for(&thread, &params.message, &live).await;
+            let pal_context = self.pending_pal_context_for_primary(thread.id).unwrap_or_else(|error| {
+                tracing::warn!(thread_id = %thread.id, %error, "could not read Pal consultation context");
+                None
+            });
+            let provider_message = match &pal_context {
+                Some((context, _)) => lead::with_brief_update(&provider_message, context),
+                None => provider_message,
+            };
             // The turn waits for its login to refresh (`expired_login.rs`): real input arriving now is
             // held and sent in place of the synthetic continuation, never into the expired login.
             if let Some(wait) = turn.as_mut().and_then(|turn| turn.login_recovery.as_mut()) {
@@ -4952,7 +5022,15 @@ impl Orchestrator {
                     Some(active_id),
                     EventPayload::MessageSteered { message_id: params.id, message: params.message },
                 )?;
-                return Ok(methods::ThreadsSendResult { turn_id: active_id, message_id: params.id, queued: false });
+                if let Some((_, max_seq)) = pal_context {
+                    self.mark_pal_context_seen_by_primary(thread.id, max_seq);
+                }
+                return Ok(methods::ThreadsSendResult {
+                    turn_id: active_id,
+                    message_id: params.id,
+                    queued: false,
+                    pal_consultation_ids: Vec::new(),
+                });
             }
             let steer_id = params.id.to_string();
             let steer = live.session.steer(&steer_id, &provider_message);
@@ -4964,12 +5042,20 @@ impl Orchestrator {
             };
             match answer {
                 Ok(()) => {
+                    if let Some((_, max_seq)) = pal_context {
+                        self.mark_pal_context_seen_by_primary(thread.id, max_seq);
+                    }
                     self.emit(
                         params.thread_id,
                         Some(active_id),
                         EventPayload::MessageSteered { message_id: params.id, message: params.message },
                     )?;
-                    return Ok(methods::ThreadsSendResult { turn_id: active_id, message_id: params.id, queued: false });
+                    return Ok(methods::ThreadsSendResult {
+                        turn_id: active_id,
+                        message_id: params.id,
+                        queued: false,
+                        pal_consultation_ids: Vec::new(),
+                    });
                 }
                 Err(koko_drivers::DriverError::SteerFallback) if source == SteerSource::Client => {
                     drop(turn);
@@ -5006,6 +5092,14 @@ impl Orchestrator {
             active.id
         };
         let provider_message = self.provider_message_for(&thread, &params.message, &live).await;
+        let pal_context = self.pending_pal_context_for_primary(thread.id).unwrap_or_else(|error| {
+            tracing::warn!(thread_id = %thread.id, %error, "could not read Pal consultation context");
+            None
+        });
+        let provider_message = match &pal_context {
+            Some((context, _)) => lead::with_brief_update(&provider_message, context),
+            None => provider_message,
+        };
         // Delivery re-checks a named steer before handing it to the provider:
         // the turn may have ended (and another begun) while the provider
         // message was being built, and nothing is recorded yet.
@@ -5026,9 +5120,13 @@ impl Orchestrator {
                 state: PendingSteerState::Submitting,
             },
         );
-        let delivered_result = methods::ThreadsSendResult { turn_id: active_id, message_id: params.id, queued: false };
+        let delivered_result =
+            methods::ThreadsSendResult { turn_id: active_id, message_id: params.id, queued: false, pal_consultation_ids: Vec::new() };
         match live.session.steer(&steer_id, &provider_message).await {
             Ok(()) => {
+                if let Some((_, max_seq)) = pal_context {
+                    self.mark_pal_context_seen_by_primary(thread.id, max_seq);
+                }
                 if live.session.take_pending_steer(&steer_id) {
                     let mut pending = live.steers.pending.lock().unwrap_or_else(|poison| poison.into_inner());
                     match pending.get_mut(&params.id).map(|entry| entry.state) {
@@ -5039,6 +5137,7 @@ impl Orchestrator {
                                 turn_id: if queued { Uuid::nil() } else { active_id },
                                 message_id: params.id,
                                 queued,
+                                pal_consultation_ids: Vec::new(),
                             })
                         }
                         Some(PendingSteerState::Submitting | PendingSteerState::Pending) => {
@@ -5086,6 +5185,7 @@ impl Orchestrator {
                                 turn_id: if queued { Uuid::nil() } else { active_id },
                                 message_id: params.id,
                                 queued,
+                                pal_consultation_ids: Vec::new(),
                             })
                         }
                         None => self.drained_steer_result(&params, receipt),
@@ -5170,7 +5270,12 @@ impl Orchestrator {
         {
             return Err(anyhow!("Message id already belongs to another request."));
         }
-        Ok(Some(methods::ThreadsSendResult { turn_id: entry.turn_id, message_id: params.id, queued: false }))
+        Ok(Some(methods::ThreadsSendResult {
+            turn_id: entry.turn_id,
+            message_id: params.id,
+            queued: false,
+            pal_consultation_ids: Vec::new(),
+        }))
     }
 
     fn settle_pending_steer(
@@ -5560,7 +5665,7 @@ impl Orchestrator {
         let thread = self.switch_to_background_copy(thread, turn_id, &message).await;
         // A native session whose transcript is gone can't be resumed: start fresh with the conversation so far.
         let thread = self.check_native_transcript(thread, turn_id).await;
-        self.prepare_for_computer(&thread, &message).await;
+        self.prepare_for_mentioned_tools(&thread, &message).await;
         let (live, session_reused, prewarm_outcome) = match self.ensure_session_reporting(&thread).await {
             Ok(live) => live,
             Err(error) => {
@@ -5800,6 +5905,17 @@ impl Orchestrator {
                         Some(instruction) => lead::with_brief_update(&provider_message, instruction),
                         None => provider_message,
                     };
+                    // Replies from Pals the user consulted in this regular thread
+                    // since the primary agent's last turn ride once in front of
+                    // the provider copy as attributed conversation context.
+                    let pal_context = self.pending_pal_context_for_primary(thread.id).unwrap_or_else(|error| {
+                        tracing::warn!(thread_id = %thread.id, %error, "could not read Pal consultation context");
+                        None
+                    });
+                    let provider_message = match &pal_context {
+                        Some((context, _)) => lead::with_brief_update(&provider_message, context),
+                        None => provider_message,
+                    };
                     let updates: Vec<&str> = [
                         identity_update.as_deref(),
                         brief_update.as_ref().map(|(_, text)| text.as_str()),
@@ -5875,6 +5991,9 @@ impl Orchestrator {
                             && let Err(error) = self.handoff_correction_seen(thread.id, seq)
                         {
                             tracing::warn!(thread_id = %thread.id, %error, "could not record the handoff correction");
+                        }
+                        if let Some((_, max_seq)) = pal_context {
+                            self.mark_pal_context_seen_by_primary(thread.id, max_seq);
                         }
                     }
                     sent
@@ -6816,10 +6935,10 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// Refuse an answer to a computer use consent card that arrives inside its answer floor (#219): the card stays
+    /// Refuse an answer to a computer or browser use consent card that arrives inside its answer floor (#219): the card stays
     /// open, and the error says when it can be answered. Every answerer is held to it, whatever the decision.
     fn check_answer_floor(&self, approval: &ApprovalRequest) -> Result<()> {
-        if approval.tool_name != crate::computer::APPROVAL_TOOL {
+        if ![crate::computer::APPROVAL_TOOL, crate::browser_use::APPROVAL_TOOL].contains(&approval.tool_name.as_str()) {
             return Ok(());
         }
         let floor = chrono::Duration::milliseconds(self.inner.computer_answer_floor_ms.load(Ordering::Relaxed) as i64);
@@ -6827,7 +6946,7 @@ impl Orchestrator {
         let early = answerable_at - Utc::now();
         if early > chrono::Duration::zero() {
             return Err(anyhow!(
-                "This card can't be answered yet: computer use cards ignore answers for their first {} ms, so a stray click can't approve them. Answer again in {} ms.",
+                "This card can't be answered yet: cards like this ignore answers for their first {} ms, so a stray click can't approve them. Answer again in {} ms.",
                 floor.num_milliseconds(),
                 early.num_milliseconds().max(1)
             ));
@@ -8032,22 +8151,29 @@ impl Orchestrator {
         Ok(thread)
     }
 
-    /// `@Computer`: warm the driver, and in a chat whose process started before
-    /// computer use was available, close the idle process so this turn resumes
-    /// with the tools.
+    /// `@Computer` and `@Browser`: warm the driver or the browser, and in a chat whose process started before the tools
+    /// were available, close the idle process so this turn resumes with them.
     /// The thread is already Running for this turn, so only the process's own
     /// work counts as busy.
-    async fn prepare_for_computer(&self, thread: &Thread, message: &UserMessage) {
-        if !crate::computer::ComputerUse::mentions(message)
-            || !self.native_tool_restrictions(thread).is_ok_and(|restrictions| self.computer_tools_offered(thread, &restrictions))
-        {
+    async fn prepare_for_mentioned_tools(&self, thread: &Thread, message: &UserMessage) {
+        let mentions = (crate::computer::ComputerUse::mentions(message), crate::browser_use::BrowserUse::mentions(message));
+        if mentions == (false, false) {
             return;
         }
-        self.inner.computer.prewarm();
+        let Ok(restrictions) = self.native_tool_restrictions(thread) else { return };
+        let computer = mentions.0 && self.computer_tools_offered(thread, &restrictions);
+        let browser = mentions.1 && self.browser_tools_offered(thread, &restrictions);
+        if computer {
+            self.inner.computer.prewarm();
+        }
+        if browser && self.inner.browser.locally_offerable() {
+            self.inner.browser.prewarm();
+        }
         let (live, barrier) = {
             let mut sessions = self.inner.sessions.lock().await;
             let Some(live) = sessions.get(&thread.id).cloned() else { return };
-            if live.computer_tools
+            let missing = (computer && !live.computer_tools) || (browser && !live.browser_tools);
+            if !missing
                 || live.turn.lock().await.is_some()
                 || live.tasks.lock().await.values().any(|task| task.status.is_active())
                 || !live.pending.lock().await.is_empty()
@@ -8068,7 +8194,7 @@ impl Orchestrator {
             thread.id,
             vec![live],
             barrier,
-            "closing a session without computer tools failed",
+            "closing a session without the mentioned tools failed",
             Some(SessionReleaseReason::Manual),
         );
     }
@@ -8434,6 +8560,7 @@ impl Orchestrator {
         let lead_settings = instructions.as_ref().and_then(|instructions| instructions.lead_settings.clone());
         let coordinator_instructions = instructions.map(|instructions| instructions.text);
         let computer_tools = self.computer_tools_offered(thread, &restrictions);
+        let browser_tools = self.browser_tools_offered(thread, &restrictions);
         // Antigravity reaches the gateway through the one global `koko` MCP entry (`koko
         // mcp-bridge`), which reads this session's endpoint and credential from the environment
         // of each turn. Without that entry, or with the setting off, it gets no tools and no
@@ -8491,6 +8618,9 @@ impl Orchestrator {
                     }
                     if self.computer_available(thread) {
                         tools.extend(crate::computer::ComputerUse::tool_definitions());
+                    }
+                    if self.browser_available(thread) {
+                        tools.extend(crate::browser_use::BrowserUse::tool_definitions());
                     }
                     if thread.coordinator_project_id.is_some() {
                         tools.extend(lead_proposals::tool_definitions());
@@ -8621,6 +8751,7 @@ impl Orchestrator {
             native_session_id: std::sync::Mutex::new(if fork { None } else { thread.provider_session_id.clone() }),
             session,
             computer_tools,
+            browser_tools,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
@@ -8752,9 +8883,13 @@ impl Orchestrator {
     /// paused, and listing `computer.use.v1`. Empty for a thread another machine
     /// started, which may not reach a third one.
     fn computer_machines(&self, thread: &Thread) -> Vec<String> {
+        self.machines_with(thread, koko_protocol::features::COMPUTER_USE_V1)
+    }
+
+    fn machines_with(&self, thread: &Thread, feature: &str) -> Vec<String> {
         let Some(hub) = self.remote_hub() else { return Vec::new() };
         let may_forward = !fork_machine::second_hop(thread) && thread.inbound.is_none();
-        crate::network::forward::computer_ready_machines(&hub.targets(), may_forward)
+        crate::network::forward::ready_machines(&hub.targets(), feature, may_forward)
     }
 
     /// The computer tools belong in this thread's sessions: this machine's are
@@ -8767,11 +8902,12 @@ impl Orchestrator {
 
     /// Whether a session spawned now would expose the computer-use tools.
     fn computer_tools_offered(&self, thread: &Thread, restrictions: &koko_drivers::NativeToolRestrictions) -> bool {
-        const PROBE: &str = "koko_computer_act";
-        self.inner.native_tools.is_some()
-            && self.computer_available(thread)
-            && (restrictions.allowed_tools.is_empty() || restrictions.allowed_tools.iter().any(|tool| tool == PROBE))
-            && !restrictions.denied_tools.iter().any(|tool| tool == PROBE)
+        self.inner.native_tools.is_some() && self.computer_available(thread) && restrictions_allow(restrictions, "koko_computer_act")
+    }
+
+    /// Whether a session spawned now would expose the browser tools.
+    fn browser_tools_offered(&self, thread: &Thread, restrictions: &koko_drivers::NativeToolRestrictions) -> bool {
+        self.inner.native_tools.is_some() && self.browser_available(thread) && restrictions_allow(restrictions, "koko_browser_open")
     }
 
     /// Whether an Antigravity session can use Koko's tools: the setting is on and the
@@ -9559,12 +9695,14 @@ impl Orchestrator {
                     .or_else(|| crate::visuals::call_budget(&name, &arguments))
                     .or_else(|| crate::pick::call_budget(&name, &arguments))
                     .or_else(|| request_call_budget(&name, &arguments))
+                    .or_else(|| crate::browser_use::BrowserUse::call_budget(&name, &arguments))
                 {
                     budget
                 } else if delegation::BLOCKING_TOOLS.contains(&name.as_str())
                     || (name == "koko_thread_send" && arguments.get("wait_for_reply").and_then(serde_json::Value::as_bool) == Some(true))
                     || matches!(name.as_str(), "koko_html_preview" | "koko_html_publish")
                     || crate::computer::ComputerUse::is_tool(&name)
+                    || crate::browser_use::BrowserUse::is_tool(&name)
                     || agent_items::WRITE_TOOLS.contains(&name.as_str())
                 {
                     Duration::from_secs(65)
@@ -11091,6 +11229,8 @@ mod tests {
                 message: UserMessage::text("during the drain"),
                 message_id: Some(message_id),
                 interaction_mode: None,
+                pal_mentions: Vec::new(),
+                reply_to_consultation_id: None,
             })
         };
         let error = send().await.unwrap_err();
@@ -11201,6 +11341,8 @@ mod tests {
                 message: image_message(),
                 message_id: Some(message_id),
                 interaction_mode: None,
+                pal_mentions: Vec::new(),
+                reply_to_consultation_id: None,
             })
             .await
             .unwrap_err();
@@ -11250,6 +11392,8 @@ mod tests {
                 message: image_message(),
                 message_id: Some(message_id),
                 interaction_mode: None,
+                pal_mentions: Vec::new(),
+                reply_to_consultation_id: None,
             })
         };
         send().await.unwrap();
@@ -11326,6 +11470,8 @@ mod tests {
                 message: audio_message(),
                 message_id: Some(Uuid::now_v7()),
                 interaction_mode: None,
+                pal_mentions: Vec::new(),
+                reply_to_consultation_id: None,
             })
             .await
             .unwrap_err();
@@ -12198,6 +12344,8 @@ mod tests {
                     message: UserMessage::text("after the update"),
                     message_id: Some(message_id),
                     interaction_mode: None,
+                    pal_mentions: Vec::new(),
+                    reply_to_consultation_id: None,
                 })
                 .await
         });
@@ -12223,6 +12371,8 @@ mod tests {
             message: UserMessage::text("do not launch"),
             message_id: Some(message_id),
             interaction_mode: None,
+            pal_mentions: Vec::new(),
+            reply_to_consultation_id: None,
         };
         let mut gate = fixture.orchestrator.hold_harness_gate_for_test(ProviderKind::ClaudeCode).await;
         let orchestrator = fixture.orchestrator.clone();
@@ -12262,6 +12412,8 @@ mod tests {
             message: UserMessage::text("still updating"),
             message_id: Some(message_id),
             interaction_mode: None,
+            pal_mentions: Vec::new(),
+            reply_to_consultation_id: None,
         };
         fixture.orchestrator.inner.harness_wait_ms.store(150, std::sync::atomic::Ordering::Relaxed);
         let gate = fixture.orchestrator.hold_harness_gate_for_test(ProviderKind::ClaudeCode).await;
@@ -12497,6 +12649,7 @@ mod tests {
             native_session_id: Default::default(),
             session: Box::new(TestSession::default()),
             computer_tools: false,
+            browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
@@ -12968,6 +13121,7 @@ mod tests {
                 native_session_id: std::sync::Mutex::new(thread.provider_session_id.clone()),
                 session: Box::new(session),
                 computer_tools: false,
+                browser_tools: false,
                 last_activity: std::sync::Mutex::new(SessionActivityTime { monotonic: last_activity, wall: SystemTime::now() }),
                 released: AtomicBool::new(false),
                 retained: AtomicBool::new(false),
@@ -13013,6 +13167,7 @@ mod tests {
                 native_session_id: std::sync::Mutex::new(thread.provider_session_id.clone()),
                 session: Box::new(session),
                 computer_tools: false,
+                browser_tools: false,
                 last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
                 released: AtomicBool::new(false),
                 retained: AtomicBool::new(false),
@@ -13162,6 +13317,145 @@ mod tests {
             ApprovalOutcome::Settled
         );
         assert_eq!(asking.await.unwrap().unwrap(), ConsentAnswer::Turn);
+    }
+
+    /// The open card of the daemon's own questions, once there is one that `skip` does not name.
+    async fn next_card(live: &LiveSession, skip: &[ApprovalId]) -> ApprovalId {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(id) = live.daemon_approvals.lock().await.keys().find(|id| !skip.contains(id)).copied() {
+                    break id;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a card")
+    }
+
+    #[tokio::test]
+    async fn browser_consent_cards_carry_the_site_and_the_live_view_settles_a_hand_over() {
+        use crate::browser_use::{APPROVAL_TOOL, Ask, ConsentRequest};
+        use crate::computer::ConsentAnswer;
+        use koko_protocol::methods::BrowserCommand;
+        let fixture = Fixture::new();
+        fixture.orchestrator.inner.computer_answer_floor_ms.store(0, Ordering::Relaxed);
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (live, _) = fixture.active_app_tool_session(&thread).await;
+        let turn_id = live.turn.lock().await.as_ref().unwrap().id;
+        let ask = |ask: Ask, key: &str, action: &str| {
+            let request = ConsentRequest { ask, site: "example.com".into(), on_network: false, action: action.into(), key: key.into() };
+            let (orchestrator, live, thread_id) = (fixture.orchestrator.clone(), live.clone(), thread.id);
+            tokio::spawn(async move { orchestrator.ask_browser_consent(thread_id, turn_id, &live, request).await })
+        };
+        let asking = ask(Ask::Site, "example.com", "Open example.com");
+        let site_card = next_card(&live, &[]).await;
+        let shown = fixture.store.approvals_pending(Some(thread.id)).unwrap().remove(0);
+        assert_eq!((shown.tool_name.as_str(), shown.summary.as_str()), (APPROVAL_TOOL, "Let this chat open example.com"));
+        assert_eq!(shown.input, json!({ "ask": "site", "site": "example.com", "on_network": false, "action": "Open example.com" }));
+        fixture
+            .orchestrator
+            .respond_approval(site_card, ApprovalDecision::Submit { response: json!({ "scope": "always" }) })
+            .await
+            .unwrap();
+        assert_eq!(asking.await.unwrap().unwrap(), ConsentAnswer::Always);
+
+        // Taking control from the live view is the answer to "your turn"; stopping there declines it.
+        let asking = ask(Ask::HandOver, "one", "Sign in");
+        let first = next_card(&live, &[site_card]).await;
+        fixture.orchestrator.settle_hand_over(thread.id, ApprovalDecision::AllowOnce).await.unwrap();
+        assert_eq!(asking.await.unwrap().unwrap(), ConsentAnswer::Turn);
+        let asking = ask(Ask::HandOver, "two", "Sign in again");
+        next_card(&live, &[site_card, first]).await;
+        assert!(fixture.orchestrator.browser_command(thread.id, BrowserCommand::Take).await.is_err(), "there is no browser to take");
+        fixture.orchestrator.settle_hand_over(thread.id, ApprovalDecision::Deny { reason: None }).await.unwrap();
+        assert!(matches!(asking.await.unwrap().unwrap(), ConsentAnswer::Denied(_)));
+        assert!(fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty());
+
+        // A question whose call ended, because the user took control or pressed Stop, leaves with it.
+        let asking = ask(Ask::Act, "press", "Press “Send”");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a card");
+        asking.abort();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the card goes with its call");
+    }
+
+    #[tokio::test]
+    async fn a_page_password_is_a_private_card_whose_answer_is_never_stored() {
+        use crate::browser_use::{SecretAnswer, SecretAsk, SecretKind};
+        let fixture = Fixture::on_disk();
+        let (thread, live) = fixture.tool_thread(PermissionMode::FullAccess).await;
+        let turn_id = live.turn.lock().await.as_ref().unwrap().id;
+        let token = format!("zq{}", Uuid::new_v4().simple());
+        let ask = || {
+            let request = SecretAsk {
+                kind: SecretKind::Password,
+                host: "bank.example".into(),
+                embedded_in: None,
+                field: "Password".into(),
+                unencrypted: false,
+                submits: true,
+                attempt: 1,
+            };
+            let (orchestrator, live, thread_id) = (fixture.orchestrator.clone(), live.clone(), thread.id);
+            tokio::spawn(async move { orchestrator.ask_browser_secret(thread_id, turn_id, &live, request).await })
+        };
+        let asking = ask();
+        let card = secret_card(&live).await;
+        let (request, _) = fixture.store.approval_get(card).unwrap().unwrap();
+        assert_eq!((request.tool_name.as_str(), request.summary.as_str()), (PROMPT_REQUEST_TOOL, "Type your password for bank.example"));
+        assert_eq!(
+            (&request.input["purpose"], &request.input["host"], &request.input["submits"]),
+            (&json!("web_password"), &json!("bank.example"), &json!(true))
+        );
+        // Full access does not answer it, and a plain yes is no answer.
+        assert!(!asking.is_finished());
+        assert!(fixture.orchestrator.respond_approval(card, ApprovalDecision::AllowOnce).await.is_err());
+        fixture.orchestrator.respond_approval(card, ApprovalDecision::Submit { response: json!({ "secret": token }) }).await.unwrap();
+        assert!(matches!(asking.await.unwrap().unwrap(), SecretAnswer::Typed(typed) if *typed == token));
+        assert_eq!(resolved_decisions(&fixture, &thread), [ApprovalDecision::Submit { response: json!({ "secret": REDACTED_SECRET }) }]);
+        assert!(live.daemon_approvals.lock().await.is_empty(), "no copy stays with the turn");
+        assert!(files_containing(&fixture.root, &token).is_empty(), "the password is never written anywhere");
+
+        let asking = ask();
+        let card = secret_card(&live).await;
+        fixture.orchestrator.respond_approval(card, ApprovalDecision::Deny { reason: None }).await.unwrap();
+        assert!(matches!(asking.await.unwrap().unwrap(), SecretAnswer::Declined(_)));
+        // The user took control: the call is dropped, and its card goes with it.
+        let asking = ask();
+        secret_card(&live).await;
+        asking.abort();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the card goes away");
+        assert!(live.daemon_approvals.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn browser_tools_are_offered_only_where_they_work_and_reach_only_the_threads_files() {
+        let fixture = Fixture::new();
+        let (thread, live) = fixture.tool_thread(PermissionMode::FullAccess).await;
+        assert!(!fixture.orchestrator.browser_available(&thread), "off until the user turns it on");
+        let error =
+            fixture.tool(&thread, &live, "one", "koko_browser_open", json!({ "address": "example.com" })).await.unwrap_err().to_string();
+        assert!(error.contains("Settings"), "{error}");
+        let error = fixture.tool(&thread, &live, "two", "koko_browser_nothing", json!({})).await.unwrap_err().to_string();
+        assert!(!error.is_empty());
     }
 
     impl Fixture {
@@ -14915,6 +15209,7 @@ mod tests {
             native_session_id: Default::default(),
             session: Box::new(TestSession { messages: messages.clone(), steer_fallback: true, ..Default::default() }),
             computer_tools: false,
+            browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
@@ -15017,6 +15312,7 @@ mod tests {
             native_session_id: Default::default(),
             session: Box::new(TestSession { messages: messages.clone(), steer_fallback: true, ..Default::default() }),
             computer_tools: false,
+            browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
@@ -16547,6 +16843,8 @@ mod tests {
                 message: UserMessage::text("follow-up"),
                 message_id: Some(Uuid::now_v7()),
                 interaction_mode: None,
+                pal_mentions: Vec::new(),
+                reply_to_consultation_id: None,
             })
             .await
             .unwrap();
@@ -18317,6 +18615,7 @@ for line in sys.stdin:
             native_session_id: Default::default(),
             session: Box::new(TestSession { stopped_tasks: stopped.clone(), ..Default::default() }),
             computer_tools: false,
+            browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
@@ -18911,6 +19210,7 @@ for line in sys.stdin:
     include!("orchestrator/snooze_tests.rs");
     include!("orchestrator/pals_tests.rs");
     include!("orchestrator/pal_groups_tests.rs");
+    include!("orchestrator/thread_pals_tests.rs");
     include!("orchestrator/pal_learning_tests.rs");
     include!("orchestrator/pal_transfer_tests.rs");
     include!("orchestrator/pal_channels_tests.rs");

@@ -1258,6 +1258,8 @@ async fn a_pending_next_turn_pick_is_stored_shown_and_consumed_once() {
             message: UserMessage::text("use it"),
             message_id: None,
             interaction_mode: None,
+            pal_mentions: Vec::new(),
+            reply_to_consultation_id: None,
         })
         .await
         .unwrap();
@@ -1318,6 +1320,8 @@ async fn a_dead_pending_pick_queues_with_guidance_and_a_new_pick_releases_it() {
             message: UserMessage::text("held"),
             message_id: None,
             interaction_mode: None,
+            pal_mentions: Vec::new(),
+            reply_to_consultation_id: None,
         })
         .await
         .unwrap();
@@ -1422,6 +1426,8 @@ async fn disabling_a_provider_interrupts_its_turn_and_holds_queued_work_after_re
             message: UserMessage::text("fresh after re-enable"),
             message_id: None,
             interaction_mode: None,
+            pal_mentions: Vec::new(),
+            reply_to_consultation_id: None,
         })
         .await
         .unwrap();
@@ -1469,6 +1475,8 @@ async fn a_withdrawn_account_refuses_fresh_sends_and_queued_work_but_not_other_a
             message: UserMessage::text(text),
             message_id: None,
             interaction_mode: None,
+            pal_mentions: Vec::new(),
+            reply_to_consultation_id: None,
         })
     };
 

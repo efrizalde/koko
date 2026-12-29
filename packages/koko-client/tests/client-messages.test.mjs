@@ -200,7 +200,7 @@ test("no message in the client says environment", () => {
 });
 
 test("an address that is not an address says what to fix, not 'Invalid URL'", () => {
-  for (const input of ["http://", "ws://[::1", "https://exa mple.com", "://nothing"]) {
+  for (const input of ["http://", "ws://[::1", "https://exa mple.com", "://nothing", "10.0.0.5:0", "ws://10.0.0.5:0/ws"]) {
     assert.throws(() => normalizeDaemonUrl(input), (error) => {
       assert.equal(error.message, INVALID_ADDRESS);
       assert.doesNotMatch(error.message, /invalid url/i);

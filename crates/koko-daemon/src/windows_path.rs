@@ -125,8 +125,15 @@ pub(crate) fn widened(current: &[PathBuf], candidates: &[PathBuf], is_dir: impl 
 /// trailing separator, and which way the separators lean.
 pub(crate) fn dedupe_key(dir: &std::path::Path) -> String {
     let text = dir.to_string_lossy().replace('\\', "/");
-    let text = text.trim_end_matches('/');
-    if cfg!(windows) || text.as_bytes().get(1) == Some(&b':') { text.to_lowercase() } else { text.to_string() }
+    let trimmed = text.trim_end_matches('/');
+    // A root keeps one separator: `C:/` is the drive root, while `C:` alone
+    // names the current folder on that drive, so the two must not share a key.
+    let text = if trimmed.len() < text.len() && (trimmed.is_empty() || trimmed.ends_with(':')) {
+        format!("{trimmed}/")
+    } else {
+        trimmed.to_owned()
+    };
+    if cfg!(windows) || text.as_bytes().get(1) == Some(&b':') { text.to_lowercase() } else { text }
 }
 
 /// The per-user folders agent installers use under the home folder.
@@ -188,6 +195,13 @@ mod tests {
     fn dedupe_ignores_case_trailing_separators_and_slash_direction() {
         assert_eq!(dedupe_key(std::path::Path::new(r"C:\Users\Ana\bin\")), dedupe_key(std::path::Path::new("c:/users/ana/bin")));
         assert_ne!(dedupe_key(std::path::Path::new(r"C:\Users\Ana\bin")), dedupe_key(std::path::Path::new(r"C:\Users\Ana\sbin")));
+        assert_eq!(dedupe_key(std::path::Path::new(r"C:\")), dedupe_key(std::path::Path::new("c:/")));
+        assert_ne!(
+            dedupe_key(std::path::Path::new(r"C:\")),
+            dedupe_key(std::path::Path::new("C:")),
+            "the drive root is not the drive current folder"
+        );
+        assert_ne!(dedupe_key(std::path::Path::new(r"\")), dedupe_key(std::path::Path::new("")));
         let vars = HashMap::from([("USERPROFILE", "/u")]);
         assert!(home_dirs(|name| vars.get(name).map(OsString::from)).contains(&PathBuf::from("/u/.local/bin")));
         assert!(home_dirs(|_| None).is_empty());

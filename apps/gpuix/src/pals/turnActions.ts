@@ -5,6 +5,7 @@ import type { JsonValue, Pal, RuntimeTask, Thread } from '../../../../packages/k
 import { palThreads } from '../../../../packages/koko-client/src/pals.ts'
 import { findToolJson } from '../../../../packages/koko-client/src/nativeToolResult.ts'
 import { parseDelegateInput, parseDelegateResult } from '../../../../packages/koko-client/src/orchestrationTools.ts'
+import { graphemePrefixWithinUnits } from '../../../../packages/koko-client/src/text.ts'
 
 export type PalRelayStatus = 'sending' | 'sent' | 'failed'
 export type PalThreadActionKind = 'started' | 'messaged' | 'renamed' | 'snoozed' | 'stopped' | 'archived' | 'deleted'
@@ -110,7 +111,7 @@ function firstText(record: Record<string, unknown>, keys: readonly string[]): st
 function clipText(text: string, maxChars: number): string {
   const normalized = text.replace(/\s+/g, ' ').trim()
   if (normalized.length <= maxChars) return normalized
-  return `${normalized.slice(0, maxChars - 1).trimEnd()}…`
+  return `${graphemePrefixWithinUnits(normalized, maxChars - 1).trimEnd()}…`
 }
 
 function firstLine(text: string, maxChars: number): string {

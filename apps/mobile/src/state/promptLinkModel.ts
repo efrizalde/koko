@@ -5,6 +5,7 @@ import {
   promptLinkRepoLabel,
   type PromptLinkProjectLike,
 } from "../../../../packages/koko-client/src/promptLinks.ts";
+import { clipGraphemesWithin } from "../../../../packages/koko-client/src/text.ts";
 
 export type PromptProjectLike = PromptLinkProjectLike;
 
@@ -58,9 +59,9 @@ export function promptLinkRouteParams(href: string): Record<string, string> {
   return params;
 }
 
-/** A repo name short enough for one toast line. */
+/** A repo name short enough for one toast line, cut on a grapheme boundary so an emoji at the cut stays whole. */
 export function shortRepoName(repo: string, max = 40): string {
-  return repo.length <= max ? repo : `${repo.slice(0, max - 1).trimEnd()}…`;
+  return clipGraphemesWithin(repo, max);
 }
 
 /**

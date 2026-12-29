@@ -1309,9 +1309,10 @@ export interface LoginRequestInput {
 
 /** The `input` of a `PROMPT_REQUEST_TOOL` approval. */
 export interface PromptRequestInput {
-  /** `sudo`, `ssh_passphrase`, `ssh_host_key`, `git_username`, `git_password` or `other`. */
+  /** `sudo`, `ssh_passphrase`, `ssh_host_key`, `git_username`, `git_password`, `web_password`, `web_code` or `other`. The `web_`
+   *  ones come from browser use: Koko types the answer into a page and the agent never sees it. */
   purpose: string;
-  /** The prompt as the program printed it. */
+  /** The prompt as the program printed it, or what the page calls the field. */
   prompt: string;
   /** Mask the field. */
   secret: boolean;
@@ -1321,11 +1322,18 @@ export interface PromptRequestInput {
   command?: string | null;
   /** The harness's display name, e.g. `Claude Code`. */
   harness: string;
+  /** For a page: exactly where the answer goes, with an unusual port. */
   host?: string | null;
   /** An SSH host key's type, e.g. `ED25519`. */
   key_type?: string | null;
   fingerprint?: string | null;
-  /** 1 on the first ask, 2 or more when the same command asked again (a wrong password). */
+  /** The page around the field, when `host` is a frame of another site in it. */
+  embedded_in?: string | null;
+  /** The connection to `host`, a device on the local network, is not encrypted. */
+  unencrypted?: boolean;
+  /** Koko also presses Enter, so the answer signs in. */
+  submits?: boolean;
+  /** 1 on the first ask, 2 or more when the same command or page asked again (a wrong password). */
   attempt: number;
   /** Seconds the helper waits before it fails the command. */
   wait_seconds: number;
@@ -1571,6 +1579,26 @@ export type TranscriptEntry =
       at: DateTime;
       /** The interaction mode this turn ran in (#111); absent is `default`. */
       interaction_mode?: InteractionMode;
+      /** Structured Pal mentions carried by this message when consulting Pals in a regular thread. */
+      pal_mentions?: ThreadPalMention[];
+    }
+  | {
+      role: "pal_consultation";
+      id: string;
+      source_message_id: MessageId;
+      turn_id: TurnId;
+      at: DateTime;
+      seq: EventSeq;
+      pal_id: PalId;
+      pal_name: string;
+      pal_avatar?: PalAvatar | null;
+      pal_hue?: number | null;
+      lane_thread_id: ThreadId;
+      text: string;
+      status: PalConsultationStatus;
+      error?: string | null;
+      duration_ms?: number | null;
+      tools?: PalConsultationToolActivity[];
     }
   | {
       role: "assistant";
@@ -1951,6 +1979,10 @@ export type EventPayload =
   | { kind: "thread_message_updated"; message: ThreadMessageRecord }
   | { kind: "thread_message_resolved"; message_id: MessageId; resolution: HeldResolution }
   | { kind: "turn_started"; message_id: MessageId; message: UserMessage; interaction_mode?: InteractionMode }
+  | { kind: "pal_mention_sent"; message_id: MessageId; message: UserMessage; pal_mentions?: ThreadPalMention[]; reply_to_consultation_id?: string | null }
+  | { kind: "pal_consultation_started"; consultation_id: string; source_message_id: MessageId; pal_id: PalId; pal_name: string; pal_avatar?: PalAvatar | null; pal_hue?: number | null; lane_thread_id: ThreadId; lane_turn_id?: TurnId | null }
+  | { kind: "pal_consultation_delta"; consultation_id: string; pal_id: PalId; text_delta?: string | null; tool_activity?: PalConsultationToolActivity | null }
+  | { kind: "pal_consultation_completed"; consultation_id: string; pal_id: PalId; status: PalConsultationStatus; text: string; error?: string | null; duration_ms?: number | null; tools?: PalConsultationToolActivity[] }
   | { kind: "interaction_mode_changed"; mode: InteractionMode; reason: InteractionModeChangeReason }
   | { kind: "turn_resumed" }
   | { kind: "session_transitioned"; from: ProviderInstance; to: ProviderInstance; native_resume: boolean; text: string; handoff_summary?: string | null; handoff_source?: HandoffSource | null; carried_facts?: string | null }
@@ -3920,6 +3952,10 @@ export interface ThreadsSendParams {
   message_id?: MessageId | null;
   /** Interaction mode for this turn only (#111); absent uses the thread's mode. */
   interaction_mode?: InteractionMode;
+  /** Structured Pal mentions for consulting Pals in a regular thread. */
+  pal_mentions?: ThreadPalMention[];
+  /** Optional consultation this message is replying to. */
+  reply_to_consultation_id?: string | null;
 }
 
 export interface ThreadsSendResult {
@@ -3928,6 +3964,8 @@ export interface ThreadsSendResult {
   message_id: MessageId;
   /** The message waits in the thread's queue (a Coordinator's context is being refreshed) and starts the next turn by itself. */
   queued?: boolean;
+  /** Consultation ids dispatched when the message tagged Pals in a regular thread. */
+  pal_consultation_ids?: string[];
 }
 
 export interface ThreadsInterruptParams {
@@ -4460,6 +4498,8 @@ export interface Settings {
   background: BackgroundSettings;
   access: AccessSettings;
   computer_use: ComputerUseSettings;
+  /** Absent from daemons without browser use. */
+  browser_use?: BrowserUseSettings;
   /** Antigravity's link to Koko's tools. Absent from older daemons (off). */
   antigravity?: AntigravitySettings;
   /** Limits on agents delegating work to other agents. */
@@ -4617,6 +4657,135 @@ export interface ComputerUseSettings {
   always_allowed_apps?: string[];
   /** Unset means the OS default (CuaDriver on macOS, agent-desktop elsewhere). Per machine. */
   driver?: ComputerDriver | null;
+}
+
+/** Agents open and use web pages in a private browser Koko runs, one per chat. */
+export interface BrowserUseSettings {
+  enabled: boolean;
+  /** Sites agents may open without asking: `example.com`, `*.example.com`, or `localhost` for this machine's own pages. */
+  allowed_sites?: string[];
+  /** Sites, with their subdomains, no page may open or load from. */
+  blocked_sites?: string[];
+}
+
+export type BrowserInstall = "unsupported" | "missing" | "installing" | "installed" | "failed";
+
+/** The browser agents use on a machine: Koko's own pinned headless Chrome, never the user's. */
+export interface BrowserStatus {
+  enabled: boolean;
+  install: BrowserInstall;
+  /** While installing: how much of the download arrived, from 0 to 100. */
+  progress?: number | null;
+  /** Why the last install failed. */
+  error?: string | null;
+  /** The pinned Chrome for Testing version. */
+  version: string;
+  /** Size of its download in bytes. */
+  download_bytes: number;
+  /** Agents can use the browser tools now. */
+  ready: boolean;
+  /** Chats that have a browser open. */
+  open_chats: number;
+}
+
+export interface BrowserSetupParams {
+  action: "install";
+}
+
+export interface BrowserTab {
+  id: number;
+  url: string;
+  title: string;
+  loading: boolean;
+}
+
+/** A question the page put up, which stops it until someone answers. */
+export interface BrowserDialog {
+  /** `confirm` or `prompt`. */
+  kind: string;
+  message: string;
+}
+
+/** A chat's browser as a live view shows it. Transient: never stored in the transcript. */
+export interface BrowserView {
+  /** Changes whenever anything here does. */
+  rev: number;
+  tabs: BrowserTab[];
+  /** The tab in front. */
+  active?: number | null;
+  driver: "agent" | "user";
+  /** An agent's call is running now. */
+  busy: boolean;
+  /** The user pressed Stop: the agent may not use the browser until their next message. */
+  stopped: boolean;
+  /** What the agent wants the user to do in the browser themselves. */
+  hand_over?: string | null;
+  /** The agent's latest step, e.g. `Pressed “Search”`. */
+  action?: string | null;
+  /** Where that step acted, from 0 to 1 across and down the page. */
+  point?: [number, number] | null;
+  /** The tab's page size in CSS pixels. */
+  width: number;
+  height: number;
+  /** Drawn as a phone or tablet with touch. */
+  touch: boolean;
+  can_go_back: boolean;
+  can_go_forward: boolean;
+  /** Why the tab in front shows no page. */
+  problem?: string | null;
+  dialog?: BrowserDialog | null;
+  /** What the text box in focus takes, so a phone can bring up the right keyboard. */
+  typing?: "text" | "secret" | null;
+}
+
+export interface BrowserPicture {
+  seq: number;
+  media_type: string;
+  data: string;
+  captured_at: string;
+}
+
+export interface BrowserFrameParams {
+  thread_id: ThreadId;
+  /** Return a picture only if it is newer than this `seq`. */
+  after?: number | null;
+  /** The `rev` the caller has. */
+  rev?: number | null;
+  /** Hold the answer up to this long (10 s at most) until there is something newer. */
+  wait_ms?: number | null;
+  /** Longest edge of the picture in pixels, 0 for no pictures. */
+  edge?: number | null;
+}
+
+export interface BrowserFrameResult {
+  /** Absent when the chat has no browser open. */
+  view?: BrowserView | null;
+  picture?: BrowserPicture | null;
+}
+
+/** What a person does with a chat's browser from the live view. */
+export type BrowserCommand =
+  | { type: "take" | "release" | "stop" | "close" | "new_tab" | "back" | "forward" | "reload" }
+  | { type: "tab" | "close_tab"; id: number }
+  | { type: "go"; url: string }
+  | { type: "dialog"; accept: boolean; text?: string | null };
+
+export interface BrowserCommandParams {
+  thread_id: ThreadId;
+  command: BrowserCommand;
+}
+
+/** One gesture of a person who has control. Places go from 0 to 1 across and down the picture. */
+export type BrowserInput =
+  | { type: "pointer"; phase: "move" | "down" | "up"; x: number; y: number; button?: "left" | "right" | "middle"; count?: number }
+  | { type: "wheel"; x: number; y: number; dx: number; dy: number }
+  | { type: "text"; text: string }
+  /** A key or chord by name, e.g. `Enter` or `shift+Tab`. */
+  | { type: "key"; key: string };
+
+export interface BrowserInputParams {
+  thread_id: ThreadId;
+  events: BrowserInput[];
 }
 
 /** One `koko` entry in this machine's `agy` MCP servers, managed through `agy mcp`. */
@@ -5090,6 +5259,8 @@ export const QUEUE_HOLD_FEATURE = "queue.hold.v1";
 export const QUEUE_PAUSE_FEATURE = "queue.pause.v1";
 /** The daemon hands a Pal chat's queued message into the running turn itself. */
 export const PAL_QUEUE_JOIN_FEATURE = "pals.queue.join.v1";
+/** The daemon supports tagging Pals in regular threads (`threads.pal.stop`, `threads.pal.retry`, consultation events). */
+export const FEATURE_THREAD_PAL_MENTIONS = "threads.pal_mentions.v1";
 /** The daemon takes `terminals.visibility` votes and pauses terminal polling while every client is hidden. */
 export const TERMINAL_VISIBILITY_FEATURE = "terminal.visibility.v1";
 /** Account sign-ins and borrows need the `accounts:write` scope; a daemon from before it asks for `access:write`. */
@@ -7631,6 +7802,8 @@ export interface PalCapabilities {
   tasks: boolean;
   automations: boolean;
   own_skills: boolean;
+  /** May use the browser tools while browser use is on. Absent from daemons without browser use. */
+  browser?: boolean;
   model: PalModel;
 }
 export interface PalProfile {
@@ -7676,6 +7849,8 @@ export interface Pal {
   thread_ids?: ThreadId[];
   /** The hidden conversation its nightly learning review runs in; left out of the Pal's marks. */
   review_thread_id?: ThreadId | null;
+  /** Consultation lane threads created when this Pal is tagged in regular threads. */
+  consultation_thread_ids?: ThreadId[];
   home_dir: string;
   attention?: PalAttention | null;
   created_at: string;
@@ -7720,6 +7895,33 @@ export type PalVersionSource = "create" | "edit" | "folder" | "duplicate";
 export interface PalVersionSummary { version: number; source: PalVersionSource; created_at: string }
 export interface PalVersionsResult { versions: PalVersionSummary[] }
 
+export interface ThreadPalMention {
+  pal_id: PalId;
+  display_name: string;
+}
+export type PalConsultationStatus = "running" | "completed" | "stopped" | "failed";
+export interface PalConsultationToolActivity {
+  id: string;
+  name: string;
+  summary: string;
+  completed?: boolean;
+  is_error?: boolean;
+}
+export interface ThreadsPalStopParams {
+  thread_id: ThreadId;
+  consultation_id?: string | null;
+}
+export interface ThreadsPalStopResult {
+  stopped_ids?: string[];
+}
+export interface ThreadsPalRetryParams {
+  thread_id: ThreadId;
+  consultation_id: string;
+}
+export interface ThreadsPalRetryResult {
+  consultation_id: string;
+}
+
 export type MemoryScope = { kind: "user" } | { kind: "pal"; pal_id: PalId };
 export type MemoryType = "user" | "feedback" | "project" | "reference";
 export interface MemoryEntrySummary { name: string; type: MemoryType; title: string; description: string; updated_at: string }
@@ -7763,6 +7965,8 @@ export interface PalGroupRound {
   id: string;
   responders: PalId[];
   speaking: PalId[];
+  /** The conversation each of them answers in, in the order of `speaking`. Absent from older daemons. */
+  speaking_threads?: ThreadId[];
   posted: number;
   started_at: string;
   /** 0 for a round the user started; n for the nth round "Keep talking" added. */
@@ -7914,7 +8118,7 @@ export const PAL_PACKAGE_MAX_BYTES = 12 * 1024 * 1024;
 export const PAL_TRANSFER_CARRY_OVER_MESSAGES = 80;
 export const PAL_TRANSFER_CARRY_OVER_BYTES = 24 * 1024;
 
-export interface PalPackageCapabilities { memory: boolean; tasks: boolean; automations: boolean; own_skills: boolean }
+export interface PalPackageCapabilities { memory: boolean; tasks: boolean; automations: boolean; own_skills: boolean; browser?: boolean }
 export interface PalPackageRoutine { name: string; prompt: string; timing: ScheduleTiming; time_zone?: string; enabled?: boolean }
 export type PalGapKind = "memory" | "knowledge" | "skill" | "routine" | "avatar" | "conversation" | "user_context" | "profile";
 /** Something an export, install, update or move could not carry, and why. */
@@ -8452,6 +8656,8 @@ export interface Methods {
   "threads.archive_preview": [ThreadsArchivePreviewParams, ThreadsArchiveResult];
   "threads.unarchive": [ThreadsUnarchiveParams, Thread];
   "threads.send": [ThreadsSendParams, ThreadsSendResult];
+  "threads.pal.stop": [ThreadsPalStopParams, ThreadsPalStopResult];
+  "threads.pal.retry": [ThreadsPalRetryParams, ThreadsPalRetryResult];
   "threads.release": [ThreadsInterruptParams, Empty];
   "threads.answer": [ThreadsAnswerParams, Empty];
   "threads.compact": [ThreadsInterruptParams, ThreadsSendResult];
@@ -8502,6 +8708,11 @@ export interface Methods {
   "settings.update": [SettingsUpdateParams, Settings];
   "computer.status": [Empty, ComputerStatus];
   "computer.setup": [ComputerSetupParams, ComputerStatus];
+  "browser.status": [Empty, BrowserStatus];
+  "browser.setup": [BrowserSetupParams, BrowserStatus];
+  "browser.frame": [BrowserFrameParams, BrowserFrameResult];
+  "browser.command": [BrowserCommandParams, BrowserFrameResult];
+  "browser.input": [BrowserInputParams, Empty];
   "cursor.status": [Empty, CursorSetupStatus];
   "cursor.setup": [CursorSetupParams, CursorSetupStatus];
   "acp.registry.list": [AcpRegistryListParams, AcpRegistryList];

@@ -19,6 +19,7 @@ import {
   palMemoryReceipts,
   palSections,
   palThreadIds,
+  palThreads,
   palUpdateParams,
   readMemoriesLabel,
   rebasePalForm,
@@ -66,6 +67,17 @@ test("every thread of every Pal, hidden ones too, is kept out of the thread list
   assert.deepEqual([...palThreadIds(pals)].sort(), ["t1", "t2", "t3"]);
   assert.equal(palForThread(pals, "t2")?.id, "a");
   assert.equal(palForThread(pals, "t9"), undefined);
+});
+
+test("consultation lanes stay hidden from ordinary lists but excluded from a Pal's personal threads", () => {
+  const a = pal("a", {
+    canonical_thread_id: "t-main",
+    thread_ids: ["t-main", "t-side", "t-review", "t-consult-1"],
+    review_thread_id: "t-review",
+    consultation_thread_ids: ["t-consult-1"],
+  });
+  assert.deepEqual([...palThreadIds([a])].sort(), ["t-consult-1", "t-main", "t-review", "t-side"]);
+  assert.deepEqual(palThreads(a), ["t-main", "t-side"]);
 });
 
 test("waiting for you beats a problem, and a problem beats unread and paused", () => {

@@ -101,7 +101,11 @@ pub(crate) struct SessionPrompt {
 #[derive(Debug, Default)]
 struct PromptShape {
     shared: bool,
+    /// People other than the owner write in it.
+    guests: bool,
+    browser: bool,
     instructions: Option<String>,
+    consultation: bool,
 }
 
 fn check_len(field: &str, value: &str, max: usize) -> PalResult<()> {
@@ -211,14 +215,16 @@ impl PalService {
     fn to_wire(&self, row: PalRow, threads: Vec<(ThreadId, LinkRole)>) -> Pal {
         let mut last_activity = None;
         for (thread_id, role) in &threads {
-            // A night's review is not the user's activity with the Pal.
-            if *role == LinkRole::Review {
+            // A night's review and regular-thread consultations are not the user's direct Pal activity.
+            if matches!(role, LinkRole::Review | LinkRole::ThreadConsultation) {
                 continue;
             }
             if let Ok(Some(thread)) = self.inner.store.thread_get(*thread_id) {
                 last_activity = last_activity.max(Some(thread.updated_at));
             }
         }
+        let consultation_thread_ids =
+            threads.iter().filter(|(_, role)| *role == LinkRole::ThreadConsultation).map(|(thread_id, _)| *thread_id).collect();
         Pal {
             heartbeat: self.heartbeat_view(row.id).unwrap_or_else(|error| {
                 tracing::warn!(%error,"heartbeat unavailable");
@@ -234,6 +240,7 @@ impl PalService {
             pinned: row.pinned,
             canonical_thread_id: row.canonical_thread_id,
             review_thread_id: threads.iter().rev().find(|(_, role)| *role == LinkRole::Review).map(|(thread_id, _)| *thread_id),
+            consultation_thread_ids,
             thread_ids: threads.into_iter().map(|(thread_id, _)| thread_id).collect(),
             attention: row.attention,
             created_at: row.created_at,
@@ -526,12 +533,16 @@ impl PalService {
         Ok(())
     }
 
+    fn db_available(&self) -> bool {
+        let path = folder::pals_root(&self.inner.data_dir).join("pals.sqlite");
+        let opened = self.inner.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some();
+        opened || path.exists()
+    }
+
     /// The Pal a thread belongs to, and its role. `None` for an ordinary thread, and
     /// whenever the Pals database cannot be read (a thread is never blocked by it).
     pub(crate) fn link_of(&self, thread_id: ThreadId) -> Option<(PalId, LinkRole)> {
-        let path = folder::pals_root(&self.inner.data_dir).join("pals.sqlite");
-        let opened = self.inner.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some();
-        if !opened && !path.exists() {
+        if !self.db_available() {
             return None;
         }
         match self.with_db(|db| db.link_of(thread_id)) {
@@ -541,6 +552,43 @@ impl PalService {
                 None
             }
         }
+    }
+
+    pub(crate) fn thread_consultation_lane(
+        &self,
+        parent_thread_id: ThreadId,
+        pal_id: PalId,
+    ) -> PalResult<Option<(ThreadId, koko_protocol::EventSeq)>> {
+        if !self.db_available() {
+            return Ok(None);
+        }
+        self.with_db(|db| db.thread_consultation_lane(parent_thread_id, pal_id))
+    }
+
+    pub(crate) fn set_thread_consultation_lane(
+        &self,
+        parent_thread_id: ThreadId,
+        pal_id: PalId,
+        lane_thread_id: ThreadId,
+        last_seen_seq: koko_protocol::EventSeq,
+    ) -> PalResult<()> {
+        self.with_db(|db| db.set_thread_consultation_lane(parent_thread_id, pal_id, lane_thread_id, last_seen_seq))
+    }
+
+    pub(crate) fn update_thread_consultation_seen(
+        &self,
+        parent_thread_id: ThreadId,
+        pal_id: PalId,
+        last_seen_seq: koko_protocol::EventSeq,
+    ) -> PalResult<()> {
+        self.with_db(|db| db.update_thread_consultation_seen(parent_thread_id, pal_id, last_seen_seq))
+    }
+
+    pub(crate) fn delete_thread_consultations_for_parent(&self, parent_thread_id: ThreadId) -> PalResult<Vec<ThreadId>> {
+        if !self.db_available() {
+            return Ok(Vec::new());
+        }
+        self.with_db(|db| db.delete_thread_consultations_for_parent(parent_thread_id))
     }
 
     pub(crate) fn threads(&self, id: PalId) -> PalResult<Vec<(ThreadId, LinkRole)>> {
@@ -588,22 +636,35 @@ impl PalService {
 
     /// The prompt a new session of a Pal thread receives, with folder edits applied first
     /// and a runtime snapshot recorded. `None` for a thread that is not a Pal's.
-    pub(crate) fn session_prompt(&self, thread_id: ThreadId) -> Option<SessionPrompt> {
+    /// `browser`: the session has the browser tools.
+    pub(crate) fn session_prompt(&self, thread_id: ThreadId, browser: bool) -> Option<SessionPrompt> {
         let (pal_id, role) = self.link_of(thread_id)?;
         let shape = match role {
             LinkRole::Group => {
                 let group = self.group_of_lane(thread_id);
                 let instructions = group.as_ref().and_then(|group| rounds::group_instructions(&group.group_prompt));
-                PromptShape { shared: group.is_some(), instructions }
+                PromptShape { shared: group.is_some(), browser, instructions, ..Default::default() }
             }
             LinkRole::Channel => {
                 // A chat lane whose row is gone (its connection was deleted) is treated as shared.
                 let lane = self.channel_lane_of_thread(thread_id);
                 let shared = lane.as_ref().is_none_or(|lane| lane.shared);
                 let provider = lane.and_then(|lane| self.channel_row(lane.channel_id).ok()).map(|row| row.provider);
-                PromptShape { shared, instructions: provider.map(|provider| channels::channel_instructions(provider, shared)) }
+                PromptShape {
+                    shared,
+                    guests: shared,
+                    browser,
+                    instructions: provider.map(|provider| channels::channel_instructions(provider, shared)),
+                    ..Default::default()
+                }
             }
-            _ => PromptShape::default(),
+            LinkRole::ThreadConsultation => PromptShape {
+                browser,
+                instructions: Some(prompt::thread_consultation_instructions()),
+                consultation: true,
+                ..Default::default()
+            },
+            _ => PromptShape { browser, ..Default::default() },
         };
         match self.build_session_prompt(pal_id, thread_id, &shape) {
             Ok(prompt) => Some(prompt),
@@ -645,16 +706,26 @@ impl PalService {
             None
         };
         let home = self.home(pal_id);
+        let mut capabilities = row.profile.capabilities.clone();
+        let roster = if shape.consultation {
+            capabilities.tasks = false;
+            capabilities.automations = false;
+            Vec::new()
+        } else {
+            roster
+        };
         let input = prompt::PromptInput {
             name: row.profile.name.clone(),
             description: row.profile.description.clone(),
             soul: row.profile.soul.clone(),
             user_context: row.profile.user_context.clone(),
             system_prompt: row.profile.system_prompt.clone(),
-            capabilities: row.profile.capabilities.clone(),
+            capabilities,
             home_dir: home.to_string_lossy().into_owned(),
             roster,
             skills: folder::own_skills(&home),
+            browser: shape.browser,
+            guests: shape.guests,
             memory,
             group_instructions: shape.instructions.clone(),
         };
@@ -671,6 +742,12 @@ impl PalService {
     /// Whether Pal sessions of this thread are offered the memory tool.
     pub(crate) fn memory_enabled(&self, pal_id: PalId) -> bool {
         self.with_db(|db| db.get(pal_id)).is_ok_and(|row| row.profile.capabilities.memory)
+    }
+
+    /// Whether this conversation may use the browser tools: a Pal's switch decides for all of its conversations.
+    pub(crate) fn browser_allowed(&self, thread_id: ThreadId) -> bool {
+        self.link_of(thread_id)
+            .is_none_or(|(pal_id, _)| self.with_db(|db| db.get(pal_id)).is_ok_and(|row| row.profile.capabilities.browser))
     }
 
     /// Run the `koko_memory` tool for a Pal thread.

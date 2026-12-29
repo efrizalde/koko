@@ -110,6 +110,8 @@ expression: names
 - threads.archive_preview
 - threads.unarchive
 - threads.send
+- threads.pal.stop
+- threads.pal.retry
 - threads.steer
 - threads.workspace_skip
 - subagents.send
@@ -209,6 +211,11 @@ expression: names
 - acp.agents.set_secret
 - acp.agents.remove
 - computer.frame
+- browser.status
+- browser.setup
+- browser.frame
+- browser.command
+- browser.input
 - computer.notes.list
 - computer.notes.set
 - secrets.target

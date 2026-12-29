@@ -301,8 +301,16 @@ impl Orchestrator {
     }
 
     /// Bridge-tool and built-in restrictions for a session of `thread`: a
-    /// Coordinator is held to its read-only set; every other thread is unrestricted.
+    /// Coordinator is held to its read-only set, a Pal thread consultation lane
+    /// blocks delegation/messaging/scheduling tools, and every other thread is
+    /// unrestricted.
     pub(super) fn native_tool_restrictions(&self, thread: &Thread) -> Result<NativeToolRestrictions> {
+        if self.pals().link_of(thread.id).is_some_and(|(_, role)| role == crate::pals::LinkRole::ThreadConsultation) {
+            return Ok(NativeToolRestrictions {
+                denied_tools: vec!["koko_agent_delegate".into(), "koko_thread_send".into(), "koko_schedule_propose".into()],
+                ..NativeToolRestrictions::default()
+            });
+        }
         if thread.coordinator_project_id.is_none() {
             return Ok(NativeToolRestrictions::default());
         }
@@ -341,7 +349,7 @@ impl Orchestrator {
     /// brief. `None` for any other thread.
     pub(super) fn session_instructions(&self, thread: &Thread) -> Result<Option<SessionInstructions>> {
         // A Pal's conversation gets its persona, memory index and guidance instead (#248).
-        if let Some(prompt) = self.pals().session_prompt(thread.id) {
+        if let Some(prompt) = self.pals().session_prompt(thread.id, self.browser_available(thread)) {
             return Ok(Some(SessionInstructions { text: prompt.text, brief_revision: 0, lead_settings: None }));
         }
         if is_free_chat_project(thread.project_id) {

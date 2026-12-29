@@ -2466,10 +2466,12 @@ pub struct LoginRequestInput {
 /// The `input` of a [`PROMPT_REQUEST_TOOL`] approval.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PromptRequestInput {
-    /// `sudo`, `ssh_passphrase`, `ssh_host_key`, `git_username`, `git_password`
-    /// or `other`.
+    /// `sudo`, `ssh_passphrase`, `ssh_host_key`, `git_username`, `git_password`,
+    /// `web_password`, `web_code` or `other`. The `web_` ones come from browser use:
+    /// Koko types the answer into a page and the agent never sees it.
     pub purpose: String,
-    /// The prompt exactly as the program printed it (credentials in URLs removed).
+    /// The prompt exactly as the program printed it (credentials in URLs removed),
+    /// or what the page calls the field.
     pub prompt: String,
     /// Mask the field.
     pub secret: bool,
@@ -2480,7 +2482,8 @@ pub struct PromptRequestInput {
     pub command: Option<String>,
     /// The harness's display name, e.g. `Claude Code`.
     pub harness: String,
-    /// The host the prompt is about (ssh and git), if the prompt names one.
+    /// The host the prompt is about (ssh and git), if the prompt names one. For a
+    /// page: exactly where the answer goes, with an unusual port.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
     /// An SSH host key's type, e.g. `ED25519`.
@@ -2489,7 +2492,16 @@ pub struct PromptRequestInput {
     /// An SSH host key's fingerprint, e.g. `SHA256:...`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
-    /// 1 for the first ask, 2 when the same command asked again (a wrong password).
+    /// The page around the field, when `host` is a frame of another site in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedded_in: Option<String>,
+    /// The connection to `host`, a device on the local network, is not encrypted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unencrypted: bool,
+    /// Koko also presses Enter, so the answer signs in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub submits: bool,
+    /// 1 for the first ask, 2 when the same command or page asked again (a wrong password).
     pub attempt: u32,
     /// Seconds the helper waits before it fails the command.
     pub wait_seconds: u64,
@@ -3016,8 +3028,8 @@ impl ApprovalRequest {
                     return Err(invalid());
                 }
             }
-            // Koko's computer-use consent: `{"scope":"always"}` remembers the app.
-            "koko_computer_use" => {
+            // Koko's computer-use and browser-use consent: `{"scope":"always"}` remembers the app or site.
+            "koko_computer_use" | "koko_browser_use" => {
                 if response.get("scope").and_then(Value::as_str) != Some("always") {
                     return Err(invalid());
                 }
@@ -3984,6 +3996,9 @@ pub enum TranscriptEntry {
         /// `default`, including turns recorded before modes existed.
         #[serde(default, skip_serializing_if = "InteractionMode::is_default")]
         interaction_mode: InteractionMode,
+        /// Structured Pal mentions carried by this user message.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pal_mentions: Vec<crate::ThreadPalMention>,
     },
     Assistant {
         id: MessageId,
@@ -4246,6 +4261,29 @@ pub enum TranscriptEntry {
         omitted: u32,
         at: DateTime<Utc>,
     },
+    /// Inline consultation reply from a Pal tagged in a regular thread.
+    PalConsultation {
+        id: uuid::Uuid,
+        source_message_id: MessageId,
+        turn_id: TurnId,
+        at: DateTime<Utc>,
+        seq: EventSeq,
+        pal_id: crate::PalId,
+        pal_name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pal_avatar: Option<crate::PalAvatar>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pal_hue: Option<u16>,
+        lane_thread_id: ThreadId,
+        text: String,
+        status: crate::PalConsultationStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tools: Vec<crate::PalConsultationToolActivity>,
+    },
 }
 
 fn is_zero_u32(value: &u32) -> bool {
@@ -4343,6 +4381,8 @@ pub struct Settings {
     pub access: AccessSettings,
     /// Desktop control through CuaDriver for non-Codex harnesses.
     pub computer_use: ComputerUseSettings,
+    /// Web pages agents open in Koko's own browser. Per machine.
+    pub browser_use: BrowserUseSettings,
     /// Antigravity's link to Koko's tools. Per machine: it is one entry in this machine's `agy` MCP servers.
     pub antigravity: AntigravitySettings,
     /// Limits on agents delegating work to other agents.
@@ -5159,6 +5199,21 @@ pub struct ComputerUseSettings {
     pub driver: Option<ComputerDriver>,
 }
 
+/// Agents open and use web pages in a private browser Koko runs on this machine, one per chat.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct BrowserUseSettings {
+    /// Offer the browser tools to new agent sessions, and keep the browser they need installed.
+    pub enabled: bool,
+    /// Sites (`example.com`, `*.example.com`, or `localhost` for this machine's own pages) agents may
+    /// open without asking. Filled by "Always allow" on the approval card.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allowed_sites: Vec<String>,
+    /// Sites, with their subdomains, no page may open or load from.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocked_sites: Vec<String>,
+}
+
 /// A program that reads and drives apps for the computer tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -5246,6 +5301,7 @@ impl Default for Settings {
             background: BackgroundSettings::default(),
             access: AccessSettings::default(),
             computer_use: ComputerUseSettings::default(),
+            browser_use: BrowserUseSettings::default(),
             antigravity: AntigravitySettings::default(),
             orchestration: OrchestrationSettings::default(),
             coordinator_mcp_servers: BTreeMap::new(),
@@ -6771,5 +6827,54 @@ mod compaction_settings_tests {
         assert!(wire.get("resets_text").is_none(), "absent text stays off the wire: {wire}");
         let old: UsageLimit = serde_json::from_str(r#"{"name":"5h","used_percent":1.0,"window_minutes":300,"resets_at":null}"#).unwrap();
         assert_eq!(old.resets_text, None, "limits stored before the field still read");
+    }
+
+    #[test]
+    fn transcript_user_pal_mentions_and_consultation_round_trip() {
+        let at = Utc::now();
+        let legacy_user: TranscriptEntry = serde_json::from_value(serde_json::json!({
+            "role": "user",
+            "id": MessageId::from_u128(1),
+            "turn_id": TurnId::from_u128(2),
+            "seq": 3,
+            "message": UserMessage::text("hi"),
+            "at": at,
+        }))
+        .unwrap();
+        assert!(matches!(&legacy_user, TranscriptEntry::User { pal_mentions, .. } if pal_mentions.is_empty()));
+        assert!(serde_json::to_value(&legacy_user).unwrap().get("pal_mentions").is_none());
+
+        let consultation = TranscriptEntry::PalConsultation {
+            id: uuid::Uuid::from_u128(10),
+            source_message_id: MessageId::from_u128(1),
+            turn_id: TurnId::from_u128(2),
+            at,
+            seq: 4,
+            pal_id: uuid::Uuid::from_u128(20),
+            pal_name: "Riri".into(),
+            pal_avatar: Some(crate::PalAvatar::Emoji { emoji: "🦊".into() }),
+            pal_hue: Some(42),
+            lane_thread_id: ThreadId::from_u128(30),
+            text: "All set".into(),
+            status: crate::PalConsultationStatus::Completed,
+            error: None,
+            duration_ms: Some(250),
+            tools: vec![crate::PalConsultationToolActivity {
+                id: "t1".into(),
+                name: "grep".into(),
+                summary: "found 2 hits".into(),
+                completed: true,
+                is_error: false,
+            }],
+        };
+        let wire = serde_json::to_value(&consultation).unwrap();
+        assert_eq!(wire["role"], "pal_consultation");
+        assert!(wire.get("error").is_none());
+        let restored: TranscriptEntry = serde_json::from_value(wire).unwrap();
+        assert!(matches!(
+            restored,
+            TranscriptEntry::PalConsultation { status: crate::PalConsultationStatus::Completed, ref text, ref tools, .. }
+                if text == "All set" && tools.len() == 1
+        ));
     }
 }

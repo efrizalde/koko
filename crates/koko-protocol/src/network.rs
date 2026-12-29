@@ -93,6 +93,8 @@ pub mod features {
     /// pass `machine` to use apps here. Listed in presence only while that is true, so it is not part
     /// of [`ALL`].
     pub const COMPUTER_USE_V1: &str = "computer.use.v1";
+    /// The same for its `koko_browser_*` tools.
+    pub const BROWSER_USE_V1: &str = "browser.use.v1";
     /// A machine that asks for a session after it was removed is answered with the signed operations that
     /// removed it (a 403 with a `RemovalNotice` body), so one that was offline at its removal learns of it.
     /// A session request lists it in its `features` to ask for that answer.
@@ -114,6 +116,11 @@ pub mod features {
     /// `threads.swarm.get`: read-only live snapshot of an Antigravity `/swarm`
     /// board, roster, plan, and overview. A daemon feature, not a network one.
     pub const THREAD_SWARM_V1: &str = "threads.swarm.v1";
+    /// `threads.pal.*`, `ThreadsSendParams.pal_mentions`, and the
+    /// `pal_mention_sent` / `pal_consultation_*` events: tag Pals in regular
+    /// threads for inline consultations. A daemon feature, not a network one,
+    /// so it is not part of [`ALL`].
+    pub const THREAD_PAL_MENTIONS_V1: &str = "threads.pal_mentions.v1";
     /// `queue.edit_lock` / `queue.edit_unlock`: an edit session holds a
     /// queued follow-up against dispatch until its last holder releases.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].

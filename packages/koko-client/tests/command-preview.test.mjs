@@ -20,6 +20,29 @@ test("parses git status and log", () => {
   assert.equal(commandPreview("git status", "fatal: not a git repository", null), null)
 })
 
+test("an arrow in a file name is not a rename", () => {
+  const porcelain = commandPreview(
+    "git status --porcelain -b",
+    "## main\n M notes -> draft.md\n?? plan -> final.txt\nR  old.txt -> new -> final.txt\nC  src.txt -> copy -> v2.txt",
+    null,
+  )
+  assert.deepEqual(porcelain.files, [
+    { path: "notes -> draft.md", status: " M" },
+    { path: "plan -> final.txt", status: "??" },
+    { path: "new -> final.txt", oldPath: "old.txt", status: "R " },
+    { path: "copy -> v2.txt", oldPath: "src.txt", status: "C " },
+  ])
+  const human = commandPreview(
+    "git status",
+    "On branch main\nChanges not staged for commit:\n\tmodified: notes -> draft.md\nUntracked files:\n\tplan -> final.txt\n",
+    null,
+  )
+  assert.deepEqual(human.files, [
+    { path: "notes -> draft.md", status: "modified" },
+    { path: "plan -> final.txt", status: "??" },
+  ])
+})
+
 test("handles human status instructions and untracked files", () => {
   const status = commandPreview(
     "git status",

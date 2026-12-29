@@ -70,6 +70,8 @@ async fn a_per_turn_override_is_recorded_on_the_turn_and_leaves_the_thread_mode(
             message: UserMessage::text("debug this one turn"),
             message_id: None,
             interaction_mode: Some(InteractionMode::Debug),
+            pal_mentions: Vec::new(),
+            reply_to_consultation_id: None,
         })
         .await
         .unwrap();
@@ -420,6 +422,9 @@ fn plan_app_tools_are_an_explicit_read_only_allowlist() {
         "koko_agent_status",
         "koko_agent_wait",
         "koko_ask_user",
+        "koko_browser_open",
+        "koko_browser_read",
+        "koko_browser_screenshot",
         "koko_computer_observe",
         "koko_computer_screenshot",
         "koko_list_files",
@@ -449,6 +454,8 @@ fn plan_app_tools_are_an_explicit_read_only_allowlist() {
         "koko_agent_cancel",
         "koko_agent_delegate",
         "koko_answer_question",
+        "koko_browser_act",
+        "koko_browser_script",
         "koko_computer_act",
         "koko_computer_note",
         "koko_coordinator_propose_brief",

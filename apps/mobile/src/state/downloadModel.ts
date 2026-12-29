@@ -1,10 +1,32 @@
+/**
+ * The first 55 code points of a stem, dropping a character the cut would
+ * split: a family emoji, a flag, or an accented letter at the boundary
+ * goes whole or not at all, never as half a glyph in the saved name.
+ */
+function stemHead(stem: string): string {
+  const segmenter =
+    typeof Intl !== "undefined" && "Segmenter" in Intl
+      ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+      : null;
+  if (!segmenter) return Array.from(stem).slice(0, 55).join("");
+  let head = "";
+  let points = 0;
+  for (const { segment } of segmenter.segment(stem)) {
+    const width = Array.from(segment).length;
+    if (points + width > 55) break;
+    head += segment;
+    points += width;
+  }
+  return head;
+}
+
 /** Use the original name, never a path supplied by another machine. */
 export function downloadName(name: string, header?: Uint8Array): string {
   const leaf = (name.split(/[\\/]/).pop() ?? "")
     .replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069<>:"|?*%#]/g, "_")
     .replace(/^[. ]+|[. ]+$/g, "") || "Download";
   const ext = leaf.match(/\.[a-z0-9]{1,12}$/i)?.[0] ?? "";
-  const stem = Array.from(leaf.slice(0, leaf.length - ext.length)).slice(0, 55).join("");
+  const stem = stemHead(leaf.slice(0, leaf.length - ext.length)).replace(/[. ]+$/, "") || "Download";
   if (!header) return stem + ext;
   // Image labels are often captions. Derive the suffix from the full file.
   const bytes = String.fromCharCode(...header.slice(0, 16));

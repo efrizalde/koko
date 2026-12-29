@@ -24,7 +24,8 @@ fn seq(entry: &TranscriptEntry) -> EventSeq {
         | TranscriptEntry::ContextChanged { seq, .. }
         | TranscriptEntry::AgentUpdated { seq, .. }
         | TranscriptEntry::History { seq, .. }
-        | TranscriptEntry::Forked { seq, .. } => *seq,
+        | TranscriptEntry::Forked { seq, .. }
+        | TranscriptEntry::PalConsultation { seq, .. } => *seq,
     }
 }
 
@@ -157,7 +158,12 @@ fn page_budget_sorted<T: Borrow<TranscriptEntry>>(
         .iter()
         .map(Borrow::borrow)
         .filter(|entry| {
-            matches!(entry, TranscriptEntry::Assistant { complete: false, .. } | TranscriptEntry::ToolCall { complete: false, .. })
+            matches!(
+                entry,
+                TranscriptEntry::Assistant { complete: false, .. }
+                    | TranscriptEntry::ToolCall { complete: false, .. }
+                    | TranscriptEntry::PalConsultation { status: koko_protocol::PalConsultationStatus::Running, .. }
+            )
         })
         .chain(entries[start..end].iter().map(Borrow::borrow))
         .cloned()
@@ -228,7 +234,8 @@ fn turn(entry: &TranscriptEntry) -> TurnId {
         | TranscriptEntry::ContextChanged { turn_id, .. }
         | TranscriptEntry::AgentUpdated { turn_id, .. }
         | TranscriptEntry::History { turn_id, .. }
-        | TranscriptEntry::Forked { turn_id, .. } => *turn_id,
+        | TranscriptEntry::Forked { turn_id, .. }
+        | TranscriptEntry::PalConsultation { turn_id, .. } => *turn_id,
     }
 }
 
@@ -264,7 +271,12 @@ fn page_sorted<T: Borrow<TranscriptEntry>>(
         .iter()
         .map(Borrow::borrow)
         .filter(|entry| {
-            matches!(entry, TranscriptEntry::Assistant { complete: false, .. } | TranscriptEntry::ToolCall { complete: false, .. })
+            matches!(
+                entry,
+                TranscriptEntry::Assistant { complete: false, .. }
+                    | TranscriptEntry::ToolCall { complete: false, .. }
+                    | TranscriptEntry::PalConsultation { status: koko_protocol::PalConsultationStatus::Running, .. }
+            )
         })
         .chain(entries[start..end].iter().map(Borrow::borrow))
         .cloned()
@@ -290,7 +302,12 @@ fn page_entries<T: Borrow<TranscriptEntry>>(
     let mut page = entries.split_off(start);
     if before.is_none() {
         entries.retain(|entry| {
-            matches!(entry.borrow(), TranscriptEntry::Assistant { complete: false, .. } | TranscriptEntry::ToolCall { complete: false, .. })
+            matches!(
+                entry.borrow(),
+                TranscriptEntry::Assistant { complete: false, .. }
+                    | TranscriptEntry::ToolCall { complete: false, .. }
+                    | TranscriptEntry::PalConsultation { status: koko_protocol::PalConsultationStatus::Running, .. }
+            )
         });
         entries.append(&mut page);
         page = entries;
@@ -597,6 +614,7 @@ mod tests {
             message: koko_protocol::UserMessage::text("start here"),
             at: Utc::now(),
             interaction_mode: Default::default(),
+            pal_mentions: Vec::new(),
         }];
         rows.extend(turn_entries(&(5..=20).map(|seq| (2, seq)).collect::<Vec<_>>()));
         // The newest five rows are all of turn 2; its prompt is pulled in.
@@ -624,6 +642,7 @@ mod tests {
             message: koko_protocol::UserMessage::text("start here"),
             at: Utc::now(),
             interaction_mode: Default::default(),
+            pal_mentions: Vec::new(),
         }];
         rows.extend(turn_entries(&(2..=20).map(|seq| (2, seq)).collect::<Vec<_>>()));
         for tail in [turn_entries(&[(0, 21)]), turn_entries(&[(3, 21)])] {

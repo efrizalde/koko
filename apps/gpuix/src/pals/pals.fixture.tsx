@@ -2,7 +2,7 @@
 // grid (all 5 bespoke portraits), Pal calm chat cards + desk strip, and Pal Detail right sidebar.
 import '../native/local-build.ts'
 import { render } from '@gpuix/react'
-import type { Pal, PalGroup, PalGroupMessage, PalPreset, Thread } from '../../../../packages/koko-client/src/types.ts'
+import type { Pal, PalGroup, PalGroupMessage, PalPreset, Settings, Thread } from '../../../../packages/koko-client/src/types.ts'
 import type { TurnGroup } from '../../../../packages/koko-client/src/transcript.ts'
 import { set } from '../state.ts'
 import { setNav } from '../nav/store.ts'
@@ -21,8 +21,9 @@ import { PalMemoryReceipts } from './Receipts.tsx'
 import { setPalsState, type PalSettingsPage } from './store.ts'
 import { setChannelsState } from './channels/store.ts'
 import { setSchedules } from '../schedules/store.ts'
+import { setSettings } from '../settings/store.ts'
 
-const capabilities = { memory: true, tasks: true, automations: false, own_skills: false, model: { provider: { kind: 'claude-code' as const, instance: 'default' }, model: 'claude-sonnet-4-5', effort: 'high' } }
+const capabilities = { memory: true, tasks: true, automations: false, own_skills: false, browser: true, model: { provider: { kind: 'claude-code' as const, instance: 'default' }, model: 'claude-sonnet-4-5', effort: 'high' } }
 function pal(id: string, name: string, avatar: Pal['profile']['avatar'], patch: Partial<Pal> = {}, profile: Partial<Pal['profile']> = {}): Pal {
   return {
     id,
@@ -186,6 +187,7 @@ const SAMPLE_GROUP_MESSAGES: PalGroupMessage[] = [
 ]
 
 setPalsState({ supported: true, pals: PALS, presets: PRESETS })
+setSettings({ browser_use: { enabled: true, allowed_sites: ['docs.rs'], blocked_sites: [] } } as unknown as Settings)
 setGroupsState({
   supported: true,
   groups: [SAMPLE_GROUP],

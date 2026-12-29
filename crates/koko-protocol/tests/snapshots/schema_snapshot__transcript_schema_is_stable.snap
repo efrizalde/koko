@@ -167,6 +167,13 @@ expression: schema_for!(TranscriptEntry)
           "description": "The interaction mode this turn ran in (#111); absent means\n`default`, including turns recorded before modes existed.",
           "$ref": "#/$defs/InteractionMode"
         },
+        "pal_mentions": {
+          "description": "Structured Pal mentions carried by this user message.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ThreadPalMention"
+          }
+        },
         "role": {
           "type": "string",
           "const": "user"
@@ -1054,6 +1061,105 @@ expression: schema_for!(TranscriptEntry)
         "from_title",
         "items",
         "at"
+      ]
+    },
+    {
+      "description": "Inline consultation reply from a Pal tagged in a regular thread.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "source_message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "pal_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "pal_name": {
+          "type": "string"
+        },
+        "pal_avatar": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PalAvatar"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pal_hue": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "lane_thread_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "text": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/PalConsultationStatus"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "duration_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tools": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PalConsultationToolActivity"
+          }
+        },
+        "role": {
+          "type": "string",
+          "const": "pal_consultation"
+        }
+      },
+      "required": [
+        "role",
+        "id",
+        "source_message_id",
+        "turn_id",
+        "at",
+        "seq",
+        "pal_id",
+        "pal_name",
+        "lane_thread_id",
+        "text",
+        "status"
       ]
     }
   ],
@@ -2049,6 +2155,22 @@ expression: schema_for!(TranscriptEntry)
         "default",
         "plan",
         "debug"
+      ]
+    },
+    "ThreadPalMention": {
+      "type": "object",
+      "properties": {
+        "pal_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "display_name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "pal_id",
+        "display_name"
       ]
     },
     "ToolCall": {
@@ -3201,6 +3323,100 @@ expression: schema_for!(TranscriptEntry)
           "type": "string",
           "const": "notice"
         }
+      ]
+    },
+    "PalAvatar": {
+      "description": "How a Pal looks in lists and its chat header.",
+      "oneOf": [
+        {
+          "description": "One of the shipped portraits, by id.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "preset"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ]
+        },
+        {
+          "description": "A single emoji grapheme.",
+          "type": "object",
+          "properties": {
+            "emoji": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "emoji"
+            }
+          },
+          "required": [
+            "kind",
+            "emoji"
+          ]
+        },
+        {
+          "description": "An uploaded image kept in the Pal's folder. `revision` changes with every\nupload; read the bytes with `pals.avatar.get`.",
+          "type": "object",
+          "properties": {
+            "revision": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "kind": {
+              "type": "string",
+              "const": "image"
+            }
+          },
+          "required": [
+            "kind",
+            "revision"
+          ]
+        }
+      ]
+    },
+    "PalConsultationStatus": {
+      "type": "string",
+      "enum": [
+        "running",
+        "completed",
+        "stopped",
+        "failed"
+      ]
+    },
+    "PalConsultationToolActivity": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "completed": {
+          "type": "boolean",
+          "default": false
+        },
+        "is_error": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "summary"
       ]
     }
   }

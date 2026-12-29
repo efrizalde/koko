@@ -148,6 +148,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::COMMAND_ID_V1.to_string());
                     features.push(koko_protocol::features::THREAD_GOAL_V1.to_string());
                     features.push(koko_protocol::features::THREAD_SWARM_V1.to_string());
+                    features.push(koko_protocol::features::THREAD_PAL_MENTIONS_V1.to_string());
                     features
                 },
             };
@@ -967,6 +968,16 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             })?;
             ok(sent)
         }
+        ThreadsPalStop::NAME => {
+            let p: ThreadsPalStopParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.stop_thread_pal_consultations(p).await.map_err(bad)?)
+        }
+        ThreadsPalRetry::NAME => {
+            let p: ThreadsPalRetryParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.retry_thread_pal_consultation(p).await.map_err(bad)?)
+        }
         SubagentsSend::NAME => {
             let p: QueuedMessage = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
@@ -1540,11 +1551,25 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: ThreadsInterruptParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             let (turn_id, message_id) = state.orchestrator.send(p.thread_id, UserMessage::text("/compact")).await.map_err(bad)?;
-            ok(ThreadsSendResult { turn_id, message_id, queued: false })
+            ok(ThreadsSendResult { turn_id, message_id, queued: false, pal_consultation_ids: Vec::new() })
         }
         ThreadsInterrupt::NAME => {
             let p: ThreadsStopParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if state
+                .store
+                .thread_get(p.thread_id)
+                .map_err(internal)?
+                .is_some_and(|thread| !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval))
+                && state.orchestrator.has_active_thread_pal_consultations(p.thread_id)
+            {
+                state
+                    .orchestrator
+                    .stop_thread_pal_consultations(ThreadsPalStopParams { thread_id: p.thread_id, consultation_id: None })
+                    .await
+                    .map_err(bad)?;
+                return ok(Empty {});
+            }
             // A stop from a view older than the latest clear was for a round that is gone (#869): refused
             // before anything is interrupted or the queue is touched. The check and the stop share the
             // thread's admission gate with clears and sends, so neither can land between them.
@@ -1936,6 +1961,27 @@ async fn dispatch_part_10(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         ComputerSetup::NAME => {
             let p: ComputerSetupParams = parse(params)?;
             ok(crate::computer::setup(state.orchestrator.computer(), p.action).await.map_err(internal)?)
+        }
+        BrowserStatusGet::NAME => ok(state.orchestrator.browser().status().await),
+        BrowserSetup::NAME => {
+            let BrowserSetupParams { action: BrowserSetupAction::Install } = parse(params)?;
+            ok(state.orchestrator.browser().install().await)
+        }
+        BrowserFrameGet::NAME => {
+            let p: BrowserFrameParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.browser().frame(p).await)
+        }
+        BrowserCommandRun::NAME => {
+            let p: BrowserCommandParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.browser_command(p.thread_id, p.command).await.map_err(bad)?)
+        }
+        BrowserInputSend::NAME => {
+            let p: BrowserInputParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            state.orchestrator.browser().input(p.thread_id, p.events).await.map_err(bad)?;
+            ok(Empty {})
         }
         CursorStatusGet::NAME => ok(crate::cursor_setup::status(state).await),
         CursorSetup::NAME => {
@@ -2770,6 +2816,9 @@ async fn list_skills_uncached(
     }
     if !p.skills_only && state.orchestrator.computer().offered_to(p.provider) {
         skills.insert(0, crate::computer::ComputerUse::mention_skill());
+    }
+    if state.orchestrator.browser().locally_offerable() {
+        skills.insert(0, crate::browser_use::BrowserUse::mention_skill());
     }
     Ok(skills)
 }

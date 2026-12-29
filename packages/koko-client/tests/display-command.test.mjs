@@ -191,6 +191,16 @@ test("a source under the driver limit is not marked", () => {
   assert.equal(displayCommand("x".repeat(COMMAND_TITLE_LIMIT - 1)).truncated, false);
 });
 
+test("the driver limit counts characters, not UTF-16 units", () => {
+  // 65 characters but 125 UTF-16 units: whole, so no truncation mark.
+  const whole = `echo ${"🚀".repeat(60)}`;
+  assert.ok(whole.length > COMMAND_TITLE_LIMIT);
+  assert.deepEqual(displayCommand(whole), { text: whole, truncated: false });
+  // Exactly at the character limit still counts as cut by the driver.
+  const atLimit = `${"x".repeat(COMMAND_TITLE_LIMIT - 1)}🚀`;
+  assert.equal(displayCommand(atLimit).truncated, true);
+});
+
 test("max cuts the text and marks it", () => {
   const shown = displayCommand("bun test src/very/long/path/to/a/test/file.test.ts", { max: 20 });
   assert.deepEqual(shown, { text: "bun test src/very/l…", truncated: true });

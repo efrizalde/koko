@@ -46,6 +46,10 @@ pub(crate) struct PromptInput {
     pub home_dir: String,
     pub roster: Vec<Teammate>,
     pub skills: Vec<OwnSkill>,
+    /// This session has the browser tools.
+    pub browser: bool,
+    /// Guests write in this conversation too.
+    pub guests: bool,
     /// The memory block from the memory engine, when memory is on.
     pub memory: Option<String>,
     /// In a group chat conversation: the group's instructions block.
@@ -103,6 +107,17 @@ Tasks take independent work; Pal messages only carry communication and do not gu
 
 const AUTOMATION_GUIDANCE: &str = "## You can propose routines
 When the user asks for something to happen on a schedule (a daily summary, a weekly check, a reminder), propose a schedule with `koko_schedule_propose`. The user approves it before it runs. Say it is scheduled only after it is approved; until then it is a proposal.";
+
+/// Instructions added when a Pal is tagged as a read-only consultant in a regular thread.
+pub(crate) fn thread_consultation_instructions() -> String {
+    "## Thread Consultation (Read-Only)\n\
+You are a read-only consultant invited into a regular Koko thread.\n\
+- Read permitted project files and inspect changes as needed, then answer in your own voice.\n\
+- Do not modify files or run mutating commands.\n\
+- Do not spawn agents, create schedules, or message other Pals.\n\
+- Mentioning `@AnotherPal` in your reply renders as plain text and does not invoke that Pal."
+        .to_owned()
+}
 
 fn home_guidance(home_dir: &str) -> String {
     format!(
@@ -177,6 +192,17 @@ fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+fn browser_guidance(guests: bool) -> String {
+    let sign_in = if guests {
+        "Other people write in this conversation, so nobody signs in to a site here: use what is public."
+    } else {
+        "When a site needs a sign-in, use the `ask_password` step: the user types the password into a private card and you never see it. Do not ask for a password in chat, and do not sign in where the task does not need it. Only the user pays."
+    };
+    format!(
+        "## You have a browser\nUse the `koko_browser_*` tools to look things up on a site, fill in forms and check pages, instead of saying you cannot. The user can watch and take control. This browser belongs to this conversation alone: tabs and sign-ins from your other conversations are not in it. {sign_in} When nobody is there to answer, as in a check-in or a routine, do what needs no answer and say what is left."
+    )
+}
+
 /// The whole session prompt for a Pal, capped at [`MAX_PROMPT_BYTES`].
 pub(crate) fn build(input: &PromptInput) -> String {
     let identity = match input.soul.trim() {
@@ -195,6 +221,9 @@ pub(crate) fn build(input: &PromptInput) -> String {
     }
     if input.capabilities.automations {
         capability.push(AUTOMATION_GUIDANCE.to_owned());
+    }
+    if input.capabilities.browser && input.browser {
+        capability.push(browser_guidance(input.guests));
     }
     let stable = format!("{TASK_COMPLETION_GUIDANCE}\n\n# What you can do\n\n{}", capability.join("\n\n"));
     let mut tail: Vec<String> = vec![profile_context(&input.name)];
