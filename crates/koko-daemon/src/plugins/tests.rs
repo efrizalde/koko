@@ -103,6 +103,18 @@ fn jsonc_edits_preserve_other_bytes_and_refuse_duplicates() {
     assert!(json_config::replace(r#"{"plugin":[],"plugin":[]}"#, "plugin", &json!([])).is_err());
     let out = json_config::replace("{\"other\":true,}", "plugin", &json!([])).unwrap();
     assert_eq!(json_config::parse(&out).unwrap()["other"], true);
+    // A byte order mark from a Windows editor reads as a plain config, an
+    // edit keeps the mark and the other bytes, and a mark alone is empty.
+    let marked = "\u{feff}{\"other\":true}";
+    assert_eq!(json_config::parse(marked).unwrap()["other"], true);
+    let out = json_config::replace(marked, "plugin", &json!(["b"])).unwrap();
+    assert!(out.starts_with('\u{feff}'), "{out:?}");
+    assert_eq!(json_config::parse(&out).unwrap()["other"], true);
+    assert_eq!(json_config::parse(&out).unwrap()["plugin"], json!(["b"]));
+    assert_eq!(json_config::parse("\u{feff}").unwrap(), json!({}));
+    let out = json_config::replace("\u{feff}", "plugin", &json!(["b"])).unwrap();
+    assert!(out.starts_with('\u{feff}'), "{out:?}");
+    assert_eq!(json_config::parse(&out).unwrap()["plugin"], json!(["b"]));
 }
 fn state(dir: &TempDir) -> crate::state::AppState {
     let paths = crate::config::Paths::resolve(Some(dir.path().join("data"))).unwrap();
