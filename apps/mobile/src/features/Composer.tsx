@@ -149,6 +149,7 @@ import {
   type FoldedPaste,
 } from "../state/largePaste";
 import { formatBytes } from "../../../../packages/koko-client/src/textPreview";
+import { count } from "../state/format";
 import {
   gutter,
   inputSelection,
@@ -3062,7 +3063,7 @@ export const Composer = memo(function Composer({
             <View style={styles.line}>
               <Icon name="doc.plaintext" size={15} color={colors.secondary} />
               <T variant="footnote" style={{ flexShrink: 1 }}>
-                {`Folded as ${pasteNotice.name} · ${formatBytes(pasteNotice.bytes)} · ${pasteNotice.lines.toLocaleString()} lines`}
+                {`Folded as ${pasteNotice.name} · ${formatBytes(pasteNotice.bytes)} · ${count(pasteNotice.lines, "line")}`}
               </T>
             </View>
             <T variant="footnote" tone="secondary" numberOfLines={2}>

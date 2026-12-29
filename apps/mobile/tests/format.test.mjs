@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { formatUsd, nameList, turnFooterText } from "../src/state/format.ts";
+import { count, formatUsd, nameList, turnFooterText } from "../src/state/format.ts";
 import { workDuration } from "../src/state/turnRows.ts";
 
 const clock = (date) => `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")}`;
@@ -37,4 +38,13 @@ test("name lists stay short and whole", () => {
   assert.equal(nameList(["Ann", "Bo"]), "Ann and Bo");
   assert.equal(nameList(["Ann", "Bo", "Ann", "Cy"]), "Ann, Bo and Cy");
   assert.equal(nameList(["Ann", "Bo", "Cy", "Di"]), "Ann, Bo and 2 others");
+});
+
+test("the folded paste notice says 1 line, not 1 lines", () => {
+  assert.equal(count(1, "line"), "1 line");
+  assert.equal(count(2, "line"), "2 lines");
+  assert.equal(count(1234, "line"), "1,234 lines");
+  const composer = readFileSync(new URL("../src/features/Composer.tsx", import.meta.url), "utf8");
+  assert.match(composer, /count\(pasteNotice\.lines, "line"\)/);
+  assert.doesNotMatch(composer, /pasteNotice\.lines\.toLocaleString\(\)\} lines/);
 });
