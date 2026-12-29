@@ -8,9 +8,10 @@ import { actOnThreadFile } from './threadFiles.ts'
 // A cached tile is checked again whenever one mounts: an agent that saves a new screenshot over the same path gets the new
 // one in its tile, not only in the viewer that a click opens. The daemon answers an unchanged file with a 304 (its `ETag`).
 import { useEffect, useState } from 'react'
-import { imageSource, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
+import { audioReference, imageSource, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 import { useAssetSource } from './assetSource.ts'
 import { ThreadVideo } from './ThreadVideo.tsx'
+import { ThreadAudio } from './ThreadAudio.tsx'
 import { threadClient } from '../state.ts'
 import { useEnvironment } from '../shell/environment.ts'
 import { Label, useTheme } from '../ui.tsx'
@@ -149,9 +150,10 @@ export function useThreadImage(threadId: string | null, source: string) {
   return { ...current, retry: () => setState({ key, attempt: current.attempt + 1 }) }
 }
 
-export function ThreadImage({ threadId, source, alt, at, poster, isVideo }: { threadId: string | null; source: string; alt: string; at?: string; poster?: string; isVideo?: boolean }) {
+export function ThreadImage({ threadId, source, alt, at, poster, isVideo, isAudio }: { threadId: string | null; source: string; alt: string; at?: string; poster?: string; isVideo?: boolean; isAudio?: boolean }) {
   // The same syntax names a video (`![Demo](out/demo.mp4)` or `<video>`): its own card / inline player.
   if (isVideo || videoReference(source)) return <ThreadVideo threadId={threadId} source={source} alt={alt} poster={poster} isVideo={isVideo} />
+  if (isAudio || audioReference(source)) return <ThreadAudio threadId={threadId} source={source} alt={alt} isAudio={isAudio} />
   const target = imageSource(reference(source))
   const label = alt || 'Agent image'
   if (!target) return <ImageCard label={label} reason="This image source cannot be shown." />

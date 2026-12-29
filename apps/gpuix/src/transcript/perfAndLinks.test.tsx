@@ -9,7 +9,8 @@ import { BoundedMarkdown, FencedMarkdown, splitImages } from './markdown.tsx'
 import { getNotes, setNotes } from '../notes/store.ts'
 import { hasWindowSelection, noteWindowSelectionChange } from './quoteSelection.ts'
 import { isAnimatedWebpBytes, localImageMediaType } from './imageFiles.ts'
-import { activateInlineVideo, deactivateInlineVideo, getActiveInlineVideo, videoFallbackReason } from './ThreadVideo.tsx'
+import { activateInlineVideo, audioFailure, deactivateInlineVideo, getActiveInlineVideo, videoFallbackReason } from './ThreadVideo.tsx'
+import { audioFallbackReason } from './ThreadAudio.tsx'
 
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
@@ -125,6 +126,18 @@ test('video fallback reasons name why a clip cannot play inline (#417)', () => {
   expect(videoFallbackReason('local', { platform: 'darwin', webAvailable: true, localFiles: true, legacy: true })).toBe('Update Koko on that machine to play here')
   expect(videoFallbackReason('remote', { platform: 'darwin', webAvailable: true })).toBe('')
   expect(videoFallbackReason('remote', { platform: 'linux', webAvailable: true })).toBe('Opens in browser')
+})
+
+test('audio fallback and failure wording are honest about where a clip plays (#174)', () => {
+  // A file on another machine still plays inline: it streams from that machine, so there is no download line.
+  expect(audioFallbackReason('local', { platform: 'darwin', webAvailable: true })).toBe('')
+  expect(audioFallbackReason('local', { platform: 'linux', webAvailable: true })).toBe('Opens in system player')
+  expect(audioFallbackReason('remote', { platform: 'linux', webAvailable: true })).toBe('Opens in browser')
+  expect(audioFallbackReason('local', { platform: 'darwin', webAvailable: true, legacy: true })).toBe('Update Koko on that machine to play here')
+  const problem = (kind: string) => Object.assign(new Error(kind), { data: { problem: { kind } } })
+  expect(audioFailure(problem('not_found'))).toEqual({ reason: 'Audio not found. Retry once the agent has saved it.', retryable: true })
+  expect(audioFailure(problem('invalid_input'))?.retryable).toBe(false)
+  expect(audioFailure(problem('invalid_input'))?.reason).toContain('cannot play this audio here')
 })
 
 test('splitImages extracts standalone <video> tags and video links outside fences', () => {
