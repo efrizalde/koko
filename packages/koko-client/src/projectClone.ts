@@ -40,7 +40,7 @@ export function cloneStatusLine(clone: Pick<ProjectClone, "status" | "progress" 
 export function looksLikeRepositoryAddress(text: string): boolean {
   const value = text.trim();
   if (!value || /\s/.test(value) || value.startsWith("-") || value.includes("::")) return false;
-  return /^(https?|ssh|git|file):\/\//.test(value) || /^[\w.-]+@[\w.-]+:/.test(value) || value.startsWith("/") || /^[A-Za-z]:\\/.test(value);
+  return /^(https?|ssh|git|file):\/\//.test(value) || /^[\w.-]+@[\w.-]+:/.test(value) || value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\]+\\[^\\]+/.test(value);
 }
 
 /** Poll while any clone runs; settle once none does. */

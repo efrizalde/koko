@@ -492,15 +492,42 @@ fn plain_value(value: &str) -> &str {
 }
 
 /// Contents of a quoted value, allowing a trailing comment after the closing
-/// quote. The contents themselves are never touched.
-fn unquoted(value: &str) -> Option<&str> {
+/// quote. Escaped quotes inside stay part of the value: `\"` in a double
+/// quoted value and a doubled `''` in a single quoted one.
+fn unquoted(value: &str) -> Option<String> {
     let quote = *value.as_bytes().first()?;
     if !matches!(quote, b'\'' | b'"') {
         return None;
     }
-    let close = value[1..].find(quote as char)? + 1;
-    let rest = value[close + 1..].trim_start();
-    if rest.is_empty() || rest.starts_with('#') { Some(&value[1..close]) } else { None }
+    let mut inner = String::new();
+    let mut chars = value[1..].char_indices();
+    while let Some((index, ch)) = chars.next() {
+        if quote == b'"' && ch == '\\' {
+            match chars.next() {
+                Some((_, escaped @ ('"' | '\\' | '/'))) => inner.push(escaped),
+                Some((_, 'n')) => inner.push('\n'),
+                Some((_, 't')) => inner.push('\t'),
+                Some((_, 'r')) => inner.push('\r'),
+                Some((_, other)) => {
+                    inner.push('\\');
+                    inner.push(other);
+                }
+                None => return None,
+            }
+        } else if ch as u32 == u32::from(quote) {
+            // A doubled single quote is one literal quote, not the close.
+            if quote == b'\'' && value[1 + index + 1..].starts_with('\'') {
+                chars.next();
+                inner.push('\'');
+                continue;
+            }
+            let rest = value[1 + index + 1..].trim_start();
+            return (rest.is_empty() || rest.starts_with('#')).then_some(inner);
+        } else {
+            inner.push(ch);
+        }
+    }
+    None
 }
 
 fn is_false(value: &str) -> bool {
@@ -958,6 +985,17 @@ mod tests {
         let (_, description) =
             parse_agy_frontmatter("---\nname: shown\ndescription: 'Keep # this part'\n---\nBody", "shown.md").expect("shown skill");
         assert_eq!(description.as_deref(), Some("Keep # this part"));
+    }
+
+    #[test]
+    fn escaped_quotes_inside_a_quoted_value_stay() {
+        let parsed = parse_frontmatter("---\ndescription: \"Say \\\"deploy\\\" first\" # note\n---\nBody");
+        assert_eq!(parsed.description.as_deref(), Some("Say \"deploy\" first"));
+        let parsed = parse_frontmatter("---\ndescription: 'It''s ready'\n---\nBody");
+        assert_eq!(parsed.description.as_deref(), Some("It's ready"));
+        let (_, description) = parse_agy_frontmatter("---\nname: shown\ndescription: \"Say \\\"deploy\\\" first\"\n---\nBody", "shown.md")
+            .expect("shown skill");
+        assert_eq!(description.as_deref(), Some("Say \"deploy\" first"));
     }
 
     #[test]

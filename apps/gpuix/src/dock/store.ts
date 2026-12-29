@@ -12,7 +12,7 @@ import type { Tab } from '../tabs/model.ts'
 import { clampPanelWidth, flushSharedPanelWidth, getSharedPanelWidth, PANEL_WIDTH_DEFAULT, setSharedPanelWidthEnabled, setSharedPanelWidthValue, subscribeSharedPanelWidth } from './sharedWidth.ts'
 import { getGroupsUi } from '../pals/groups.ts'
 
-export type DockTab = 'agents' | 'side' | 'activity' | 'changes' | 'explorer' | 'project' | 'map' | 'notes' | 'tasks' | 'review' | 'artifacts' | 'terminal' | 'preview' | 'links' | 'devices'
+export type DockTab = 'agents' | 'side' | 'activity' | 'changes' | 'explorer' | 'project' | 'map' | 'notes' | 'tasks' | 'review' | 'artifacts' | 'terminal' | 'preview' | 'links' | 'devices' | 'agent-browser'
   | `side:${string}` | `browser:${string}` | `terminal:${string}` | `file:${'thread' | 'project'}:${string}` | `diff:${string}`
 type Document = Extract<Tab, { kind: 'file' | 'diff' | 'terminal' | 'review' | 'preview' }>
 export function dockDocument(tab: DockTab | null): Document | null {
@@ -36,7 +36,7 @@ export interface DockState {
   preview?: DockTab
 }
 const DEFAULT: DockState = { open: false, tabs: [], tab: null, width: PANEL_WIDTH_DEFAULT, instant: false }
-const TABS: DockTab[] = ['agents', 'side', 'activity', 'changes', 'explorer', 'project', 'map', 'notes', 'tasks', 'artifacts', 'links', 'devices']
+const TABS: DockTab[] = ['agents', 'side', 'activity', 'changes', 'explorer', 'project', 'map', 'notes', 'tasks', 'artifacts', 'links', 'devices', 'agent-browser']
 export function sideThreadId(tab: DockTab | null) {
   return tab?.startsWith('side:') ? tab.slice(5) : null
 }
