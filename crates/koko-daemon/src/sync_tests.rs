@@ -60,6 +60,7 @@ fn thread_in(host: &Host, project: &Project, title: &str, minutes_ago: i64) -> T
         branch: None,
         tags: Vec::new(),
         latest_reply_preview: None,
+        next_turn_target: None,
         quoted_from: None,
         comparison_group_id: None,
         read_only: false,

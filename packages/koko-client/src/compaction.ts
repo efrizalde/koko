@@ -93,15 +93,15 @@ export function backgroundCompactionDiscardedText(reason: BackgroundCompactionDi
   return `Background compaction not used: ${DISCARD_LABELS[reason] ?? "it was no longer safe to use"}`
 }
 
-/** 312 000 → "312K", 1 000 000 → "1M", 750 → "750". */
+/** 312 000 → "312K", 1 000 000 → "1M", 750 → "750". A count that rounds
+ * up to the next unit takes that unit: 999 500 is "1M", never "1000K". */
 export function tokenSize(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return "0"
-  if (tokens >= 1_000_000) {
-    const millions = tokens / 1_000_000
-    return `${Number.isInteger(millions) ? millions : millions.toFixed(1).replace(/\.0$/, "")}M`
-  }
-  if (tokens >= 1000) return `${Math.round(tokens / 1000)}K`
-  return String(Math.round(tokens))
+  if (Math.round(tokens) < 1000) return String(Math.round(tokens))
+  const thousands = Math.round(tokens / 1000)
+  if (thousands < 1000) return `${thousands}K`
+  const millions = tokens / 1_000_000
+  return `${Number.isInteger(millions) ? millions : millions.toFixed(1).replace(/\.0$/, "")}M`
 }
 
 export function autoCompactLabel(tokens: number | null | undefined): string {

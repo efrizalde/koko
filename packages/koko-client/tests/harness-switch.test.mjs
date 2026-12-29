@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { armedHarnessSwitch, armedHarnessSwitchLabel, harnessSwitchDetails, harnessSwitchExecuting, harnessSwitchNotice, harnessSwitchProgressLabel, pendingNextTurn, pendingNextTurnLabel } from "../src/harnessSwitch.ts";
+import { armedHarnessSwitch, armedHarnessSwitchLabel, harnessSwitchDetails, harnessSwitchExecuting, harnessSwitchNotice, harnessSwitchProgressLabel, nextTurnListLabel, pendingNextTurn, pendingNextTurnLabel } from "../src/harnessSwitch.ts";
 
 const thread = { provider: { kind: "claude-code", instance: "default" }, coordinator_project_id: null };
 const target = { provider: { kind: "codex", instance: "default" }, model: "gpt-x", effort: null };
@@ -70,4 +70,17 @@ test("the switch reads as executing only while its send is in flight", () => {
   assert.equal(harnessSwitchExecuting([]), false);
   assert.equal(harnessSwitchProgressLabel(target), "Switching to Codex (gpt-x). Writing the handoff…");
   assert.equal(harnessSwitchProgressLabel({ ...target, model: null }), "Switching to Codex. Writing the handoff…");
+});
+
+test("the list line names the pending pick and clears once it runs (#496)", () => {
+  const listed = { provider: { kind: "claude-code", instance: "default" }, model: "opus", effort: "high" };
+  const label = (next_turn_target) => nextTurnListLabel({ ...listed, next_turn_target });
+  assert.equal(label(null), null);
+  assert.equal(label(undefined), null);
+  assert.equal(label({ provider: listed.provider, model: "sonnet", effort: "high" }), "Next: sonnet");
+  assert.equal(label({ provider: { kind: "codex", instance: "default" }, model: "gpt-x" }), "Next: Codex");
+  assert.equal(label({ provider: listed.provider, model: "opus", effort: "low" }), "Next: low effort");
+  assert.equal(label({ provider: { kind: "claude-code", instance: "work" }, model: "opus", effort: "high" }), "Next: another account");
+  // The send consumed the pick: the thread runs it now, so no line.
+  assert.equal(label({ provider: listed.provider, model: "opus", effort: "high" }), null);
 });

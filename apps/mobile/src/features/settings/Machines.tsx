@@ -1,7 +1,7 @@
 import { MagicProgress } from "../../ui/MagicLoading";
 import { UpdateDot } from "../../ui/UpdateDot";
 import { useUpdateRun } from "../../machines/updateRun";
-import { isUpdating, updateRunSummary } from "../../../../../packages/koko-client/src/updateRun";
+import { isUpdating, updateAllConfirmation, updateRunSummary } from "../../../../../packages/koko-client/src/updateRun";
 import { retryMachineUpdate } from "../../state/machineActions";
 // Settings → Machines (design §5.3): every machine this phone sees, with its
 // status, Pause and Remove; the machines Koko found on your tailnet to add;
@@ -124,10 +124,18 @@ export function MachinesSettings() {
 
   const networkPaused = (id: MachineId) => network?.members.find((card) => card.machine_id === id)?.status === "paused";
   const updateAll = () => {
-    setUpdating(true);
-    updateAllMachines(network?.members ?? [])
-      .catch((e) => setError(errorText(e, "update your machines")))
-      .finally(() => setUpdating(false));
+    const members = network?.members ?? [];
+    // Name the version change, busy machines, and unverified offline ones before anything starts (#563).
+    confirm({
+      ...updateAllConfirmation(members),
+      destructive: false,
+      onConfirm: () => {
+        setUpdating(true);
+        updateAllMachines(members)
+          .catch((e) => setError(errorText(e, "update your machines")))
+          .finally(() => setUpdating(false));
+      },
+    });
   };
   const turnOff = () =>
     confirm({

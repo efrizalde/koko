@@ -3186,6 +3186,7 @@ impl Orchestrator {
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
+            next_turn_target: None,
             quoted_from: None,
             comparison_group_id: None,
             read_only: false,
@@ -3550,6 +3551,7 @@ impl Orchestrator {
             branch,
             tags: Vec::new(),
             latest_reply_preview: None,
+            next_turn_target: None,
             quoted_from: params.quoted_from.clone(),
             comparison_group_id: params
                 .comparison_group_id
@@ -12596,6 +12598,7 @@ mod tests {
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
+            next_turn_target: None,
             quoted_from: None,
             comparison_group_id: None,
             read_only: false,
@@ -13080,6 +13083,7 @@ mod tests {
                 branch: None,
                 tags: Vec::new(),
                 latest_reply_preview: None,
+                next_turn_target: None,
                 quoted_from: None,
                 comparison_group_id: None,
                 read_only: false,

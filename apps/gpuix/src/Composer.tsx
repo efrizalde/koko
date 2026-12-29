@@ -124,6 +124,7 @@ import { fullscreenLayerOpen } from './shell/fullscreenLayer.ts'
 import { clearQuoteSelection, closeMessageMenu, getMessageMenu, getQuoteSelection } from './transcript/quoteSelection.ts'
 import { closeFind, getFind } from './find/store.ts'
 import { composerEscapeAction } from './composer/escapeStop.ts'
+import { composerSingleRow } from './composer/singleRow.ts'
 import { chordCaps, chordMatches, commandChord, customChordClaim, isCustomized, useCommandChord } from './nav/keybindings.ts'
 import { effortKeyAllowed, effortRange, stepEffort } from './composer/effortStep.ts'
 import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type StopPending } from '../../../packages/koko-client/src/stopPending.ts'
@@ -139,6 +140,8 @@ import { Button } from './kit/Button.tsx'
 import { TrayFrame } from './composer/Tray.tsx'
 import { AsideStack } from './aside/AsideStack.tsx'
 import { askAside, parseAside } from './aside/store.ts'
+import { parseSwarmBoardCommand } from '../../../packages/koko-client/src/swarm.ts'
+import { openSwarmPanel } from './dock/store.ts'
 import { G } from './composer/glyphs.ts'
 import { muted, pickerMenuOpen, PickerItem, PickerLabel, PickerMenu } from './composer/Menu.tsx'
 import { effectiveSteer, RunningControls } from './composer/DeliveryPicker.tsx'
@@ -1401,11 +1404,50 @@ export function ComposerView(input: ComposerViewProps) {
   const stashEntries = useStashes()
   const stashChord = useCommandChord('stash-draft')
   const steerChord = useCommandChord('steer-or-send-and-advance')
-  const registerModelPicker = useCallback(
-    (open: () => void) => (props.currentThreadId ? registerThreadModelPicker(props.currentThreadId, open) : undefined),
-    [props.currentThreadId],
-  )
+  // Single-row started chat (#292): the footer stands down while the draft
+  // fits on one line (`composer/singleRow.ts`). A failed-turn action can
+  // still ask for the model picker while the footer is down: pin the footer
+  // back on screen, then open the picker once it registers. Closing the
+  // picker unpins, so the composer settles back to one row.
+  const [footerPinned, setFooterPinned] = useState(false)
+  const singleRowHeld = useRef(false)
+  const modelPickerOpen = useRef<(() => void) | null>(null)
+  const openModelPickerWhenReady = useRef(false)
+  const registerModelPicker = useCallback((open: () => void) => {
+    modelPickerOpen.current = open
+    if (openModelPickerWhenReady.current) {
+      openModelPickerWhenReady.current = false
+      queueMicrotask(open)
+    }
+    return () => { if (modelPickerOpen.current === open) modelPickerOpen.current = null }
+  }, [])
+  useEffect(() => {
+    if (!props.currentThreadId) return
+    return registerThreadModelPicker(props.currentThreadId, () => {
+      if (modelPickerOpen.current) modelPickerOpen.current()
+      else {
+        openModelPickerWhenReady.current = true
+        setFooterPinned(true)
+        // A picker that cannot register (nothing to pick) must not pin the footer forever.
+        setTimeout(() => {
+          if (openModelPickerWhenReady.current) { openModelPickerWhenReady.current = false; setFooterPinned(false) }
+        }, 1000)
+      }
+    })
+  }, [props.currentThreadId])
   const editor = useRef<PublicInstance | null>(null)
+  // Visual lines in the editor, from its laid-out height. The footer stands
+  // down at one line and returns when the draft wraps or gains a newline.
+  const [editorLines, setEditorLines] = useState(1)
+  useEffect(() => {
+    const id = editor.current?.id
+    if (id == null) return
+    return observeElementBounds(renderer, { id }, (event) => {
+      if (!event.rect) return
+      const lines = Math.max(1, Math.round(event.rect.height / LINE_HEIGHT))
+      setEditorLines((old) => (old === lines ? old : lines))
+    })
+  }, [renderer])
   const tokenEditor = useRef<TokenTextareaHandle>(null)
   const card = useRef<PublicInstance | null>(null)
   // The completion list is as wide as the card. A layout observer feeds it: a synchronous bounds read returns nothing off macOS.
@@ -2094,6 +2136,16 @@ export function ComposerView(input: ComposerViewProps) {
         return
       }
     }
+    // A typed /swarm board opens the native Swarm panel without sending a message.
+    // Any `/swarm <prompt>` text passes straight through to Antigravity.
+    if (props.thread && props.thread.provider.kind === 'antigravity' && parseSwarmBoardCommand(text) && !attachments.length && !quotes.length) {
+      setText('')
+      textNow.current = ''
+      drafts.drop(props.draftKey)
+      completion.reset()
+      openSwarmPanel(props.thread.id, machineOfThreadId(props.thread.id))
+      return
+    }
     // A typed /btw asks a helper model beside the running turn; the agent never sees it.
     const aside = props.onAside && !editingQueuedRef.current && !attachments.length && !quotes.length ? parseAside(text) : null
     if (aside !== null && props.onAside) {
@@ -2741,6 +2793,8 @@ export function ComposerView(input: ComposerViewProps) {
     loadPickerRefusals: props.loadPickerRefusals,
     registerModelPicker,
     openChange: (open) => {
+      // A picker opened by pinning the footer back (#292) unpins on close.
+      if (!open) setFooterPinned(false)
       // Self-heal a stale catalog without re-probing on every open.
       if (!open || (!canReload && !canPickProvider) || Date.now() - lastModelRefresh.current < 60_000) return
       lastModelRefresh.current = Date.now()
@@ -2968,6 +3022,32 @@ export function ComposerView(input: ComposerViewProps) {
     // 'stopping': consumed above, no second interrupt.
   }
 
+  // The footer stands down only in a started chat with a one-line draft and
+  // nothing held above or under the editor (#292). While IME composition is
+  // marked, the current state holds, so the layout never moves under a
+  // composition. Queue and request notices above the composer are outside
+  // this state and stay visible either way.
+  const singleRowWanted = composerSingleRow({
+    started: !!props.currentThreadId,
+    launch: !!props.launch,
+    chatOnly: !!props.chatOnly,
+    legacy,
+    lines: editorLines,
+    hasNewline: text.includes('\n'),
+    attachments: attachments.length > 0,
+    quotes: quotes.length > 0,
+    notices: notices.length > 0,
+    message: !!feedback || !!error,
+    editingQueued: !!editingQueued,
+    stashOpen: stashOpen && stashEntries.length > 0,
+    secretCaught: !!secretCatch,
+    elevatedMode: mode === 'auto' || mode === 'full-access'
+      || (!!props.interactionMode && props.interactionMode !== 'default'),
+    footerPinned,
+  })
+  if (!selection.composing) singleRowHeld.current = singleRowWanted
+  const singleRow = singleRowHeld.current
+
   const addControl = <ComposerAdd machines={machines} empty={empty} readOnly={!!props.readOnly} stashCount={stashEntries.length} actionsRef={footerActionsRef} />
   const submitControl = <ComposerSubmit chatOnly={!!props.chatOnly} stopping={stopping} showLabel={cardWidth == null || cardWidth >= (legacy ? 620 : 360)} running={!!running} palConsultationsRunning={!!props.palConsultationsRunning} starting={!!props.starting} sending={sending} canSteer={props.canSteer}
     steering={steering} deliveryMode={deliveryMode} canSend={canSend} disabledReason={disabledReason}
@@ -3040,12 +3120,12 @@ export function ComposerView(input: ComposerViewProps) {
         <div testId="composer-editor" backdrop={legacy && !props.chatOnly ? undefined : surface.editor} style={{
           position: 'relative', display: 'flex', flexDirection: 'column', width: '100%',
           borderTopLeftRadius: COMPOSER_RADIUS, borderTopRightRadius: COMPOSER_RADIUS,
-          borderBottomLeftRadius: COMPOSER_RADIUS, borderBottomRightRadius: surface.attached && !props.chatOnly ? 0 : COMPOSER_RADIUS,
-          ...((props.chatOnly || (!legacy && !surface.attached)) && { borderWidth: 1, borderColor: t.border }),
+          borderBottomLeftRadius: COMPOSER_RADIUS, borderBottomRightRadius: surface.attached && !props.chatOnly && !singleRow ? 0 : COMPOSER_RADIUS,
+          ...((props.chatOnly || singleRow || (!legacy && !surface.attached)) && { borderWidth: 1, borderColor: t.border }),
           backgroundColor: legacy && !props.chatOnly ? undefined : surface.fill,
           ...(props.chatOnly && props.readOnly ? { opacity: 0.5, pointerEvents: 'none' as const } : {}),
         }}>
-          {surface.attached && !props.chatOnly && <EditorTop size={COMPOSER_RADIUS} border={t.border} />}
+          {surface.attached && !props.chatOnly && !singleRow && <EditorTop size={COMPOSER_RADIUS} border={t.border} />}
           {completion.menu(cardWidth)}
           {/* `dragOver && border-[color:var(--color-border-focus)]` with the card's `transition-colors duration-200`. */}
           <DropHighlight over={dragOver || threadDropHover} radius={legacy ? radius : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
@@ -3125,9 +3205,7 @@ export function ComposerView(input: ComposerViewProps) {
                         // A card waiting for a pause (`requests/typingGuard.ts`) starts its idle window over.
                         noteKeystroke()
                         setText(next)
-                        if (inserted && links.length) {
-                          for (const link of [...links].reverse()) completion.insertThreadChip(link, [inserted.start + link.start, inserted.start + link.end])
-                        }
+                        if (inserted && links.length) completion.insertThreadLinks(next, inserted.start, links)
                       }
                     }
                     if (error) setError(null)
@@ -3253,6 +3331,8 @@ export function ComposerView(input: ComposerViewProps) {
                   </ContextMenu>
                 )}
               </div>
+              {/* The queue and task toggle rides in the single row, so queued follow-ups stay reachable while the footer is down. */}
+              {singleRow && <FooterActivity />}
               {(!legacy || props.chatOnly) && submitControl}
             </div>
             {editingQueued && (
@@ -3275,7 +3355,7 @@ export function ComposerView(input: ComposerViewProps) {
             )}
           </div>
         </div>
-        {!props.chatOnly && (
+        {!props.chatOnly && !singleRow && (
         <ComposerFooter
           legacyControls={legacy ? { add: addControl, submit: submitControl } : undefined}
           attached={surface.attached}

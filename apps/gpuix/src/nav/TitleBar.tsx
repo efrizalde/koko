@@ -29,7 +29,9 @@ import { formatTokens, ROTATION_COPY } from '../../../../packages/koko-client/sr
 import { SettingsBreadcrumb } from '../settings/Breadcrumb.tsx'
 import { EnvironmentTrigger } from '../environment/Panel.tsx'
 import { ISLAND } from '../MatrixLoader.tsx'
-import { toggleDock, useDock } from '../dock/store.ts'
+import { openSwarmPanel, toggleDock, useDock } from '../dock/store.ts'
+import { useSwarm } from '../dock/swarmStore.ts'
+import { swarmChipLabel, swarmHasWorking } from '../../../../packages/koko-client/src/swarm.ts'
 import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
 import { memo, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useEditMenu } from '../kit/EditMenu.tsx'
@@ -39,6 +41,9 @@ import { subagentPhase, subagentTypeLabel } from '../../../../packages/koko-clie
 import { THREAD_GOAL_FEATURE, WORKTREE_MERGE_FEATURE, type Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
+import { useControls } from '../kit/controls.ts'
+import { WorkingGlyph } from '../kit/Working.tsx'
+import { Shimmer } from '../transcript/motion.tsx'
 import { loadProviders } from './live.ts'
 import { useAddProject } from '../sidebar/rows.tsx'
 import { UI_ZOOM_STEPS, availableSteps, resetZoom, useUiZoom, zoomIn, zoomOut } from '../shell/uiZoom.ts'
@@ -376,6 +381,35 @@ function openGoal(thread: Thread) {
  * the one control that opens the editor; the menu item below is the entry
  * point when there is no chip to click.
  */
+function SwarmChip({ thread }: { thread: Thread }) {
+  const t = useTheme()
+  const c = useControls()
+  const { swarm } = useSwarm(thread)
+  const chord = useCommandChord('toggle-swarm')
+  if (!swarm) return null
+  const working = swarmHasWorking(swarm)
+  const label = swarmChipLabel(swarm)
+  const tip = chord ? `Open Swarm board (${chordCaps(chord).join('')})` : 'Open Swarm board'
+  return (
+    <Tip label={tip} side="bottom">
+      <div style={{ display: 'flex', minWidth: 0, flexShrink: 0, pointerEvents: 'auto' }}>
+        <HeaderChip testId="header-swarm" onClick={() => openSwarmPanel(thread.id, (thread as StateThread).machineId)}>
+          {working && <WorkingGlyph size={10} color={c.accent} />}
+          <SwapOnChange active={label}>
+            {working ? (
+              <Shimmer text={label} color={c.accentFg} size={12} lineHeight={16} />
+            ) : (
+              <Label color={t.textSecondary} size={12} truncate>
+                {label}
+              </Label>
+            )}
+          </SwapOnChange>
+        </HeaderChip>
+      </div>
+    </Tip>
+  )
+}
+
 function GoalChip({ thread }: { thread: Thread }) {
   const t = useTheme()
   const goal = useApp((s) => (s.open.thread?.id === thread.id ? s.open.goal : null))
@@ -557,6 +591,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
             )}
             {!inSplit && !strip && <MachinePill machineId={(thread as StateThread).machineId} testId="header-machine" />}
             {size === 'md' && !inSplit && <ThreadContextChips thread={thread} />}
+            {size === 'md' && !inSplit && thread.provider.kind === 'antigravity' && <SwarmChip thread={thread} />}
             {size === 'md' && !inSplit && !thread.subagent && <GoalChip thread={thread} />}
             {thread.coordinator_project_id && size === 'md' && !inSplit && (
               <Label color={muted(t, 0.6)} size={10} weight={500} style={{ flexShrink: 0 }}>

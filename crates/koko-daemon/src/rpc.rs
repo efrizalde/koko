@@ -147,6 +147,7 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     features.push(koko_protocol::features::WORKTREE_MERGE_V1.to_string());
                     features.push(koko_protocol::features::COMMAND_ID_V1.to_string());
                     features.push(koko_protocol::features::THREAD_GOAL_V1.to_string());
+                    features.push(koko_protocol::features::THREAD_SWARM_V1.to_string());
                     features.push(koko_protocol::features::THREAD_PAL_MENTIONS_V1.to_string());
                     features
                 },
@@ -1024,6 +1025,11 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             state.orchestrator.clear_thread_goal(p).map_err(bad)?;
             ok(Empty {})
+        }
+        ThreadsSwarmGet::NAME => {
+            let p: ThreadsSwarmGetParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.thread_swarm_get(p).await.map_err(internal)?)
         }
         ThreadRecapGet::NAME => {
             let p: ThreadsInterruptParams = parse(params)?;
@@ -3924,6 +3930,7 @@ fn threads_list(state: &AppState, principal: &crate::auth::Principal, p: Threads
         pending_child_request: child_pending.get(id).copied(),
     }));
     state.store.fill_reply_previews(&mut threads).map_err(internal)?;
+    state.orchestrator.fill_next_turn_targets(&mut threads);
     let mut archived = if p.parent_thread_id.is_none() && !p.include_archived {
         state
             .store
@@ -4001,6 +4008,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
     let as_of_seq = if through_seq < thread.last_seq { as_of_seq.min(through_seq) } else { as_of_seq };
     thread.last_seq = through_seq;
     state.store.fill_reply_previews(std::slice::from_mut(&mut thread)).map_err(internal)?;
+    state.orchestrator.fill_next_turn_targets(std::slice::from_mut(&mut thread));
     let id = p.thread_id;
     let projection = state.thread_projections.transcript(state.store.clone(), id, through_seq).await.map_err(internal)?;
     let (transcript, next_before_seq) = match p.page_budget {

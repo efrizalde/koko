@@ -24,6 +24,15 @@ test('the recap tab is a singleton that persists and reopens focused', () => {
   expect(closeIn(g, 'recap').active).toBe(CHAT)
 })
 
+test('the swarm tab is a singleton that persists and reopens focused', () => {
+  let g = openIn(chatGroup(), { kind: 'swarm' })
+  g = openIn(g, { kind: 'swarm' })
+  expect(keys(g)).toEqual([CHAT, 'swarm'])
+  expect(g.active).toBe('swarm')
+  expect(readGroup(JSON.parse(JSON.stringify(g)))?.tabs).toEqual(g.tabs)
+  expect(closeIn(g, 'swarm').active).toBe(CHAT)
+})
+
 test('a preview tab is replaced by the next preview open and kept by a permanent one', () => {
   let g = openIn(chatGroup(), file('a.ts'), true)
   expect(g.preview).toBe('file:project:a.ts')

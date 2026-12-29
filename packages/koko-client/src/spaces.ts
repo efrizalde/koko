@@ -1,6 +1,6 @@
 // Spaces group projects (work, personal…). Pure helpers and copy shared by the
 // clients; the active space is client state, the daemon only stores the groups.
-import { firstGrapheme } from "./text.ts";
+import { firstGrapheme, graphemePrefix } from "./text.ts";
 import { isFreeChatProject, type Project, type ProjectId, type Space, type SpaceColor, type SpaceId } from "./types.ts";
 
 /** Swatches in the order a new space picks its default colour. */
@@ -24,15 +24,17 @@ const STARTS_WITH_LETTER_OR_NUMBER = /^[\p{L}\p{N}]/u;
 /**
  * The tile text for a name: `Side Projects` → `SP`, `Work` → `W`. Words that do
  * not start with a letter or number (emoji, punctuation) are skipped; `''` when
- * none is left, which the tile draws as a star.
+ * none is left, which the tile draws as a star. `limit` caps the initials a
+ * small tile shows, cut on a grapheme boundary so an accented or astral
+ * initial stays whole.
  */
-export function spaceInitials(name: string): string {
+export function spaceInitials(name: string, limit = 2): string {
   const words = name
     .trim()
     .split(WORD_BREAKS)
     .map(firstGrapheme)
     .filter((grapheme) => STARTS_WITH_LETTER_OR_NUMBER.test(grapheme));
-  return words.slice(0, 2).join("").toLocaleUpperCase();
+  return graphemePrefix(words.slice(0, 2).join("").toLocaleUpperCase(), limit);
 }
 
 /** The space a project is in; null for free chat or a project this client does not know. */
