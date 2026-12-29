@@ -242,6 +242,8 @@ expression: scopes
   - "orchestration:operate"
 - - threads.goal.clear
   - "orchestration:operate"
+- - threads.swarm.get
+  - "orchestration:read"
 - - threads.recap.get
   - "orchestration:read"
 - - threads.recap.generate

@@ -69,6 +69,7 @@ fn thread(p: &Project) -> Thread {
         branch: None,
         tags: Vec::new(),
         latest_reply_preview: None,
+        next_turn_target: None,
         quoted_from: None,
         read_only: false,
         subagent: None,

@@ -55,7 +55,7 @@ import {
   chipInsertionEdit,
   COMPOSER_TRIGGER_AFTER,
   createComposerMentionReference,
-  insideFencedCode,
+  fencedCodeRanges,
   skillTriggerAt,
   createComposerPullReference,
   pullReferenceIdentity,
@@ -65,7 +65,7 @@ import {
   convertTypedSlashSkills,
   type AttachmentReference,
 } from '../../../../packages/koko-client/src/composerTokens.ts'
-import { createComposerThreadReference, threadAgeLabel, threadAgentLabel, type ComposerThreadReference, type PastedThreadLink } from '../../../../packages/koko-client/src/threadReferences.ts'
+import { createComposerThreadReference, threadAgeLabel, threadAgentLabel, threadReferenceLabel, type ComposerThreadReference, type PastedThreadLink } from '../../../../packages/koko-client/src/threadReferences.ts'
 import { isChildThread } from '../../../../packages/koko-client/src/subagents.ts'
 import { skillSourceLabel, uniqueSkills } from '../../../../packages/koko-client/src/skillSources.ts'
 import { agentCommandSkills } from '../../../../packages/koko-client/src/nativeCommands.ts'
@@ -890,41 +890,44 @@ export function useCompletion({
     setMentionRefs(list => [...list.filter(r => r.part.path !== part.path && r.token !== token), reference])
     return mentionReference(reference)
   }
-  /**
-   * Insert a thread chip over `range` (a paste or drop), or at the caret.
-   * The thread comes from the live list when it is there; a pasted link to a
-   * thread this client cannot see still chips, carrying the link's snapshot.
-   */
-  const insertThreadChip = (target: Thread | PastedThreadLink, range?: readonly [number, number]): boolean => {
-    const [start, end] = range ?? [caret, caret]
-    // A link pasted inside a fenced code block is sample text; it stays literal instead of chipping.
-    if (range && insideFencedCode(text, start, end)) return false
-    const state = getState()
-    const thread = 'provider' in target ? target : state.threads.find((th) => th.id === target.threadId && (!target.machineId || (th as { machineId?: string }).machineId === target.machineId || !(th as { machineId?: string }).machineId))
-    const project = thread ? state.projects.find((p) => p.id === thread.project_id) : undefined
-    const reference = thread
-      ? createComposerThreadReference(thread, threadRefs, project?.name ?? 'Free chat')
-      : (() => {
-          const link = target as PastedThreadLink
-          const part = {
-            type: 'thread_reference' as const,
-            thread_id: link.threadId,
-            title: link.title || 'Untitled thread',
-            ...(link.agent ? { agent: link.agent } : {}),
-            ...(link.folder ? { folder: link.folder } : {}),
-          }
-          const used = new Set(threadRefs.map((r) => r.token))
-          let token = `@"${part.title.replace(/\s+/g, ' ').trim() || 'Untitled thread'}"`
-          let index = 2
-          while (used.has(token)) token = `@"${part.title} (${index++})"`
-          return { token, part }
-        })()
+  /** Insert a dropped thread's chip at the caret. */
+  const insertThreadChip = (thread: Thread): boolean => {
+    const project = getState().projects.find((p) => p.id === thread.project_id)
+    const reference = createComposerThreadReference(thread, threadRefs, project?.name ?? 'Free chat')
     const token = `${reference.token} `
-    const fenced = chipInsertionEdit(text, start, end, token)
-    const done = fenced
-      ? edit ? edit(fenced.start, fenced.end, fenced.replacement, [threadReference(reference)]) : (setText(`${text.slice(0, fenced.start)}${fenced.replacement}${text.slice(fenced.end)}`), true)
-      : edit ? edit(start, end, token, [threadReference(reference)]) : (setText(`${text.slice(0, start)}${token}${text.slice(end)}`), true)
+    const { start, end, replacement } = chipInsertionEdit(text, caret, caret, token) ?? { start: caret, end: caret, replacement: token }
+    const done = edit ? edit(start, end, replacement, [threadReference(reference)]) : (setText(`${text.slice(0, start)}${replacement}${text.slice(end)}`), true)
     if (done) setThreadRefs((list) => [...list.filter((r) => r.part.thread_id !== reference.part.thread_id), reference])
+    return done
+  }
+  /**
+   * Replace the thread links pasted into `value` at `offset` with their chips, all in one edit. `value` is the text with
+   * the paste in it, which this render's `text` does not hold yet. The thread comes from the live list when it is there;
+   * a link to a thread this client cannot see still chips, carrying the link's snapshot.
+   */
+  const insertThreadLinks = (value: string, offset: number, links: readonly PastedThreadLink[]): boolean => {
+    const state = getState(), fences = fencedCodeRanges(value)
+    const known = [...threadRefs]
+    let start = -1, end = -1, replacement = ''
+    for (const link of links) {
+      const from = offset + link.start, to = offset + link.end
+      // A link pasted inside a fenced code block is sample text; it stays literal instead of chipping.
+      if (fences.some((fence) => from < fence.end && to > fence.start)) continue
+      const thread = state.threads.find((th) => th.id === link.threadId && (!link.machineId || (th as { machineId?: string }).machineId === link.machineId || !(th as { machineId?: string }).machineId))
+      const project = thread ? state.projects.find((p) => p.id === thread.project_id)?.name ?? 'Free chat' : undefined
+      let reference = createComposerThreadReference(thread ?? { id: link.threadId, title: link.title ?? '', project_id: '' }, known, project)
+      if (!known.includes(reference)) {
+        if (!thread) reference = { token: reference.token, part: { type: 'thread_reference', thread_id: link.threadId, title: threadReferenceLabel({ title: link.title ?? '' }), ...(link.agent ? { agent: link.agent } : {}), ...(link.folder ? { folder: link.folder } : {}) } }
+        known.push(reference)
+      }
+      replacement += `${start < 0 ? '' : value.slice(end, from)}${reference.token} `
+      if (start < 0) start = from
+      end = to
+    }
+    if (start < 0) return false
+    const added = known.slice(threadRefs.length)
+    const done = edit ? edit(start, end, replacement, added.map(threadReference)) : (setText(`${value.slice(0, start)}${replacement}${value.slice(end)}`), true)
+    if (done && added.length) setThreadRefs((list) => [...list.filter((r) => !added.some((next) => next.part.thread_id === r.part.thread_id)), ...added])
     return done
   }
   /** Insert folder chips at the caret in one edit (dropped folders, or ones picked from the attach menu). */
@@ -991,7 +994,7 @@ export function useCompletion({
   const tokens = useMemo(() => references.length ? references.filter(r => text.includes(r.token)) : NO_TOKENS, [references, text])
   // `open` needs rows (the stray-typing and held-card guards); `menuOpen` is the
   // list on screen even empty, which Escape still dismisses first (#735).
-  return { menu, onKey, buildParts, reset, snapshot, restore, addChip, insertThreadChip, insertFolderChips, tokens, open: open && items.length > 0, menuOpen: open, insertingSkillText: skillText !== null }
+  return { menu, onKey, buildParts, reset, snapshot, restore, addChip, insertThreadChip, insertThreadLinks, insertFolderChips, tokens, open: open && items.length > 0, menuOpen: open, insertingSkillText: skillText !== null }
 }
 
 const EMPTY_THREADS: Thread[] = []

@@ -7,11 +7,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useWindowSize } from '@gpuix/react'
 import type { PaintTransformProps } from '@gpuix/native/host'
 import { releasePresentation } from '@/lib/releaseNotes'
-import { glyph, identityGlyph, Icon } from '../icons.tsx'
+import { glyph, identityGlyph, Icon, ICONS } from '../icons.tsx'
 import { Dialog, Tip, muted } from '../nav/overlay.tsx'
-import { PopupLayer, surfaceShadow } from '../composer/Menu.tsx'
+import { popoverStyle, PopupLayer, surfaceShadow } from '../composer/Menu.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { Button } from '../kit/Button.tsx'
+import { withAlpha } from '../kit/Switch.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { cachedMarkdownTheme } from '../transcript/kit.tsx'
 import { openUrl } from '../pulls/PrStates.tsx'
@@ -20,6 +21,9 @@ import { CARD, HarnessUpdateRow, idleKinds, UpdateCapsule, UpdateListRow, Update
 import { MenuItem } from '../nav/overlay.tsx'
 import { useControls } from '../kit/controls.ts'
 import type { Theme } from '../theme.ts'
+import { getClient, useApp } from '../state.ts'
+import { activeEnvironment } from '../shell/environment.ts'
+import { compareVersions } from '../shell/platform.ts'
 import { railName } from '../harnessUpdates/model.ts'
 import { updateHarnesses, useUpdateRows } from '../harnessUpdates/store.tsx'
 import { canCheckForUpdates, closeUpdateDetails, dismissUpdateAnnouncement, downloadAppUpdate, installAppUpdate, manualUpdateText, openUpdateDetails, remindUpdateTomorrow, useAppUpdate } from './update.ts'
@@ -105,6 +109,43 @@ function UpdateAllButton({ disabled, onClick }: { disabled: boolean; onClick: ()
     paintTransform={pressTransform(!disabled, 0.96, 0.15, 0.15)}
     style={{ display: 'flex', alignItems: 'center', height: 24, paddingLeft: 6, paddingRight: 6, borderRadius: 6, cursor: disabled ? 'default' : 'pointer', ...(disabled ? {} : { hover: { backgroundColor: c.acc(0.1) }, focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }) }}>
     <Label color={disabled ? t.textTertiary : c.accentFg} size={13} lineHeight={18} weight={500} style={{ pointerEvents: 'none' }}>Update All</Label>
+  </div>
+}
+
+function useDaemonWarning() {
+  const desktop = useAppUpdate(s => s.appVersion)
+  const running = useApp(s => s.status === 'open' ? getClient()?.info?.version : null)
+  if (!desktop || !running || activeEnvironment().id !== 'local' || process.env.KOKO_URL) return null
+  try {
+    if (compareVersions(running, desktop) >= 0) return null
+  } catch {
+    return null // A development build may not have a release version.
+  }
+  return `Daemon v${running.replace(/^v/, '')} needs a restart to match Koko v${desktop.replace(/^v/, '')}.`
+}
+
+export function RailDaemonWarning() {
+  const t = useTheme()
+  const warning = useDaemonWarning()
+  const [open, setOpen] = useState(false)
+  const pressedWhileOpen = useRef(false)
+  if (!warning) {
+    if (open) setOpen(false)
+    return null
+  }
+  return <div style={{ display: 'flex', position: 'relative' }}>
+    <Tip label={warning} side="right" sideOffset={6} size={36} disabled={open}>
+      <IconButton testId="rail-daemon-warning" icon={ICONS.alert} color={t.warning} glyph={19} label={warning} expanded={open}
+        onMouseDown={() => { pressedWhileOpen.current = open }}
+        onClick={() => { setOpen(!open && !pressedWhileOpen.current); pressedWhileOpen.current = false }}
+        style={{ width: 36, height: 36, borderRadius: 10, backgroundColor: withAlpha(t.warning, 0.14), hover: { backgroundColor: withAlpha(t.warning, 0.22) } }} />
+    </Tip>
+    {open && <PopupLayer side="right" align="end" sideOffset={10} tabIndex={0} autoFocus testId="rail-daemon-details"
+      onMouseDownOutside={() => setOpen(false)} onKeyDown={e => { if (e.key === 'escape') setOpen(false) }}
+      style={{ ...popoverStyle(t), display: 'flex', flexDirection: 'column', width: 300, padding: 14, gap: 6 }}>
+      <Label color={t.text} size={13} lineHeight={18} weight={600} style={{ whiteSpace: 'normal' }}>{warning}</Label>
+      <Label color={t.textSecondary} size={13} lineHeight={18} style={{ whiteSpace: 'normal' }}>Koko retries automatically after 30 seconds of idle time. Open terminals, running tasks, queued messages and sign-ins keep the daemon busy.</Label>
+    </PopupLayer>}
   </div>
 }
 

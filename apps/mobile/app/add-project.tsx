@@ -14,7 +14,7 @@ import { supportsProjectRoots } from "../../../packages/koko-client/src/projectR
 import { PROJECT_ROOTS_MAX } from "../../../packages/koko-client/src/types";
 import { CloneProjectForm } from "../src/features/CloneProjectForm";
 import { FolderBrowser } from "../src/features/FolderBrowser";
-import { supportsProjectClone } from "../../../packages/koko-client/src/projectClone";
+import { looksLikeRepositoryAddress, supportsProjectClone } from "../../../packages/koko-client/src/projectClone";
 import { setDraft } from "../src/state/draft";
 import { folderName, newProjectPickLabel, restFolders, toggleFolder } from "../src/state/folderSelection";
 import { candidateDetail, toggleCandidate } from "../src/state/groups";
@@ -66,11 +66,16 @@ function useBrowse(target: MachineId | undefined) {
 }
 
 export default function AddProject() {
-  const { projectId } = useLocalSearchParams<{ projectId?: string }>();
+  const { projectId, clone: cloneParam } = useLocalSearchParams<{ projectId?: string; clone?: string }>();
   // Every machine's projects: the computer the phone is at may be away (#245).
   const lists = useLists(null);
   const group = projectId ? lists.projects.find((p) => p.id === projectId) : undefined;
-  const [kind, setKind] = useState<Kind>(projectId ? "group" : "single");
+  // Clone shows when the computer the phone is at clones by address (#461); another machine is checked on start.
+  const clone = supportsProjectClone(machineClient(undefined)?.info?.features);
+  // A prompt link naming a missing repo offers Clone (#45): land on the
+  // clone form with its address prefilled for review, never started.
+  const cloneAddress = clone && cloneParam && looksLikeRepositoryAddress(cloneParam) ? cloneParam : undefined;
+  const [kind, setKind] = useState<Kind>(projectId ? "group" : cloneAddress ? "clone" : "single");
   const groups = supportsGroupProjects();
   if (projectId)
     return (
@@ -85,19 +90,17 @@ export default function AddProject() {
         )}
       </>
     );
-  // Clone shows when the computer the phone is at clones by address (#461); another machine is checked on start.
-  const clone = supportsProjectClone(machineClient(undefined)?.info?.features);
   const options: { value: Kind; label: string }[] = [
     { value: "single", label: "One repository" },
     ...(groups ? [{ value: "group" as const, label: "Group of repositories" }] : []),
     ...(clone ? [{ value: "clone" as const, label: "Clone" }] : []),
   ];
   const picker = options.length > 1 ? <Segmented label="Project type" value={kind} onChange={setKind} options={options} /> : null;
-  return <NewProject kind={kind} picker={picker} />;
+  return <NewProject kind={kind} picker={picker} cloneAddress={cloneAddress} />;
 }
 
 /** A new project goes on the machine picked here: the computer the phone is at, or another live one while it is away. */
-function NewProject({ kind, picker }: { kind: Kind; picker: React.ReactNode }) {
+function NewProject({ kind, picker, cloneAddress }: { kind: Kind; picker: React.ReactNode; cloneAddress?: string }) {
   const { choice, pick } = useMachineChoice();
   const target = choiceTarget(choice);
   const where = choice?.name ?? "your computer";
@@ -110,7 +113,7 @@ function NewProject({ kind, picker }: { kind: Kind; picker: React.ReactNode }) {
     </>
   ) : picker;
   // Another machine starts over: its folders and repositories are its own.
-  if (kind === "clone") return <CloneProjectForm key={target ?? "here"} header={header} target={target} where={where} />;
+  if (kind === "clone") return <CloneProjectForm key={target ?? "here"} header={header} target={target} where={where} initialUrl={cloneAddress} />;
   return kind === "group"
     ? <GroupForm key={target ?? "here"} header={header} target={target} where={where} />
     : <SingleForm key={target ?? "here"} header={header} target={target} where={where} />;

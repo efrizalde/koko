@@ -428,7 +428,9 @@ fn effective_scope(path: &Path, fallback: SkillScope) -> SkillScope {
 
 pub(crate) fn parse_frontmatter(contents: &str) -> Frontmatter {
     let mut result = Frontmatter { user_invocable: true, ..Frontmatter::default() };
-    let normalized = contents.replace("\r\n", "\n");
+    // Windows editors save a byte order mark at the head of the file. It is not part of the
+    // frontmatter, and keeping it would hide the name, description, and user-invocable flag.
+    let normalized = contents.strip_prefix('\u{feff}').unwrap_or(contents).replace("\r\n", "\n");
     let Some(rest) = normalized.strip_prefix("---\n") else { return result };
     let Some((frontmatter, _)) = rest.split_once("\n---") else { return result };
     let lines: Vec<&str> = frontmatter.lines().collect();
@@ -955,6 +957,15 @@ mod tests {
         assert_eq!(parsed.display_name.as_deref(), Some("Better UI"));
         assert_eq!(parsed.description.as_deref(), Some("Make dense interfaces easier to scan."));
         assert!(parsed.user_invocable);
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_hide_skill_frontmatter() {
+        let parsed =
+            parse_frontmatter("\u{feff}---\r\nname: Quiet Skill\r\ndescription: Internal only\r\nuser-invocable: false\r\n---\r\nBody");
+        assert_eq!(parsed.display_name.as_deref(), Some("Quiet Skill"));
+        assert_eq!(parsed.description.as_deref(), Some("Internal only"));
+        assert!(!parsed.user_invocable);
     }
 
     #[test]

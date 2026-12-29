@@ -5,7 +5,7 @@ import type { PalModel, ProviderInstance } from '../../../../packages/koko-clien
 import { findModel, modelQualifier, selectorEffort, triggerTraits } from '../../../../packages/koko-client/src/models.ts'
 import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
 import { accountLead, ModelPicker, ModelTriggerLabel } from '../composer/ModelPicker.tsx'
-import { ensureLoaded, loadProviders, useComposer } from '../composer/store.ts'
+import { ensureLoaded, getData, loadProviders, useComposer } from '../composer/store.ts'
 import { Icon } from '../icons.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { withAlpha } from '../kit/Switch.tsx'
@@ -14,17 +14,30 @@ import { N } from '../nav/glyphs.ts'
 import { raisedFill, raisedRim, useGlass } from '../platform/glass.ts'
 import { agentLabel, modelAfterAgentPick } from '../schedules/templates.ts'
 import { useApp } from '../state.ts'
-import { ink, Label, ProviderMark, useTheme } from '../ui.tsx'
+import { ink, Label, modelLabel, ProviderMark, useTheme } from '../ui.tsx'
 
 export function hasExplicitPalModel(model: PalModel | undefined | null): boolean {
   return !!model?.provider?.kind && !!model?.model
 }
 
-export function palModelLabel(model: PalModel | undefined | null): string {
-  if (!hasExplicitPalModel(model)) return 'No model'
-  const kind = model!.provider!.kind
-  const modelText = model!.model || agentLabel(kind, PROVIDER_LABEL[kind], kind)
-  return model!.effort ? `${modelText} · ${formatEffort(model!.effort)}` : modelText
+function palModelName(id: string, display: string | undefined, kind: ProviderInstance['kind'], effort?: string | null): string {
+  if (display && display !== id) return display
+  // Antigravity stores one representative tier per family. The selected effort overrides it.
+  if (kind === 'antigravity' && effort && id.startsWith('gemini-')) {
+    id = id.replace(/-(low|medium|high|xhigh|max)$/, '')
+  }
+  return /^(gpt-|gemini-|opus$|sonnet$|haiku$)/.test(id) ? modelLabel(id).replaceAll('-', ' ') : id
+}
+
+export function palModelLabel(model: PalModel | undefined | null, providers = getData().providers): string {
+  if (!model?.provider?.kind || !model.model) return 'No model'
+  const models = providers.find((p) => p.kind === model.provider?.kind)?.models ?? []
+  const name = palModelName(model.model, findModel(models, model.model)?.display_name, model.provider.kind, model.effort)
+  return model.effort ? `${name} · ${formatEffort(model.effort)}` : name
+}
+
+export function usePalModelLabel(model: PalModel | undefined | null): string {
+  return useComposer((s) => palModelLabel(model, s.providers))
 }
 
 export function PalModelControl({
@@ -67,7 +80,7 @@ export function PalModelControl({
     ? accounts.find((a) => a.provider.kind === provider.kind && a.provider.instance === provider.instance) ?? null
     : null
   const agentName = agentLabel(provider.kind, PROVIDER_LABEL[provider.kind], provider.kind)
-  const modelName = model.model ? agentLabel(model.model, current?.display_name, agentName) : 'Choose a model'
+  const modelName = model.model ? palModelName(model.model, current?.display_name, provider.kind, effortLabel) : 'Choose a model'
   const chosen = hasExplicitPalModel(model)
 
   const qualifier = current ? modelQualifier(models, current) : null

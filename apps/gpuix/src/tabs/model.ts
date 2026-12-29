@@ -17,6 +17,8 @@ export type Tab =
   | { kind: 'review' }
   /** The thread's cached recap: a generated summary of its settled history. */
   | { kind: 'recap' }
+  /** Antigravity swarm command deck: live constellation, workstreams, board, and quick-steer. */
+  | { kind: 'swarm' }
   | { kind: 'pr'; projectId: string; number: number; repo?: string; title?: string }
   | { kind: 'note'; id: string; title?: string }
   | { kind: 'task'; id: string; title?: string }
@@ -74,7 +76,7 @@ export function normalizeTab(tab: Tab, cwd?: string | null): Tab {
 /** One string per openable thing: reopening it focuses the existing tab. */
 export function tabKey(tab: Tab): string {
   switch (tab.kind) {
-    case 'chat': case 'preview': case 'review': case 'recap': return tab.kind
+    case 'chat': case 'preview': case 'review': case 'recap': case 'swarm': return tab.kind
     case 'file': return `file:${tab.root}:${tab.path}`
     case 'diff': return `diff:${tab.path ?? '*'}`
     case 'terminal': return `terminal:${tab.id}`
@@ -281,6 +283,7 @@ const KINDS: Record<TabKind, (t: Record<string, unknown>) => boolean> = {
   preview: () => true,
   review: () => true,
   recap: () => true,
+  swarm: () => true,
   file: (t) => typeof t.path === 'string' && (t.root === 'project' || t.root === 'thread') && (t.line === undefined || Number.isInteger(t.line)),
   diff: (t) => t.path === undefined || typeof t.path === 'string',
   terminal: (t) => typeof t.id === 'string' && (t.machineId === undefined || typeof t.machineId === 'string'),

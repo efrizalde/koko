@@ -61,6 +61,9 @@ fn bounded(mut value: NetworkListSnapshot) -> NetworkListSnapshot {
             // Reviewed: the reply preview is what the title already hints at, and only member machines of the same
             // owner receive or keep it (`keep_network_data`).
             latest_reply_preview: t.latest_reply_preview,
+            // Reviewed: the pending model choice the owner already shows in
+            // thread lists; no prompt, path, or account secret.
+            next_turn_target: t.next_turn_target,
             forked_from: t.forked_from,
             // The quoted source stays on its own machine: peers get no linkage
             // to a thread they cannot open.
@@ -119,6 +122,7 @@ pub fn local(state: &AppState) -> Result<NetworkListSnapshot, RpcError> {
     });
     // Previews for the rows that fit, then bound again: they add up to 300 short lines.
     state.store.fill_reply_previews(&mut snapshot.threads).map_err(RpcError::internal)?;
+    state.orchestrator.fill_next_turn_targets(&mut snapshot.threads);
     Ok(bounded(snapshot))
 }
 

@@ -605,7 +605,13 @@ reader's text size, row cards sharing the tallest height so footers
 **Composer.** The composer is a card (desktop radius 19.2, mobile
 radius 24 plate) with the editor, a tray above it for queued follow-ups
 and attachments, and a footer of picker chips ending in a round Send
-that becomes Stop while a turn runs. Every stop path (the control,
+that becomes Stop while a turn runs. In a started desktop chat the
+footer stands down while the draft fits on one line and nothing is held
+above or under the editor, leaving a single row of attach, editor, the
+queue toggle when work is waiting, and Send or Stop. A wrapped or
+multi-line draft, attachments, quotes, a notice, an elevated permission
+mode, or a plan or debug mode brings the footer back. A new chat and
+the legacy shape keep the footer at all times. Every stop path (the control,
 Escape, a menu, a slash command) enters one pending state in that same
 control: disabled, labelled "Stopping…", repeats ignored, clearing on
 run end, failure, reconnect, or a timeout; no second control or banner

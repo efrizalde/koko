@@ -89,7 +89,13 @@ export class TurnAnnouncer {
       this.pendingSteps.delete(event.thread_id);
       return [];
     }
-    if (level === "off") return [];
+    if (level === "off" || level === "status") {
+      // A level that does not speak messages drops a held one, so lowering
+      // the level mid-turn cannot let it speak beside the next status line.
+      this.held.delete(event.thread_id);
+      this.pendingSteps.delete(event.thread_id);
+      if (level === "off") return [];
+    }
     const prefix = ctx.background ? `${ctx.title || "Thread"}: ` : "";
     const lines: string[] = [];
     // Later work proves a held message was intermediate, so it can speak.

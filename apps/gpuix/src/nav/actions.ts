@@ -44,7 +44,7 @@ function replaceThread(thread: Thread) {
   else noteConfirmedThread(thread)
   // Keep what only the listed row knows (its machine, its reply preview); a
   // reset diff layout arrives absent and must clear the remembered choice.
-  set({ threads: getState().threads.map((t) => (t.id === thread.id ? { ...t, ...thread, diff_layout: thread.diff_layout ?? null, tags: thread.tags ?? [], latest_reply_preview: thread.latest_reply_preview ?? t.latest_reply_preview } : t)) })
+  set({ threads: getState().threads.map((t) => (t.id === thread.id ? { ...t, ...thread, diff_layout: thread.diff_layout ?? null, tags: thread.tags ?? [], latest_reply_preview: thread.latest_reply_preview ?? t.latest_reply_preview, next_turn_target: thread.next_turn_target ?? t.next_turn_target } : t)) })
 }
 
 /** Rename, pin, settle, reopen, snooze, or remember a diff layout (`updateThread`; `diff_layout: null` resets to the default). */
