@@ -122,6 +122,7 @@ expression: names
 - threads.goal.get
 - threads.goal.set
 - threads.goal.clear
+- threads.swarm.get
 - threads.recap.get
 - threads.recap.generate
 - threads.aside

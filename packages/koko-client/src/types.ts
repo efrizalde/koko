@@ -5249,6 +5249,8 @@ export const SESSION_CLEAR_FEATURE = "session.clear.v1";
 export const THREAD_ASIDE_FEATURE = "thread.aside.v1";
 /** The daemon has `threads.goal.*` and the `thread_goal_updated` event (#114). */
 export const THREAD_GOAL_FEATURE = "thread.goal.v1";
+/** The daemon answers `threads.swarm.get` for Antigravity `/swarm` boards. */
+export const THREAD_SWARM_FEATURE = "threads.swarm.v1";
 /** The daemon holds a queued follow-up against dispatch while it is edited (`queue.edit_lock`). */
 export const QUEUE_EDIT_LOCK_FEATURE = "queue.edit_lock.v1";
 /** The daemon pauses queued follow-ups after a stopped, failed, or usage-limited turn (`queue.resume`, `queue.list` holds). */
@@ -8260,6 +8262,117 @@ export interface PalGroupsPlanActParams { group_id: PalGroupId; plan_id: string;
 export type PalGroupPlanStepEdit = { kind: "remove" } | { kind: "reassign"; pal_id: PalId };
 export interface PalGroupsPlanEditParams { group_id: PalGroupId; plan_id: string; position: number; edit: PalGroupPlanStepEdit }
 
+export type SwarmMemberStatus = "working" | "waiting" | "killed";
+export type SwarmFailureKind = "error" | "quota";
+export interface SwarmMemberFailure {
+  kind: SwarmFailureKind;
+  text: string;
+}
+export interface SwarmMember {
+  name: string;
+  role: string;
+  conversation_id: string;
+  thread_id?: ThreadId;
+  model?: string;
+  status: SwarmMemberStatus;
+  wake_mode?: string;
+  workspace_mode?: string;
+  steps?: number;
+  posts?: number;
+  unread?: number;
+  last_read_seq?: number;
+  last_post_seq?: number;
+  last_post_time?: string;
+  activity?: string;
+  activity_kind?: string;
+  failure?: SwarmMemberFailure;
+  channels?: string[];
+}
+export interface SwarmMessage {
+  seq: number;
+  agent: string;
+  text: string;
+  time?: string;
+  kind?: string;
+  channel: string;
+  mentions?: string[];
+  all?: boolean;
+  done?: boolean;
+}
+export interface SwarmChannel {
+  name: string;
+  topic?: string;
+  created_by?: string;
+  archived?: boolean;
+}
+export interface SwarmGoal {
+  title: string;
+  line?: string;
+}
+export interface SwarmPlanThread {
+  id: string;
+  title: string;
+  goal?: string;
+  tasks?: string[];
+}
+export interface SwarmPlan {
+  goal?: SwarmGoal;
+  tasks?: Record<string, string>;
+  threads?: SwarmPlanThread[];
+}
+export type SwarmAttentionKind = "error" | "quota" | "stuck" | "decision" | "failure" | "review" | "fyi";
+export interface SwarmAttentionItem {
+  id: string;
+  kind: SwarmAttentionKind;
+  member?: string;
+  conversation_id?: string;
+  thread_id?: ThreadId;
+  text: string;
+  detail?: string;
+  since_ms?: number;
+}
+export interface SwarmOverviewWorkstream {
+  id: string;
+  title: string;
+  owners?: string[];
+  state: string;
+  note?: string;
+}
+export interface SwarmOverviewItem {
+  id: string;
+  text: string;
+}
+export interface SwarmOverview {
+  headline?: string;
+  as_of_seq?: number;
+  phase_label?: string;
+  workstreams?: SwarmOverviewWorkstream[];
+  milestones?: SwarmOverviewItem[];
+  risks?: SwarmOverviewItem[];
+}
+export interface ThreadSwarmSnapshot {
+  id: string;
+  title: string;
+  provider: ProviderKind;
+  head?: number;
+  created_at?: string;
+  plan?: SwarmPlan;
+  overview?: SwarmOverview;
+  channels?: SwarmChannel[];
+  members?: SwarmMember[];
+  messages?: SwarmMessage[];
+  attention?: SwarmAttentionItem[];
+}
+export interface ThreadsSwarmGetParams {
+  thread_id: ThreadId;
+  etag?: string;
+}
+export interface ThreadsSwarmGetResult {
+  swarm?: ThreadSwarmSnapshot;
+  unchanged?: boolean;
+  etag?: string;
+}
+
 export interface Methods {
   "queue.add": [QueuedMessage, Record<string, never>];
   "queue.update": [QueuedMessage, Record<string, never>];
@@ -8277,6 +8390,7 @@ export interface Methods {
     ThreadGoal,
   ];
   "threads.goal.clear": [{ thread_id: ThreadId; expected_revision?: number }, Empty];
+  "threads.swarm.get": [ThreadsSwarmGetParams, ThreadsSwarmGetResult];
   "threads.recap.get": [{ thread_id: ThreadId }, ThreadRecapState];
   "threads.recap.generate": [{ thread_id: ThreadId }, ThreadRecapState];
   "threads.suggest_replies": [{ thread_id: ThreadId; provider: ProviderInstance; model: string; excerpt: string; lowercase?: boolean }, string[]];

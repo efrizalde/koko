@@ -1,0 +1,24 @@
+---
+source: crates/koko-protocol/tests/schema_snapshot.rs
+expression: schema_for!(ThreadsSwarmGetParams)
+---
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ThreadsSwarmGetParams",
+  "type": "object",
+  "properties": {
+    "thread_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "etag": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "thread_id"
+  ]
+}

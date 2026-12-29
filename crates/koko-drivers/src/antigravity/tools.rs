@@ -133,6 +133,30 @@ fn map(agy_name: &str, params: &Value) -> (String, Value) {
             put(&mut input, "prompt", text(params, &["Prompt", "Task", "Instructions", "Message", "TaskSummary"]));
             "Task".into()
         }
+        "swarm" => {
+            let action = text(params, &["action", "Action"]);
+            let is_add = action.as_deref().is_some_and(|a| a.eq_ignore_ascii_case("add"));
+            let copy_count = lookup(params, &["n", "N"]).and_then(Value::as_u64).unwrap_or(1);
+            let task_count = lookup(params, &["tasks", "Tasks"]).and_then(Value::as_array).map_or(0, Vec::len);
+            if is_add && copy_count <= 1 && task_count <= 1 {
+                input.insert("swarm_add".into(), Value::Bool(true));
+                input.insert("action".into(), Value::String("add".into()));
+                put(&mut input, "description", text(params, &["name", "Name"]).or_else(|| Some("Swarm worker".into())));
+                put(&mut input, "subagent_type", Some("swarm".into()));
+                put(&mut input, "model", text(params, &["model", "Model"]).filter(|model| !model.eq_ignore_ascii_case("inherit")));
+                put(&mut input, "prompt", text(params, &["brief", "Brief"]));
+                put(&mut input, "workspace", text(params, &["workspace", "Workspace"]));
+                "Task".into()
+            } else {
+                if let Value::Object(object) = params {
+                    input.extend(object.clone());
+                }
+                if is_add {
+                    input.insert("swarm_add".into(), Value::Bool(true));
+                }
+                "swarm".to_string()
+            }
+        }
         other => {
             if let Value::Object(object) = params {
                 input.extend(object.clone());
