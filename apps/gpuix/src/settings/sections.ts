@@ -174,6 +174,7 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('translucent-composer', 'appearance', 'composer-style', 'Translucent composer', 'blur messages scroll behind input controls glass'),
   control('tool-calls-density', 'appearance', 'transcript', 'Tool calls', 'density hide successful failed compact detailed'),
   control('event-lines', 'appearance', 'transcript', 'Event lines', 'wavy lines between turns model permission changes new session rewind important none density'),
+  control('own-message-color', 'appearance', 'transcript', 'Your message color', 'bubble own message tint color preset custom theme'),
   control('typeset-math', 'appearance', 'reading', 'Typeset math', 'latex tex formulas render source'),
   control('open-last-message', 'appearance', 'reading', 'Open at your last message', 'thread start long reply scroll position'),
   control('mask-sensitive', 'appearance', 'privacy', 'Mask sensitive details', 'hide secrets detected keys tokens emails pairing codes share record screen privacy'),
