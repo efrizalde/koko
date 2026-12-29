@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
-  activityTimes, concatList, exportArgs, exportSize, formatDuration, keyLabel, keepRanges,
+  activityTimes, concatList, exportArgs, exportSize, formatBytes, formatDuration, keyLabel, keepRanges,
   outputFrames, posterFrame, recordEvent, recordSettings, secretField, type RecordFrame,
 } from './recordTimeline.ts'
 
@@ -120,5 +120,14 @@ describe('export pieces', () => {
     expect(formatDuration(0)).toBe('0:00')
     expect(formatDuration(65_000)).toBe('1:05')
     expect(formatDuration(600_000)).toBe('10:00')
+  })
+})
+
+describe('formatBytes', () => {
+  test('a size just under the next unit promotes instead of reading 1024 of it', () => {
+    expect(formatBytes(512)).toBe('512 B')
+    expect(formatBytes(1023 * 1024)).toBe('1023 KB')
+    expect(formatBytes(1024 * 1024 - 1)).toBe('1.0 MB')
+    expect(formatBytes(1024 * 1024 * 1024 - 1)).toBe('1.0 GB')
   })
 })
