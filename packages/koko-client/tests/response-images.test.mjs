@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { imageSource, responseImages, imageSafeOutput, imageSafeValue, localImageLink, responseImageError, videoReference } from "../src/responseImages.ts"
+import { extractHtmlVideo, imageSource, responseImages, imageSafeOutput, imageSafeValue, localImageLink, responseImageError, videoReference } from "../src/responseImages.ts"
 
 test("image URLs retain machine-local paths and reject active or unknown schemes", () => {
   assert.deepEqual(imageSource("screens/first%20pass.png"), { kind: "local", value: "screens/first pass.png" })
@@ -69,4 +69,14 @@ test("a reply's image syntax names a video by its extension, local or on the web
   assert.deepEqual(videoReference("file:///work/clip.webm"), { kind: "local", value: "/work/clip.webm" })
   assert.deepEqual(videoReference("https://example.com/v/clip.mp4?x=1"), { kind: "remote", value: "https://example.com/v/clip.mp4?x=1" })
   for (const src of ["shot.png", "demo.mkv", "demo.mp4.png", "javascript:x.mp4", "data:video/mp4;base64,AAAA"]) assert.equal(videoReference(src), null, src)
+})
+
+test("an HTML video keeps an unquoted source whole, slashes included", () => {
+  assert.deepEqual(extractHtmlVideo("<video src=/clips/demo.mp4></video>"), { source: "/clips/demo.mp4", alt: "Video" })
+  assert.deepEqual(
+    extractHtmlVideo("<video poster=/img/poster.jpg src=https://example.com/v/demo.mp4></video>"),
+    { source: "https://example.com/v/demo.mp4", alt: "Video", poster: "/img/poster.jpg" },
+  )
+  assert.deepEqual(extractHtmlVideo("<video><source src=/clips/demo.webm></video>"), { source: "/clips/demo.webm", alt: "Video" })
+  assert.deepEqual(extractHtmlVideo("<video src=demo.mp4/>"), { source: "demo.mp4", alt: "Video" }, "the self-closing slash is not part of the source")
 })
