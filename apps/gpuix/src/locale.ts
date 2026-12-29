@@ -15,7 +15,10 @@ export function webKitLocale(tag: string): string {
   const [language = '', ...rest] = tag.replace(/_/g, '-').split('-')
   const region = rest.find((part) => /^[A-Za-z]{2}$|^\d{3}$/.test(part))?.toUpperCase()
   if (language.toLowerCase() === 'en' && region && !ENGLISH_REGIONS.has(region)) return 'en-GB'
-  return region ? `${language.toLowerCase()}-${region}` : language.toLowerCase()
+  // Keep the script: dropping it flips sr-Latn to Cyrillic, zh-Hant to Simplified.
+  const script = rest.find((part) => /^[A-Za-z]{4}$/.test(part))
+  const parts = [language.toLowerCase(), ...(script ? [script[0]!.toUpperCase() + script.slice(1).toLowerCase()] : []), ...(region ? [region] : [])]
+  return parts.join('-')
 }
 
 function systemLanguage(): string | null {

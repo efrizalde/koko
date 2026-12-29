@@ -44,12 +44,12 @@ export type IconMotion =
   'removeProperty' | 'addProperty' | 'refreshLinks' | 'rebuildMap' | 'showOutline' | 'collapseHeadings' |
   'expandHeadings' | 'hideOutline' | 'newNote' | 'openNotes' | 'newTask' | 'lineage' |
   'panelLineage' | 'panelSideChat' | 'panelProject' | 'panelMap' | 'panelActivity' | 'panelChanges' |
-  'panelReview' | 'panelLinks' | 'panelDevices' | 'panelArtifacts' | 'panelExplorer' | 'panelNotes' |
+  'panelReview' | 'panelLinks' | 'panelDevices' | 'panelAgentBrowser' | 'panelArtifacts' | 'panelExplorer' | 'panelNotes' |
   'panelTasks' | 'panelBrowser' | 'panelTerminal' | 'bold' | 'italic' | 'strike' |
   'codeInline' | 'addLink' | 'linkBack' | 'checklist' | 'bulletList' | 'codeBlock' |
   'quoteBlock' | 'addImage' | 'outlineToggle' | 'settingsGeneral' | 'settingsAppearance' | 'settingsNotifications' |
   'settingsKeyboard' | 'settingsAgents' | 'settingsAccounts' | 'settingsIntegrations' | 'settingsTools' | 'settingsSkills' |
-  'settingsPlugins' | 'settingsProjects' | 'settingsComputer' | 'settingsMachines' | 'settingsDevices' | 'settingsBackground' |
+  'settingsPlugins' | 'settingsProjects' | 'settingsComputer' | 'settingsBrowser' | 'settingsMachines' | 'settingsDevices' | 'settingsBackground' |
   'settingsStorage' | 'settingsAbout' | 'settingsBack' | 'addAccount' | 'machineMenu' | 'agentMenu' |
   'deleteComputerNote' | 'renameMachine' | 'checkTailscale' | 'getTailscale' | 'addConnector' | 'refreshIntegrations' |
   'addAgent' | 'backPulls' | 'openBrowser' | 'menuPull' | 'refreshPulls' | 'runWorkflow' |
@@ -161,6 +161,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   panelReview: ARCHETYPES.pop,
   panelLinks: ARCHETYPES.pop,
   panelDevices: ARCHETYPES.pop,
+  panelAgentBrowser: ARCHETYPES.pop,
   panelArtifacts: ARCHETYPES.lift,
   panelExplorer: ARCHETYPES.pop,
   panelNotes: ARCHETYPES.lift,
@@ -191,6 +192,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   settingsPlugins: ARCHETYPES.pop,
   settingsProjects: ARCHETYPES.lift,
   settingsComputer: ARCHETYPES.pop,
+  settingsBrowser: ARCHETYPES.pop,
   settingsMachines: ARCHETYPES.pop,
   settingsDevices: ARCHETYPES.pop,
   settingsBackground: ARCHETYPES.pop,

@@ -78,17 +78,30 @@ pub(crate) fn load(root: &Path) -> Option<link_icon::SiteIcons> {
         let Some(bytes) = read(root, &format!("{base}index.html"), 128 * 1024) else { continue };
         let Ok(html) = std::str::from_utf8(&bytes) else { continue };
         for link in link_icon::icon_links(html).iter().take(4) {
-            let href = link.href.split(['?', '#']).next()?.trim();
-            if href.starts_with("//") || href.contains([':', '\\']) || href.split('/').any(|part| part == "..") {
-                continue;
+            let href = link.href.split(['?', '#']).next()?.trim().to_string();
+            // A declared href is a URL path, so a folder or file name with a
+            // space or non-ASCII text arrives percent-encoded. Try the literal
+            // spelling first, then the decoded one, with the same guards on
+            // both so an encoded parent step stays outside.
+            let mut spellings = vec![href.clone()];
+            if let Some(decoded) = crate::previews::percent_decode(&href).filter(|decoded| *decoded != href) {
+                spellings.push(decoded);
             }
-            let path = href.trim_start_matches('/').trim_start_matches("./");
-            if !matches!(path.rsplit_once('.').map(|(_, ext)| ext), Some("svg" | "ico" | "png" | "webp" | "jpg" | "jpeg" | "gif")) {
-                continue;
-            }
-            let parent = if href.starts_with('/') { "" } else { base };
-            if let Some(icon) = decode(root, &format!("{parent}{path}")).or_else(|| decode(root, &format!("public/{path}"))) {
-                return Some(icon);
+            for href in &spellings {
+                if href.starts_with("//") || href.contains([':', '\\']) || href.split('/').any(|part| part == "..") {
+                    continue;
+                }
+                let path = href.trim_start_matches('/').trim_start_matches("./");
+                let image = path.rsplit_once('.').is_some_and(|(_, ext)| {
+                    ["svg", "ico", "png", "webp", "jpg", "jpeg", "gif"].iter().any(|kind| ext.eq_ignore_ascii_case(kind))
+                });
+                if !image {
+                    continue;
+                }
+                let parent = if href.starts_with('/') { "" } else { base };
+                if let Some(icon) = decode(root, &format!("{parent}{path}")).or_else(|| decode(root, &format!("public/{path}"))) {
+                    return Some(icon);
+                }
             }
         }
     }
@@ -123,6 +136,22 @@ mod tests {
         assert!(declared.png.starts_with(b"\x89PNG"));
         fs::write(root.join("public/favicon.svg"), mark.replace("<circle", "<circle fill='white' ")).unwrap();
         assert!(load(&root).unwrap().light.tone.luminance > declared.tone.luminance);
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn project_icon_reads_an_encoded_declared_href_with_an_uppercase_extension() {
+        let base = std::env::temp_dir().join(format!("koko-project-icon-{}", uuid::Uuid::new_v4()));
+        let root = base.join("project");
+        let mark = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><circle cx="4" cy="4" r="4"/></svg>"#;
+        fs::create_dir_all(root.join("public/my brand")).unwrap();
+        fs::write(base.join("outside.svg"), mark).unwrap();
+        // An encoded parent step is still a step outside the project.
+        fs::write(root.join("index.html"), r#"<link rel="icon" href="%2e%2e%2foutside.svg">"#).unwrap();
+        assert!(load(&root).is_none());
+        fs::write(root.join("public/my brand/café mark.SVG"), mark).unwrap();
+        fs::write(root.join("index.html"), r#"<link rel="icon" href="/my%20brand/caf%C3%A9%20mark.SVG?v=3">"#).unwrap();
+        assert!(load(&root).unwrap().light.png.starts_with(b"\x89PNG"));
         fs::remove_dir_all(base).unwrap();
     }
 

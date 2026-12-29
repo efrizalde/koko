@@ -12,10 +12,12 @@ import type { MachineId, Project } from "../../../../packages/koko-client/src/ty
 export function repoSlug(remote: string | null | undefined): string | null {
   // Anchored at the host, like the client rule: a lookalike host
   // (notgithub.com) or a path that merely contains github.com is another
-  // machine's repository, never this pull request's checkout.
+  // machine's repository, never this pull request's checkout. The SSH
+  // host alias and an explicit port are the same repository: a checkout
+  // cloned over SSH on port 443 reports ssh://git@ssh.github.com:443/...
   const clean = (remote ?? "").trim().replace(/\.git\/?$/, "").replace(/\/$/, "");
   const match =
-    /^(?:(?:(?:https?|ssh|git):\/\/)(?:[^/@\s]+@)?(?:www\.)?github\.com[/:]|[^/@\s]+@github\.com:|(?:www\.)?github\.com\/)([^/\s]+\/[^/\s]+)$/i.exec(
+    /^(?:(?:(?:https?|ssh|git):\/\/)(?:[^/@\s]+@)?(?:www\.|ssh\.)?github\.com(?::\d+)?[/:]|[^/@\s]+@(?:ssh\.)?github\.com:|(?:www\.|ssh\.)?github\.com\/)([^/\s]+\/[^/\s]+)$/i.exec(
       clean,
     );
   return match ? match[1]!.toLowerCase() : null;

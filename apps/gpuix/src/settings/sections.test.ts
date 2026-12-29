@@ -24,6 +24,7 @@ const TABS: SettingsTabEntry[] = [
   { id: 'plugins', label: 'Plugins', description: 'Your agents’ plugins and marketplaces across machines.', keywords: '' },
   { id: 'projects', label: 'Projects', description: 'What happens when a project’s threads settle.', keywords: '' },
   { id: 'computer', label: 'Computer use', description: 'Let agents read and use apps on your computer.', keywords: '' },
+  { id: 'browser', label: 'Browser use', description: 'Let agents open and use web pages.', keywords: '' },
   { id: 'machines', label: 'Machines', description: 'Your network: the machines you code on.', keywords: '' },
   { id: 'devices', label: 'Paired devices', description: 'Phones and other devices that reach all your machines.', keywords: '' },
   { id: 'background', label: 'Background activity', description: 'Manage idle agents, terminals, and power use.', keywords: 'activity' },

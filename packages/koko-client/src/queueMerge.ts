@@ -15,6 +15,7 @@ import {
   QUEUE_MERGE_STALE_SUBJECT,
 } from "./problems.ts";
 import type { ContentPart, MessageId, QueuedMessage } from "./types.ts";
+import { exceedsGraphemes, graphemePrefix } from "./text.ts";
 
 /** The follow-up directly before `id`, or null when it is first (or not queued). */
 export function previousQueuedId(items: readonly QueuedMessage[], id: MessageId): MessageId | null {
@@ -49,7 +50,9 @@ function partLabel(part: ContentPart): string | null {
   switch (part.type) {
     case "text": {
       const line = part.text.trim().split("\n")[0]?.trim();
-      return line ? `Text: ${line.length > 60 ? `${line.slice(0, 57)}…` : line}` : null;
+      // Shorten by character, never through one: a joined emoji at the
+      // cut stays whole instead of breaking into half a glyph.
+      return line ? `Text: ${exceedsGraphemes(line, 60) ? `${graphemePrefix(line, 57)}…` : line}` : null;
     }
     case "attachment":
       return part.media_type.startsWith("image/") ? `Image: ${part.name}` : `File: ${part.name}`;

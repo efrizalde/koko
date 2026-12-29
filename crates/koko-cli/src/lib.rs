@@ -630,6 +630,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: Option<ComputerCmd>,
     },
+    /// Set up and check the browser agents use, or see and stop a thread's.
+    Browser {
+        #[command(subcommand)]
+        cmd: Option<BrowserCmd>,
+    },
     /// Save a secret to a git-ignored env file in a thread's workspace; the value is read from stdin.
     SecretStore {
         thread: String,
@@ -1717,6 +1722,64 @@ enum ComputerCmd {
         #[arg(long, requires = "app")]
         clear: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum BrowserCmd {
+    /// Say whether agents can use the browser on this machine.
+    Status,
+    /// Let agents use the browser, and download it if needed.
+    On,
+    /// Stop offering the browser to agents.
+    Off,
+    /// Download the browser now, or try again after a failure.
+    Install,
+    /// Save a picture of the page a thread's agent has open.
+    Picture {
+        thread: String,
+        /// JPEG destination.
+        #[arg(long, default_value = "page.jpg")]
+        out: String,
+    },
+    /// Keep a thread's agent out of the browser until your next message.
+    Stop { thread: String },
+    /// Close a thread's browser with its tabs and sign-ins.
+    Close { thread: String },
+}
+
+fn browser_status_text(status: &BrowserStatus) -> String {
+    match status.install {
+        BrowserInstall::Unsupported => "Browser use does not work on this kind of computer.".into(),
+        _ if !status.enabled => "Browser use is off. Turn it on with `koko browser on`.".into(),
+        BrowserInstall::Missing => "The browser is not installed. Run `koko browser install`.".into(),
+        BrowserInstall::Installing => format!("Installing the browser, {}% done.", status.progress.unwrap_or(0)),
+        BrowserInstall::Failed => format!(
+            "The browser could not be installed: {}\nRun `koko browser install` to try again.",
+            status.error.as_deref().unwrap_or("the download failed")
+        ),
+        BrowserInstall::Installed => {
+            let open = match status.open_chats {
+                0 => String::new(),
+                1 => " 1 thread has it open.".into(),
+                count => format!(" {count} threads have it open."),
+            };
+            format!("Agents can use the browser (Chrome {}).{open}", status.version)
+        }
+    }
+}
+
+/// Follow a download to its end, telling the person how far it is.
+async fn browser_installed(client: &Client, mut status: BrowserStatus) -> anyhow::Result<BrowserStatus> {
+    let mut shown = None;
+    while status.install == BrowserInstall::Installing {
+        if shown != status.progress {
+            shown = status.progress;
+            eprintln!("Installing the browser, {}% of {} MB", status.progress.unwrap_or(0), status.download_bytes / 1_000_000);
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        status = client.call::<BrowserStatusGet>(Empty {}).await?;
+    }
+    Ok(status)
 }
 
 #[derive(Subcommand)]
@@ -3029,6 +3092,76 @@ pub async fn run() -> Result<()> {
                     format!("Computer use ({}) is not ready yet.", computer_driver_name(&status))
                 }
             );
+        }
+        Cmd::Browser { cmd } => {
+            let command =
+                |thread: String, command: BrowserCommand| anyhow::Ok(BrowserCommandParams { thread_id: thread.parse()?, command });
+            let status = match cmd.unwrap_or(BrowserCmd::Status) {
+                BrowserCmd::Status => client.call::<BrowserStatusGet>(Empty {}).await?,
+                BrowserCmd::Install => {
+                    let status = client.call::<BrowserSetup>(BrowserSetupParams { action: BrowserSetupAction::Install }).await?;
+                    browser_installed(&client, status).await?
+                }
+                BrowserCmd::On => {
+                    let base = client.call::<SettingsGet>(Empty {}).await?;
+                    let mut settings = base.clone();
+                    settings.browser_use.enabled = true;
+                    client.call::<SettingsUpdate>(SettingsUpdateParams { settings, base: Some(base) }).await?;
+                    let status = client.call::<BrowserSetup>(BrowserSetupParams { action: BrowserSetupAction::Install }).await?;
+                    browser_installed(&client, status).await?
+                }
+                BrowserCmd::Off => {
+                    let base = client.call::<SettingsGet>(Empty {}).await?;
+                    let mut settings = base.clone();
+                    settings.browser_use.enabled = false;
+                    client.call::<SettingsUpdate>(SettingsUpdateParams { settings, base: Some(base) }).await?;
+                    client.call::<BrowserStatusGet>(Empty {}).await?
+                }
+                BrowserCmd::Picture { thread, out } => {
+                    use base64::Engine;
+                    // Asking turns the pictures on, so the first answer can come before there is one.
+                    let mut params =
+                        BrowserFrameParams { thread_id: thread.parse()?, edge: Some(1600), wait_ms: Some(3000), ..Default::default() };
+                    let mut result = client.call::<BrowserFrameGet>(params.clone()).await?;
+                    if let (Some(view), None) = (&result.view, &result.picture) {
+                        params.rev = Some(view.rev);
+                        result = client.call::<BrowserFrameGet>(params).await?;
+                    }
+                    let Some(picture) = result.picture else {
+                        println!(
+                            "{}",
+                            if result.view.is_some() {
+                                "The page has not been drawn yet. Try again."
+                            } else {
+                                "This thread has no browser open."
+                            }
+                        );
+                        return Ok(());
+                    };
+                    std::fs::write(&out, base64::engine::general_purpose::STANDARD.decode(picture.data)?)?;
+                    let tab = result.view.and_then(|view| view.tabs.into_iter().find(|tab| Some(tab.id) == view.active));
+                    println!("{} → {out}", tab.map(|tab| format!("{} · {}", tab.title, tab.url)).unwrap_or_default());
+                    return Ok(());
+                }
+                BrowserCmd::Stop { thread } => {
+                    client.call::<BrowserCommandRun>(command(thread, BrowserCommand::Stop)?).await?;
+                    println!("Stopped. The agent can use the browser again after your next message.");
+                    return Ok(());
+                }
+                BrowserCmd::Close { thread } => {
+                    client.call::<BrowserCommandRun>(command(thread, BrowserCommand::Close)?).await?;
+                    println!("Closed the browser.");
+                    return Ok(());
+                }
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&status)?);
+            } else {
+                println!("{}", browser_status_text(&status));
+            }
+            if status.install == BrowserInstall::Failed {
+                std::process::exit(1);
+            }
         }
         Cmd::Usage { by, split_by_provider, api_equivalent, days, limits } => {
             if limits {

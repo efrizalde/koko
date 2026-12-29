@@ -81,7 +81,8 @@ export function publicImageUrl(source: string): boolean {
   let url: URL
   try { url = new URL(source) } catch { return false }
   if (url.protocol !== 'https:' || url.username || url.password) return false
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  // A trailing root dot names the same host (`localhost.` is still this computer).
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
   if (!host.includes('.') && !host.includes(':')) return false
   if (host === 'localhost' || /\.(?:localhost|local|internal|lan|home\.arpa)$/.test(host)) return false
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)

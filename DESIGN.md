@@ -929,6 +929,37 @@ submenu lists every line shown and jumps to one. Exported Markdown
 writes each event as `--- text ---`. Mobile draws the same wave
 (`ui/WavyRule.tsx`) through `SystemRowLine`.
 
+**Agent live views.** What an agent does on a screen shows as a picture
+with one caption, never as a control panel. On the desktop a computer
+or browser view floats in the corner of its chat while the agent works:
+a black card, radius 16, the picture whole, the address or app and the
+latest step over a scrim at the bottom, and its two controls only under
+the pointer. It leaves 12 s after the turn. The browser also has a dock
+panel (`agentBrowser/`): a 40px bar with the address, Stop while the
+agent works and one button, then the page from the top on the pane's
+own surface, then a line that says the step in hand or whose turn it
+is. Page and line sit together as one group: the page keeps its own
+shape, so spare height in a tall pane splits around the group instead
+of pooling between page and line. While the agent works the page
+takes no input and other tabs are
+dimmed. **Take control** is secondary until the agent asks for the
+user, then primary; **Hand back** is primary, because the agent waits
+for it. The last step is a 14px blue dot with one ring on landing, and
+no ring under Reduce Motion. A page's own question is a card over the
+page. A password or code for a page is asked on the password card that
+`sudo` uses, titled with the site it goes to; its amber line appears
+only when the field belongs to another site or the connection is not
+encrypted. In a group chat the corner view shows the browser of the Pal
+that is answering, and **Answer {name}** opens the chat it waits in.
+The phone shows the same as a line above the composer that opens a
+screen: picture, one line, two buttons, with a text field and the keys
+a phone lacks once the user drives. That group sits together the same
+way, spare height split around it, never between picture and
+buttons. On both apps the agents' browser is
+a browser window wherever it is a destination: the dock panel, tool
+rows, consent cards, settings, mentions, a Pal's switch. The globe stays
+for the page itself and for web fetch, dev servers and time zones.
+
 ## Do's and Don'ts
 
 Do:

@@ -23,6 +23,7 @@ export const TABS_REQUIRING_SETTINGS: ReadonlySet<SettingsTabId> = new Set([
   'agents',
   'projects',
   'computer',
+  'browser',
   'background',
 ])
 
@@ -522,6 +523,32 @@ export function SettingsTabSkeleton({ tab, agentPage = 'agents' }: { tab: Settin
             rows={[
               { titleWidth: 84, descWidth: 260, control: 'select' },
               { titleWidth: 120, descWidth: 290, control: 'button' },
+            ]}
+          />
+        </>
+      )
+    case 'browser':
+      return (
+        <>
+          <SkeletonSection
+            blockKey="settings-loading-browser-access"
+            testId="settings-loading-browser"
+            title="Access"
+            label="Loading browser use settings"
+            announce
+            rows={[
+              { titleWidth: 172, descWidth: 300, control: 'switch' },
+              { titleWidth: 64, descWidth: 280, control: 'button' },
+              { titleWidth: 148, descWidth: 300, control: 'none' },
+            ]}
+          />
+          <SkeletonSection
+            blockKey="settings-loading-browser-sites"
+            title="Sites"
+            label="Loading browser site settings"
+            rows={[
+              { titleWidth: 196, descWidth: 280, control: 'none' },
+              { titleWidth: 104, descWidth: 260, control: 'none' },
             ]}
           />
         </>

@@ -13,7 +13,7 @@ pub(crate) struct DesktopEntry {
     /// File name without `.desktop`.
     pub id: String,
     pub name: String,
-    /// Basename of the first word of `Exec=`.
+    /// Basename of the program `Exec=` runs.
     pub executable: Option<String>,
 }
 
@@ -44,13 +44,59 @@ pub(crate) fn parse_desktop_entry(id: &str, content: &str) -> Option<DesktopEntr
     if hidden || terminal || kind.as_deref().is_some_and(|kind| kind != "Application") {
         return None;
     }
-    let executable = exec
-        .as_deref()
-        .and_then(|exec| exec.split_whitespace().next())
-        .map(|word| word.trim_matches('"'))
-        .and_then(|word| word.rsplit('/').next())
-        .map(str::to_owned);
+    let executable = exec.as_deref().and_then(exec_executable);
     Some(DesktopEntry { id: id.to_owned(), name: name.filter(|name| !name.is_empty())?, executable })
+}
+
+/// The basename of the program an `Exec=` line runs. Quoted words stay whole,
+/// so a path with spaces survives, and a leading `env` with its options and
+/// `NAME=value` assignments is skipped: the program after it is the app, and
+/// every entry that starts with `env` must not answer to that name.
+fn exec_executable(exec: &str) -> Option<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut chars = exec.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => word.extend(chars.next()),
+            '"' => quoted = !quoted,
+            ch if ch.is_whitespace() && !quoted => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            ch => word.push(ch),
+        }
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    let mut words = words.into_iter().peekable();
+    if words.peek().is_some_and(|word| word.rsplit('/').next() == Some("env")) {
+        words.next();
+        while let Some(word) = words.peek() {
+            if word == "--" {
+                words.next();
+                break;
+            }
+            if matches!(word.as_str(), "-u" | "--unset" | "-C" | "--chdir") {
+                words.next();
+                words.next();
+            } else if word.starts_with('-')
+                || word.split_once('=').is_some_and(|(name, _)| {
+                    !name.is_empty()
+                        && !name.starts_with(|c: char| c.is_ascii_digit())
+                        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                })
+            {
+                words.next();
+            } else {
+                break;
+            }
+        }
+    }
+    words.next().and_then(|word| word.rsplit('/').next().filter(|name| !name.is_empty()).map(str::to_owned))
 }
 
 /// The applications directories, XDG order: user first.
@@ -361,6 +407,18 @@ mod tests {
         assert!(parse_desktop_entry("x", "[Desktop Entry]\nName=Link\nType=Link\nURL=https://x\n").is_none());
         let quoted = parse_desktop_entry("x", "[Desktop Entry]\nName=Q\nExec=\"/usr/lib/foo/bar\" --flag %U\n").unwrap();
         assert_eq!(quoted.executable.as_deref(), Some("bar"));
+        let spaced = parse_desktop_entry("x", "[Desktop Entry]\nName=S\nExec=\"/opt/My App/run me\" %U\n").unwrap();
+        assert_eq!(spaced.executable.as_deref(), Some("run me"), "a quoted path with spaces stays whole");
+        let env = parse_desktop_entry(
+            "x",
+            "[Desktop Entry]\nName=E\nExec=/usr/bin/env BAMF_DESKTOP_FILE_HINT=/x/y.desktop GDK_BACKEND=x11 /usr/bin/real-app %U\n",
+        )
+        .unwrap();
+        assert_eq!(env.executable.as_deref(), Some("real-app"), "env and its assignments are not the app");
+        let env_options = parse_desktop_entry("x", "[Desktop Entry]\nName=O\nExec=env -i -u HOME --chdir /tmp A=1 real-app\n").unwrap();
+        assert_eq!(env_options.executable.as_deref(), Some("real-app"));
+        let bare_env = parse_desktop_entry("x", "[Desktop Entry]\nName=B\nExec=env A=1\n").unwrap();
+        assert_eq!(bare_env.executable, None, "env with no program after it names no app");
     }
 
     #[test]

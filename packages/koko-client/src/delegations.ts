@@ -285,9 +285,11 @@ export function previewText(text: string | null | undefined): string {
   let codeKept = 0;
   let codeElided = false;
   for (const raw of source.split("\n")) {
-    const fenceMark = /^ {0,3}(`{3,}|~{3,})/.exec(raw)?.[1];
+    const fenceLine = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(raw);
+    const fenceMark = fenceLine?.[1];
     if (fence) {
-      if (fenceMark && fenceMark[0] === fence[0] && fenceMark.length >= fence.length) {
+      // A closing fence carries no info string: a ```ts line inside a fence is code, not its close.
+      if (fenceMark && fenceMark[0] === fence[0] && fenceMark.length >= fence.length && !fenceLine![2]!.trim()) {
         fence = null;
         if (codeElided) out.push("…");
         codeElided = false;
