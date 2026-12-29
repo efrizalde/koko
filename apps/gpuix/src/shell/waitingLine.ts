@@ -16,6 +16,8 @@ function promptWant(input: PromptRequestInput): string {
     case 'ssh_host_key': return `you to trust ${input.host ?? 'a server'}`
     case 'git_username':
     case 'git_password': return `you to sign in to ${input.host ?? 'the git server'}`
+    case 'web_password': return `your password for ${input.host ?? 'a page'}`
+    case 'web_code': return `your code for ${input.host ?? 'a page'}`
     case 'other': return 'an answer to a command’s prompt'
   }
 }
