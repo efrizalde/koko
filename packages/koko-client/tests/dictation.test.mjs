@@ -138,6 +138,11 @@ test("dictionary aliases rewrite whole words only", () => {
   assert.equal(applyDictionary("ask Coco about coconuts", entries), "ask Koko about coconuts");
 });
 
+test("dictionary terms with dollar signs stay literal", () => {
+  const entries = [{ term: "Bada$$", aliases: ["badass"] }];
+  assert.equal(applyDictionary("play badass now", entries), "play Bada$$ now");
+});
+
 test("filler removal treats combining marks as word characters", () => {
   assert.equal(removeFillers("um, ship it uh today"), "ship it today");
   // A decomposed accent must not lose its ending to a phantom filler.

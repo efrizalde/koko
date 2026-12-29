@@ -2,38 +2,14 @@
 // the background and leaves a fresh draft with the same project, workspace mode, and base branch; in an idle
 // thread it sends, then opens the next thread in visible sidebar order (a new draft after the last one).
 //
-// The chord composes with the send chord: send is plain Enter today, so advance adds the primary modifier
-// (⌘↵, Ctrl+Enter off macOS). When the keybindings work (#35) makes send itself require the modifier, advance
-// adds Shift instead (⌘⇧↵); `advanceChord` holds that rule in one place for the remapping to plug into.
-// While a turn runs, ⌘↵ keeps steering: advance only applies where nothing is running.
+// The chord is the bindable Steer or send and advance command (#35, `nav/keybindings.ts`), ⌘↵ by default.
+// While a turn runs it keeps steering: advance only applies where nothing is running.
 import { isFreeChatProject, type ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { newThread, openThread } from '../nav/history.ts'
-import { isPrimaryChord, type KeyMods } from '../platform/keys.ts'
 import type { Row } from '../sidebar/model.ts'
 import { visibleSidebarRows } from '../sidebar/visibleRows.ts'
 import { getState } from '../state.ts'
 import { pendingFor, subscribePending } from './pending.ts'
-
-/** A send chord as modifier requirements on Enter. Send is plain Enter until #35 makes it configurable. */
-export interface SendChord {
-  /** The send chord itself requires the primary modifier (⌘ / Ctrl). */
-  primary: boolean
-}
-
-export const SEND_CHORD: SendChord = { primary: false }
-
-/** The advance chord for a send chord: the primary modifier, plus Shift when send already requires it. */
-export function advanceChord(send: SendChord = SEND_CHORD): { primary: true; shift: boolean } {
-  return { primary: true, shift: send.primary }
-}
-
-/** The advance chord's label in macOS glyphs (labels convert off macOS, `platform/keys.ts`). */
-export const advanceChordLabel = (send: SendChord = SEND_CHORD): string => (advanceChord(send).shift ? '⌘⇧↵' : '⌘↵')
-
-/** Whether a key event is the advance chord (AltGr-safe: `isPrimaryChord` excludes the other command key and Alt). */
-export function isAdvanceKey(key: string | undefined, modifiers: KeyMods, send: SendChord = SEND_CHORD): boolean {
-  return key === 'enter' && isPrimaryChord(modifiers, { shift: advanceChord(send).shift })
-}
 
 /** The thread rows of the visible sidebar, in display order. Child rows are part of their parent's entry. */
 export function visibleThreadIds(rows: readonly Row[]): ThreadId[] {

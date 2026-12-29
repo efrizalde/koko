@@ -55,7 +55,7 @@ test("every pack manifest entry is complete and pinned", () => {
     assert.ok(pack.name && pack.subtitle && pack.version && pack.license, pack.id);
     assert.match(pack.sha256, /^[0-9a-f]{64}$/, pack.id);
     assert.equal(pack.glyphCount, packMeanings(pack).length, pack.id);
-    assert.ok(pack.glyphCount > 0 && pack.glyphCount <= 216, pack.id);
+    assert.ok(pack.glyphCount > 0 && pack.glyphCount <= 217, pack.id);
     if (pack.predownloaded) {
       assert.equal(pack.size, 0, pack.id);
     } else {
@@ -63,7 +63,7 @@ test("every pack manifest entry is complete and pinned", () => {
       assert.ok(pack.preview?.includes(`@${pack.version}/`), pack.preview);
       assert.ok(pack.sourceUrl.includes(`@${pack.version}/`), pack.sourceUrl);
     }
-    // Only Kubai variants may miss glyphs upstream; the rest cover all 216.
+    // Only Kubai variants may miss glyphs upstream; the rest cover all 217.
     if (!pack.id.startsWith("kubai-")) assert.deepEqual(pack.missing, [], pack.id);
     // Every meaning a pack cannot draw falls back to Anime artwork.
     for (const meaning of Object.keys(iconGlyphs)) {
@@ -72,9 +72,9 @@ test("every pack manifest entry is complete and pinned", () => {
       }
     }
   }
-  assert.equal(iconPack("kubai-duotone").glyphCount, 165);
-  assert.equal(iconPack("kubai-line").glyphCount, 191);
-  assert.equal(iconPack("hugeicons").glyphCount, 216);
+  assert.equal(iconPack("kubai-duotone").glyphCount, 161);
+  assert.equal(iconPack("kubai-line").glyphCount, 189);
+  assert.equal(iconPack("hugeicons").glyphCount, 217);
   assert.equal(formatPackSize(512), "512 B");
   assert.equal(formatPackSize(2048), "2 KB");
   assert.equal(formatPackSize(1574199), "1.5 MB");
@@ -165,8 +165,8 @@ test("a download assembles, reports progress, and verifies its hash", async () =
     onProgress: (progress) => seen.push(progress),
   });
   assert.deepEqual(downloaded, artwork);
-  assert.equal(seen.at(-1).filesDone, 216);
-  assert.equal(seen.at(-1).filesTotal, 216);
+  assert.equal(seen.at(-1).filesDone, 217);
+  assert.equal(seen.at(-1).filesTotal, 217);
   assert.equal(seen.at(-1).bytesDone, pack.size);
   for (let i = 1; i < seen.length; i += 1) {
     assert.ok(seen[i].bytesDone >= seen[i - 1].bytesDone);
@@ -245,6 +245,9 @@ test("install, update, and delete are atomic with rollback on failure", () => {
   assert.equal(packUpdateAvailable("0.6.0", updated), true);
   assert.equal(packUpdateAvailable("0.7.0", updated), false);
   assert.equal(packUpdateAvailable("0.8.0", updated), false);
+  // Same version, new manifest hash: the installed artwork is stale.
+  assert.equal(packUpdateAvailable("0.6.0", pack, "b".repeat(64)), true);
+  assert.equal(packUpdateAvailable("0.6.0", pack, pack.sha256), false);
 
   // A failure moving the index rolls the pack file back too.
   const failing = fakeAdapter("move:index.json");

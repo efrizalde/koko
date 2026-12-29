@@ -12,6 +12,36 @@ fn codex_pal(fixture: &Fixture, name: &str) -> koko_protocol::Pal {
 }
 
 #[tokio::test]
+async fn a_pals_browser_switch_takes_the_tools_and_the_words_away() {
+    let fixture = Fixture::new();
+    let pal = codex_pal(&fixture, "Mira");
+    let thread = fixture.orchestrator.pal_open(pal.id).await.unwrap().thread_id;
+    let thread = fixture.store.thread_get(thread).unwrap().unwrap();
+    let pals = fixture.orchestrator.pals();
+    assert!(pals.browser_allowed(thread.id) && pals.browser_allowed(fixture.thread(ThreadStatus::Idle).id));
+    // Browser use is off in settings, so the Pal is not told about a browser it does not have.
+    assert!(!fixture.orchestrator.session_instructions(&thread).unwrap().unwrap().text.contains("koko_browser_"));
+    assert!(pals.session_prompt(thread.id, true).unwrap().text.contains("koko_browser_"));
+
+    let capabilities = koko_protocol::PalCapabilities { browser: false, ..pal.profile.capabilities.clone() };
+    pals.update(koko_protocol::PalsUpdateParams { pal_id: pal.id, expected_version: pal.version, capabilities: Some(capabilities), ..Default::default() })
+        .unwrap();
+    assert!(!pals.browser_allowed(thread.id));
+    assert!(!pals.session_prompt(thread.id, true).unwrap().text.contains("koko_browser_"));
+    let (live, _) = fixture.active_app_tool_session(&thread).await;
+    let error = fixture.tool(&thread, &live, "one", "koko_browser_open", json!({ "url": "example.com" })).await.unwrap_err().to_string();
+    assert!(error.contains("off for this Pal"), "a session that still has the tools is refused: {error}");
+    // An agent the Pal starts does not bring the browser back.
+    let mut helper = fixture.thread(ThreadStatus::Idle);
+    helper.parent_thread_id = Some(thread.id);
+    fixture.store.thread_upsert(&helper).unwrap();
+    let (live, _) = fixture.active_app_tool_session(&helper).await;
+    let error = fixture.tool(&helper, &live, "two", "koko_browser_open", json!({ "url": "example.com" })).await.unwrap_err().to_string();
+    assert!(error.contains("off for this Pal"), "{error}");
+    fixture.orchestrator.shutdown().await;
+}
+
+#[tokio::test]
 async fn opening_a_pal_creates_one_canonical_free_chat_and_reuses_it() {
     let fixture = Fixture::new();
     let pal = codex_pal(&fixture, "Mira");
@@ -30,7 +60,7 @@ async fn opening_a_pal_creates_one_canonical_free_chat_and_reuses_it() {
     assert!(instructions.text.contains("## Pal Memory"));
     // An ordinary free chat gets none.
     let other = fixture.thread(ThreadStatus::Idle);
-    assert!(fixture.orchestrator.pals().session_prompt(other.id).is_none());
+    assert!(fixture.orchestrator.pals().session_prompt(other.id, false).is_none());
 
     // An archived canonical conversation is replaced by a new one; the old stays as history.
     fixture.orchestrator.archive_thread(thread.id).await.unwrap();
@@ -547,8 +577,9 @@ async fn an_existing_pal_chat_takes_the_chosen_model_from_its_next_turn() {
 
     for model in ["claude-haiku-4-5", "claude-sonnet-4-5"] {
         choose_model(&fixture, pal.id, model);
-        let shown = fixture.orchestrator.thread_target(thread_id).unwrap().target;
-        assert_eq!(shown.model.as_deref(), Some(model));
+        let shown = fixture.orchestrator.thread_target(thread_id).unwrap();
+        assert_eq!(shown.target.model.as_deref(), Some(model));
+        assert!(!shown.pending_next_turn, "the Pal's own model is a setting, not a pick to cancel");
         // No driver is registered, so the turn fails after it is admitted.
         fixture.orchestrator.send(thread_id, UserMessage::text("hello")).await.unwrap();
         until(async || fixture.store.thread_get(thread_id).unwrap().unwrap().status == ThreadStatus::Failed).await;

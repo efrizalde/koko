@@ -26,7 +26,7 @@ import { NoteThumb } from './NoteThumb.tsx'
 import { cardIn, cardLeave, useFreshNotes, useLeavingNotes } from './motion.ts'
 import { NOTES_META, NOTES_UI, ProjectDot, Ring, notesTokens, useNotesTokens } from './kit.tsx'
 import { notesSpoken } from './notesSpoken.ts'
-import { deleteNote, display, getNotes, openNote, refreshNotes, searchNotes, setAllMachines, setNotes, useNotes } from './store.ts'
+import { closeNoteTab, deleteNote, display, getNotes, openNote, reconcileNoteTabs, refreshNotes, searchNotes, setAllMachines, setNotes, useNotes } from './store.ts'
 import { isPrimaryNotAltGr, shortcutLabel } from '../platform/keys.ts'
 
 let galleryEntered = false
@@ -35,8 +35,8 @@ export function NotesPage() {
   const selected = useNotes((s) => s.selected)
   const notes = useNotes((s) => s.notes)
   const loaded = useNotes((s) => s.loaded)
-  useEffect(() => { if (selected && loaded && !notes.some((n) => n.id === selected)) setNotes({ selected: null }) }, [selected, loaded, notes])
-  return selected && loaded && notes.some((n) => n.id === selected) ? <NoteEditor key={selected} id={selected} /> : <NotesGallery />
+  useEffect(() => { if (loaded) reconcileNoteTabs() }, [loaded, notes])
+  return selected && loaded && notes.some((n) => n.id === selected) ? <NoteEditor key={selected} id={selected} instant onClose={() => closeNoteTab(selected)} /> : <NotesGallery />
 }
 
 type Row = { key: string; kind: 'filters' | 'notice' | 'header' | 'cards'; label?: string; first?: boolean; notes?: NoteSummary[]; per?: number; big?: boolean; list?: boolean }

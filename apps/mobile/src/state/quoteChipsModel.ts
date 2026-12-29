@@ -63,24 +63,60 @@ export function selectedQuoteText(
 }
 
 /**
- * The language of the fenced code block a selection lies wholly inside, so
- * "Save to note" can mark the excerpt as code (#312). The Quote part sheet
- * holds the raw message text, fences included, and the selection offsets
- * into it, so this is read off positions, not guessed from matching lines.
- * An empty string means code with no language named; null means not plainly
- * code: prose, or a selection touching a fence line or spanning out of the
- * block. The first and last picked lines may start or end mid-line.
+ * The code a selection lies wholly inside, so "Save to note" can mark the
+ * excerpt as code (#312): a fenced block names its language, an indented
+ * block or an inline snippet is code with no language named, matching
+ * desktop. The Quote part sheet holds the raw message text, fences
+ * included, and the selection offsets into it, so this is read off
+ * positions, not guessed from matching lines. Null means not plainly
+ * code: prose, or a selection touching a fence or the backticks around a
+ * snippet, or spanning out of the code. The first and last picked lines
+ * may start or end mid-line.
  */
-export function selectedCodeLanguage(
+function codeSelection(
   text: string,
   selection: { start: number; end: number },
-): string | null {
+): { language: string; indented: boolean } | null {
   let start = Math.max(0, Math.min(text.length, Math.min(selection.start, selection.end)));
   let end = Math.max(0, Math.min(text.length, Math.max(selection.start, selection.end)));
   while (start < end && /\s/.test(text[start]!)) start++;
   while (end > start && /\s/.test(text[end - 1]!)) end--;
   if (start >= end) return null;
+  const ranges: { start: number; end: number; indented: boolean }[] = [];
+  // Inline snippets on one prose line: a backtick run closed by a later run
+  // of exactly the same length, escapes aside. The content range is what a
+  // selection must lie inside, so picking the backticks stays plain.
+  const scanInline = (line: string, at: number) => {
+    let i = 0;
+    while (i < line.length) {
+      if (line[i] === "\\") { i += 2; continue; }
+      if (line[i] !== "`") { i++; continue; }
+      let ticks = 0;
+      while (line[i + ticks] === "`") ticks++;
+      let close = -1;
+      for (let j = i + ticks; j < line.length;) {
+        if (line[j] !== "`") { j++; continue; }
+        let run = 0;
+        while (line[j + run] === "`") run++;
+        if (run === ticks) { close = j; break; }
+        j += run;
+      }
+      if (close < 0) { i += ticks; continue; }
+      ranges.push({ start: at + i + ticks, end: at + close, indented: false });
+      i = close + ticks;
+    }
+  };
   let open: { marker: string; language: string; contentStart: number } | null = null;
+  // An indented block, as desktop reads it: it only starts after a blank
+  // line, never interrupting a paragraph, and never under a list item or
+  // quote, where the indent is their content. Blank lines may sit inside.
+  let indented: { start: number; end: number } | null = null;
+  let afterBlank = true;
+  let prevListOrQuote = false;
+  const closeIndented = () => {
+    if (indented) ranges.push({ ...indented, indented: true });
+    indented = null;
+  };
   let at = 0;
   while (at <= text.length) {
     const newline = text.indexOf("\n", at);
@@ -89,22 +125,68 @@ export function selectedCodeLanguage(
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (open) {
       if (marker && marker[1]![0] === open.marker[0] && marker[1]!.length >= open.marker.length && !marker[2]!.trim()) {
-        if (start >= open.contentStart && end <= at) return open.language;
+        if (start >= open.contentStart && end <= at) return { language: open.language, indented: false };
         open = null;
+        afterBlank = false;
+        prevListOrQuote = false;
       }
     } else if (marker && !(marker[1]![0] === "`" && marker[2]!.includes("`"))) {
+      closeIndented();
       const word = marker[2]!.trim().split(/\s+/)[0] ?? "";
       open = {
         marker: marker[1]!,
         language: /^[\w#+.-]+$/.test(word) ? word : "",
         contentStart: newline === -1 ? text.length : newline + 1,
       };
+      afterBlank = false;
+      prevListOrQuote = false;
+    } else if (/^(?: {4}|\t)/.test(line) && (indented || (afterBlank && !prevListOrQuote))) {
+      indented ??= { start: at, end: lineEnd };
+      indented.end = lineEnd;
+      afterBlank = false;
+    } else if (!line.trim()) {
+      afterBlank = true;
+    } else {
+      closeIndented();
+      scanInline(line, at);
+      afterBlank = false;
+      prevListOrQuote = /^\s{0,3}(?:>|[-*+]\s|\d+[.)]\s)/.test(line);
     }
     if (newline === -1) break;
     at = newline + 1;
   }
+  closeIndented();
   // An unclosed fence runs to the end of the message.
-  return open && start >= open.contentStart ? open.language : null;
+  if (open && start >= open.contentStart) return { language: open.language, indented: false };
+  const range = ranges.find((held) => start >= held.start && end <= held.end);
+  return range ? { language: "", indented: range.indented } : null;
+}
+
+/** The language of the code a selection lies wholly inside, or null for prose. */
+export function selectedCodeLanguage(
+  text: string,
+  selection: { start: number; end: number },
+): string | null {
+  return codeSelection(text, selection)?.language ?? null;
+}
+
+/**
+ * A selection as "Save to note" writes it: the picked text, dedented when
+ * it came from an indented block (the sheet holds raw text, the note holds
+ * the code as it rendered), with its code language when it is plainly code.
+ */
+export function savedExcerptSelection(
+  text: string,
+  selection: { start: number; end: number },
+): { text: string; codeLanguage?: string } {
+  const code = codeSelection(text, selection);
+  const picked = selectedQuoteText(text, selection);
+  return {
+    text: code?.indented
+      ? picked.split("\n").map((line) => line.replace(/^(?: {4}|\t)/, "")).join("\n")
+      : picked,
+    ...(code ? { codeLanguage: code.language } : {}),
+  };
 }
 
 /** A short stable mark for one quoted text, so parts of one message stay distinct chips. */
@@ -428,15 +510,16 @@ export function takeQuoteChips(key: string): QuoteChip[] {
 
 /**
  * The thread finished moving to another machine: its chips move to the thread
- * it continues as, merged beside any chips already held there so neither
- * draft loses its quotes. A replay finds no chips under the old id.
+ * it continues as, merged beside any chips already held there. The cap still
+ * holds, held chips first, the same cut the saved file would make on the
+ * next launch. A replay finds no chips under the old id.
  */
 export function carryQuoteChips(fromKey: string, toKey: string): boolean {
   if (fromKey === toKey) return false;
   const carried = quoteChipsFor(fromKey);
   if (!carried.length) return false;
   const held = quoteChipsFor(toKey);
-  publish(toKey, [...held, ...carried.filter((chip) => !held.some((other) => other.id === chip.id))]);
+  publish(toKey, [...held, ...carried.filter((chip) => !held.some((other) => other.id === chip.id))].slice(0, MAX_QUOTE_CHIPS));
   publish(fromKey, []);
   return true;
 }

@@ -548,6 +548,53 @@ test('reachMachine dials a machine that is not connected and hands back its clie
   expect(client).toBe(hub.clientFor('pc-1'))
 })
 
+test('a machine that opens and drops in a loop keeps backing off, a stable stretch clears it', async () => {
+  let now = 0
+  const timers = new Map<number, { fn: () => void; ms: number }>()
+  let nextTimer = 1
+  const clock = {
+    now: () => now,
+    monotonic: () => now,
+    setTimeout: (fn: () => void, ms: number) => { const id = nextTimer++; timers.set(id, { fn, ms }); return id },
+    clearTimeout: (id: unknown) => { timers.delete(id as number) },
+  }
+  const fireRetry = (ms: number) => {
+    const entry = [...timers.entries()].find(([, timer]) => timer.ms === ms)
+    expect(entry).toBeDefined()
+    timers.delete(entry![0])
+    entry![1].fn()
+  }
+  const pc = new FakeDaemon('pc-1', { 'projects.list': () => ({ projects: [] }), 'threads.list': () => ({ threads: [] }) })
+  pc.online = false
+  pc.connect = () => { queueMicrotask(() => pc.setStatus(pc.online ? 'open' : 'failed')) }
+  const { hub } = makeHub([saved('pc', { environment_id: 'pc-1' })], { transport: { createClient: () => pc as never }, clock })
+  await openPrimary(hub, new FakeDaemon('mac-1'))
+  void hub.connectOthers()
+  await settle()
+  expect(hub.set.connection('pc-1')?.attempts).toBe(2)
+  // It answers, then drops a second later: opening alone must not clear the count,
+  // so the next wait keeps escalating instead of restarting at the first delay.
+  pc.online = true
+  fireRetry(4_000)
+  await settle()
+  expect(hub.set.connection('pc-1')?.status).toBe('needs-update')
+  now += 1_000
+  pc.online = false
+  pc.setStatus('failed')
+  await settle()
+  expect(hub.set.connection('pc-1')?.attempts).toBe(3)
+  // This time it stays up past the stable stretch before dropping: the count clears.
+  pc.online = true
+  fireRetry(8_000)
+  await settle()
+  expect(hub.set.connection('pc-1')?.status).toBe('needs-update')
+  now += 21_000
+  pc.online = false
+  pc.setStatus('failed')
+  await settle()
+  expect(hub.set.connection('pc-1')?.attempts).toBe(1)
+})
+
 test('the clients the hub dials can tell a refused token from a machine that is down', () => {
   const record = { machineId: 'pc-1', name: 'PC', routes: [], member: true }
   const direct = machineClientOptions({ record, route: { kind: 'direct_tailnet', url: 'http://100.64.0.9:4173' }, token: 'tok' })

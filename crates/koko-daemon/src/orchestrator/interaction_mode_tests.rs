@@ -17,6 +17,7 @@ fn interaction_update(thread: &Thread, mode: Option<InteractionMode>) -> methods
         interaction_mode: mode,
         snoozed_until: None,
         snooze_indefinitely: None,
+        snooze_client_now: None,
         promote_side_chat: false,
     }
 }
@@ -419,6 +420,9 @@ fn plan_app_tools_are_an_explicit_read_only_allowlist() {
         "koko_agent_status",
         "koko_agent_wait",
         "koko_ask_user",
+        "koko_browser_open",
+        "koko_browser_read",
+        "koko_browser_screenshot",
         "koko_computer_observe",
         "koko_computer_screenshot",
         "koko_list_files",
@@ -448,6 +452,8 @@ fn plan_app_tools_are_an_explicit_read_only_allowlist() {
         "koko_agent_cancel",
         "koko_agent_delegate",
         "koko_answer_question",
+        "koko_browser_act",
+        "koko_browser_script",
         "koko_computer_act",
         "koko_computer_note",
         "koko_coordinator_propose_brief",

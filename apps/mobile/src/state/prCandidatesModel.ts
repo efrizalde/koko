@@ -10,7 +10,14 @@ import type { MachineId, Project } from "../../../../packages/koko-client/src/ty
 
 /** `github.com/acme/app`, `git@github.com:acme/app.git` → `acme/app`. Null for anything else. */
 export function repoSlug(remote: string | null | undefined): string | null {
-  const match = /github\.com[/:]([^/]+\/[^/]+?)(?:\.git)?\/?$/i.exec(remote?.trim() ?? "");
+  // Anchored at the host, like the client rule: a lookalike host
+  // (notgithub.com) or a path that merely contains github.com is another
+  // machine's repository, never this pull request's checkout.
+  const clean = (remote ?? "").trim().replace(/\.git\/?$/, "").replace(/\/$/, "");
+  const match =
+    /^(?:(?:(?:https?|ssh|git):\/\/)(?:[^/@\s]+@)?(?:www\.)?github\.com[/:]|[^/@\s]+@github\.com:|(?:www\.)?github\.com\/)([^/\s]+\/[^/\s]+)$/i.exec(
+      clean,
+    );
   return match ? match[1]!.toLowerCase() : null;
 }
 

@@ -94,7 +94,7 @@ function firstPackedFile(value: string): string {
 }
 
 /** Hosts a `koko://` link may name. A known host with a bad shape stays a plain refusal. */
-const KOKO_HOSTS = new Set(["prompt", "thread", "note", "task", "folder", "asset", "project", "model", "computer", "pair", "join", "secret", "anchor", "dev-kit"]);
+const KOKO_HOSTS = new Set(["prompt", "thread", "note", "task", "folder", "asset", "project", "model", "computer", "browser", "pair", "join", "secret", "anchor", "dev-kit"]);
 
 /** The refusal for a link naming a host Koko does not know, naming that host. */
 export function kokoLinkRefusal(host: string): string {

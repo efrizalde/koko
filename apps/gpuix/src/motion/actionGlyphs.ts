@@ -61,7 +61,6 @@ export const A = {
   repoFilter: glyph('filter-add'),
   revealFile: glyph('view'),
   backIssues: glyph('arrow-left-01'),
-  backNotes: glyph('arrow-left-01'),
   backPulls: glyph('arrow-left-01'),
   backRuns: glyph('arrow-left-01'),
   addCriterion: glyph('clipboard-plus'),

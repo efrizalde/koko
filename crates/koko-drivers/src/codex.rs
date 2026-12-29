@@ -616,6 +616,7 @@ pub async fn discover_skills(
     cwd: &std::path::Path,
     binary: Option<&PathBuf>,
     env: &std::collections::BTreeMap<String, String>,
+    include_mentions: bool,
 ) -> Option<Vec<SkillInfo>> {
     let bin = resolve(ProviderKind::Codex, binary).ok()?;
     let mut cmd = crate::binary::command(bin).no_window();
@@ -640,15 +641,21 @@ pub async fn discover_skills(
 
     let cwd_text = cwd.to_string_lossy().to_string();
     let result = catalog_call(&child, 2, "skills/list", json!({ "cwds": [&cwd_text] })).await;
-    let plugins = catalog_call(&child, 3, "plugin/installed", json!({})).await;
-    let mut apps = Vec::new();
-    let mut cursor = Value::Null;
-    for page in 0..10 {
-        let Some(value) = catalog_call(&child, 4 + page, "app/list", json!({ "cursor": cursor, "limit": 100 })).await else { break };
-        apps.extend(connected_apps(&value));
-        cursor = value.get("nextCursor").cloned().unwrap_or(Value::Null);
-        if cursor.is_null() {
-            break;
+    // Plugin-provided skills are already in skills/list. These extra calls are only for @ mentions,
+    // and app/list can wait on the network even when every matching skill is on disk.
+    let mut mentions = Vec::new();
+    if include_mentions && result.is_some() {
+        if let Some(plugins) = catalog_call(&child, 3, "plugin/installed", json!({})).await {
+            mentions.extend(installed_plugins(&plugins));
+        }
+        let mut cursor = Value::Null;
+        for page in 0..10 {
+            let Some(value) = catalog_call(&child, 4 + page, "app/list", json!({ "cursor": cursor, "limit": 100 })).await else { break };
+            mentions.extend(connected_apps(&value));
+            cursor = value.get("nextCursor").cloned().unwrap_or(Value::Null);
+            if cursor.is_null() {
+                break;
+            }
         }
     }
     stop_after_startup_work(child);
@@ -701,8 +708,7 @@ pub async fn discover_skills(
             })
         })
         .collect();
-    skills.extend(plugins.iter().flat_map(installed_plugins));
-    skills.extend(apps);
+    skills.extend(mentions);
     Some(skills)
 }
 
@@ -1595,6 +1601,13 @@ fn should_register_subagent(
         && parent_id.is_some_and(|parent| Some(parent) == root_thread_id || known_subagents.contains_key(parent))
 }
 
+// Thread snapshots and subAgentActivity carry the child's resolved settings.
+// A collab spawn request only describes what the parent asked for.
+fn codex_subagent_settings(value: &Value) -> (Option<String>, Option<String>) {
+    let field = |key: &str| value.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    (field("model"), field("reasoningEffort"))
+}
+
 fn codex_subagent_turn_status(status: Option<&str>) -> RuntimeTaskStatus {
     match status {
         Some("interrupted") => RuntimeTaskStatus::Interrupted,
@@ -1690,12 +1703,9 @@ impl CodexSession {
                         self.emit(DriverEvent::RuntimeTaskUpdated(DriverRuntimeTaskUpdate {
                             id,
                             status: Some(RuntimeTaskStatus::Running),
-                            detail: None,
                             backgrounded: Some(true),
-                            last_tool_name: None,
-                            usage: None,
                             stats: Some(stats),
-                            capabilities: None,
+                            ..Default::default()
                         }))
                         .await;
                     }
@@ -2043,6 +2053,7 @@ impl CodexSession {
                 false
             }
         };
+        let (model, effort) = codex_subagent_settings(thread);
         if is_new {
             self.emit(DriverEvent::RuntimeTaskStarted(DriverRuntimeTask {
                 id: thread_id.clone(),
@@ -2054,8 +2065,8 @@ impl CodexSession {
                 parent_id,
                 tool_call_id: None,
                 provider_thread_id: Some(thread_id),
-                model: thread.get("model").and_then(Value::as_str).map(str::to_string),
-                effort: None,
+                model,
+                effort,
                 backgrounded: true,
                 last_tool_name: None,
                 usage: None,
@@ -2063,6 +2074,9 @@ impl CodexSession {
                 capabilities: RuntimeTaskCapabilities::default(),
             }))
             .await;
+        } else if model.is_some() || effort.is_some() {
+            self.emit(DriverEvent::RuntimeTaskUpdated(DriverRuntimeTaskUpdate { id: thread_id, model, effort, ..Default::default() }))
+                .await;
         }
     }
 
@@ -2114,12 +2128,8 @@ impl CodexSession {
                 self.emit(DriverEvent::RuntimeTaskResumed(DriverRuntimeTaskUpdate {
                     id: thread_id.to_string(),
                     status: Some(RuntimeTaskStatus::Running),
-                    detail: None,
-                    backgrounded: None,
-                    last_tool_name: None,
-                    usage: None,
-                    stats: None,
                     capabilities: Some(RuntimeTaskCapabilities { stop: true, background: false }),
+                    ..Default::default()
                 }))
                 .await;
             }
@@ -2131,11 +2141,9 @@ impl CodexSession {
                     id: thread_id.to_string(),
                     status: Some(RuntimeTaskStatus::Running),
                     detail,
-                    backgrounded: None,
                     last_tool_name: tool,
-                    usage: None,
-                    stats: None,
                     capabilities: Some(RuntimeTaskCapabilities { stop: true, background: false }),
+                    ..Default::default()
                 }))
                 .await;
                 // The subagent's own messages and tool calls go to its thread.
@@ -2145,13 +2153,8 @@ impl CodexSession {
                 let usage = p.pointer("/tokenUsage/total").map(parse_usage);
                 self.emit(DriverEvent::RuntimeTaskUpdated(DriverRuntimeTaskUpdate {
                     id: thread_id.to_string(),
-                    status: None,
-                    detail: None,
-                    backgrounded: None,
-                    last_tool_name: None,
                     usage,
-                    stats: None,
-                    capabilities: None,
+                    ..Default::default()
                 }))
                 .await;
             }
@@ -2162,11 +2165,8 @@ impl CodexSession {
                     id: thread_id.to_string(),
                     status: Some(status),
                     detail: p.pointer("/turn/error/message").and_then(Value::as_str).map(str::to_string),
-                    backgrounded: None,
-                    last_tool_name: None,
-                    usage: None,
-                    stats: None,
                     capabilities: Some(RuntimeTaskCapabilities::default()),
+                    ..Default::default()
                 }))
                 .await;
             }
@@ -2181,12 +2181,8 @@ impl CodexSession {
                 let update = DriverRuntimeTaskUpdate {
                     id: thread_id.to_string(),
                     status: Some(mapped),
-                    detail: None,
-                    backgrounded: None,
-                    last_tool_name: None,
-                    usage: None,
-                    stats: None,
                     capabilities: Some(RuntimeTaskCapabilities { stop: mapped == RuntimeTaskStatus::Running, background: false }),
+                    ..Default::default()
                 };
                 self.emit(if terminal { DriverEvent::RuntimeTaskCompleted(update) } else { DriverEvent::RuntimeTaskUpdated(update) }).await;
             }
@@ -2200,12 +2196,8 @@ impl CodexSession {
                 self.emit(DriverEvent::RuntimeTaskCompleted(DriverRuntimeTaskUpdate {
                     id: thread_id.to_string(),
                     status: Some(RuntimeTaskStatus::Completed),
-                    detail: None,
-                    backgrounded: None,
-                    last_tool_name: None,
-                    usage: None,
-                    stats: None,
                     capabilities: Some(RuntimeTaskCapabilities::default()),
+                    ..Default::default()
                 }))
                 .await;
             }
@@ -2216,11 +2208,8 @@ impl CodexSession {
                     id: thread_id.to_string(),
                     status: Some(if retrying { RuntimeTaskStatus::Running } else { RuntimeTaskStatus::Failed }),
                     detail: Some(if retrying { format!("{message} (retrying)") } else { message }),
-                    backgrounded: None,
-                    last_tool_name: None,
-                    usage: None,
-                    stats: None,
                     capabilities: Some(RuntimeTaskCapabilities { stop: retrying, background: false }),
+                    ..Default::default()
                 };
                 self.emit(if retrying { DriverEvent::RuntimeTaskUpdated(update) } else { DriverEvent::RuntimeTaskCompleted(update) }).await;
             }
@@ -2872,11 +2861,8 @@ impl CodexSession {
                             id: thread_id.clone(),
                             status: Some(status),
                             detail: state.get("message").and_then(Value::as_str).map(str::to_string),
-                            backgrounded: None,
-                            last_tool_name: None,
-                            usage: None,
-                            stats: None,
                             capabilities: Some(RuntimeTaskCapabilities { stop: status == RuntimeTaskStatus::Running, background: false }),
+                            ..Default::default()
                         };
                         self.emit(if status.is_active() {
                             DriverEvent::RuntimeTaskUpdated(update)
@@ -2897,15 +2883,14 @@ impl CodexSession {
                     "completed" => RuntimeTaskStatus::Completed,
                     _ => RuntimeTaskStatus::Running,
                 };
+                let (model, effort) = codex_subagent_settings(item);
                 let update = DriverRuntimeTaskUpdate {
                     id: thread_id.to_string(),
+                    model,
+                    effort,
                     status: Some(status),
-                    detail: None,
-                    backgrounded: None,
-                    last_tool_name: None,
-                    usage: None,
-                    stats: None,
                     capabilities: Some(RuntimeTaskCapabilities { stop: status == RuntimeTaskStatus::Running, background: false }),
+                    ..Default::default()
                 };
                 self.emit(if status.is_active() {
                     DriverEvent::RuntimeTaskUpdated(update)
@@ -3469,6 +3454,44 @@ mod tests {
     };
     use koko_protocol::PermissionMode;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn subagent_settings_follow_the_child_in_either_notification_order() {
+        use super::*;
+
+        let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+        let (events, mut rx) = mpsc::channel(16);
+        let session = test_session(child, events, Some("root"), None);
+        let snapshot = |id: &str| {
+            json!({"thread": {
+                "id": id, "source": {"subAgent": {"thread_spawn": {"parent_thread_id": "root"}}},
+                "model": "snapshot", "reasoningEffort": "medium"
+            }})
+        };
+        session.handle_notification("thread/started", &snapshot("first")).await;
+        assert!(matches!(rx.try_recv(), Ok(DriverEvent::RuntimeTaskStarted(t))
+            if t.id == "first" && t.model.as_deref() == Some("snapshot") && t.effort.as_deref() == Some("medium")));
+
+        let spawn = json!({
+            "type": "collabAgentToolCall", "tool": "spawnAgent", "receiverThreadIds": ["second"],
+            "model": "requested", "reasoningEffort": "low"
+        });
+        session.handle_item(&spawn, true).await;
+        assert!(matches!(rx.try_recv(), Ok(DriverEvent::RuntimeTaskStarted(t))
+            if t.id == "second" && t.model.is_none() && t.effort.is_none()));
+
+        let activity = json!({
+            "type": "subAgentActivity", "kind": "started", "agentThreadId": "second",
+            "model": "resolved", "reasoningEffort": "high"
+        });
+        session.handle_item(&activity, false).await;
+        assert!(matches!(rx.try_recv(), Ok(DriverEvent::RuntimeTaskUpdated(t))
+            if t.id == "second" && t.model.as_deref() == Some("resolved") && t.effort.as_deref() == Some("high")));
+        session.handle_notification("thread/started", &snapshot("second")).await;
+        assert!(matches!(rx.try_recv(), Ok(DriverEvent::RuntimeTaskUpdated(t))
+            if t.id == "second" && t.status.is_none() && t.model.as_deref() == Some("snapshot") && t.effort.as_deref() == Some("medium")));
+        session.child.kill().await;
+    }
 
     #[tokio::test]
     async fn subagent_lookup_only_requests_the_latest_turn_without_items() {
@@ -4991,6 +5014,35 @@ printf '{"id":2,"result":{"data":[{"model":"slow-but-fine","displayName":"Slow"}
         let status = CodexDriver.probe_with_context(&ProbeContext { binary: Some(binary), ..ProbeContext::default() }).await;
         assert!(status.available);
         assert_eq!(status.models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(), ["slow-but-fine"]);
+    }
+
+    #[tokio::test]
+    async fn skills_only_never_requests_plugins_or_connected_apps() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("codex-fixture");
+        koko_protocol::process::write_executable(
+            &binary,
+            r#"#!/bin/sh
+while IFS= read -r request; do
+  case "$request" in
+    *'"initialize"'*) echo '{"id":1,"result":{}}' ;;
+    *'skills/list'*) echo '{"id":2,"result":{"data":[{"skills":[{"name":"release","path":"/release/SKILL.md","enabled":false}]}]}}' ;;
+    *'plugin/installed'*) echo plugins >> calls; echo '{"id":3,"result":{}}' ;;
+    *'app/list'*) echo apps >> calls; echo '{"id":4,"result":{"data":[{"id":"test","name":"Test","isAccessible":true}]}}' ;;
+  esac
+done
+"#,
+        )
+        .unwrap();
+        let calls = root.path().join("calls");
+        let env = Default::default();
+        let skills = discover_skills(root.path(), Some(&binary), &env, false).await.unwrap();
+        assert_eq!(skills.len(), 1);
+        assert!(!skills[0].enabled);
+        assert!(!calls.exists());
+        let full = discover_skills(root.path(), Some(&binary), &env, true).await.unwrap();
+        assert_eq!(full[1].path, "app://test");
+        assert_eq!(std::fs::read_to_string(calls).unwrap(), "plugins\napps\n");
     }
 
     /// Item 9: a title is generated without saving a session, without the

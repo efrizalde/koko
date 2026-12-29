@@ -432,6 +432,16 @@ expression: scopes
   - "orchestration:operate"
 - - screen.stop
   - "orchestration:operate"
+- - browser.status
+  - "orchestration:read"
+- - browser.setup
+  - "orchestration:operate"
+- - browser.frame
+  - "orchestration:read"
+- - browser.command
+  - "orchestration:operate"
+- - browser.input
+  - "orchestration:operate"
 - - computer.notes.list
   - "orchestration:read"
 - - computer.notes.set

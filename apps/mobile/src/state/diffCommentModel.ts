@@ -167,15 +167,21 @@ export function reanchorComment(comment: DiffComment, patch: string): DiffCommen
  */
 export function staleAgainstThreadPatch(comment: DiffComment, patch: string): DiffComment {
   if (comment.stale || comment.side !== "new") return comment;
+  // A rename in the cumulative patch keeps the file, so the comment follows
+  // it to the new path before the recheck. Without this the old path never
+  // matches the patch, the quoted lines are never rechecked, and a changed
+  // line under the new name stays fresh.
+  const renamedPath = renamedCommentPath(comment.path, patch);
+  const base = renamedPath ? { ...comment, path: renamedPath } : comment;
   const runs: string[][] = [];
-  for (const [i, line] of comment.quoted.entries()) {
+  for (const [i, line] of base.quoted.entries()) {
     if (line.kind !== "add") continue;
     // A context line between added lines ends the run: the cumulative
     // patch may trim that context, so the runs need not stay joined there.
-    if (i > 0 && comment.quoted[i - 1]!.kind === "add") runs[runs.length - 1]!.push(line.text);
+    if (i > 0 && base.quoted[i - 1]!.kind === "add") runs[runs.length - 1]!.push(line.text);
     else runs.push([line.text]);
   }
-  if (!runs.length) return comment;
+  if (!runs.length) return base;
   // The bar reads one file at a time, but a multi-file patch proves
   // nothing about this comment unless its own file is in there.
   const sections = patch.split(/(?=^diff --git )/m).filter((section) => section.trim());
@@ -183,9 +189,9 @@ export function staleAgainstThreadPatch(comment: DiffComment, patch: string): Di
   if (sections.length > 1) {
     const match = sections.find((section) => {
       const path = /^\+\+\+ b\/(.+)$/m.exec(section)?.[1] ?? /^rename to (.+)$/m.exec(section)?.[1];
-      return path != null && (comment.path === path || comment.path.endsWith(`/${path}`));
+      return path != null && (base.path === path || base.path.endsWith(`/${path}`));
     });
-    if (!match) return comment;
+    if (!match) return base;
     own = match;
   }
   const lines = parsePatchLines(own).filter((line) => line.newNo != null);
@@ -199,7 +205,7 @@ export function staleAgainstThreadPatch(comment: DiffComment, patch: string): Di
     }
     return false;
   };
-  return runs.every(present) ? comment : { ...comment, stale: true };
+  return runs.every(present) ? base : { ...base, stale: true };
 }
 
 /** `src/a.ts:3-5`, one line as `src/a.ts:3`; old-side ranges say so. */
@@ -340,7 +346,8 @@ export function recheckDiffCommentsAgainstThread(threadId: string, path: string,
   const held = diffCommentsFor(threadId);
   let changed = false;
   const next = held.map((comment) => {
-    if (comment.path !== path || !comment.source.startsWith("turn:")) return comment;
+    // A renamed file rechecks under its new path, like revalidate.
+    if ((comment.path !== path && renamedCommentPath(comment.path, patch) !== path) || !comment.source.startsWith("turn:")) return comment;
     const rechecked = staleAgainstThreadPatch(comment, patch);
     if (rechecked !== comment) changed = true;
     return rechecked;

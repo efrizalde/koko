@@ -217,6 +217,11 @@ expression: names
 - screen.input
 - screen.clipboard
 - screen.stop
+- browser.status
+- browser.setup
+- browser.frame
+- browser.command
+- browser.input
 - computer.notes.list
 - computer.notes.set
 - secrets.target

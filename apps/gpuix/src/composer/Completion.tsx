@@ -11,6 +11,7 @@ import { useTasks, refreshTasks } from '../tasks/store.ts'
 //
 // Completion uses the native UTF-16 selection and one undoable edit.
 import { inlineTokenLabel, mentionTokenKind } from '@/lib/inlineTokenLabel'
+import { pullPickerLabels, pullPickerRow } from '../../../../packages/koko-client/src/pullRequests.ts'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   fuzzyScore,
@@ -33,7 +34,7 @@ import {
 } from '../shared/views/composerMentions.ts'
 import { noteScopeLabel, noteTitle } from '@/state/notesModel'
 import { keyMatchesQuery, PRIORITY_LABEL, STATUS_LABEL } from '@/state/tasksModel'
-import { COMPUTER_MENTION_PATH, folderMentionPart, modelMentionPart, noteMentionPart, parseKokoMention, projectMentionPart, taskMentionPart, type ModelReference } from '../../../../packages/koko-client/src/userInput.ts'
+import { BROWSER_MENTION_PATH, COMPUTER_MENTION_PATH, folderMentionPart, modelMentionPart, noteMentionPart, parseKokoMention, projectMentionPart, taskMentionPart, type ModelReference } from '../../../../packages/koko-client/src/userInput.ts'
 import { sharesHome } from '../notes/home.ts'
 import { isMacKeys } from '../platform/keys.ts'
 import { MentionChips } from './MentionChips.tsx'
@@ -83,6 +84,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
 import { EDGE_FADE } from '../native/local-build.ts'
 import { G } from './glyphs.ts'
+import { T } from '../transcript/glyphs.ts'
 import { AttachedGroup, type AttachedRow } from './AttachedGroup.tsx'
 import { muted, PICKER_RADIUS, PopupLayer, PopupPresence, type PopupExit, popoverStyle, SectionLabel } from './Menu.tsx'
 
@@ -115,7 +117,7 @@ type Item =
   | { id: string; type: 'folder'; path: string; browse?: 'use' | 'open' | 'parent'; label?: string }
   | { id: string; type: 'project'; project: Project }
   | { id: string; type: 'model'; model: MentionModel; ambiguous: boolean }
-  | { id: string; type: 'pull'; pr: PullRequest; linked: boolean }
+  | { id: string; type: 'pull'; pr: PullRequest; linked: boolean; labels: ReturnType<typeof pullPickerRow> }
   | { id: string; type: 'attachment'; label: string; name: string; mediaType: string; title: string; preview: string | null }
   | { id: string; type: 'command'; command: SlashCommand }
   | { id: string; type: 'skill'; skill: SkillInfo }
@@ -130,7 +132,7 @@ const threadReference = (r: { token: string }): TokenReference => ({ token: r.to
 const pullReference = (r: ComposerPullReference): TokenReference => ({ token: r.token, label: r.token, icon: tokenIcon('pull', r.token) })
 const fileReference = (path: string): TokenReference => ({ token: `@${path}`, label: path, icon: tokenIcon('file', `@${path}`) })
 export const skillReference = (skill: Pick<SkillInfo, 'name' | 'display_name' | 'path' | 'scope'>): TokenReference => skill.scope === 'plugin'
-  ? { token: `@${skill.display_name ?? skill.name}`, label: skill.display_name ?? skill.name, icon: tokenIcon(skill.path === COMPUTER_MENTION_PATH ? 'computer' : 'plugin', '') }
+  ? { token: `@${skill.display_name ?? skill.name}`, label: skill.display_name ?? skill.name, icon: tokenIcon(skill.path === COMPUTER_MENTION_PATH ? 'computer' : skill.path === BROWSER_MENTION_PATH ? 'browser' : 'plugin', '') }
   : { token: `$${skill.name}`, label: skill.name, icon: tokenIcon('skill', '') }
 
 /** `origin`: the agent's own skills, or the ones listed from other agents' folders (`home` set). Best first, with each score. */
@@ -268,6 +270,10 @@ export function useCompletion({
   const mentionKey = mention ? `@${mention.start}` : null
   const attachmentsOnly = attachmentQuery(mention?.query ?? null)
   const filter: MentionFilter = attachmentsOnly ? 'all' : scope?.kind ?? (chip.key === mentionKey ? chip.filter : 'all')
+  const wants = (kind: MentionKind) => !!mention && !attachmentsOnly && (filter === 'all' || filter === kind)
+  const wantsNotes = wants('note')
+  const wantsTasks = wants('task')
+  const wantsPlugins = wants('plugin')
   // The directory picker behind the Folders chip: the folder being browsed, rooted at the project (or the thread's
   // worktree). A new `@` starts back at the root; drilling never attaches, only the picker's Use row does.
   const [browse, setBrowse] = useState<{ key: string; dir: string }>({ key: '', dir: '' })
@@ -294,6 +300,9 @@ export function useCompletion({
   const [pullList, setPullList] = useState<{ key: string; pulls: PullRequest[]; error: string | null }>({ key: '', pulls: [], error: null })
   const pullKey = `${listMachine ?? ''}:${listProject ?? ''}`
   const hashOpen = !!hash
+  const pullProject = useApp(s => hashOpen ? s.projects.find(project => project.id === listProject) : undefined)
+  const pullLabels = pullPickerLabels(pullProject)
+  const pullNoun = pullLabels.title.toLowerCase()
   useEffect(() => {
     if (!hashOpen || !listProject) return
     let live = true
@@ -302,7 +311,7 @@ export function useCompletion({
     void client
       .call('github.pr.list', { project_id: listProject, state: 'all', limit: 30 })
       .then((r) => live && setPullList({ key: pullKey, pulls: r.pull_requests, error: null }))
-      .catch((error) => live && setPullList({ key: pullKey, pulls: [], error: problemLine(error, { action: 'load pull requests' }) }))
+      .catch((error) => live && setPullList({ key: pullKey, pulls: [], error: problemLine(error, { action: `load ${pullNoun}` }) }))
     return () => {
       live = false
     }
@@ -334,7 +343,10 @@ export function useCompletion({
     const branch = ownThread?.worktree?.branch
     const linked = new Set(linkedPulls)
     if (branch) for (const pr of pulls) if (pr.head === branch) linked.add(pullReferenceIdentity(pullReferencePart(pr)))
-    return rankPullRequests(pulls, hash.query, linked).map((pr) => ({ id: `pull:${pullReferenceIdentity(pullReferencePart(pr))}`, type: 'pull' as const, pr, linked: linked.has(pullReferenceIdentity(pullReferencePart(pr))) }))
+    return rankPullRequests(pulls, hash.query, linked).map((pr) => {
+      const key = pullReferenceIdentity(pullReferencePart(pr))
+      return { id: `pull:${key}`, type: 'pull' as const, pr, linked: linked.has(key), labels: pullPickerRow(pr) }
+    })
   }, [hash, pullList, pullKey, linkedPulls, ownThread])
   // Projects on the thread's machine other than its own: a reference names the folder, never moves the workspace.
   const mentionProjects = useMemo(() => {
@@ -370,35 +382,37 @@ export function useCompletion({
     hits: term !== null && (filter === 'all' || filter === 'model') ? rankMentionModels(modelCatalog, term, provider?.kind) : [],
   }), [modelCatalog, term, filter, provider?.kind])
 
-  // Searches wait 60ms for typing to settle, as on the desktop.
+  // Search independent sources together. A scoped picker never needs to fan out to the other sources.
+  const searchFiles = wants('file') && !!projectId
+  const searchThreads = wants('thread') && !!term
+  const searchNotes = wantsNotes && !!term
   useEffect(() => {
-    if (term === null) return
+    if (term === null || !(searchFiles || searchThreads || searchNotes)) return
     let live = true
     const id = setTimeout(() => {
       const client = listClient(), ownProject = listProject
       if (!client) return
-      if (projectId)
+      if (searchFiles && projectId)
         void client
           // A thread searches its own workspace (its worktree), as the file explorer lists it.
           .call('files.search', { project_id: ownProject ?? projectId, query: term, limit: 12, panel: searchPanel.current, ...(currentThreadId ? { thread_id: currentThreadId } : {}) })
           .then((r) => live && setFiles({ query: term, files: r.files, folders: r.folders ?? [] }))
           .catch(() => live && setFiles({ query: term, files: [], folders: [] }))
-      if (!term) { setFound({ query: '', threads: [] }); setNoteHits({ query: '', hits: NO_HITS }); return }
-      void client
+      if (searchThreads) void client
         .call('threads.search', { project_id: ownProject ?? null, all_projects: true, query: term, limit: 12 })
         .then((r) => live && setFound({ query: term, threads: r.threads }))
         .catch(() => live && setFound({ query: term, threads: [] }))
       // Titles and previews match locally at once; the daemon adds body matches.
-      void client
+      if (searchNotes) void client
         .call('notes.search', { query: term, limit: 8 })
         .then((r) => live && setNoteHits({ query: term, hits: new Map(r.results.map((hit) => [hit.id, hit.snippet])) }))
         .catch(() => live && setNoteHits({ query: term, hits: NO_HITS }))
-    }, 60)
+    }, term ? 30 : 0)
     return () => {
       live = false
       clearTimeout(id)
     }
-  }, [term, projectId, currentThreadId, listMachine, listProject, listLive])
+  }, [term, projectId, currentThreadId, listMachine, listProject, listLive, searchFiles, searchThreads, searchNotes])
 
   // The directory picker lists one folder at a time from the thread's machine, so empty folders are reachable too.
   const folderListKey = `${listMachine ?? ''}:${listProject ?? projectId ?? ''}:${currentThreadId ?? ''}:${browseDir}`
@@ -416,14 +430,17 @@ export function useCompletion({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [browsing, folderListKey, listLive])
 
-  const catalogKey = provider ? `${listMachine ?? ''}:${skillsProject}:${provider.kind}:${provider.instance}` : ''
-  const needsSkills = !!skill || !!slash || !!mention
-  useEffect(() => { if ((mentionsOpen || hasNoteMention) && localClient()) { void refreshNotes(); if (mentionsOpen) void refreshTasks() } }, [mentionsOpen, hasNoteMention])
+  // Only @ needs connected apps. A slow app request must never hold up $ or / for the same account.
+  const skillsOnly = !mention
+  const catalogKey = provider ? JSON.stringify([listMachine, skillsProject, provider.kind, provider.instance, skillsOnly]) : ''
+  const needsSkills = !!skill || !!slash || wantsPlugins
+  useEffect(() => { if ((wantsNotes || hasNoteMention) && localClient()) void refreshNotes() }, [wantsNotes, hasNoteMention])
+  useEffect(() => { if (wantsTasks && localClient()) void refreshTasks() }, [wantsTasks])
   useEffect(() => {
     if (!needsSkills || !provider) return
     let live = true
     void listClient()
-      ?.call('skills.list', { project_id: skillsProject, provider: provider.kind, instance: provider.instance, include_other_agents: true })
+      ?.call('skills.list', { project_id: skillsProject, provider: provider.kind, instance: provider.instance, include_other_agents: skillsOnly, skills_only: skillsOnly })
       .then((r) => live && setCatalog({ key: catalogKey, skills: uniqueSkills(r.skills) }))
       .catch(() => live && setCatalog({ key: catalogKey, skills: [] }))
     return () => {
@@ -552,22 +569,26 @@ export function useCompletion({
   }, [mention, term, filter, attachmentsOnly, text, threadHits, files, folderList, folderListKey, browseDir, projects, projectId, skills, attachments, attachmentViews, skill, slash, commands, mentionNotes, mentionTasks, mentionProjects, mentionModels, elsewhere, hash, pullHits])
 
   const menuKey = hash ? `#${hash.start}` : mention ? `@${mention.start}` : skill ? `$${skill.start}` : slash ? `/${slash.start}` : null
-  const wants = (kind: MentionKind) => filter === 'all' || filter === kind
   const pullsLoading = !!hash && pullList.key !== pullKey
+  const pluginsLoading = wantsPlugins && !!provider && listLive && catalog.key !== catalogKey
+  const pluginStatus = pluginsLoading && provider?.kind === 'codex' ? 'Checking Codex plugins and online apps' : null
   const loading = attachmentsOnly ? false : hash
     ? pullsLoading
-    : mention && term !== null ? (filter === 'folder' ? !!projectId && folderList.key !== folderListKey : wants('file') && !!projectId && files.query !== term) || (wants('thread') && !!term && found.query !== term) : (!!skill || !!slash) && catalog.key !== catalogKey
+    : mention && term !== null
+      ? (browsing && folderList.key !== folderListKey) || (searchFiles && files.query !== term) ||
+        (searchThreads && found.query !== term) || (searchNotes && noteHits.query !== term) || pluginsLoading
+      : (!!skill || !!slash) && catalog.key !== catalogKey
   const empty = hash
     ? pullsLoading
-      ? 'Loading pull requests'
+      ? pullLabels.loading
       : pullList.error
-        ? 'Pull requests could not be loaded from this machine'
+        ? `${pullLabels.title} could not be loaded from this machine`
         : hash.query.trim()
-          ? `No pull requests match “${hash.query.trim()}”`
-          : 'No pull requests in this repository'
+          ? `No ${pullNoun} match “${hash.query.trim()}”`
+          : `No ${pullNoun} in this repository`
     : mention && term !== null
       ? loading
-        ? 'Searching'
+        ? pluginStatus ?? 'Searching'
         : attachmentsOnly ? 'No attachments in this draft' : mentionEmptyText(filter, term, !!projectId)
       : loading
         ? 'Loading agent skills'
@@ -908,8 +929,9 @@ export function useCompletion({
       filter={filter}
       onFilter={selectFilter}
       empty={empty}
-      spoken={completionSpoken(hash ? hash.query : mention ? term ?? '' : skill ? skill.query : slash ? slash.query : '', items.length, empty, loading, hash ? 'pull requests' : 'suggestions')}
+      spoken={completionSpoken(hash ? hash.query : mention ? term ?? '' : skill ? skill.query : slash ? slash.query : '', items.length, empty, loading, hash ? pullNoun : 'suggestions')}
       loading={loading}
+      pluginStatus={pluginStatus}
       projects={projects}
       threads={threads}
       onHover={(i) => setSel({ sig: signature, index: i })}
@@ -976,7 +998,7 @@ function sectionOf(item: Item | undefined): string | null {
     case 'folder': return 'Folders'
     case 'project': return 'Projects'
     case 'model': return 'Models'
-    case 'pull': return 'Pull requests'
+    case 'pull': return item.labels.section
     case 'command': return 'Commands'
     case 'plugin': return 'Plugins'
     case 'elsewhere': return `On ${item.skill.source.name}`
@@ -1007,7 +1029,7 @@ function RowIcon({ item, active }: { item: Item; active: boolean }) {
             : item.type === 'note' ? G.note
               : item.type === 'command' ? item.command.icon
                 : item.type === 'skill' || item.type === 'elsewhere' ? G.skill
-                  : item.type === 'plugin' ? (item.skill.path === COMPUTER_MENTION_PATH ? G.laptop : G.plugin)
+                  : item.type === 'plugin' ? (item.skill.path === COMPUTER_MENTION_PATH ? G.laptop : item.skill.path === BROWSER_MENTION_PATH ? T.agentBrowser : G.plugin)
                     : G.file
   return <Icon source={source} size={16} color={color} style={style} />
 }
@@ -1018,7 +1040,7 @@ function itemTitle(item: Item): string {
     case 'note': return noteTitle(item.note)
     case 'task': return item.task.title.trim() || 'Untitled task'
     case 'thread': return item.thread.title || 'Untitled thread'
-    case 'pull': return item.pr.title || `Pull request #${item.pr.number}`
+    case 'pull': return item.labels.title
     case 'project': return item.project.name
     case 'model': return item.model.displayName
     case 'attachment': return item.title
@@ -1045,6 +1067,7 @@ function CompletionList({
   empty,
   spoken,
   loading,
+  pluginStatus,
   projects,
   threads,
   onHover,
@@ -1065,6 +1088,7 @@ function CompletionList({
   empty: string
   spoken: string
   loading: boolean
+  pluginStatus: string | null
   projects: { id: string; name: string }[]
   threads: Thread[]
   onHover: (i: number) => void
@@ -1132,7 +1156,7 @@ function CompletionList({
           const title = itemTitle(item)
           const description =
             item.type === 'thread' ? item.snippet ?? (isFreeChatProject(item.thread.project_id) ? 'Free chat' : projectName(item.thread.project_id) ?? null)
-              : item.type === 'pull' ? `#${item.pr.number}${item.pr.author ? ` · ${item.pr.author}` : ''}`
+              : item.type === 'pull' ? `${item.labels.number}${item.pr.author ? ` · ${item.pr.author}` : ''}`
                 : item.type === 'project' ? item.project.path
                   : item.type === 'model' ? (item.model.model !== item.model.displayName ? item.model.model : item.model.description ?? null)
                     : item.type === 'note' ? item.snippet ?? item.note.preview
@@ -1196,6 +1220,9 @@ function CompletionList({
         </>
       )}
       </div>
+      {items.length > 0 && pluginStatus && <div style={{ display: 'flex', paddingLeft: 16, paddingRight: 16, paddingTop: 6, paddingBottom: 6 }}>
+        <Working lineHeight={20} label={pluginStatus} />
+      </div>}
     </PopupLayer>
   )
 }

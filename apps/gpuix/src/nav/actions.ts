@@ -48,7 +48,7 @@ function replaceThread(thread: Thread) {
 }
 
 /** Rename, pin, settle, reopen, snooze, or remember a diff layout (`updateThread`; `diff_layout: null` resets to the default). */
-export async function updateThread(threadId: ThreadId, patch: { title?: string; pinned?: boolean; keep_out_of_older?: boolean; settle?: boolean; move_out_of_older?: boolean; diff_layout?: DiffLayout | null; tags?: string[]; snoozed_until?: string | null; snooze_indefinitely?: boolean }) {
+export async function updateThread(threadId: ThreadId, patch: { title?: string; pinned?: boolean; keep_out_of_older?: boolean; settle?: boolean; move_out_of_older?: boolean; diff_layout?: DiffLayout | null; tags?: string[]; snoozed_until?: string | null; snooze_indefinitely?: boolean; snooze_client_now?: string }) {
   const thread = await rpc({ thread: threadId }).call('threads.update', { thread_id: threadId, ...patch })
   replaceThread(thread)
   // Pinned threads sort first; keep the list in the desktop's order.

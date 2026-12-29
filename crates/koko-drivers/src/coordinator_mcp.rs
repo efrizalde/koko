@@ -105,12 +105,20 @@ fn merge(result: &mut BTreeMap<String, Value>, value: &Value, key: &str) {
             if !valid_server_name(name) || name == "koko" {
                 continue;
             }
-            if config.get("enabled").and_then(Value::as_bool) == Some(false) {
+            if is_off(config) {
                 result.remove(name);
             } else if config.is_object() {
                 result.insert(name.clone(), config.clone());
             }
         }
+    }
+}
+/// A server entry switched off. `enabled` is authoritative when present, so files that set both keep their meaning;
+/// an entry that only says `"disabled": true` (the Claude Desktop and Cline spelling) is off too, instead of on (#1178).
+pub fn is_off(config: &Value) -> bool {
+    match config.get("enabled").and_then(Value::as_bool) {
+        Some(enabled) => !enabled,
+        None => config.get("disabled").and_then(Value::as_bool) == Some(true),
     }
 }
 /// Reject glob syntax: server names become native tool permission patterns.
@@ -200,6 +208,25 @@ mod tests {
         };
         assert_eq!(servers(ProviderKind::Omp, &context).keys().collect::<Vec<_>>(), vec!["memory"]);
         assert!(servers(ProviderKind::Cursor, &context).is_empty());
+    }
+
+    #[test]
+    fn disabled_true_reads_off_and_enabled_stays_authoritative() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(".claude.json"),
+            json!({"mcpServers":{
+                "plain":{"command":"plain"},
+                "off":{"command":"off","disabled":true},
+                "kept":{"command":"kept","disabled":false},
+                "both_on":{"command":"both","enabled":true,"disabled":true},
+                "both_off":{"command":"both","enabled":false,"disabled":false}
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let context = ProbeContext { binary: None, cwd: None, env: [("HOME".into(), home.path().to_string_lossy().into_owned())].into() };
+        assert_eq!(servers(ProviderKind::ClaudeCode, &context).keys().collect::<Vec<_>>(), vec!["both_on", "kept", "plain"]);
     }
 
     #[test]

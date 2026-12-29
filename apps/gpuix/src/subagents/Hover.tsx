@@ -1,34 +1,94 @@
 import { Icon } from '../icons.tsx'
 import { T } from '../transcript/glyphs.ts'
-import { useState, type ReactElement } from 'react'
+import { N } from '../nav/glyphs.ts'
+import type { ReactElement } from 'react'
+import { PICKER_RADIUS } from '../composer/Menu.tsx'
 import { HoverCard } from '../kit/HoverCard.tsx'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
-import { formatTokenCount, subagentTokenCount, subagentPhaseWord, subagentTypeLabel, subagentSpan } from '../../../../packages/koko-client/src/subagents.ts'
-import { previewText } from '../../../../packages/koko-client/src/delegations.ts'
-import { Label, ProviderMark, useTheme } from '../ui.tsx'
+import { formatTokenCount, subagentDetail, subagentThreadPhase, subagentTokenCount, subagentPhaseWord, subagentTypeLabel, subagentSpan } from '../../../../packages/koko-client/src/subagents.ts'
+import { plainLine, previewText } from '../../../../packages/koko-client/src/delegations.ts'
+import { Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { usePaneAccess } from '../state.ts'
 import { Elapsed } from './Elapsed.tsx'
-import { Para, muted } from '../transcript/kit.tsx'
+import { shortenPath } from '../shared/lib/format.ts'
+import { Para } from '../transcript/kit.tsx'
+import { ISLAND, NATIVE_PAINT_ANIMATIONS } from '../MatrixLoader.tsx'
+import { useLoopRunning } from '../native/loop-visibility.ts'
+import { useControls } from '../kit/controls.ts'
+
+const HEIGHTS = [5, 10, 14, 9, 5]
+const CYCLE_MS = 1050
+
+function HoverWave() {
+  const loop = useLoopRunning(!REDUCED_MOTION)
+  const { accent } = useControls()
+  return (
+    <div ref={loop.ref} aria-hidden {...ISLAND} style={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0, width: 14, height: 14, pointerEvents: 'none' }}>
+      {HEIGHTS.map((height, i) => (
+        <div key={i} {...(NATIVE_PAINT_ANIMATIONS && loop.running ? { paintAnimation: { kind: 'matrix', cycleMs: CYCLE_MS, delayMs: i * CYCLE_MS / HEIGHTS.length } } : {})}
+          style={{ width: 2, height, borderRadius: 1, backgroundColor: accent, pointerEvents: 'none' }} />
+      ))}
+    </div>
+  )
+}
+
 export function SubagentHover({ thread, children }: { thread: Thread; children: ReactElement }) {
+  return (
+    <HoverCard trigger={children} testId="subagent-hover" side="top" align="start" sideOffset={6}
+      delay={400} closeDelay={120} skip={350} rootStyle={{ flexGrow: 1 }} style={{ width: 372 }}>
+      <Preview thread={thread} />
+    </HoverCard>
+  )
+}
+
+function Preview({ thread }: { thread: Thread }) {
   const pane = usePaneAccess()
   const t = useTheme()
-  const [prompt] = useState(() => {
-    const block = pane.get().open.blocks.find(b => b.kind === 'tool' && b.call.id === thread.subagent?.tool_call_id)
-    if (block?.kind !== 'tool' || !block.call.input || typeof block.call.input !== 'object' || Array.isArray(block.call.input)) return null
-    const input = block.call.input as Record<string, unknown>
-    return typeof input.prompt === 'string' ? input.prompt : typeof input.task === 'string' ? input.task : null
-  })
+  const info = thread.subagent
+  const phase = subagentThreadPhase(thread)
   const span = subagentSpan(thread)
-  // The result is Markdown; the card shows it as clean preview text, so the 4-line clamp cuts words, never syntax.
-  const resultPreview = previewText(thread.subagent?.result)
-  // `SubagentHoverCard.tsx`: opens after 400 ms, closes 120 ms after the pointer leaves (and stays while it is on the card),
-  // and the next row's card opens at once, without motion, within 350 ms.
-  return <HoverCard trigger={children} testId="subagent-hover" side="top" align="start" sideOffset={6} delay={400} closeDelay={120} skip={350} rootStyle={{ flexGrow: 1 }} style={{ width: 320, padding: 12, paddingLeft: 14, paddingRight: 14, borderRadius: 12, backgroundColor: t.popover, borderWidth: 1, borderColor: t.border, gap: 6 }}>
-    <Label color={t.text} size={13} lineHeight={18} weight={500} truncate>{thread.title || 'Subagent'}</Label>
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}><ProviderMark kind={thread.provider.kind} size={12} /><Label color={muted(t)} size={12} truncate style={{ flexGrow: 1 }}>{[subagentTypeLabel(thread.subagent?.agent_type), thread.model, thread.effort].filter(Boolean).join(' · ')}</Label><Label color={muted(t)} size={12}>{subagentPhaseWord(thread).replace(/^./, c => c.toUpperCase())} ·</Label>{span && <Elapsed startedAt={span.startedAt} endedAt={span.endedAt} />}</div>
-    {prompt && <Para color={t.textSecondary} size={12} style={{ lineClamp: 3, borderTopWidth: 1, borderColor: t.border, marginTop: 2, paddingTop: 8 }}>{prompt}</Para>}
-    {(thread.subagent?.detail || thread.subagent?.last_tool_name) && <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}><Icon source={T.hammer} size={12} color={muted(t)} /><Label color={muted(t)} size={12} truncate style={{ flexGrow: 1 }}>{thread.subagent.detail || `Used ${thread.subagent.last_tool_name}`}</Label></div>}
-    {resultPreview && <Para color={t.textSecondary} size={12} style={{ lineClamp: 4 }}>{resultPreview}</Para>}
-    <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 4 }}><Label color={t.textTertiary} size={11}>{[formatTokenCount(subagentTokenCount(thread)), thread.subagent?.stats?.tool_uses ? `${thread.subagent.stats.tool_uses} tool calls` : null].filter(Boolean).join(' · ')}</Label><Label color={t.textTertiary} size={11}>Click to open</Label></div>
-  </HoverCard>
+  const status = info?.status === 'waiting' ? 'Waiting' : info?.status === 'stopping' ? 'Stopping'
+    : subagentPhaseWord(thread).replace(/^./, c => c.toUpperCase())
+  const color = phase === 'failed' ? t.red : t.textSecondary
+  const activity = subagentDetail(thread)?.text
+  const detail = activity && activity.length > 36
+    ? activity.replace(/\S*[\\/]\S+/g, path => shortenPath(path.replaceAll('\\', '/'), 2))
+    : activity
+  const result = previewText(info?.result) || (phase !== 'working' ? detail : null)
+  const block = !result && info?.tool_call_id
+    ? pane.get().open.blocks.find(b => b.kind === 'tool' && b.call.id === info.tool_call_id) : null
+  const input = block?.kind === 'tool' ? block.call.input : null
+  const prompt = input && typeof input === 'object' && !Array.isArray(input)
+    ? ('prompt' in input ? input.prompt : 'task' in input ? input.task : null) : null
+  // GPUI clamps each paragraph separately. Keep long assignments to a single preview.
+  const source = result || (typeof prompt === 'string' ? prompt : '')
+  const summary = plainLine(source.slice(0, 2048).replace(/\s+/g, ' '), 132)
+  const calls = info?.stats?.tool_uses
+  const usage = [formatTokenCount(subagentTokenCount(thread)), calls != null && `${calls} tool call${calls === 1 ? '' : 's'}`].filter(Boolean).join(' · ')
+  const model = [subagentTypeLabel(info?.agent_type), thread.model, thread.effort].filter(Boolean).join(' · ')
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', backgroundColor: t.popover, borderRadius: PICKER_RADIUS - 1, padding: 14, gap: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <ProviderMark kind={thread.provider.kind} size={14} />
+        <Label color={t.text} size={14} lineHeight={20} weight={500} style={{ flexGrow: 1, minWidth: 0, lineClamp: 2, textOverflow: 'ellipsis' }}>{thread.title?.replace(/\s+/g, ' ') || 'Subagent'}</Label>
+        {span && <Elapsed startedAt={span.startedAt} endedAt={span.endedAt} size={12} color={t.textSecondary} />}
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        {phase === 'working' ? <HoverWave /> : <Icon source={phase === 'failed' ? T.alert : phase === 'stopped' ? N.stop : T.check} size={14} color={color} />}
+        <Label color={color} size={12} lineHeight={18} style={{ flexShrink: 0 }}>{status}</Label>
+        {phase === 'working' && detail && <Label color={t.text} size={12} truncate style={{ minWidth: 0, flexGrow: 1 }}>{`·  ${detail}`}</Label>}
+      </div>
+      {!!summary && summary !== status && (
+        <Para color={result ? t.text : t.textSecondary} size={13} lineHeight={19} style={{ lineClamp: 3, maxHeight: 57, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          {summary}
+        </Para>
+      )}
+      {(model || usage) && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 9, marginTop: 2, borderTopWidth: 1, borderColor: t.border }}>
+          <Label color={t.textSecondary} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{model}</Label>
+          {!!usage && <Label color={t.textSecondary} size={12} style={{ flexShrink: 0 }}>{usage}</Label>}
+        </div>
+      )}
+    </div>
+  )
 }

@@ -24,7 +24,7 @@ import type { ReactNode } from 'react'
 import { useApp, usePaneId } from '../state.ts'
 import { useWindowChrome } from '../shell/windowChrome.ts'
 import { PickerChip } from '../kit/PickerChip.tsx'
-import { foldSearchText, prepareSearchQuery, searchTextMatch } from '../../../../packages/koko-client/src/searchText.ts'
+import { foldSearchText, matchFoldedSearchText, prepareSearchQuery, searchTextMatch } from '../../../../packages/koko-client/src/searchText.ts'
 import { HighlightedLabel } from '../kit/HighlightedLabel.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { branchSpoken } from '../kit/branchSpoken.ts'
@@ -275,8 +275,9 @@ export function BranchTrayChip({
     const exact = []
     const folded = []
     for (const entry of index) {
-      if (!entry.folded.includes(needle.folded)) continue
-      if (entry.exact.includes(needle.exact)) exact.push(entry.branch)
+      const match = matchFoldedSearchText(entry.folded, entry.exact, needle)
+      if (match === null) continue
+      if (match) exact.push(entry.branch)
       else folded.push(entry.branch)
     }
     return exact.concat(folded)

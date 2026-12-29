@@ -345,10 +345,12 @@ fn stand_in(entries: &[Entry], key: &CatalogKey) -> Option<Vec<CatalogModel>> {
 }
 
 /// Ask a zero-turn Claude Code process for its catalog, then close its input.
-/// No model request is made and no session is written.
+/// No model request is made and no session is written. MCP servers stay off:
+/// they never change the list, and starting one can open its app on screen.
 async fn read_catalog(binary: &Path, context: &ProbeContext) -> Option<Vec<CatalogModel>> {
     let mut command = crate::claude::contextual_command(binary, context);
     command.args(["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--no-session-persistence"]);
+    command.arg("--strict-mcp-config");
     let child = NdjsonChild::spawn(command).ok()?;
     tracing::debug!(binary = %binary.display(), "reading Claude Code's model catalog");
     let request = json!({ "type": "control_request", "request_id": REQUEST_ID, "request": { "subtype": "initialize" } });
@@ -500,6 +502,19 @@ mod tests {
         assert_eq!(state.entries.len(), MAX_ENTRIES);
         assert_eq!(state.entries[0].key.stamp, "1");
         assert_eq!(state.entries[MAX_ENTRIES - 1].key.stamp, MAX_ENTRIES.to_string());
+    }
+
+    /// The stand-in answers only when it is started without MCP servers.
+    #[tokio::test]
+    async fn a_catalog_read_starts_no_mcp_servers() {
+        let temp = tempfile::tempdir().unwrap();
+        let binary = crate::test_process::binary().to_path_buf();
+        let context = ProbeContext {
+            binary: Some(binary.clone()),
+            cwd: Some(temp.path().to_path_buf()),
+            env: [("FIXTURE_CLAUDE_CATALOG".to_string(), "1".to_string())].into(),
+        };
+        assert_eq!(read_catalog(&binary, &context).await.unwrap()[0].value, "opus");
     }
 
     #[cfg(unix)]

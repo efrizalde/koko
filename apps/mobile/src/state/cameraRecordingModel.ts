@@ -28,7 +28,10 @@ export interface RecordingCap {
  * A non-positive cap means there is no room to record at all.
  */
 export function recordingCap(remainingBytes: number, perFileBytes: number): RecordingCap {
-  const maxFileSize = Math.max(0, Math.min(remainingBytes, perFileBytes));
+  // A nonsensical budget is no room at all. A NaN cap handed to the
+  // recorder would pass every later comparison and record without limit.
+  const room = (bytes: number) => (Number.isFinite(bytes) ? bytes : 0);
+  const maxFileSize = Math.max(0, Math.min(room(remainingBytes), room(perFileBytes)));
   const bySize = Math.floor((maxFileSize * 8) / VIDEO_BITRATE);
   return {
     maxFileSize,
@@ -70,15 +73,22 @@ export function clipVerdict(input: {
   discarded: boolean;
 }): ClipVerdict {
   if (input.discarded) return { action: "discard" };
+  if (input.size != null && !Number.isFinite(input.size))
+    return {
+      action: "refuse",
+      reason: "That recording could not be read, so nothing was attached. Hold the shutter to try again.",
+    };
   if (input.size != null && input.size <= 0)
     return {
       action: "refuse",
       reason: "That recording came out empty, so nothing was attached. Hold the shutter to try again.",
     };
-  if (input.size != null && input.size > input.maxFileSize)
+  // A nonsensical cap leaves no room; a NaN cap would pass every size.
+  const cap = Number.isFinite(input.maxFileSize) && input.maxFileSize > 0 ? input.maxFileSize : 0;
+  if (input.size != null && input.size > cap)
     return {
       action: "refuse",
-      reason: `That video is ${formatBudgetBytes(input.size)}, over the ${formatBudgetBytes(input.maxFileSize)} left for attachments, so it was not attached. Record a shorter clip or remove an attachment.`,
+      reason: `That video is ${formatBudgetBytes(input.size)}, over the ${formatBudgetBytes(cap)} left for attachments, so it was not attached. Record a shorter clip or remove an attachment.`,
     };
   return { action: "attach" };
 }
@@ -93,6 +103,6 @@ export function videoAttachment(uri: string, now: number): { name: string; mimeT
 
 /** Recording clock as `0:07` (or `1:05` past a minute). */
 export function formatRecordingTime(seconds: number): string {
-  const whole = Math.max(0, Math.floor(seconds));
+  const whole = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }

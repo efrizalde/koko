@@ -21,7 +21,10 @@ const setViewing = (machineId: string | null) => {
 /** Show this machine's screen over the window. One at a time. */
 export const openScreen = (machineId: string) => setViewing(machineId)
 export const closeScreen = () => setViewing(null)
-export const useViewedScreen = () => useSyncExternalStore((listener) => { viewers.add(listener); return () => { viewers.delete(listener) } }, () => viewing)
+/** While one is shown it covers the whole window, so live pictures under it can rest. */
+export const viewedScreen = () => viewing
+export const onViewedScreen = (listener: () => void) => { viewers.add(listener); return () => { viewers.delete(listener) } }
+export const useViewedScreen = () => useSyncExternalStore(onViewedScreen, viewedScreen)
 
 const knows = (client: KokoClient | null | undefined) => !!client?.info?.features?.includes(SCREEN_CONTROL_FEATURE)
 

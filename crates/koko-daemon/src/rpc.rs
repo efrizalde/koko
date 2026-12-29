@@ -1718,6 +1718,7 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     tags: None,
                     snoozed_until: None,
                     snooze_indefinitely: None,
+                    snooze_client_now: None,
                     move_out_of_older: false,
                     settle: false,
                     interaction_mode: None,
@@ -1932,6 +1933,27 @@ async fn dispatch_part_10(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         ComputerSetup::NAME => {
             let p: ComputerSetupParams = parse(params)?;
             ok(crate::computer::setup(state.orchestrator.computer(), p.action).await.map_err(internal)?)
+        }
+        BrowserStatusGet::NAME => ok(state.orchestrator.browser().status().await),
+        BrowserSetup::NAME => {
+            let BrowserSetupParams { action: BrowserSetupAction::Install } = parse(params)?;
+            ok(state.orchestrator.browser().install().await)
+        }
+        BrowserFrameGet::NAME => {
+            let p: BrowserFrameParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.browser().frame(p).await)
+        }
+        BrowserCommandRun::NAME => {
+            let p: BrowserCommandParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.browser_command(p.thread_id, p.command).await.map_err(bad)?)
+        }
+        BrowserInputSend::NAME => {
+            let p: BrowserInputParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            state.orchestrator.browser().input(p.thread_id, p.events).await.map_err(bad)?;
+            ok(Empty {})
         }
         CursorStatusGet::NAME => ok(crate::cursor_setup::status(state).await),
         CursorSetup::NAME => {
@@ -2643,8 +2665,13 @@ async fn dispatch_part_13(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                     match crate::skill_read::cached_listing(&skill_listing_key(project_id, provider, p.instance.as_deref())) {
                         Some(skills) => skills,
                         None => {
-                            let params =
-                                SkillsListParams { instance: p.instance.clone(), project_id, provider, include_other_agents: true };
+                            let params = SkillsListParams {
+                                instance: p.instance.clone(),
+                                project_id,
+                                provider,
+                                include_other_agents: true,
+                                skills_only: true,
+                            };
                             list_skills(state, &ctx.principal, params).await?
                         }
                     }
@@ -2719,37 +2746,51 @@ async fn list_skills_uncached(
     let instance = crate::provider_accounts::resolve(&provider_settings, cwd.to_str(), p.instance.as_deref());
     provider_settings.env = crate::provider_accounts::environment(&provider_settings, p.provider, &instance).map_err(bad)?;
     let binary = provider_settings.binary.as_ref().map(std::path::PathBuf::from);
-    let skills = match p.provider {
-        ProviderKind::ClaudeCode => {
-            let mut skills = crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?;
-            let context =
-                koko_drivers::ProbeContext { binary: binary.clone(), cwd: Some(cwd.to_path_buf()), env: provider_settings.env.clone() };
-            if let Ok(roots) = koko_drivers::claude_integrations::skill_roots(&context).await {
-                skills.extend(crate::skills::plugin_skills(roots).await.map_err(internal)?);
-            }
-            skills
+    // Folder I/O is independent of provider startup. Resolve duplicates only once both lists are known.
+    let other_agents = async {
+        if !p.include_other_agents {
+            return Ok(Vec::new());
         }
-        ProviderKind::Codex => match koko_drivers::codex::discover_skills(cwd, binary.as_ref(), &provider_settings.env).await {
-            Some(skills) => skills,
-            None => crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?,
-        },
-        ProviderKind::Opencode => match koko_drivers::opencode::discover_skills(cwd, binary.as_ref(), &provider_settings.env).await {
-            Some(skills) => skills,
-            None => crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?,
-        },
-        _ => crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?,
+        let homes = state.skill_homes.resolve().into_iter().filter(|(home, _)| !home.readers().contains(&p.provider)).collect();
+        crate::skills::list_homes(homes).await.map_err(internal)
     };
-    // One plugin skill that is also installed standalone, with the same contents, is one row.
-    let mut skills = tokio::task::spawn_blocking(move || crate::skills::merge_plugin_copies(skills)).await.map_err(internal)?;
+    let own_skills = async {
+        let skills = match p.provider {
+            ProviderKind::ClaudeCode => {
+                let mut skills = crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?;
+                let context =
+                    koko_drivers::ProbeContext { binary: binary.clone(), cwd: Some(cwd.to_path_buf()), env: provider_settings.env.clone() };
+                if let Ok(roots) = koko_drivers::claude_integrations::skill_roots(&context).await {
+                    skills.extend(crate::skills::plugin_skills(roots).await.map_err(internal)?);
+                }
+                skills
+            }
+            ProviderKind::Codex => {
+                match koko_drivers::codex::discover_skills(cwd, binary.as_ref(), &provider_settings.env, !p.skills_only).await {
+                    Some(skills) => skills,
+                    None => crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?,
+                }
+            }
+            ProviderKind::Opencode => match koko_drivers::opencode::discover_skills(cwd, binary.as_ref(), &provider_settings.env).await {
+                Some(skills) => skills,
+                None => crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?,
+            },
+            _ => crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?,
+        };
+        // One plugin skill that is also installed standalone, with the same contents, is one row.
+        tokio::task::spawn_blocking(move || crate::skills::merge_plugin_copies(skills)).await.map_err(internal)
+    };
+    let (mut skills, others) = tokio::try_join!(own_skills, other_agents)?;
     if p.include_other_agents {
         // What the selected agent reads itself is already listed; the rest of the homes are "other agents".
-        let homes = state.skill_homes.resolve().into_iter().filter(|(home, _)| !home.readers().contains(&p.provider)).collect();
         let own: std::collections::HashSet<String> = skills.iter().map(|skill| skill.name.to_ascii_lowercase()).collect();
-        let others = crate::skills::list_homes(homes).await.map_err(internal)?;
         skills.extend(others.into_iter().filter(|skill| !own.contains(&skill.name.to_ascii_lowercase())));
     }
-    if state.orchestrator.computer().offered_to(p.provider) {
+    if !p.skills_only && state.orchestrator.computer().offered_to(p.provider) {
         skills.insert(0, crate::computer::ComputerUse::mention_skill());
+    }
+    if state.orchestrator.browser().locally_offerable() {
+        skills.insert(0, crate::browser_use::BrowserUse::mention_skill());
     }
     Ok(skills)
 }
@@ -2978,12 +3019,18 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let p: PrListParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
-            if project.kind == ProjectKind::Group {
-                return ok(state.orchestrator.group_pr_list(&project, &p.state, p.limit, "gh").await);
+            let result = if project.kind == ProjectKind::Group {
+                state.orchestrator.group_pr_list(&project, &p.state, p.limit, "gh").await
+            } else {
+                let dir = std::path::Path::new(&project.path);
+                let forge = crate::forge::Forge::detect(dir).await.map_err(bad)?;
+                PrListResult { pull_requests: forge.list(dir, "gh", &p.state, p.limit).await.map_err(gh_bad)?, repos: Vec::new() }
+            };
+            // A merged or closed row ends any thread watch on it (#492).
+            for pr in &result.pull_requests {
+                state.orchestrator.observe_pull_request(pr);
             }
-            let dir = std::path::Path::new(&project.path);
-            let forge = crate::forge::Forge::detect(dir).await.map_err(bad)?;
-            ok(PrListResult { pull_requests: forge.list(dir, "gh", &p.state, p.limit).await.map_err(gh_bad)?, repos: Vec::new() })
+            ok(result)
         }
         _ => {
             *slot = Some(params);
@@ -3007,6 +3054,9 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 crate::github::background_quota_guard(&dir).await.map_err(gh_bad)?;
             }
             let mut detail = forge.detail(&dir, p.number).await.map_err(gh_bad)?;
+            // A merged or closed read ends any thread watch on it (#492). The followed
+            // pull request poll reads detail, so its ending reaches the daemon here.
+            state.orchestrator.observe_pull_request(&detail.pull_request);
             // Group calls always name their member (`pr_dir`); single projects stay untagged.
             detail.pull_request.repo = p.repo;
             ok(detail)

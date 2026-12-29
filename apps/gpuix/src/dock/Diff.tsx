@@ -7,13 +7,14 @@ import { Segmented } from '../kit/Segmented.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { branchSpoken } from '../kit/branchSpoken.ts'
 import { IconButton } from '../kit/IconButton.tsx'
-import { findInPatch, findInVisiblePatches, hideWhitespaceOnly, hunkPatch, patchCopyVerdict, whitespaceHiddenLabel } from './diffPatch.ts'
+import { findInPatch, findInVisiblePatches, hideWhitespaceOnly, hunkPatch, lineRangePatch, patchCopyVerdict, whitespaceHiddenLabel } from './diffPatch.ts'
 import { effectiveDiffLayout, setDiffSettings, useDiffSettings, type DiffLayout } from './diffSettings.ts'
 import { updateThread } from '../nav/actions.ts'
 import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
 import { autoFollowPull } from '../pulls/follow.ts'
 import { filterFiles } from '../pulls/changes/model.ts'
 import { diffFilesSpoken } from './diffFilesSpoken.ts'
+import { diffRepoEmptyLabel, diffRepoOptions } from './diffRepoFilter.ts'
 import { SplitDiff } from './SplitDiff.tsx'
 import { Icon } from '../icons.tsx'
 import { ISLAND } from '../MatrixLoader.tsx'
@@ -51,7 +52,7 @@ import { fileParts, groupDiffRows, GroupEnvironmentRows, groupDirty, RepoHeader,
 import { openQuietly } from '../platform/os.ts'
 import { publishSurfaceReference } from '../nav/copySurface.ts'
 import { changedFileFor, clearDiffFocus, focusedOpenFiles, useDiffFocusRequest } from './diffFocus.ts'
-import { foldSearchText, prepareSearchQuery } from '../../../../packages/koko-client/src/searchText.ts'
+import { foldSearchText, matchFoldedSearchText, prepareSearchQuery } from '../../../../packages/koko-client/src/searchText.ts'
 import { toast } from '../shell/toasts.tsx'
 import { aheadLabel, batchVerbLabel, beginGitWrite, defaultIncludeUnstaged, discardBatchWarning, discardWarning, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, nextFileSelection, pruneFileSelection, selectedBatchPaths, selectionBlockerLine, stagedFiles, stagingBlocker, subscribeGitWrites, type FileSelectionClick } from '../environment/commitActions.ts'
 import { copyText } from '../transcript/store.ts'
@@ -131,8 +132,9 @@ export function DiffBaseMenu({ bases, base, automatic, onPick }: { bases: Branch
     const exact = []
     const folded = []
     for (const entry of index) {
-      if (!entry.folded.includes(needle.folded)) continue
-      if (entry.exact.includes(needle.exact)) exact.push(entry.branch)
+      const match = matchFoldedSearchText(entry.folded, entry.exact, needle)
+      if (match === null) continue
+      if (match) exact.push(entry.branch)
       else folded.push(entry.branch)
     }
     return exact.concat(folded)
@@ -346,23 +348,26 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     } catch (e) { toastProblem(e, { action: paths.length === 1 ? `${kind} ${paths[0]}` : `${kind} ${paths.length} files`, projectId: thread.project_id }) } finally { endWrite(); setBusy(null) }
   }
   const actOnFile = (kind: 'stage' | 'unstage' | 'discard', filePath: string) => void actOnFiles(kind, [filePath])
-  // Per-hunk staging (#109): the uncommitted source stages a hunk, the
-  // staged source unstages it. The daemon validates the fragment and
+  // Per-hunk and per-line staging (#109): the uncommitted source stages,
+  // the staged source unstages. The daemon validates the fragment and
   // applies it to the index only.
-  const actOnHunk = async (kind: 'stage' | 'unstage', filePath: string, patch: string, hunkIndex: number) => {
-    if (busy || fileBlocked) return
-    const endWrite = beginGitWrite(writeKey, kind === 'stage' ? 'Stage hunk' : 'Unstage hunk')
-    if (!endWrite) return
+  const actOnPatch = async (kind: 'stage' | 'unstage', filePath: string, patch: string, what: string): Promise<boolean> => {
+    if (busy || fileBlocked) return false
+    const endWrite = beginGitWrite(writeKey, kind === 'stage' ? `Stage ${what}` : `Unstage ${what}`)
+    if (!endWrite) return false
     setBusy(kind)
     try {
       const status = await callThread(thread.id, kind === 'stage' ? 'git.stage' : 'git.unstage', { thread_id: thread.id, paths: [filePath], patch })
       setGit(status)
-      setNotice(kind === 'stage' ? `Staged hunk ${hunkIndex + 1} in ${filePath}` : `Unstaged hunk ${hunkIndex + 1} in ${filePath}`)
+      setNotice(kind === 'stage' ? `Staged ${what} in ${filePath}` : `Unstaged ${what} in ${filePath}`)
       refresh()
-    } catch (e) { toastProblem(e, { action: `${kind} hunk ${hunkIndex + 1} in ${filePath}`, projectId: thread.project_id }) } finally { endWrite(); setBusy(null) }
+      return true
+    } catch (e) { toastProblem(e, { action: `${kind} ${what} in ${filePath}`, projectId: thread.project_id }); return false } finally { endWrite(); setBusy(null) }
   }
+  const actOnHunk = (kind: 'stage' | 'unstage', filePath: string, patch: string, hunkIndex: number) => void actOnPatch(kind, filePath, patch, `hunk ${hunkIndex + 1}`)
+  const actOnLines = (kind: 'stage' | 'unstage', filePath: string, patch: string, changed: number) => actOnPatch(kind, filePath, patch, `${changed} changed ${changed === 1 ? 'line' : 'lines'}`)
   const fileActions = (file: FileChange) => staging && fileStatus.get(file.path)
-    ? { status: fileStatus.get(file.path)!, busy: !!busy || !!writeHold || !!fileBlocked, blocked: writeHold ?? fileBlocked, discardBlocked, confirming: confirmingDiscard === file.path, onAct: actOnFile, onConfirmDiscard: () => setConfirmingDiscard(file.path), onCancelDiscard: () => setConfirmingDiscard(null), hunkKind: source.kind === 'staged' ? 'unstage' as const : 'stage' as const, onActHunk: actOnHunk }
+    ? { status: fileStatus.get(file.path)!, busy: !!busy || !!writeHold || !!fileBlocked, blocked: writeHold ?? fileBlocked, discardBlocked, confirming: confirmingDiscard === file.path, onAct: actOnFile, onConfirmDiscard: () => setConfirmingDiscard(file.path), onCancelDiscard: () => setConfirmingDiscard(null), hunkKind: source.kind === 'staged' ? 'unstage' as const : 'stage' as const, onActHunk: actOnHunk, onActLines: actOnLines }
     : undefined
   const allFiles = useMemo(() => (diff?.files ?? []).filter((file) => !path || file.path === path), [diff, path])
   // Hand-written files first, generated files last (group rows order within each repository).
@@ -434,7 +439,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   const blocker = gitWriteBlocker(git, thread.status, group)
   const remote = hasRemote(git, group)
   const barBlocker = selectionBlockerLine(fileBlocked ?? writeHold, fileBlocked ? null : discardBlocked, git?.is_git && !group ? blocker ?? writeHold : null)
-  const repoNames = useMemo(() => [...new Set(allFiles.map((f) => f.repo ?? '').filter(Boolean))], [allFiles])
+  const repoNames = useMemo(() => diffRepoOptions(allFiles.map((f) => f.repo ?? ''), repoFilter), [allFiles, repoFilter])
   // Find in diff: patches load for the first FIND_FILE_CAP text files; matches unfold their file.
   const searching = mode === 'all' && findQuery.trim().length > 0
   useEffect(() => {
@@ -593,7 +598,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
           {historyFolders.map((folder) => <MenuItem key={folder.root_id} id={folder.root_id} testId={`diff-history-folder-${folder.alias}`} label={folder.alias} description={folder.effective_path} checked={historyFolder?.root_id === folder.root_id} onSelect={() => { setSelectedCommit(''); setSource({ kind: 'commit', commit: '' }); setHistoryRootId(folder.root_id) }} />)}
         </Menu>}
       </div>
-      {group && repoNames.length > 1 && <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+      {group && repoNames && <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
         <Label color={t.textTertiary} size={11}>Repository</Label>
         <Segmented testId="diff-repo-filter" aria-label="Repository filter" size="sm" value={repoFilter ?? ''} onChange={(value) => setRepoFilter(value || null)} options={[{ value: '', label: 'All' }, ...repoNames.map((repo) => ({ value: repo, label: repo.split('/').pop() ?? repo }))]} />
       </div>}
@@ -611,7 +616,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     </div>}
     {mode === 'all' && <DiffCommentBar threadId={thread.id} />}
     {sourceDiscarded && <div testId="diff-discarded-turn" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6, marginLeft: 8, marginRight: 8, marginTop: 6, borderRadius: 6, borderWidth: 1, borderColor: t.border, flexShrink: 0 }}><Label color={t.textSecondary} size={11}>Discarded turn, these changes were reverted and are not in the workspace. You are viewing the historical patch.</Label></div>}
-    {!files.length ? loaded && error == null ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 20, paddingRight: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center', opacity: 0.7 }}>{filtering && sourceFiles.length ? 'No files match this filter.' : source.kind === 'thread' ? 'No changes yet. Files the agent edits in this thread show up here with their diff.' : `No changes in this source. ${sourceLabel(source, diff, turns, diffSource)}.`}</Label></div> : null : <>
+    {!files.length ? loaded && error == null ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 20, paddingRight: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center', opacity: 0.7 }}>{filtering && sourceFiles.length ? 'No files match this filter.' : diffRepoEmptyLabel(repoFilter, allFiles.length) ?? (source.kind === 'thread' ? 'No changes yet. Files the agent edits in this thread show up here with their diff.' : `No changes in this source. ${sourceLabel(source, diff, turns, diffSource)}.`)}</Label></div> : null : <>
       <div style={{ display: 'flex', height: 38, flexShrink: 0, alignItems: 'center', gap: 6, paddingLeft: 14, paddingRight: 6 }}>
         <Icon source={N.pencil} size={14} color={t.text} />
         <Label color={t.text} size={14} lineHeight={21} style={{ flexGrow: group ? 0 : 1 }}>{filtering ? `${files.length} of ${sourceFiles.length} files` : `${files.length} ${files.length === 1 ? 'file' : 'files'} changed`}</Label>
@@ -671,6 +676,8 @@ export interface FileGitActions {
   /** Which way hunks move in this source: stage from uncommitted, unstage from staged. */
   hunkKind?: 'stage' | 'unstage'
   onActHunk?: (kind: 'stage' | 'unstage', path: string, patch: string, hunkIndex: number) => void
+  /** Stage or unstage the picked lines only. Resolves true when it landed, so the pick can close. */
+  onActLines?: (kind: 'stage' | 'unstage', path: string, patch: string, changed: number) => Promise<boolean>
 }
 
 /** Stage / Unstage / Discard for one file, with the discard confirmation naming what is lost. Short labels at rest; the consequence lives in the confirmation. */
@@ -709,8 +716,9 @@ export function hunkAction(file: FileChange, patch: string, actions: FileGitActi
  * One row per hunk with its stage or unstage control (#109), for the native
  * unified body: its hunk header rows render inside the native diff element,
  * so no React control can sit on them. Each row names its hunk by number and
- * line range so it maps to the header below it. The split and word layouts
- * render their own headers and carry the control there instead. Binary,
+ * line range so it maps to the header below it. The split and word layouts,
+ * and the parsed unified body while a pick is open, render their own headers
+ * and carry the control there instead. Binary,
  * renamed, deleted and truncated patches stage by file, so they get no rows.
  */
 export function HunkActionRows({ file, patch, actions }: { file: FileChange; patch: string; actions: FileGitActions }) {
@@ -776,10 +784,20 @@ export const FileDiff = memo(function FileDiff({ listWidth, file, threadId, sour
     if (first) setDraft({ path: file.path, side: first.side, startLine: first.line, endLine: first.line })
   }
   // Split and word layouts render React hunk headers, so the hunk control sits
-  // on its header row there. The native unified body cannot, and keeps the
+  // on its header row there. An open pick renders the parsed unified rows, so
+  // it does the same instead of repeating the hunk range in a labelled row
+  // above the parsed header. The native unified body cannot, and keeps the
   // labelled rows above it. A whitespace-filtered patch renumbers hunks, so
   // it keeps the rows too, indexed against the raw patch that staging uses.
-  const headerHunks = !!(actions && rawPatch && !truncated && !showRichMarkdown && !filtered && (layout === 'split' || settings.wordDiff))
+  const headerHunks = !!(actions && rawPatch && !truncated && !showRichMarkdown && !filtered && (layout === 'split' || settings.wordDiff || draft))
+  // Line staging (#109) rides the same pick as a line comment: click a
+  // line, click another to extend, then stage or unstage just those lines.
+  // A whitespace-filtered patch renumbers lines, so it keeps hunk staging
+  // only, the same reason its hunk rows stay indexed to the raw patch.
+  const lineKind = actions?.hunkKind && actions.onActLines && !file.binary && !file.old_path && (file.status === 'modified' || file.status === 'added') ? actions.hunkKind : null
+  const lineVerdict = draft && lineKind && rawPatch && !truncated && !filtered && !showRichMarkdown
+    ? lineRangePatch(rawPatch, draft.side, draft.startLine, draft.endLine)
+    : null
   return <div style={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 6 }}>
     <div style={{ display: 'flex', flexDirection: 'column', borderWidth: 1, borderColor: t.border, borderRadius: 6, overflow: 'hidden' }}>
       <NativeDiffHeader file={{ ...file, oldPath: file.old_path }} open={open} onToggle={onToggle} testId={`dock-file-diff-${file.path}`} />
@@ -794,15 +812,23 @@ export const FileDiff = memo(function FileDiff({ listWidth, file, threadId, sour
           <Segmented testId={`markdown-diff-view-${file.path}`} aria-label="Markdown diff view" size="sm" value={markdownView} onChange={(value) => setMarkdownView(value === 'source' ? 'source' : 'preview')} options={[{ value: 'preview', label: 'Preview' }, { value: 'source', label: 'Source' }]} />
         </div>}
         {actions && rawPatch && !truncated && !showRichMarkdown && !headerHunks && <HunkActionRows file={file} patch={rawPatch} actions={actions} />}
-        {showRichMarkdown ? <MarkdownDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} /> : file.binary ? <BinaryDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} viewportWidth={listWidth - 18} /> : shownPatch === null || shownPatch === undefined ? error == null && <LoadingLines lines={4} testId={`dock-diff-loading-${file.path}`} /> : filtered?.whitespaceOnly ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Only whitespace changes in this file.</Label> : shownPatch ? layout === 'split' ? <SplitDiff patch={shownPatch} palette={settings.palette} query={query} wordDiff={settings.wordDiff} onLineClick={pickLine} hunkAction={headerHunks ? (i) => hunkAction(file, rawPatch!, actions!, i) : undefined} /> : <UnifiedDiff viewportWidth={listWidth - 18} t={t} path={file.path} patch={shownPatch} palette={settings.palette} wordDiff={settings.wordDiff} pickLine={pickLine} hunkAction={headerHunks ? (i) => hunkAction(file, rawPatch!, actions!, i) : undefined} /> : <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>No text changes</Label>}
+        {showRichMarkdown ? <MarkdownDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} /> : file.binary ? <BinaryDiff threadId={threadId} file={file} from={diffRange?.from} to={diffRange?.to} viewportWidth={listWidth - 18} /> : shownPatch === null || shownPatch === undefined ? error == null && <LoadingLines lines={4} testId={`dock-diff-loading-${file.path}`} /> : filtered?.whitespaceOnly ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Only whitespace changes in this file.</Label> : shownPatch ? layout === 'split' ? <SplitDiff patch={shownPatch} palette={settings.palette} query={query} wordDiff={settings.wordDiff} pick={draft} onLineClick={pickLine} hunkAction={headerHunks ? (i) => hunkAction(file, rawPatch!, actions!, i) : undefined} /> : <UnifiedDiff viewportWidth={listWidth - 18} t={t} path={file.path} patch={shownPatch} palette={settings.palette} wordDiff={settings.wordDiff} pick={draft} pickLine={pickLine} hunkAction={headerHunks ? (i) => hunkAction(file, rawPatch!, actions!, i) : undefined} /> : <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>No text changes</Label>}
         {filtered && !filtered.whitespaceOnly && whitespaceHiddenLabel(filtered.hiddenHunks, filtered.hiddenLines) && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>{whitespaceHiddenLabel(filtered.hiddenHunks, filtered.hiddenLines)}</Label>}
         {truncated && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>This diff is too large to show in full. Open the file in your editor to see the remaining changes.</Label>}
         {!file.binary && rawPatch && <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 8 }}>
           <DiffCommentCards threadId={threadId} path={file.path} palette={settings.palette} />
           {draft
-            ? <DiffCommentEditor threadId={threadId} source={sourceKey} patch={rawPatch} draft={draft} palette={settings.palette} onDraft={setDraft} onClose={() => setDraft(null)} />
+            ? <>
+              {lineKind && lineVerdict && <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
+                {!lineVerdict.ok && <Label color={t.textSecondary} size={11} style={{ flexGrow: 1 }}>{lineVerdict.reason}</Label>}
+                <Button size="sm" variant="secondary" disabled={actions!.busy || !lineVerdict.ok} testId={`${lineKind}-lines-${file.path}`}
+                  label={`${lineKind === 'stage' ? 'Stage' : 'Unstage'} the picked lines in ${file.path}`}
+                  onClick={() => { if (lineVerdict.ok) void actions!.onActLines!(lineKind, file.path, lineVerdict.patch, lineVerdict.changed).then((done) => { if (done) setDraft(null) }) }}>{lineVerdict.ok ? `${lineKind === 'stage' ? 'Stage' : 'Unstage'} ${lineVerdict.changed} ${lineVerdict.changed === 1 ? 'line' : 'lines'}` : lineKind === 'stage' ? 'Stage lines' : 'Unstage lines'}</Button>
+              </div>}
+              <DiffCommentEditor threadId={threadId} source={sourceKey} patch={rawPatch} draft={draft} palette={settings.palette} onDraft={setDraft} onClose={() => setDraft(null)} />
+            </>
             : showRichMarkdown ? null : <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Label color={t.textTertiary} size={11} style={{ flexGrow: 1 }}>Click a line to comment on it.</Label>
+              <Label color={t.textTertiary} size={11} style={{ flexGrow: 1 }}>{lineKind ? `Click lines to comment, or to ${lineKind} part of a hunk.` : 'Click a line to comment on it.'}</Label>
               <Button size="sm" variant="ghost" testId={`diff-comment-start-${file.path}`} label={`Comment on a line in ${file.path}`} onClick={startComment}>Comment</Button>
             </div>}
         </div>}

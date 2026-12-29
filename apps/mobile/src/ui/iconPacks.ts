@@ -2,7 +2,7 @@
 // Anime, Kawaii, Kubai, Native, Clay) and every other style from the same
 // catalogues, downloadable on demand so unchosen styles cost no bundle
 // bytes. A download fetches only the glyphs Koko's meaning registry names
-// (216 meanings) from the pinned upstream package on a CDN, sanitizes each
+// (217 meanings) from the pinned upstream package on a CDN, sanitizes each
 // SVG, verifies the assembled pack against the manifest SHA-256 below,
 // and only then installs it atomically; a corrupt or failed download
 // leaves the current set untouched. A meaning a pack cannot draw falls
@@ -35,7 +35,7 @@ export interface IconPack extends IconPackDef {
   size: number;
   /** SHA-256 of the canonical assembled artwork (see canonicalPackArtwork). */
   sha256: string;
-  /** Meanings this pack draws natively, out of 216. */
+  /** Meanings this pack draws natively, out of 217. */
   glyphCount: number;
   /** Registry meanings the upstream variant has no glyph for. */
   missing: readonly string[];
@@ -250,7 +250,15 @@ export function formatPackSize(bytes: number): string {
 }
 
 /** True when the bundled manifest carries a newer version than installed. */
-export function packUpdateAvailable(installedVersion: string, pack: IconPack): boolean {
+export function packUpdateAvailable(
+  installedVersion: string,
+  pack: IconPack,
+  installedSha256?: string,
+): boolean {
+  // A registry change can redraw glyphs under the same upstream version:
+  // the manifest hash moves even when the version does not, and an
+  // installed pack holding the old hash is stale, not current.
+  if (installedSha256 && installedSha256 !== pack.sha256) return true;
   const parse = (v: string) => v.split(".").map((part) => Number.parseInt(part, 10) || 0);
   const [a, b] = [parse(installedVersion), parse(pack.version)];
   for (let i = 0; i < Math.max(a.length, b.length); i += 1) {

@@ -306,6 +306,11 @@ fn main() {
     method::<ScreenInputSend>(&mut methods);
     method::<ScreenClipboard>(&mut methods);
     method::<ScreenStop>(&mut methods);
+    method::<BrowserStatusGet>(&mut methods);
+    method::<BrowserSetup>(&mut methods);
+    method::<BrowserFrameGet>(&mut methods);
+    method::<BrowserCommandRun>(&mut methods);
+    method::<BrowserInputSend>(&mut methods);
     method::<ComputerNotesList>(&mut methods);
     method::<ComputerNoteSet>(&mut methods);
     method::<SecretsTarget>(&mut methods);

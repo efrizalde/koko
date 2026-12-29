@@ -106,3 +106,26 @@ test("the capture script bounds object values instead of dumping them", () => {
   const parsed = parsePreviewConsoleMessage(posted[0], 0);
   assert.ok(parsed.message.length <= 500, `message was ${parsed.message.length} chars`);
 });
+
+test("the capture script never splits a character at a cap", () => {
+  const posted = [];
+  const listeners = {};
+  const fakeWindow = {
+    console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
+    ReactNativeWebView: { postMessage: (data) => posted.push(data) },
+    addEventListener: (type, fn) => {
+      listeners[type] = fn;
+    },
+  };
+  fakeWindow.window = fakeWindow;
+  new Function("window", PREVIEW_CONSOLE_SCRIPT)(fakeWindow);
+  fakeWindow.console.log(`${"x".repeat(499)}😀y`);
+  listeners.error({
+    target: fakeWindow,
+    message: "boom",
+    filename: `${"y".repeat(511)}😀`,
+    lineno: 3,
+  });
+  assert.equal(parsePreviewConsoleMessage(posted[0], 0).message, "x".repeat(499));
+  assert.equal(parsePreviewConsoleMessage(posted[1], 0).at, "y".repeat(511));
+});

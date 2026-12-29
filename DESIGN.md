@@ -613,7 +613,10 @@ announces it. An armed harness switch is one quiet row above the
 composer naming the target and its Cancel; while the send that executes
 it is in flight, that same row reads as switching with the handoff being
 written and Cancel is gone, since the delay is the handoff and there is
-nothing left to cancel. Sent user messages reuse the composer
+nothing left to cancel. A pick on the same harness uses that row to name
+only what changes ("Next message: Sonnet 5.5 → Opus 5.5"), by display
+name and never an id. A Pal's own model is a setting, so it shows no
+row. Sent user messages reuse the composer
 surface. Disabled Send always has a stated reason. The queue
 reads in send order (desktop rows top to bottom, mobile rows numbered);
 reordering is one position per action, quiet at rest and revealed on
@@ -926,6 +929,37 @@ submenu lists every line shown and jumps to one. Exported Markdown
 writes each event as `--- text ---`. Mobile draws the same wave
 (`ui/WavyRule.tsx`) through `SystemRowLine`.
 
+**Agent live views.** What an agent does on a screen shows as a picture
+with one caption, never as a control panel. On the desktop a computer
+or browser view floats in the corner of its chat while the agent works:
+a black card, radius 16, the picture whole, the address or app and the
+latest step over a scrim at the bottom, and its two controls only under
+the pointer. It leaves 12 s after the turn. The browser also has a dock
+panel (`agentBrowser/`): a 40px bar with the address, Stop while the
+agent works and one button, then the page from the top on the pane's
+own surface, then a line that says the step in hand or whose turn it
+is. Page and line sit together as one group: the page keeps its own
+shape, so spare height in a tall pane splits around the group instead
+of pooling between page and line. While the agent works the page
+takes no input and other tabs are
+dimmed. **Take control** is secondary until the agent asks for the
+user, then primary; **Hand back** is primary, because the agent waits
+for it. The last step is a 14px blue dot with one ring on landing, and
+no ring under Reduce Motion. A page's own question is a card over the
+page. A password or code for a page is asked on the password card that
+`sudo` uses, titled with the site it goes to; its amber line appears
+only when the field belongs to another site or the connection is not
+encrypted. In a group chat the corner view shows the browser of the Pal
+that is answering, and **Answer {name}** opens the chat it waits in.
+The phone shows the same as a line above the composer that opens a
+screen: picture, one line, two buttons, with a text field and the keys
+a phone lacks once the user drives. That group sits together the same
+way, spare height split around it, never between picture and
+buttons. On both apps the agents' browser is
+a browser window wherever it is a destination: the dock panel, tool
+rows, consent cards, settings, mentions, a Pal's switch. The globe stays
+for the page itself and for web fetch, dev servers and time zones.
+
 ## Do's and Don'ts
 
 Do:
@@ -1115,6 +1149,18 @@ highlight, frost classes, readability floors), not a blur filter.
   name); the environment choice (new worktree vs same folder) is a
   radio-tile dialog whose same-folder tile carries the collision
   warning. Whole-thread fork sits in the thread actions menu.
+- **Notes tabs.** The Notes title bar uses the shared tab strip: one
+  pinned Notes gallery tab with the feather glyph, followed by open note
+  tabs with each note's project dot (hollow ring for Global). Actions
+  stay contextual on the right (search, Display and New note on the
+  gallery; Pin, Share and More on a note), and the strip's trailing `+`
+  shows only while a note tab is active so New note never appears twice.
+  Note tabs open permanently (no italic preview slot), keep `dirty` dots
+  for save errors or conflicts only so autosave never flickers the close
+  slot, and switch without entrance animation. Right-click offers Close
+  tab, Close others, Close tabs to the right, and Close all; `Esc` blurs
+  the editor and stays on the tab, while `⌘1`, `⌘2–⌘9`, `⌃Tab`, `⌘W`,
+  and `⌘⇧T` match thread tabs.
 - **Keep awake.** The opt-in hold (Settings › Background, off by
   default) is one quiet switch row whose description carries the
   battery cost and, when there is one to report, the current state

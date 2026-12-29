@@ -8,6 +8,7 @@ import type {
   UserMessage,
 } from "./protocol";
 import { childState, isChildWorking } from "../../../../packages/koko-client/src/delegations.ts";
+import { clipGraphemesWithin } from "../../../../packages/koko-client/src/text.ts";
 
 const PURPOSES: Record<ThreadMessagePurpose, string> = {
   task: "Task",
@@ -49,7 +50,7 @@ export function threadMessageHeading(part: ThreadMessagePart) {
 /** First non-empty line of a result or error, trimmed for a one-line row. */
 export function firstLine(text: string | null | undefined, max = 140) {
   const line = (text ?? "").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+  return clipGraphemesWithin(line, max);
 }
 
 /** The outcome line of one delegated agent: its result, else its error, else a status hint. */

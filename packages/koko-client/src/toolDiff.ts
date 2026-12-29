@@ -1,4 +1,4 @@
-import { inputRecords, shellWriteContent, toolLine, toolOutputDiff } from "./toolActivity.ts"
+import { asRecord, changeDiff, EDIT_PATH_KEYS, inputRecords, shellWriteContent, toolLine, toolOutputDiff } from "./toolActivity.ts"
 import type { JsonValue, ToolCall } from "./types.ts"
 import { array, record, string } from "./userInput.ts"
 
@@ -22,8 +22,8 @@ function replacement(before: string, after: string): string | null {
 }
 
 function replacedText(edit: Fields): [before: string, after: string] | null {
-  const before = edit.old_string ?? edit.oldString ?? edit.oldText ?? edit.TargetContent ?? edit.target_content ?? edit.Target
-  const after = edit.new_string ?? edit.newString ?? edit.newText ?? edit.ReplacementContent ?? edit.replacement_content ?? edit.Replacement
+  const before = edit.old_string ?? edit.oldString ?? edit.oldText ?? edit.old_str ?? edit.TargetContent ?? edit.target_content ?? edit.Target
+  const after = edit.new_string ?? edit.newString ?? edit.newText ?? edit.new_str ?? edit.ReplacementContent ?? edit.replacement_content ?? edit.Replacement
   return typeof before === "string" && typeof after === "string" ? [before, after] : null
 }
 
@@ -37,7 +37,7 @@ function editList(fields: Fields): unknown[] {
 }
 
 function writtenText(fields: Fields): unknown {
-  return fields.content ?? fields.CodeContent ?? fields.Content ?? fields.fileText
+  return fields.content ?? fields.CodeContent ?? fields.code_content ?? fields.Content ?? fields.fileText
 }
 
 // A preview rebuilt from the call arguments is only trustworthy for one
@@ -45,7 +45,7 @@ function writtenText(fields: Fields): unknown {
 // against the result, so those keep the original detail view. A diff the
 // provider reported in its result is not rebuilt and stays as reported.
 function patchFileCount(patch: string): number {
-  const named = patch.match(/^\*\*\* (?:Add|Update|Delete) File:/gm)?.length ?? 0
+  const named = patch.match(/^\*\*\* (?:Add|Update|Edit|Delete) File:/gm)?.length ?? 0
   if (named) return named
   const git = patch.match(/^diff --git /gm)?.length ?? 0
   if (git) return git
@@ -53,23 +53,39 @@ function patchFileCount(patch: string): number {
 }
 
 function replaceAll(fields: Fields): boolean {
-  return fields.replace_all === true || fields.replaceAll === true
+  return fields.replace_all === true || fields.replaceAll === true || fields.ReplaceAll === true
+}
+
+function patchText(fields: Fields): string | null {
+  for (const value of [fields.patchText, fields.patch_text, fields.patch, fields.diff, fields.input]) {
+    // OMP instructions identify ranges but omit the lines they replaced.
+    if (typeof value !== "string" || /^(?:@@:|(?:\*\*\* Begin Patch\s+)?\[)/.test(value)) continue
+    if (/^(?:\*\*\* Begin Patch|diff --git |@@|[-+])/m.test(value)) return value
+  }
+  return null
+}
+
+// Both surfaces must stop at the same outermost edit. A nested copy must
+// never bypass a replace-all or multi-file guard on the enclosing call.
+function editInput(input: JsonValue, write: boolean): Fields | undefined {
+  return inputRecords(input).find(fields =>
+    replaceAll(fields) || Array.isArray(fields.changes) || editList(fields).length ||
+    replacedText(fields) || (write && typeof writtenText(fields) === "string") ||
+    patchText(fields) || /^(?:@@:|(?:\*\*\* Begin Patch\s+)?\[)/.test(string(fields.input)))
 }
 
 function inputPatch(fields: Fields, write: boolean): string | null {
   if (replaceAll(fields)) return null
-  for (const value of [fields.patchText, fields.patch_text, fields.patch, fields.diff, fields.input]) {
-    if (typeof value === "string" && /^(?:\*\*\* Begin Patch|diff --git |@@|[-+])/m.test(value)) {
-      return patchFileCount(value) > 1 ? null : value
-    }
-  }
+  if (Array.isArray(fields.changes)) return fields.changes.length === 1 ? changeDiff(fields.changes) : null
+  const patch = patchText(fields)
+  if (patch) return patchFileCount(patch) > 1 ? null : patch
   const edits = editList(fields)
   if (edits.length) {
     const paths = new Set<string>()
     for (const edit of edits) {
       const editFields = record(edit)
       if (replaceAll(editFields)) return null
-      const path = string(editFields.file_path) || string(editFields.filePath) || string(editFields.path)
+      const path = EDIT_PATH_KEYS.map(key => string(editFields[key])).find(Boolean)
       if (path) paths.add(path)
     }
     if (paths.size > 1) return null
@@ -100,6 +116,7 @@ function filePatch(file: Fields): string | null {
   if (file.op === "delete" && typeof file.oldText === "string") return replacement(file.oldText, "")
   if (file.op === "create" && typeof file.newText === "string") return replacement("", file.newText)
   if (typeof file.new === "string") return replacement(string(file.old), file.new)
+  if (typeof file.before === "string" && typeof file.after === "string") return replacement(file.before, file.after)
   return snippet(file)
 }
 
@@ -111,7 +128,7 @@ function filePatches(files: unknown[]): string | null {
     const file = record(value)
     const patch = filePatch(file)
     if (!patch) return null
-    const path = string(file.path) || string(file.filePath)
+    const path = string(file.path) || string(file.filePath) || string(file.file)
     const source = string(file.sourcePath)
     const title = source ? `${source} → ${path}` : path
     patches.push(title && !patch.startsWith("diff --git ") ? `diff ${title}\n${patch}` : patch)
@@ -120,34 +137,46 @@ function filePatches(files: unknown[]): string | null {
 }
 
 /** The diff a result reports, in any provider's shape. */
-function resultDiff(output: JsonValue | null): string | null {
-  const result = record(output)
+function resultDiff(result: Fields): string | null {
   const details = record(result.details)
   const metadata = record(result.metadata)
   const structured = record(result.structured)
-  return structuredPatch(structured.structuredPatch)
+  return structuredPatch(structured.structuredPatch ?? result.structuredPatch)
     ?? filePatches(array(details.perFileResults))
     ?? filePatch(details)
     ?? filePatches(array(metadata.files))
     ?? filePatch(metadata)
+    ?? filePatch(record(metadata.filediff))
     ?? filePatches(array(result.diffs))
     ?? filePatch(record(result.value))
-    ?? snippet(structured)
+    ?? filePatch(record(result.success))
+    ?? filePatch(asRecord(result.raw) ?? {})
+    ?? filePatch(record(result.structuredContent))
+    ?? filePatch(structured)
+    ?? filePatch(result)
+}
+
+function failed(result: Fields): boolean {
+  return result.isError === true || result.is_error === true || result.success === false ||
+    ["failed", "declined", "error", "cancelled", "canceled", "rejected"].includes(string(result.status)) ||
+    [result.exit_code, result.exitCode, result.exit_status].some(code => typeof code === "number" && code !== 0)
 }
 
 /** A successful tool's reported diff wins over a preview reconstructed from its arguments. */
 export function toolDiff(kind: string, input: JsonValue, output: JsonValue | null): string | null {
-  // A truncated result cannot verify a preview against the full edit.
-  if (record(output).truncated === true) return null
-  const reported = toolOutputDiff(output)
+  const result = asRecord(output) ?? {}
+  if (result.truncated === true || failed(result)) return null
+  const reported = toolOutputDiff(result)
   if (reported) return reported
   if (kind !== "edit" && kind !== "write" && kind !== "delete" && kind !== "move") return null
 
-  const fields = record(input)
-  return resultDiff(output)
-    ?? inputPatch(fields, kind === "write")
-    ?? inputPatch(record(fields.raw), kind === "write")
-    ?? (kind === "edit" ? replacement("", shellWriteContent(input) ?? "") : null)
+  const patch = resultDiff(result)
+  if (patch) return patch
+  // Never fill gaps in an incomplete result with a proposed edit.
+  if (Array.isArray(result.changes)) return null
+  const fields = editInput(input, kind === "write")
+  if (fields) return inputPatch(fields, kind === "write")
+  return kind === "edit" ? replacement("", shellWriteContent(input) ?? "") : null
 }
 
 export type LineCounts = { additions: number; deletions: number }
@@ -204,26 +233,6 @@ function diffCounts(diff: string): LineCounts {
   return sum(runs)
 }
 
-/** Codex `changes`: a diff per updated file, but the bare content of a new or deleted one. */
-function changeCounts(changes: unknown): LineCounts | null {
-  const counts: LineCounts[] = []
-  for (const item of array(changes)) {
-    const change = record(item)
-    const diff = change.diff ?? change.unified_diff ?? change.patch
-    const kind = record(change.kind).type
-    const whole = kind === "add" || kind === "delete"
-    if (typeof diff === "string" && (!whole || /^(?:diff --git |--- .*\n\+\+\+ |@@ )/.test(diff))) {
-      counts.push(diffCounts(diff))
-      continue
-    }
-    const content = diff ?? change.content
-    if (typeof content !== "string") continue
-    const size = lines(content).length
-    counts.push(kind === "delete" ? { additions: 0, deletions: size } : { additions: size, deletions: 0 })
-  }
-  return counts.length ? sum(counts) : null
-}
-
 // OMP names the lines it replaces (`PUT 3.=5:`), inserts at (`PUT >3:`) or
 // cuts (`CUT 3.=5`), then lists only the new ones. Null when an operation
 // doesn't say how many lines it covers: a whole block, a paste, a file removal.
@@ -241,18 +250,18 @@ function hashlineCounts(text: string): LineCounts | null {
 }
 
 function inputCounts(fields: Fields, write: boolean): LineCounts | null {
-  const changes = changeCounts(fields.changes)
-  if (changes) return changes
-  // OMP's `input` can also hold `@@` anchors followed by unsigned lines: only its result can count those.
+  if (replaceAll(fields)) return null
+  if (Array.isArray(fields.changes)) {
+    const changes = changeDiff(fields.changes)
+    return changes ? diffCounts(changes) : null
+  }
   const input = string(fields.input)
   if (/^(?:\*\*\* Begin Patch\s+)?\[/.test(input)) return hashlineCounts(input)
-  if (/^(?:\*\*\* Begin Patch|diff --git )/.test(input)) return diffCounts(input)
-  for (const value of [fields.patchText, fields.patch_text, fields.patch, fields.diff]) {
-    if (typeof value === "string" && /^(?:\*\*\* Begin Patch|diff --git |@@|[-+])/m.test(value)) return diffCounts(value)
-  }
+  const patch = patchText(fields)
+  if (patch) return diffCounts(patch)
   const edits = editList(fields).map(record)
   // How many matches a replace-all changed is only known from its result.
-  if ([fields, ...edits].some(replaceAll)) return null
+  if (edits.some(replaceAll)) return null
   if (edits.length) {
     const texts = edits.map(replacedText)
     return texts.every(text => text !== null) ? sum(texts.map(([before, after]) => replacedCounts(lines(before), lines(after)))) : null
@@ -267,20 +276,23 @@ function inputCounts(fields: Fields, write: boolean): LineCounts | null {
  * Lines an edit or a write adds and removes: from the diff its result reports, else from its input. Null when neither
  * says. Only the outermost input record that says counts, since providers can nest a copy of the same edit.
  */
-export function toolLineCounts(call: ToolCall, output: JsonValue | null = null): LineCounts | null {
-  const kind = toolLine(call).kind
-  if (kind !== "edit" && kind !== "write") return null
-  const result = record(output)
+export function toolLineCounts(call: ToolCall, output: JsonValue | null = null, kind = toolLine(call).kind): LineCounts | null {
+  const editing = kind === "edit" || kind === "write" || kind === "delete" || kind === "move"
+  const result = asRecord(output) ?? {}
+  if (failed(result)) return null
   if (result.truncated !== true) {
-    const changes = changeCounts(result.changes)
-    if (changes) return changes
-    const diff = toolOutputDiff(output) ?? resultDiff(output)
+    const diff = toolOutputDiff(result) ?? (editing ? resultDiff(result) : null)
     if (diff) return diffCounts(diff)
+    if (!editing || Array.isArray(result.changes)) return null
+    // Cursor saved sessions can carry just the totals.
+    const { linesAdded, linesRemoved, linesCreated } = record(result.status === "success" ? result.value : result.success)
+    const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0
+    if (count(linesAdded) && count(linesRemoved)) return { additions: linesAdded, deletions: linesRemoved }
+    if (kind === "write" && count(linesCreated)) return { additions: linesCreated, deletions: 0 }
   }
-  for (const fields of inputRecords(call.input)) {
-    const counts = inputCounts(fields, kind === "write")
-    if (counts) return counts
-  }
+  if (!editing) return null
+  const fields = editInput(call.input, kind === "write")
+  if (fields) return inputCounts(fields, kind === "write")
   const content = kind === "edit" ? shellWriteContent(call.input) : null
   return content ? { additions: lines(content).length, deletions: 0 } : null
 }

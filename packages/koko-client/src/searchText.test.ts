@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { prepareSearchQuery, rankSearchMatches, searchTextMatch } from "./searchText.ts";
+import { foldSearchText, matchFoldedSearchText, prepareSearchQuery, rankSearchMatches, searchTextMatch } from "./searchText.ts";
 
 test("separate words match non-adjacently and highlight each word", () => {
   const match = searchTextMatch("beta notes on alpha", "alpha beta");
@@ -37,4 +37,17 @@ test("accent folding and exact-accent preference survive word matching", () => {
   );
   expect(ranked.map((entry) => entry.item)).toEqual(["café notes accented", "cafe notes plain"]);
   expect(searchTextMatch("notes on cafe", "café notes")).not.toBeNull();
+});
+
+test("a pre-folded candidate matches separate words in any order", () => {
+  const match = (name: string, query: string) =>
+    matchFoldedSearchText(foldSearchText(name), name.normalize("NFC").toLowerCase(), prepareSearchQuery(query));
+  // Branch names join words with punctuation, so a spaced query is not a phrase in the name.
+  expect(match("fix-login", "fix login")).toBe(true);
+  expect(match("fix-login", "login fix")).toBe(true);
+  expect(match("fix-login", "fix logout")).toBeNull();
+  expect(match("fix-login", "fix-login")).toBe(true);
+  expect(match("cafe-fix", "café fix")).toBe(false);
+  expect(match("café-fix", "café fix")).toBe(true);
+  expect(match("fix-login", "  ")).toBeNull();
 });

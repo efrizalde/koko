@@ -37,6 +37,7 @@ mod background_compaction;
 mod base_branch;
 pub(crate) mod branch_switch;
 mod browser_open;
+mod browser_use;
 mod change_report;
 mod child_questions;
 mod claude_sessions;
@@ -567,6 +568,9 @@ impl Orchestrator {
                 };
                 return self.inner.computer.execute(ctx, name, arguments).await;
             }
+            if crate::browser_use::BrowserUse::is_tool(name) {
+                return self.execute_browser_tool(thread, turn_id, session_instance_id, &live, name, arguments).await;
+            }
             if crate::secrets::is_tool(name) {
                 return self.execute_request_secret(thread, turn_id, &live, arguments).await;
             }
@@ -758,6 +762,7 @@ struct Inner {
     /// MCP servers configured on this machine for its threads (#201).
     mcp_gateway: crate::mcp_gateway::McpGateway,
     computer: crate::computer::ComputerUse,
+    browser: crate::browser_use::BrowserUse,
     sessions: Mutex<HashMap<ThreadId, Arc<LiveSession>>>,
     /// Draft sessions started before their first message was sent
     /// (`prewarm.rs`), by the client-chosen thread id they predict.
@@ -919,6 +924,8 @@ struct LiveSession {
     session: Box<dyn AgentSession>,
     /// Whether this process was spawned with the computer-use tools.
     computer_tools: bool,
+    /// The process was started with the browser tools.
+    browser_tools: bool,
     /// Last moment the user or the provider touched this session. Idle
     /// release is measured from here.
     last_activity: std::sync::Mutex<SessionActivityTime>,
@@ -1147,6 +1154,10 @@ impl Orchestrator {
         // The tools are in this session but not set up on this machine: they reach another one.
         let remote_only = live.computer_tools && !self.inner.computer.locally_offerable();
         let computer = crate::computer::ComputerUse::expand_mention(message, live.computer_tools, remote_only);
+        let remote_only = live.browser_tools && !self.inner.browser.locally_offerable();
+        let computer =
+            crate::browser_use::BrowserUse::expand_mention(computer.as_ref().unwrap_or(message), live.browser_tools, remote_only)
+                .or(computer);
         let items = match self.expand_item_mentions(computer.as_ref().unwrap_or(message)) {
             Some(expanded) => std::borrow::Cow::Owned(expanded),
             None => match computer {
@@ -1682,6 +1693,12 @@ impl Drop for AgentUpdateWaitAnnouncer {
     }
 }
 
+/// Whether a session with these restrictions sees this bridge tool.
+fn restrictions_allow(restrictions: &koko_drivers::NativeToolRestrictions, probe: &str) -> bool {
+    (restrictions.allowed_tools.is_empty() || restrictions.allowed_tools.iter().any(|tool| tool == probe))
+        && !restrictions.denied_tools.iter().any(|tool| tool == probe)
+}
+
 /// Computer-use consent for one tool call, bound to its owning turn.
 struct ComputerConsent<'a> {
     orchestrator: &'a Orchestrator,
@@ -1750,6 +1767,21 @@ fn turn_order(events: &[ThreadEvent]) -> Vec<TurnId> {
         }
     }
     order
+}
+
+/// Whether a native fork can cut between the last kept turn and the first
+/// dropped turn. Each harness cuts by a different anchor: Claude Code
+/// resumes at the kept turn's last entry, Muse Code cuts after the kept
+/// turn it can name, and the rest fork before the dropped turn. A kept
+/// `/compact` or failed turn records no Claude end anchor, so forking
+/// there would resume the whole session and keep the dropped turns; the
+/// portable handoff carries the kept turns instead.
+fn fork_cut_anchor(kind: ProviderKind, keep: Option<&Checkpoint>, drop: Option<&Checkpoint>) -> bool {
+    match kind {
+        ProviderKind::ClaudeCode => keep.is_some_and(|c| c.provider_turn_end.is_some()),
+        ProviderKind::Muse => keep.is_some_and(|c| c.provider_turn_id.is_some()),
+        _ => drop.is_some_and(|c| c.provider_turn_id.is_some()),
+    }
 }
 
 /// Whether two thread folders are the same directory, resolving symlinks
@@ -2027,6 +2059,7 @@ impl Orchestrator {
     ) -> Self {
         let app_tools = crate::app_tools::AppTools::new(store.clone(), crate::terminal::TerminalManager::default());
         let computer = crate::computer::ComputerUse::new(settings.clone());
+        let browser = crate::browser_use::BrowserUse::new(settings.clone(), &paths.root);
         let mcp_gateway = crate::mcp_gateway::McpGateway::open(store.clone(), &paths.root);
         mcp_gateway.spawn_idle_stops();
         let catalog_file = paths.root.join("cache").join("provider-catalogs.json");
@@ -2058,6 +2091,7 @@ impl Orchestrator {
                 native_tools: None,
                 mcp_gateway,
                 computer,
+                browser,
                 sessions: Mutex::new(HashMap::new()),
                 prewarms: Mutex::new(HashMap::new()),
                 retained_sessions: Mutex::new(HashMap::new()),
@@ -2634,6 +2668,7 @@ impl Orchestrator {
         }
         let _ = futures::future::join_all(sessions.iter().map(|(_, live)| live.session.close())).await;
         self.inner.computer.shutdown().await;
+        self.inner.browser.shutdown().await;
         self.inner.mcp_gateway.shutdown().await;
     }
 
@@ -3732,7 +3767,7 @@ impl Orchestrator {
         if let Some(tags) = params.tags {
             self.inner.store.thread_set_tags(t.id, &normalize_thread_tags(&tags))?;
         }
-        self.update_snooze_fields(&t, params.snoozed_until, params.snooze_indefinitely)?;
+        self.update_snooze_fields(&t, params.snoozed_until, params.snooze_indefinitely, params.snooze_client_now)?;
         if let Some(mode) = params.interaction_mode {
             self.inner.store.thread_set_interaction_mode(t.id, mode)?;
             t.interaction_mode = mode;
@@ -3827,6 +3862,7 @@ impl Orchestrator {
         }
         // Machines this thread ran tools on archive their inbound threads for it.
         self.archive_forwarded(thread_id);
+        self.inner.browser.close(thread_id).await;
         let retained = self.close_retained_sessions(thread_id).await;
         if let Some(live) = self.inner.sessions.lock().await.remove(&thread_id) {
             live.mark_released();
@@ -3867,6 +3903,7 @@ impl Orchestrator {
             self.ensure_account_available(params.thread_id)?;
         }
         self.ensure_attachments_here(&params.message)?;
+        self.inner.browser.user_spoke(params.thread_id);
         let (turn_id, message_id, admission) =
             self.send_with_id(params.thread_id, message_id, params.message, false, retryable, params.interaction_mode).await?;
         Ok(methods::ThreadsSendResult { turn_id, message_id, queued: admission == Admission::Queued })
@@ -4325,13 +4362,16 @@ impl Orchestrator {
         self.older_turn_started(&mut thread)?;
         self.schedule_turn_starting(&thread, turn_id, message_id)?;
         let thread = self.update_thread(thread)?;
-        let startup_started = std::time::Instant::now();
         // The turn's interaction mode (#111): a per-turn override wins over
         // the thread's persisted mode and does not change it. Pinned in meta
         // so a mode change mid-turn steers the next turn, not this one; the
         // approval gate and the provider copy both read it from here.
         let interaction_mode = interaction_override.unwrap_or(thread.interaction_mode);
         self.inner.store.meta_set(&format!("turn_interaction:{turn_id}"), interaction_mode.as_str())?;
+        // Register the starting turn before clients can see it running: Stop
+        // before the provider spawns, or before the message is delivered,
+        // ends it here instead of finding no session to interrupt (`resend.rs`).
+        let starting = self.begin_resend(thread.id, turn_id, resend::ResendReason::Starting);
         self.emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id, message: message.clone(), interaction_mode })?;
         // This send used the pending next-turn pick, so its record is spent
         // (#496); a newer pick made while the message waited stays stored.
@@ -4357,7 +4397,7 @@ impl Orchestrator {
         // more; that runs in the background and reports failures as events.
         let this = self.clone();
         tokio::spawn(async move {
-            if let Err(e) = this.start_turn(thread, turn_id, message_id, message, startup_started, recover_oversized).await {
+            if let Err(e) = this.start_turn(thread, turn_id, message_id, message, recover_oversized, starting).await {
                 tracing::warn!(turn_id = %turn_id, error = %e, "failed to start turn");
             }
         });
@@ -4417,6 +4457,7 @@ impl Orchestrator {
             // even after a re-enable, until another target releases it.
             (&format!("queue_revoked:{}", message.id), &Self::encode_stamp(self.revocation_stamp(&target.provider))),
         ])?;
+        self.schedule_message_queued(&stored, message.id);
         self.emit(message.thread_id, None, EventPayload::MessageQueued { message })?;
         Ok(())
     }
@@ -4697,6 +4738,7 @@ impl Orchestrator {
         // the turn it would steer finishes (#305).
         self.inner.drain.refuse_if_closed()?;
         self.ensure_attachments_here(&params.message)?;
+        self.inner.browser.user_spoke(params.thread_id);
         let expected_turn_id = params.expected_turn_id;
         self.steer_from(params.queued_message(), SteerSource::Client, expected_turn_id).await
     }
@@ -5509,14 +5551,15 @@ impl Orchestrator {
         turn_id: TurnId,
         message_id: MessageId,
         message: UserMessage,
-        startup_started: std::time::Instant,
         recover_oversized: bool,
+        starting: resend::ResendGuard,
     ) -> Result<()> {
         // A compact request is not an ordinary message: it works on the
         // session that holds the history, oversized or not.
         let thread =
             if recover_oversized && !is_compact_message(&message) { self.recover_oversized_history(thread, turn_id).await } else { thread };
-        self.start_turn_with(thread, turn_id, message_id, message, startup_started, None).await
+        let entry = starting.entry().clone();
+        self.start_turn_with(thread, turn_id, message_id, message, std::time::Instant::now(), Some(entry)).await
     }
 
     /// [`Self::start_turn`], for a turn sent again on a new session when `resend` is set: the turn is only sent
@@ -5540,7 +5583,7 @@ impl Orchestrator {
         let thread = self.switch_to_background_copy(thread, turn_id, &message).await;
         // A native session whose transcript is gone can't be resumed: start fresh with the conversation so far.
         let thread = self.check_native_transcript(thread, turn_id).await;
-        self.prepare_for_computer(&thread, &message).await;
+        self.prepare_for_mentioned_tools(&thread, &message).await;
         let (live, session_reused, prewarm_outcome) = match self.ensure_session_reporting(&thread).await {
             Ok(live) => live,
             Err(error) => {
@@ -5568,6 +5611,13 @@ impl Orchestrator {
         };
         // Stop came while the new session started: the turn already ended, nothing is sent.
         if resend_ended() {
+            // A cancelled agent's started session is still interrupted, so it
+            // does not sit live under a cancelled delegation.
+            if self.delegation_cancelled(thread.id)
+                && let Err(error) = self.interrupt_with_grace(thread.id, Duration::from_secs(5)).await
+            {
+                tracing::debug!(thread_id = %thread.id, %error, "could not interrupt an agent cancelled while starting");
+            }
             return Ok(());
         }
         live.touch();
@@ -5867,13 +5917,18 @@ impl Orchestrator {
         if let Some(entry) = &resend
             && self.resend_delivered(thread.id, entry, delivery.is_ok())
         {
-            // Stop came while the message was on its way: there is a turn to interrupt now.
-            let (this, thread_id) = (self.clone(), thread.id);
-            tokio::spawn(async move {
-                if let Err(error) = this.interrupt_turn(thread_id, "Stop came while the resent message was delivered").await {
-                    tracing::debug!(%thread_id, %error, "the resent turn had nothing left to stop");
-                }
-            });
+            // Stop came while the message was on its way: there is a turn to
+            // interrupt now. Scoped to this turn's response, so a turn that
+            // already settled and a newer one that started are left alone.
+            let response_id = live.turn.lock().await.as_ref().filter(|turn| turn.id == turn_id).map(|turn| turn.response_id);
+            if let Some(response_id) = response_id {
+                let (this, thread_id) = (self.clone(), thread.id);
+                tokio::spawn(async move {
+                    if let Err(error) = this.interrupt_response_with_grace(thread_id, Duration::from_secs(5), Some(response_id)).await {
+                        tracing::debug!(%thread_id, %error, "the delivered turn had nothing left to stop");
+                    }
+                });
+            }
         }
         if let Err(e) = delivery {
             if live.stop_cleanup.load(Ordering::Relaxed) {
@@ -6080,9 +6135,26 @@ impl Orchestrator {
         }
         // A turn moving to a new session (`resend.rs`) ends here, whether or not the new session is up yet.
         // A response-scoped interrupt skips these: they belong to a turn that
-        // already settled, not to the response it named.
-        if expected.is_none() && self.stop_resend(thread_id) {
-            return Ok(());
+        // already settled, not to the response it named. A starting turn that
+        // already holds its place in a live session is interrupted normally
+        // instead, with a retry on delivery if this interrupt is lost.
+        if expected.is_none() {
+            let registered = match self.inner.resends.get(thread_id) {
+                Some(entry) if entry.reason() == resend::ResendReason::Starting && entry.is_pending() => {
+                    let live = self.inner.sessions.lock().await.get(&thread_id).cloned();
+                    match live {
+                        Some(live) if live.turn.lock().await.as_ref().is_some_and(|turn| turn.id == entry.turn_id()) => {
+                            entry.request_stop();
+                            true
+                        }
+                        _ => false,
+                    }
+                }
+                _ => false,
+            };
+            if !registered && self.stop_resend(thread_id) {
+                return Ok(());
+            }
         }
         // A turn waiting for its login to refresh (`expired_login.rs`) ends here too, settling the
         // failed attempt's retained usage and cost.
@@ -6262,13 +6334,9 @@ impl Orchestrator {
             &live,
             DriverRuntimeTaskUpdate {
                 id: task.id.clone(),
-                status: None,
-                detail: None,
                 backgrounded: Some(true),
-                last_tool_name: None,
-                usage: None,
-                stats: None,
                 capabilities: Some(RuntimeTaskCapabilities { stop: task.capabilities.stop, background: false }),
+                ..Default::default()
             },
             RuntimeTaskUpdateKind::Progress,
         )
@@ -6771,10 +6839,10 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// Refuse an answer to a computer use consent card that arrives inside its answer floor (#219): the card stays
+    /// Refuse an answer to a computer or browser use consent card that arrives inside its answer floor (#219): the card stays
     /// open, and the error says when it can be answered. Every answerer is held to it, whatever the decision.
     fn check_answer_floor(&self, approval: &ApprovalRequest) -> Result<()> {
-        if approval.tool_name != crate::computer::APPROVAL_TOOL {
+        if ![crate::computer::APPROVAL_TOOL, crate::browser_use::APPROVAL_TOOL].contains(&approval.tool_name.as_str()) {
             return Ok(());
         }
         let floor = chrono::Duration::milliseconds(self.inner.computer_answer_floor_ms.load(Ordering::Relaxed) as i64);
@@ -6782,7 +6850,7 @@ impl Orchestrator {
         let early = answerable_at - Utc::now();
         if early > chrono::Duration::zero() {
             return Err(anyhow!(
-                "This card can't be answered yet: computer use cards ignore answers for their first {} ms, so a stray click can't approve them. Answer again in {} ms.",
+                "This card can't be answered yet: cards like this ignore answers for their first {} ms, so a stray click can't approve them. Answer again in {} ms.",
                 floor.num_milliseconds(),
                 early.num_milliseconds().max(1)
             ));
@@ -7810,9 +7878,7 @@ impl Orchestrator {
         let driver_supports_fork = self.inner.drivers.get(t.provider.kind).is_some_and(|d| d.supports_fork());
         let anchors = |c: &Checkpoint| TurnAnchors { turn_id: c.provider_turn_id.clone(), previous_end: c.provider_turn_end.clone() };
         let fork_point = match (&target, &previous) {
-            // Muse cuts after a turn it can name. A failed turn or a `/compact` has no name, so the handoff below carries on.
-            (Some(_), Some(p)) if t.provider.kind == ProviderKind::Muse && p.provider_turn_id.is_none() => None,
-            (Some(c), Some(p)) if driver_supports_fork && (c.provider_turn_id.is_some() || p.provider_turn_end.is_some()) => {
+            (Some(c), Some(p)) if driver_supports_fork && fork_cut_anchor(t.provider.kind, Some(p), Some(c)) => {
                 Some(RewindPoint { drop_from: anchors(c), keep_through: Some(anchors(p)) })
             }
             _ => None,
@@ -7989,22 +8055,29 @@ impl Orchestrator {
         Ok(thread)
     }
 
-    /// `@Computer`: warm the driver, and in a chat whose process started before
-    /// computer use was available, close the idle process so this turn resumes
-    /// with the tools.
+    /// `@Computer` and `@Browser`: warm the driver or the browser, and in a chat whose process started before the tools
+    /// were available, close the idle process so this turn resumes with them.
     /// The thread is already Running for this turn, so only the process's own
     /// work counts as busy.
-    async fn prepare_for_computer(&self, thread: &Thread, message: &UserMessage) {
-        if !crate::computer::ComputerUse::mentions(message)
-            || !self.native_tool_restrictions(thread).is_ok_and(|restrictions| self.computer_tools_offered(thread, &restrictions))
-        {
+    async fn prepare_for_mentioned_tools(&self, thread: &Thread, message: &UserMessage) {
+        let mentions = (crate::computer::ComputerUse::mentions(message), crate::browser_use::BrowserUse::mentions(message));
+        if mentions == (false, false) {
             return;
         }
-        self.inner.computer.prewarm();
+        let Ok(restrictions) = self.native_tool_restrictions(thread) else { return };
+        let computer = mentions.0 && self.computer_tools_offered(thread, &restrictions);
+        let browser = mentions.1 && self.browser_tools_offered(thread, &restrictions);
+        if computer {
+            self.inner.computer.prewarm();
+        }
+        if browser && self.inner.browser.locally_offerable() {
+            self.inner.browser.prewarm();
+        }
         let (live, barrier) = {
             let mut sessions = self.inner.sessions.lock().await;
             let Some(live) = sessions.get(&thread.id).cloned() else { return };
-            if live.computer_tools
+            let missing = (computer && !live.computer_tools) || (browser && !live.browser_tools);
+            if !missing
                 || live.turn.lock().await.is_some()
                 || live.tasks.lock().await.values().any(|task| task.status.is_active())
                 || !live.pending.lock().await.is_empty()
@@ -8025,7 +8098,7 @@ impl Orchestrator {
             thread.id,
             vec![live],
             barrier,
-            "closing a session without computer tools failed",
+            "closing a session without the mentioned tools failed",
             Some(SessionReleaseReason::Manual),
         );
     }
@@ -8391,6 +8464,7 @@ impl Orchestrator {
         let lead_settings = instructions.as_ref().and_then(|instructions| instructions.lead_settings.clone());
         let coordinator_instructions = instructions.map(|instructions| instructions.text);
         let computer_tools = self.computer_tools_offered(thread, &restrictions);
+        let browser_tools = self.browser_tools_offered(thread, &restrictions);
         // Antigravity reaches the gateway through the one global `koko` MCP entry (`koko
         // mcp-bridge`), which reads this session's endpoint and credential from the environment
         // of each turn. Without that entry, or with the setting off, it gets no tools and no
@@ -8405,7 +8479,20 @@ impl Orchestrator {
         // MCP gateway servers in this thread's scope (#201), started now. Their tools follow Koko's own
         // in the session's list; a server that does not start is left out rather than delaying the turn.
         let gateway_tools = if self.inner.native_tools.is_some() && thread.provider.kind != ProviderKind::Antigravity {
-            self.inner.mcp_gateway.session_tools(thread, crate::mcp_gateway::MAX_SESSION_TOOLS).await
+            let (tools, failed) = self.inner.mcp_gateway.session_start(thread, crate::mcp_gateway::MAX_SESSION_TOOLS).await;
+            // Say which servers the session started without, in the thread, instead of only in the
+            // log. A prewarm has no thread row to carry it; the real first turn starts again and says it.
+            if announce
+                && let Some(text) = crate::mcp_gateway::left_out_notice(&failed)
+                && let Err(error) = self.emit(
+                    thread.id,
+                    None,
+                    EventPayload::ProviderNotice { level: NoticeLevel::Warning, text, data: None, problem: None },
+                )
+            {
+                tracing::warn!(thread_id = %thread.id, %error, "could not record which MCP servers a session started without");
+            }
+            tools
         } else {
             Vec::new()
         };
@@ -8435,6 +8522,9 @@ impl Orchestrator {
                     }
                     if self.computer_available(thread) {
                         tools.extend(crate::computer::ComputerUse::tool_definitions());
+                    }
+                    if self.browser_available(thread) {
+                        tools.extend(crate::browser_use::BrowserUse::tool_definitions());
                     }
                     if thread.coordinator_project_id.is_some() {
                         tools.extend(lead_proposals::tool_definitions());
@@ -8565,6 +8655,7 @@ impl Orchestrator {
             native_session_id: std::sync::Mutex::new(if fork { None } else { thread.provider_session_id.clone() }),
             session,
             computer_tools,
+            browser_tools,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
@@ -8696,9 +8787,13 @@ impl Orchestrator {
     /// paused, and listing `computer.use.v1`. Empty for a thread another machine
     /// started, which may not reach a third one.
     fn computer_machines(&self, thread: &Thread) -> Vec<String> {
+        self.machines_with(thread, koko_protocol::features::COMPUTER_USE_V1)
+    }
+
+    fn machines_with(&self, thread: &Thread, feature: &str) -> Vec<String> {
         let Some(hub) = self.remote_hub() else { return Vec::new() };
         let may_forward = !fork_machine::second_hop(thread) && thread.inbound.is_none();
-        crate::network::forward::computer_ready_machines(&hub.targets(), may_forward)
+        crate::network::forward::ready_machines(&hub.targets(), feature, may_forward)
     }
 
     /// The computer tools belong in this thread's sessions: this machine's are
@@ -8711,11 +8806,12 @@ impl Orchestrator {
 
     /// Whether a session spawned now would expose the computer-use tools.
     fn computer_tools_offered(&self, thread: &Thread, restrictions: &koko_drivers::NativeToolRestrictions) -> bool {
-        const PROBE: &str = "koko_computer_act";
-        self.inner.native_tools.is_some()
-            && self.computer_available(thread)
-            && (restrictions.allowed_tools.is_empty() || restrictions.allowed_tools.iter().any(|tool| tool == PROBE))
-            && !restrictions.denied_tools.iter().any(|tool| tool == PROBE)
+        self.inner.native_tools.is_some() && self.computer_available(thread) && restrictions_allow(restrictions, "koko_computer_act")
+    }
+
+    /// Whether a session spawned now would expose the browser tools.
+    fn browser_tools_offered(&self, thread: &Thread, restrictions: &koko_drivers::NativeToolRestrictions) -> bool {
+        self.inner.native_tools.is_some() && self.browser_available(thread) && restrictions_allow(restrictions, "koko_browser_open")
     }
 
     /// Whether an Antigravity session can use Koko's tools: the setting is on and the
@@ -8979,6 +9075,12 @@ impl Orchestrator {
         if resumed || task.status.is_active() || !next_status.is_active() {
             task.status = next_status;
         }
+        if let Some(model) = update.model {
+            task.model = Some(model);
+        }
+        if let Some(effort) = update.effort {
+            task.effort = Some(effort);
+        }
         if let Some(detail) = update.detail {
             task.detail = Some(detail);
         }
@@ -9052,16 +9154,7 @@ impl Orchestrator {
                 .apply_runtime_task_update(
                     thread_id,
                     live,
-                    DriverRuntimeTaskUpdate {
-                        id,
-                        status: Some(status),
-                        detail: Some(detail.into()),
-                        backgrounded: None,
-                        last_tool_name: None,
-                        usage: None,
-                        stats: None,
-                        capabilities: None,
-                    },
+                    DriverRuntimeTaskUpdate { id, status: Some(status), detail: Some(detail.into()), ..Default::default() },
                     RuntimeTaskUpdateKind::Complete,
                 )
                 .await;
@@ -9506,12 +9599,14 @@ impl Orchestrator {
                     .or_else(|| crate::visuals::call_budget(&name, &arguments))
                     .or_else(|| crate::pick::call_budget(&name, &arguments))
                     .or_else(|| request_call_budget(&name, &arguments))
+                    .or_else(|| crate::browser_use::BrowserUse::call_budget(&name, &arguments))
                 {
                     budget
                 } else if delegation::BLOCKING_TOOLS.contains(&name.as_str())
                     || (name == "koko_thread_send" && arguments.get("wait_for_reply").and_then(serde_json::Value::as_bool) == Some(true))
                     || matches!(name.as_str(), "koko_html_preview" | "koko_html_publish")
                     || crate::computer::ComputerUse::is_tool(&name)
+                    || crate::browser_use::BrowserUse::is_tool(&name)
                     || agent_items::WRITE_TOOLS.contains(&name.as_str())
                 {
                     Duration::from_secs(65)
@@ -9871,12 +9966,8 @@ impl Orchestrator {
                             DriverRuntimeTaskUpdate {
                                 id: task.id,
                                 status: Some(RuntimeTaskStatus::Running),
-                                detail: None,
-                                backgrounded: None,
                                 last_tool_name: Some(call.name.clone()),
-                                usage: None,
-                                stats: None,
-                                capabilities: None,
+                                ..Default::default()
                             },
                             RuntimeTaskUpdateKind::Progress,
                         )
@@ -9978,10 +10069,7 @@ impl Orchestrator {
                                     status: Some(status),
                                     detail,
                                     backgrounded: detached.then_some(true),
-                                    last_tool_name: None,
-                                    usage: None,
-                                    stats: None,
-                                    capabilities: None,
+                                    ..Default::default()
                                 },
                                 RuntimeTaskUpdateKind::Complete,
                             )
@@ -12451,6 +12539,7 @@ mod tests {
             native_session_id: Default::default(),
             session: Box::new(TestSession::default()),
             computer_tools: false,
+            browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
@@ -12922,6 +13011,7 @@ mod tests {
                 native_session_id: std::sync::Mutex::new(thread.provider_session_id.clone()),
                 session: Box::new(session),
                 computer_tools: false,
+                browser_tools: false,
                 last_activity: std::sync::Mutex::new(SessionActivityTime { monotonic: last_activity, wall: SystemTime::now() }),
                 released: AtomicBool::new(false),
                 retained: AtomicBool::new(false),
@@ -12967,6 +13057,7 @@ mod tests {
                 native_session_id: std::sync::Mutex::new(thread.provider_session_id.clone()),
                 session: Box::new(session),
                 computer_tools: false,
+                browser_tools: false,
                 last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
                 released: AtomicBool::new(false),
                 retained: AtomicBool::new(false),
@@ -13116,6 +13207,145 @@ mod tests {
             ApprovalOutcome::Settled
         );
         assert_eq!(asking.await.unwrap().unwrap(), ConsentAnswer::Turn);
+    }
+
+    /// The open card of the daemon's own questions, once there is one that `skip` does not name.
+    async fn next_card(live: &LiveSession, skip: &[ApprovalId]) -> ApprovalId {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(id) = live.daemon_approvals.lock().await.keys().find(|id| !skip.contains(id)).copied() {
+                    break id;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a card")
+    }
+
+    #[tokio::test]
+    async fn browser_consent_cards_carry_the_site_and_the_live_view_settles_a_hand_over() {
+        use crate::browser_use::{APPROVAL_TOOL, Ask, ConsentRequest};
+        use crate::computer::ConsentAnswer;
+        use koko_protocol::methods::BrowserCommand;
+        let fixture = Fixture::new();
+        fixture.orchestrator.inner.computer_answer_floor_ms.store(0, Ordering::Relaxed);
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (live, _) = fixture.active_app_tool_session(&thread).await;
+        let turn_id = live.turn.lock().await.as_ref().unwrap().id;
+        let ask = |ask: Ask, key: &str, action: &str| {
+            let request = ConsentRequest { ask, site: "example.com".into(), on_network: false, action: action.into(), key: key.into() };
+            let (orchestrator, live, thread_id) = (fixture.orchestrator.clone(), live.clone(), thread.id);
+            tokio::spawn(async move { orchestrator.ask_browser_consent(thread_id, turn_id, &live, request).await })
+        };
+        let asking = ask(Ask::Site, "example.com", "Open example.com");
+        let site_card = next_card(&live, &[]).await;
+        let shown = fixture.store.approvals_pending(Some(thread.id)).unwrap().remove(0);
+        assert_eq!((shown.tool_name.as_str(), shown.summary.as_str()), (APPROVAL_TOOL, "Let this chat open example.com"));
+        assert_eq!(shown.input, json!({ "ask": "site", "site": "example.com", "on_network": false, "action": "Open example.com" }));
+        fixture
+            .orchestrator
+            .respond_approval(site_card, ApprovalDecision::Submit { response: json!({ "scope": "always" }) })
+            .await
+            .unwrap();
+        assert_eq!(asking.await.unwrap().unwrap(), ConsentAnswer::Always);
+
+        // Taking control from the live view is the answer to "your turn"; stopping there declines it.
+        let asking = ask(Ask::HandOver, "one", "Sign in");
+        let first = next_card(&live, &[site_card]).await;
+        fixture.orchestrator.settle_hand_over(thread.id, ApprovalDecision::AllowOnce).await.unwrap();
+        assert_eq!(asking.await.unwrap().unwrap(), ConsentAnswer::Turn);
+        let asking = ask(Ask::HandOver, "two", "Sign in again");
+        next_card(&live, &[site_card, first]).await;
+        assert!(fixture.orchestrator.browser_command(thread.id, BrowserCommand::Take).await.is_err(), "there is no browser to take");
+        fixture.orchestrator.settle_hand_over(thread.id, ApprovalDecision::Deny { reason: None }).await.unwrap();
+        assert!(matches!(asking.await.unwrap().unwrap(), ConsentAnswer::Denied(_)));
+        assert!(fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty());
+
+        // A question whose call ended, because the user took control or pressed Stop, leaves with it.
+        let asking = ask(Ask::Act, "press", "Press “Send”");
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a card");
+        asking.abort();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the card goes with its call");
+    }
+
+    #[tokio::test]
+    async fn a_page_password_is_a_private_card_whose_answer_is_never_stored() {
+        use crate::browser_use::{SecretAnswer, SecretAsk, SecretKind};
+        let fixture = Fixture::on_disk();
+        let (thread, live) = fixture.tool_thread(PermissionMode::FullAccess).await;
+        let turn_id = live.turn.lock().await.as_ref().unwrap().id;
+        let token = format!("zq{}", Uuid::new_v4().simple());
+        let ask = || {
+            let request = SecretAsk {
+                kind: SecretKind::Password,
+                host: "bank.example".into(),
+                embedded_in: None,
+                field: "Password".into(),
+                unencrypted: false,
+                submits: true,
+                attempt: 1,
+            };
+            let (orchestrator, live, thread_id) = (fixture.orchestrator.clone(), live.clone(), thread.id);
+            tokio::spawn(async move { orchestrator.ask_browser_secret(thread_id, turn_id, &live, request).await })
+        };
+        let asking = ask();
+        let card = secret_card(&live).await;
+        let (request, _) = fixture.store.approval_get(card).unwrap().unwrap();
+        assert_eq!((request.tool_name.as_str(), request.summary.as_str()), (PROMPT_REQUEST_TOOL, "Type your password for bank.example"));
+        assert_eq!(
+            (&request.input["purpose"], &request.input["host"], &request.input["submits"]),
+            (&json!("web_password"), &json!("bank.example"), &json!(true))
+        );
+        // Full access does not answer it, and a plain yes is no answer.
+        assert!(!asking.is_finished());
+        assert!(fixture.orchestrator.respond_approval(card, ApprovalDecision::AllowOnce).await.is_err());
+        fixture.orchestrator.respond_approval(card, ApprovalDecision::Submit { response: json!({ "secret": token }) }).await.unwrap();
+        assert!(matches!(asking.await.unwrap().unwrap(), SecretAnswer::Typed(typed) if *typed == token));
+        assert_eq!(resolved_decisions(&fixture, &thread), [ApprovalDecision::Submit { response: json!({ "secret": REDACTED_SECRET }) }]);
+        assert!(live.daemon_approvals.lock().await.is_empty(), "no copy stays with the turn");
+        assert!(files_containing(&fixture.root, &token).is_empty(), "the password is never written anywhere");
+
+        let asking = ask();
+        let card = secret_card(&live).await;
+        fixture.orchestrator.respond_approval(card, ApprovalDecision::Deny { reason: None }).await.unwrap();
+        assert!(matches!(asking.await.unwrap().unwrap(), SecretAnswer::Declined(_)));
+        // The user took control: the call is dropped, and its card goes with it.
+        let asking = ask();
+        secret_card(&live).await;
+        asking.abort();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the card goes away");
+        assert!(live.daemon_approvals.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn browser_tools_are_offered_only_where_they_work_and_reach_only_the_threads_files() {
+        let fixture = Fixture::new();
+        let (thread, live) = fixture.tool_thread(PermissionMode::FullAccess).await;
+        assert!(!fixture.orchestrator.browser_available(&thread), "off until the user turns it on");
+        let error =
+            fixture.tool(&thread, &live, "one", "koko_browser_open", json!({ "address": "example.com" })).await.unwrap_err().to_string();
+        assert!(error.contains("Settings"), "{error}");
+        let error = fixture.tool(&thread, &live, "two", "koko_browser_nothing", json!({})).await.unwrap_err().to_string();
+        assert!(!error.is_empty());
     }
 
     impl Fixture {
@@ -14580,12 +14810,8 @@ mod tests {
                 DriverEvent::RuntimeTaskResumed(DriverRuntimeTaskUpdate {
                     id: "agent-1".into(),
                     status: Some(RuntimeTaskStatus::Running),
-                    detail: None,
-                    backgrounded: None,
-                    last_tool_name: None,
-                    usage: None,
-                    stats: None,
                     capabilities: Some(RuntimeTaskCapabilities { stop: true, background: false }),
+                    ..Default::default()
                 }),
             )
             .await
@@ -14873,6 +15099,7 @@ mod tests {
             native_session_id: Default::default(),
             session: Box::new(TestSession { messages: messages.clone(), steer_fallback: true, ..Default::default() }),
             computer_tools: false,
+            browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
@@ -14975,6 +15202,7 @@ mod tests {
             native_session_id: Default::default(),
             session: Box::new(TestSession { messages: messages.clone(), steer_fallback: true, ..Default::default() }),
             computer_tools: false,
+            browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
@@ -18089,6 +18317,7 @@ for line in sys.stdin:
                 tags: None,
                 snoozed_until: None,
                 snooze_indefinitely: None,
+                snooze_client_now: None,
                 move_out_of_older: false,
                 settle: false,
                 interaction_mode: None,
@@ -18144,7 +18373,17 @@ for line in sys.stdin:
         let mut task = agent_task("child-thread", None, None);
         task.provider_thread_id = Some("child-thread".into());
         o.handle_driver_event(thread.id, &live, DriverEvent::RuntimeTaskStarted(task)).await.unwrap();
+        // Codex can report the resolved settings after the first child event.
+        for update in [
+            DriverRuntimeTaskUpdate { id: "child-thread".into(), model: Some("resolved".into()), ..Default::default() },
+            DriverRuntimeTaskUpdate { id: "child-thread".into(), effort: Some("medium".into()), ..Default::default() },
+        ] {
+            o.handle_driver_event(thread.id, &live, DriverEvent::RuntimeTaskUpdated(update)).await.unwrap();
+        }
         let child = child_of(&fixture, thread.id, "child-thread");
+        assert_eq!(child.model.as_deref(), Some("resolved"));
+        assert_eq!(child.effort.as_deref(), Some("medium"));
+        assert_eq!(child.subagent.as_ref().unwrap().status, RuntimeTaskStatus::Running);
         let wrap = |event| DriverEvent::SubagentOnly { task_id: "child-thread".into(), event: Box::new(event) };
         // The turn has not started: its first message is still unknown.
         assert!(
@@ -18224,6 +18463,8 @@ for line in sys.stdin:
             kinds,
             [
                 "thread_created",
+                "thread_updated", // model
+                "thread_updated", // effort
                 "turn_started",
                 "tool_call_started",
                 "tool_call_output_delta",
@@ -18262,6 +18503,7 @@ for line in sys.stdin:
             native_session_id: Default::default(),
             session: Box::new(TestSession { stopped_tasks: stopped.clone(), ..Default::default() }),
             computer_tools: false,
+            browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),

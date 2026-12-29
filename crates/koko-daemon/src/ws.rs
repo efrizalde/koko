@@ -209,6 +209,8 @@ const MAX_THREAD_PROJECT_CACHE: usize = 4096;
 struct QueuedFrame {
     text: String,
     _permit: tokio::sync::OwnedSemaphorePermit,
+    /// Close the socket with this code after the frames queued before it (`text` is the close reason).
+    close: Option<u16>,
 }
 
 #[derive(Clone)]
@@ -313,7 +315,7 @@ impl Outbox {
         let send = async {
             let permit = self.budget.clone().acquire_many_owned(size.0.clamp(1, OUTBOX_BYTES) as u32).await.map_err(|_| ())?;
             let text = serde_json::to_string(&frame).map_err(|_| ())?;
-            self.sender.send(QueuedFrame { text, _permit: permit }).await.map_err(|_| ())
+            self.sender.send(QueuedFrame { text, _permit: permit, close: None }).await.map_err(|_| ())
         };
         tokio::select! {
             _ = self.closed.cancelled() => Err(()),
@@ -324,6 +326,44 @@ impl Outbox {
         }
     }
 }
+
+impl Outbox {
+    /// Queue a notification if the outbox makes room within `grace`. For lossy stream chunks (#860), which a slow
+    /// client may miss and refill from the event log: a client that is reading drains a burst within the grace and
+    /// misses nothing, while one whose queue stays full costs one bounded wait and then loses the chunk.
+    async fn notify_within(&self, method: &'static str, params: impl serde::Serialize, grace: std::time::Duration) -> Result<(), ()> {
+        let text = serde_json::to_string(&TypedNotification { jsonrpc: JsonRpcVersion, method, params }).map_err(|_| ())?;
+        let send = async {
+            let permit = self.budget.clone().acquire_many_owned(text.len().clamp(1, OUTBOX_BYTES) as u32).await.map_err(|_| ())?;
+            self.sender.send(QueuedFrame { text, _permit: permit, close: None }).await.map_err(|_| ())
+        };
+        tokio::select! {
+            _ = self.closed.cancelled() => Err(()),
+            sent = tokio::time::timeout(grace, send) => sent.map_err(|_| ())?,
+        }
+    }
+
+    /// Close the socket with `code` once everything queued before it is written.
+    async fn close_with(&self, code: u16, reason: &str) {
+        let Ok(permit) = self.budget.clone().acquire_many_owned(1).await else { return };
+        let _ = self.sender.send(QueuedFrame { text: reason.to_owned(), _permit: permit, close: Some(code) }).await;
+    }
+}
+
+/// Stream chunks a client can miss: each is in the event log, so a resubscribe from the client's cursor replays it,
+/// and the message or tool result that ends the stream carries the whole text anyway (#860).
+fn is_lossy(payload: &EventPayload) -> bool {
+    matches!(
+        payload,
+        EventPayload::AssistantTextDelta { .. } | EventPayload::AssistantThinkingDelta { .. } | EventPayload::ToolCallOutputDelta { .. }
+    )
+}
+
+/// How long a stream chunk waits for room in a client's queue before the client counts as slow (#860).
+const LOSSY_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// What a client must not send: the protocol is JSON-RPC over text frames.
+const CLOSE_UNSUPPORTED_DATA: u16 = 1003;
 
 /// Keepalive and silence ceilings for one client connection. The ping pace
 /// and the normal ceiling match the machine links (`network::Timing`): a ping
@@ -499,6 +539,11 @@ async fn run_writer<S, E>(
                 None => break,
             },
             frame = out_rx.recv() => match frame {
+                Some(QueuedFrame { text, close: Some(code), .. }) => {
+                    let frame = axum::extract::ws::CloseFrame { code, reason: text.into() };
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), sink.send(Message::Close(Some(frame)))).await;
+                    break;
+                }
                 Some(frame) => if sink.send(Message::Text(frame.text.into())).await.is_err() { break },
                 None => break,
             },
@@ -517,6 +562,9 @@ struct Subscription {
     include_tool_output: bool,
     /// Opt in to receiving live tool output deltas grouped with sibling subscriptions on this socket.
     shared_live_tool_output_deltas: bool,
+    /// A stream chunk found the outbox full and was dropped (#860): this subscription has had its one
+    /// `events.lagged` and gets no more live events, so the client resubscribes from a contiguous cursor.
+    gapped: bool,
 }
 
 /// A subscription whose thread has more than this many events after its `after_seq` answers a `gap_snapshot`
@@ -646,7 +694,10 @@ impl ConnectionCtx {
             return None;
         }
         let id = Uuid::now_v7();
-        subs.insert(id, Subscription { thread_id, floor_seq: head_seq, include_tool_output, shared_live_tool_output_deltas });
+        subs.insert(
+            id,
+            Subscription { thread_id, floor_seq: head_seq, include_tool_output, shared_live_tool_output_deltas, gapped: false },
+        );
         Some(id)
     }
 
@@ -765,7 +816,7 @@ impl ConnectionCtx {
         let out = self.out.clone();
         if replay {
             for data in replay_chunks {
-                let params = koko_protocol::methods::TerminalOutputNotification { terminal_id: id, data };
+                let params = koko_protocol::methods::TerminalOutputNotification { terminal_id: id, data, replay: true };
                 if out.notify(koko_protocol::methods::TERMINAL_OUTPUT_NOTIFICATION, params).await.is_err() {
                     break;
                 }
@@ -784,6 +835,7 @@ impl ConnectionCtx {
                             let params = koko_protocol::methods::TerminalOutputNotification {
                                 terminal_id: id,
                                 data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                                replay: false,
                             };
                             if out.notify(koko_protocol::methods::TERMINAL_OUTPUT_NOTIFICATION, params).await.is_err() {
                                 break;
@@ -879,6 +931,56 @@ impl ConnectionCtx {
         let _ = self.out.notify(EVENT_NOTIFICATION, params).await;
     }
 
+    /// Live stream chunks (#860): queued when the outbox has room within [`LOSSY_GRACE`]. A chunk that still finds it
+    /// full is dropped, and
+    /// each subscription that missed it gets exactly one `events.lagged` naming it, after everything already queued,
+    /// and no further live events; the client resubscribes from its cursor and the log replays the rest contiguously.
+    /// The connection stays open. Tool output deltas still share one frame among opted-in subscriptions.
+    async fn deliver_lossy(&self, ev: &ThreadEvent, targets: Vec<(SubscriptionId, bool, bool)>) {
+        let mut frames: Vec<Vec<SubscriptionId>> = Vec::new();
+        let mut shared: Vec<(bool, usize)> = Vec::new();
+        let shares = matches!(ev.payload, EventPayload::ToolCallOutputDelta { .. });
+        for (id, include_tool_output, opted_in) in targets {
+            if shares && opted_in {
+                if let Some((_, index)) = shared.iter().find(|(include, _)| *include == include_tool_output) {
+                    frames[*index].push(id);
+                    continue;
+                }
+                shared.push((include_tool_output, frames.len()));
+            }
+            frames.push(vec![id]);
+        }
+        let mut missed = Vec::new();
+        for ids in frames {
+            let Some((&primary, additional)) = ids.split_first() else { continue };
+            let params = BorrowedEventNotification {
+                subscription_id: primary,
+                event: ev,
+                additional_subscription_ids: (!additional.is_empty()).then_some(additional),
+            };
+            if self.out.notify_within(EVENT_NOTIFICATION, params, LOSSY_GRACE).await.is_err() {
+                missed.extend(ids);
+            }
+        }
+        if missed.is_empty() {
+            return;
+        }
+        {
+            let mut subs = self.subs.lock().await;
+            for id in &missed {
+                if let Some(sub) = subs.get_mut(id) {
+                    sub.gapped = true;
+                }
+            }
+        }
+        tracing::debug!(conn = %self.id, subscriptions = missed.len(), "client queue full; dropped a stream chunk and asked it to resync");
+        for id in missed {
+            let gap = serde_json::json!({ "dropped": 1, "subscription_id": id });
+            // Reliable: waits for room like any other event, and a client that never makes room is closed.
+            let _ = self.out.send(ServerFrame::Notification(RpcNotification::new("events.lagged", gap))).await;
+        }
+    }
+
     /// One live delta frame for several opted-in subscriptions on this socket.
     async fn send_shared_event(&self, subscription_id: SubscriptionId, additional: &[SubscriptionId], event: &ThreadEvent) {
         let params = BorrowedEventNotification { subscription_id, event, additional_subscription_ids: Some(additional) };
@@ -893,10 +995,14 @@ impl ConnectionCtx {
         let targets: Vec<(SubscriptionId, bool, bool)> = {
             let subs = self.subs.lock().await;
             subs.iter()
-                .filter(|(_, s)| s.thread_id.is_none_or(|t| t == ev.thread_id) && ev.seq > s.floor_seq)
+                .filter(|(_, s)| !s.gapped && s.thread_id.is_none_or(|t| t == ev.thread_id) && ev.seq > s.floor_seq)
                 .map(|(id, s)| (*id, s.include_tool_output, s.shared_live_tool_output_deltas))
                 .collect()
         };
+        if is_lossy(&ev.payload) {
+            self.deliver_lossy(ev, targets).await;
+            return;
+        }
         // Zero or one target needs no grouping allocation at all.
         if targets.len() < 2 {
             if let Some((id, include_tool_output, _)) = targets.into_iter().next() {
@@ -1104,7 +1210,8 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal, route:
     let liveness = Arc::new(Liveness::new(ctx.principal.has(Scope::OrchestrationRead)));
     let (ping_tx, ping_rx) = mpsc::channel::<()>(1);
     let watchdog = spawn_watchdog(liveness.clone(), LivenessTiming::DEFAULT, ping_tx, closed.clone(), id);
-    let writer = tokio::spawn(run_writer(sink, out_rx, ping_rx, closed.clone()));
+    let mut writer = tokio::spawn(run_writer(sink, out_rx, ping_rx, closed.clone()));
+    let mut refused = false;
 
     loop {
         tokio::select! {
@@ -1188,6 +1295,16 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal, route:
                         });
                     }
                     Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Binary(_))) => {
+                        // The client protocol is JSON-RPC over text frames (#860): say why, then close with the
+                        // protocol code once the refusal is written.
+                        let message = "Binary frames are not supported; send JSON-RPC as text frames";
+                        let refusal = serde_json::json!({ "code": codes::INVALID_REQUEST, "message": message });
+                        let _ = ctx.out.send(ServerFrame::Notification(RpcNotification::new("connection.refused", refusal))).await;
+                        ctx.out.close_with(CLOSE_UNSUPPORTED_DATA, "binary frames are not supported").await;
+                        refused = true;
+                        break;
+                    }
                     Some(Ok(_)) => {}
                     Some(Err(e)) => {
                         let clean = crate::auth::redact_tokens(&format!("{e}"));
@@ -1688,6 +1805,10 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal, route:
         forwarder.abort();
     }
     state.app_updates.detach(ctx.id);
+    // A refused connection lets the writer send the refusal and close frame before tearing down.
+    if refused {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), &mut writer).await;
+    }
     closed.cancel();
     drop(ctx);
     watchdog.abort();
@@ -1737,7 +1858,7 @@ impl FrameSink for OutboxSink {
 /// The message for a member's socket of a frame [`peers::next_frame`] picked, and the budget to release once it is sent.
 fn machine_message(frame: Result<QueuedFrame, peers::BulkFrame>) -> (Message, Option<tokio::sync::OwnedSemaphorePermit>) {
     match frame {
-        Ok(QueuedFrame { text, _permit }) => (Message::Text(text.into()), Some(_permit)),
+        Ok(QueuedFrame { text, _permit, .. }) => (Message::Text(text.into()), Some(_permit)),
         Err(data) => {
             let (message, held) = data.into_parts();
             let message = match message {
@@ -2110,7 +2231,7 @@ mod typed_notification_memory_tests {
         assert_typed_wire(EVENTS_READY_NOTIFICATION, EventsReadyNotification { subscription_id: SubscriptionId::nil(), head_seq: 123 });
         assert_typed_wire(
             TERMINAL_OUTPUT_NOTIFICATION,
-            TerminalOutputNotification { terminal_id: TerminalId::nil(), data: "AAECAw==".into() },
+            TerminalOutputNotification { terminal_id: TerminalId::nil(), data: "AAECAw==".into(), replay: false },
         );
         assert_typed_wire(TERMINAL_EXITED_NOTIFICATION, TerminalExitedNotification { terminal_id: TerminalId::nil(), exit_code: None });
         assert_typed_wire(TERMINAL_EXITED_NOTIFICATION, TerminalExitedNotification { terminal_id: TerminalId::nil(), exit_code: Some(2) });
@@ -2152,7 +2273,7 @@ mod typed_notification_memory_tests {
         };
         out.notify(
             TERMINAL_OUTPUT_NOTIFICATION,
-            TerminalOutputNotification { terminal_id: TerminalId::nil(), data: "x".repeat(OUTBOX_BYTES + 1) },
+            TerminalOutputNotification { terminal_id: TerminalId::nil(), data: "x".repeat(OUTBOX_BYTES + 1), replay: false },
         )
         .await
         .unwrap();
@@ -2162,8 +2283,11 @@ mod typed_notification_memory_tests {
         let waiting = {
             let out = out.clone();
             tokio::spawn(async move {
-                out.notify(TERMINAL_OUTPUT_NOTIFICATION, TerminalOutputNotification { terminal_id: TerminalId::nil(), data: "next".into() })
-                    .await
+                out.notify(
+                    TERMINAL_OUTPUT_NOTIFICATION,
+                    TerminalOutputNotification { terminal_id: TerminalId::nil(), data: "next".into(), replay: false },
+                )
+                .await
             })
         };
         tokio::task::yield_now().await;
@@ -2207,6 +2331,80 @@ mod resource_budget_tests {
                 closed: tokio_util::sync::CancellationToken::new(),
             },
         }
+    }
+
+    fn delta(seq: i64) -> ThreadEvent {
+        ThreadEvent {
+            seq,
+            thread_id: ThreadId::nil(),
+            turn_id: Some(TurnId::nil()),
+            at: "2026-12-28T00:00:00Z".parse().unwrap(),
+            payload: EventPayload::ToolCallOutputDelta { tool_call_id: "call".into(), delta: "line\n".into() },
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_full_queue_drops_stream_chunks_then_sends_one_gap_signal_and_stays_open() {
+        // #860: two frames of room and a client that reads nothing past the grace. The third chunk is dropped, the
+        // subscription gets exactly one `events.lagged`
+        // naming it after the queued frames, and it hears nothing live until it resubscribes.
+        let (sender, mut receiver) = mpsc::channel(2);
+        let mut ctx = ctx();
+        ctx.out.sender = sender;
+        let ctx = Arc::new(ctx);
+        let id = ctx.subscribe(None, 0, true, false).await.unwrap();
+        let other = ctx.subscribe(None, 0, true, false).await.unwrap();
+        ctx.deliver_lossy(&delta(1), vec![(id, true, false)]).await;
+        ctx.deliver_lossy(&delta(2), vec![(id, true, false)]).await;
+        let flooding = {
+            let ctx = ctx.clone();
+            tokio::spawn(async move { ctx.deliver_lossy(&delta(3), vec![(id, true, false)]).await })
+        };
+        // The queue stays full past the grace: the third chunk is dropped and its gap signal waits for room.
+        while !ctx.subs.lock().await[&id].gapped {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let mut methods = Vec::new();
+        for _ in 0..3 {
+            let frame = receiver.recv().await.unwrap();
+            let value: Value = serde_json::from_str(&frame.text).unwrap();
+            methods.push((value["method"].as_str().unwrap().to_owned(), value["params"].clone()));
+        }
+        flooding.await.unwrap();
+        assert_eq!(methods[0].1["event"]["seq"], 1);
+        assert_eq!(methods[1].1["event"]["seq"], 2);
+        assert_eq!(methods[2].0, "events.lagged");
+        assert_eq!(methods[2].1["subscription_id"], serde_json::json!(id));
+        assert!(receiver.try_recv().is_err(), "exactly one gap signal");
+        let subs = ctx.subs.lock().await;
+        assert!(subs[&id].gapped, "no more live events for the gapped subscription");
+        assert!(!subs[&other].gapped, "a subscription that missed nothing keeps streaming");
+        assert!(!ctx.out.closed.is_cancelled(), "the connection stays open");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_burst_into_a_client_that_keeps_reading_drops_nothing() {
+        // #860: one frame of room, a reader that takes 10 ms per frame. Every chunk waits less than the grace.
+        let (sender, mut receiver) = mpsc::channel(1);
+        let mut ctx = ctx();
+        ctx.out.sender = sender;
+        let ctx = Arc::new(ctx);
+        let id = ctx.subscribe(None, 0, true, false).await.unwrap();
+        let reader = tokio::spawn(async move {
+            let mut seqs = Vec::new();
+            while seqs.len() < 20 {
+                let frame = receiver.recv().await.unwrap();
+                let value: Value = serde_json::from_str(&frame.text).unwrap();
+                seqs.push(value["params"]["event"]["seq"].as_i64().unwrap());
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            seqs
+        });
+        for seq in 1..=20 {
+            ctx.deliver_lossy(&delta(seq), vec![(id, true, false)]).await;
+        }
+        assert_eq!(reader.await.unwrap(), (1..=20).collect::<Vec<_>>());
+        assert!(!ctx.subs.lock().await[&id].gapped);
     }
 
     #[test]
@@ -2360,7 +2558,7 @@ mod resource_budget_tests {
         let (out_tx, out_rx) = mpsc::channel::<QueuedFrame>(64);
         for text in ["first", "second"] {
             let permit = budget.clone().acquire_many_owned(1).await.unwrap();
-            out_tx.send(QueuedFrame { text: text.into(), _permit: permit }).await.unwrap();
+            out_tx.send(QueuedFrame { text: text.into(), _permit: permit, close: None }).await.unwrap();
         }
         let (ping_tx, ping_rx) = mpsc::channel::<()>(1);
         ping_tx.send(()).await.unwrap();

@@ -101,6 +101,9 @@ pub(crate) struct SessionPrompt {
 #[derive(Debug, Default)]
 struct PromptShape {
     shared: bool,
+    /// People other than the owner write in it.
+    guests: bool,
+    browser: bool,
     instructions: Option<String>,
 }
 
@@ -588,22 +591,28 @@ impl PalService {
 
     /// The prompt a new session of a Pal thread receives, with folder edits applied first
     /// and a runtime snapshot recorded. `None` for a thread that is not a Pal's.
-    pub(crate) fn session_prompt(&self, thread_id: ThreadId) -> Option<SessionPrompt> {
+    /// `browser`: the session has the browser tools.
+    pub(crate) fn session_prompt(&self, thread_id: ThreadId, browser: bool) -> Option<SessionPrompt> {
         let (pal_id, role) = self.link_of(thread_id)?;
         let shape = match role {
             LinkRole::Group => {
                 let group = self.group_of_lane(thread_id);
                 let instructions = group.as_ref().and_then(|group| rounds::group_instructions(&group.group_prompt));
-                PromptShape { shared: group.is_some(), instructions }
+                PromptShape { shared: group.is_some(), browser, instructions, ..Default::default() }
             }
             LinkRole::Channel => {
                 // A chat lane whose row is gone (its connection was deleted) is treated as shared.
                 let lane = self.channel_lane_of_thread(thread_id);
                 let shared = lane.as_ref().is_none_or(|lane| lane.shared);
                 let provider = lane.and_then(|lane| self.channel_row(lane.channel_id).ok()).map(|row| row.provider);
-                PromptShape { shared, instructions: provider.map(|provider| channels::channel_instructions(provider, shared)) }
+                PromptShape {
+                    shared,
+                    guests: shared,
+                    browser,
+                    instructions: provider.map(|provider| channels::channel_instructions(provider, shared)),
+                }
             }
-            _ => PromptShape::default(),
+            _ => PromptShape { browser, ..Default::default() },
         };
         match self.build_session_prompt(pal_id, thread_id, &shape) {
             Ok(prompt) => Some(prompt),
@@ -655,6 +664,8 @@ impl PalService {
             home_dir: home.to_string_lossy().into_owned(),
             roster,
             skills: folder::own_skills(&home),
+            browser: shape.browser,
+            guests: shape.guests,
             memory,
             group_instructions: shape.instructions.clone(),
         };
@@ -671,6 +682,12 @@ impl PalService {
     /// Whether Pal sessions of this thread are offered the memory tool.
     pub(crate) fn memory_enabled(&self, pal_id: PalId) -> bool {
         self.with_db(|db| db.get(pal_id)).is_ok_and(|row| row.profile.capabilities.memory)
+    }
+
+    /// Whether this conversation may use the browser tools: a Pal's switch decides for all of its conversations.
+    pub(crate) fn browser_allowed(&self, thread_id: ThreadId) -> bool {
+        self.link_of(thread_id)
+            .is_none_or(|(pal_id, _)| self.with_db(|db| db.get(pal_id)).is_ok_and(|row| row.profile.capabilities.browser))
     }
 
     /// Run the `koko_memory` tool for a Pal thread.

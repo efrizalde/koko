@@ -311,6 +311,11 @@ test("a failed row names the recorded reason and badges unseen failures", () => 
   assert.equal(row.line.tone, "danger");
   assert.equal(row.unseenFailed, 2);
   assert.equal(failedReason(schedule({ last_run: { ...run, outcome: "started" } })), "");
+  // A long reason is cut on a grapheme boundary, never half an emoji.
+  const long = (reason) => failedReason(schedule({ last_run: { ...run, reason } }));
+  assert.equal(long(`${"a".repeat(118)}\u{1F600}bbbbb`), `${"a".repeat(118)}\u{1F600}\u2026`);
+  assert.equal(long(`${"a".repeat(119)}\u{1F600}b`), `${"a".repeat(119)}\u2026`);
+  assert.equal(long(`${"a".repeat(118)}e\u0301bbbbb`), `${"a".repeat(118)}e\u0301\u2026`);
   assert.equal(scheduleRow(schedule(), "fedora", "Asia/Jakarta").unseenFailed, 0);
 });
 
@@ -415,6 +420,20 @@ test("#732: a link draft is sanitized field by field and can never arm itself", 
   // Intervals count from now when the link gives no anchor.
   const interval = editor.linkDraft(JSON.stringify({ prompt: "Go", timing: { kind: "every_hours", hours: 4 } }), blank, new Date("2026-12-19T10:00:00Z"));
   assert.deepEqual(interval.timing, { kind: "every_hours", hours: 4, from: "2026-12-19T10:00:00.000Z" });
+  // Invisible and bidi characters hide in link text like in a prompt link;
+  // they never reach the draft a person reviews. A character straddling a
+  // cap drops whole instead of leaving a lone surrogate half.
+  const hidden = editor.linkDraft(JSON.stringify({
+    name: "Check\u202Eevil\u200B",
+    prompt: "Run\u200B tests\u{E0041} " + ".".repeat(3989) + "\u{1F600}tail",
+    timing: { kind: "cron", expr: "  30 9 * * 1-5  " },
+  }), blank);
+  assert.equal(hidden.name, "Checkevil");
+  assert.equal(hidden.prompt.startsWith("Run tests "), true);
+  assert.equal(/[\u200B\u202E\u{E0041}]/u.test(hidden.prompt), false);
+  assert.equal(hidden.prompt.length, 3999, "the straddling character drops whole");
+  assert.equal(encodeURIComponent(hidden.prompt).length > 0, true);
+  assert.deepEqual(hidden.timing, { kind: "cron", expr: "30 9 * * 1-5" });
   // Malformed input opens the blank editor, never an error.
   for (const bad of ["not json", "[]", "42", '"text"', "null"]) assert.equal(editor.linkDraft(bad, blank), blank, bad);
   assert.equal(editor.linkDraft(undefined, blank), blank);

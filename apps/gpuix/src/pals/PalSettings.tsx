@@ -42,6 +42,7 @@ import { useChannels } from './channels/store.ts'
 import { PalField } from './Field.tsx'
 import { HeartbeatSettings } from './Heartbeat.tsx'
 import { PalLearningRows } from './learning/LearningSettings.tsx'
+import { useSettings } from '../settings/store.ts'
 import { usePalMark } from './marks.tsx'
 import { PalAvatar, palStateColor } from './PalAvatar.tsx'
 import { hasExplicitPalModel, PalModelControl, palModelLabel } from './PalModelControl.tsx'
@@ -593,6 +594,7 @@ function SwitchRow({ title, description, checked, onChange, testId, divider = fa
 }
 
 function CapabilityRows({ capabilities, onChange }: { capabilities: PalCapabilities; onChange: (next: PalCapabilities) => void }) {
+  const browserOn = useSettings().settings?.browser_use?.enabled === true
   const set = (patch: Partial<PalCapabilities>) => onChange({ ...capabilities, ...patch })
   return (
     <SettingsCard>
@@ -600,6 +602,8 @@ function CapabilityRows({ capabilities, onChange }: { capabilities: PalCapabilit
       <SwitchRow divider title="Tasks" description="Sees your tasks and can add or update them." checked={capabilities.tasks} onChange={(tasks) => set({ tasks })} testId="pal-capability-tasks" />
       <SwitchRow divider title="Automations" description="Can set up schedules that run on their own." checked={capabilities.automations} onChange={(automations) => set({ automations })} testId="pal-capability-automations" />
       <SwitchRow divider title="Own skills" description="Can save methods it learns as skills of its own." checked={capabilities.own_skills} onChange={(own_skills) => set({ own_skills })} testId="pal-capability-own-skills" />
+      {/* A computer without browser use leaves the switch out. */}
+      {capabilities.browser !== undefined && <SwitchRow divider title="Browser" description={browserOn ? 'Can open sites in a private browser you can watch.' : 'Can open sites in a private browser, once Browser use is on in Settings.'} checked={capabilities.browser} onChange={(browser) => set({ browser })} testId="pal-capability-browser" />}
     </SettingsCard>
   )
 }

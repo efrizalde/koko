@@ -51,6 +51,20 @@ test("an attachment an edit would move asks first, naming the confirmed order", 
   });
 });
 
+test("a shortened merge label never splits a character at the cut", () => {
+  const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}";
+  // The joined emoji is the 57th character: it stays whole before the ellipsis.
+  const long = `${"a".repeat(56)}${family}bbbbb`;
+  expect(mergeConfirmation([item("a", [image("shot.png")]), item("b", [text(long)])], "b")).toEqual({
+    order: ["Image: shot.png", `Text: ${"a".repeat(56)}${family}…`],
+  });
+  // A line within the limit in characters is not cut for its byte length.
+  const flags = "\u{1F1EF}\u{1F1F5}".repeat(20);
+  expect(mergeConfirmation([item("a", [image("shot.png")]), item("b", [text(flags)])], "b")).toEqual({
+    order: ["Image: shot.png", `Text: ${flags}`],
+  });
+});
+
 test("the four typed refusals are recognized for a re-read", () => {
   const refusal = (subject: string) => ({ message: "x", data: { problem: { kind: "conflict", subject, detail: "x" } } });
   expect(isQueueMergeRefusal(refusal("queue_merge_gone"))).toBe(true);

@@ -207,6 +207,7 @@ async fn skill_picker_explicit_account_overrides_project_and_provider_defaults()
                 provider: ProviderKind::ClaudeCode,
                 instance: instance.map(str::to_string),
                 include_other_agents: false,
+                skills_only: false,
             })
             .await
             .unwrap();
@@ -221,6 +222,7 @@ async fn skill_picker_explicit_account_overrides_project_and_provider_defaults()
                 provider: ProviderKind::ClaudeCode,
                 instance: instance.map(str::to_string),
                 include_other_agents: false,
+                skills_only: false,
             })
             .await
             .unwrap();
@@ -234,6 +236,7 @@ async fn skill_picker_explicit_account_overrides_project_and_provider_defaults()
                 provider: ProviderKind::ClaudeCode,
                 instance: Some("missing".into()),
                 include_other_agents: false,
+                skills_only: false,
             })
             .await
             .is_err()
@@ -266,6 +269,7 @@ async fn skills_list_adds_other_agents_homes_only_when_asked() {
                     provider: ProviderKind::Pi,
                     instance: None,
                     include_other_agents,
+                    skills_only: true,
                 })
                 .await
                 .unwrap()
@@ -285,6 +289,7 @@ async fn skills_list_adds_other_agents_homes_only_when_asked() {
             provider: ProviderKind::Pi,
             instance: None,
             include_other_agents: true,
+            skills_only: false,
         })
         .await
         .unwrap();
@@ -4308,6 +4313,9 @@ async fn project_scoped_token_isolates_rpc_http_and_wildcard_ws_broadcasts() {
     // Restricted RPC methods reject disallowed projects, global task moves, cross-project note links, federation, and unscoped scan/outbox.
     for (method, params) in [
         (ComputerFrameGet::NAME, json!({ "thread_id": thread_b.id })),
+        (BrowserFrameGet::NAME, json!({ "thread_id": thread_b.id })),
+        (BrowserCommandRun::NAME, json!({ "thread_id": thread_b.id, "command": { "type": "take" } })),
+        (BrowserInputSend::NAME, json!({ "thread_id": thread_b.id, "events": [] })),
         (FilesSend::NAME, json!({ "project_id": proj_b.id, "path": "b.txt", "machine": "m2" })),
         (ThreadsBrowserResolve::NAME, json!({ "thread_id": thread_b.id, "request_id": Uuid::now_v7(), "outcome": "dismissed" })),
         (
@@ -5556,4 +5564,36 @@ async fn a_pull_request_for_a_folder_never_falls_back_to_the_main_checkout() {
     assert!(plain.contains("not a Git repository"), "{plain}");
     let unknown = client.call_raw(PrCreate::NAME, create(Uuid::new_v4())).await.unwrap_err().to_string();
     assert!(unknown.contains("folder"), "{unknown}");
+}
+
+#[tokio::test]
+async fn a_binary_frame_is_refused_with_a_reason_then_closed_with_the_protocol_code() {
+    // #860: the client protocol is JSON-RPC over text. A binary frame gets a structured refusal, then a 1003 close.
+    let host = Host::start().await;
+    let principal = crate::auth::authenticate(&host.state.store, &host.state.bootstrap_token).unwrap().unwrap();
+    let ticket = host.state.tickets.create(principal).unwrap();
+    let (mut socket, _) = connect_async(format!("{}/ws?ticket={ticket}", host.url.replace("http:", "ws:"))).await.unwrap();
+    socket.send(Message::Binary(vec![1, 2, 3].into())).await.unwrap();
+    let mut refusal = None;
+    let mut close = None;
+    while let Ok(Some(frame)) = tokio::time::timeout(Duration::from_secs(3), socket.next()).await {
+        match frame {
+            Ok(Message::Text(text)) => {
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                if value["method"] == "connection.refused" {
+                    refusal = Some(value);
+                }
+            }
+            Ok(Message::Close(frame)) => {
+                close = frame;
+                break;
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    let refusal = refusal.expect("a refusal before the close");
+    assert_eq!(refusal["params"]["code"], koko_protocol::codes::INVALID_REQUEST);
+    let close = close.expect("a close frame");
+    assert_eq!(u16::from(close.code), 1003);
 }

@@ -39,21 +39,25 @@ pub(super) fn restricted_substitute(text: &str, data: Option<&Value>) -> Option<
     None
 }
 
-/// The model named at the start of `rest`: a quoted name, or one plain id
-/// token followed by "instead" or the end of the sentence.
+/// The model named at the start of `rest`: a quoted name or one plain id
+/// token, either followed by "instead" or the end of the sentence.
 fn named_model(rest: &str) -> Option<String> {
     let rest = rest.trim_start();
-    for quote in ['`', '"', '\''] {
-        if let Some(quoted) = rest.strip_prefix(quote) {
+    let (token, after, quoted) = match rest.chars().next().filter(|c| matches!(c, '`' | '"' | '\'')) {
+        Some(quote) => {
+            let quoted = &rest[quote.len_utf8()..];
             let end = quoted.find(quote)?;
-            return valid_model(&quoted[..end]);
+            (&quoted[..end], &quoted[end + quote.len_utf8()..], true)
         }
-    }
-    let token_end = rest.find(|c: char| c.is_whitespace() || c == ',' || c == ';').unwrap_or(rest.len());
-    let token = rest[..token_end].trim_end_matches('.');
-    let after = rest[token_end..].trim_start().to_ascii_lowercase();
+        None => {
+            let token_end = rest.find(|c: char| c.is_whitespace() || c == ',' || c == ';').unwrap_or(rest.len());
+            (rest[..token_end].trim_end_matches('.'), &rest[token_end..], false)
+        }
+    };
+    let after = after.trim_start().to_ascii_lowercase();
     // "instead" must close the sentence: "instead for summaries" names a
-    // model for something else, not the thread substitute.
+    // model for something else, not the thread substitute. Quoting the
+    // model does not change that.
     let instead_closes = after.strip_prefix("instead").is_some_and(|tail| {
         let tail = tail.trim_start();
         tail.is_empty() || tail.starts_with('.')
@@ -62,7 +66,7 @@ fn named_model(rest: &str) -> Option<String> {
         return None;
     }
     // A plain word is prose, not a model id: ids carry a separator or digit.
-    if !token.chars().any(|c| c.is_ascii_digit() || matches!(c, '-' | '/' | '.' | '_')) {
+    if !quoted && !token.chars().any(|c| c.is_ascii_digit() || matches!(c, '-' | '/' | '.' | '_')) {
         return None;
     }
     valid_model(token)
@@ -138,6 +142,8 @@ mod tests {
             "This model is restricted by your organization.",
             "Using claude-sonnet-4-5 instead.",
             "Your organization restricts file uploads. Using claude-sonnet-4-5 instead for summaries.",
+            "Your organization restricts file uploads. Using `claude-sonnet-4-5` for summaries.",
+            "This model is restricted by your organization. Using \"claude-sonnet-4-5\" instead for summaries.",
             "This model is restricted by your organization. Using the default instead.",
         ] {
             assert_eq!(restricted_substitute(text, None), None, "{text}");
