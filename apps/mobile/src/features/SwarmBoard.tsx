@@ -520,6 +520,7 @@ function SwarmConstellationCard({
               top: Math.round(node.y - pillH / 2),
               width: nodePillW,
               height: pillH,
+              minHeight: pillH,
               paddingHorizontal: 8,
               borderRadius: radius.full,
               borderWidth: 1,
