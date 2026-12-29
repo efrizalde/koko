@@ -248,6 +248,24 @@ impl Orchestrator {
         self.target_differs(thread, &resolved)
     }
 
+    /// Fill `next_turn_target` on listed rows (#496): the stored manual pick,
+    /// only while it differs from what the thread runs. Rows with no stored
+    /// pick cost one meta read; a pick whose account no longer resolves
+    /// still shows as chosen, so the list never hides a pending choice.
+    pub fn fill_next_turn_targets(&self, threads: &mut [Thread]) {
+        for thread in threads.iter_mut() {
+            thread.next_turn_target = self.pending_next_turn_target(thread);
+        }
+    }
+
+    fn pending_next_turn_target(&self, thread: &Thread) -> Option<SessionTarget> {
+        let stored = self.stored_target(thread).ok().flatten()?;
+        match self.thread_target(thread.id) {
+            Ok(state) => state.pending_next_turn.then_some(state.target),
+            Err(_) => self.target_differs(thread, &stored).unwrap_or(false).then_some(stored),
+        }
+    }
+
     /// Revalidate a send's target at send time (#496): a provider disabled,
     /// an account deleted, signed out or disconnected, or an effort the
     /// catalog no longer offers since the pick refuses here, before anything

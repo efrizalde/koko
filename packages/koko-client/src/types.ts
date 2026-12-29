@@ -665,6 +665,12 @@ export interface Thread {
    */
   latest_reply_preview?: string | null;
   /**
+   * The manually chosen next-turn target (#496), only while it differs from what the thread runs
+   * now. Filled on `threads.list`, `threads.get` and peer list snapshots, never on a thread inside
+   * an event: keep the listed value when a row arrives without it. Absent on older daemons.
+   */
+  next_turn_target?: SessionTarget | null;
+  /**
    * Set when this thread was started from a quoted selection in another
    * thread (#290): the source thread and message, for rendering the linkage
    * and jumping back. Written once at creation.

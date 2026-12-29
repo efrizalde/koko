@@ -207,6 +207,7 @@ fn append_event_in_transaction(
     // A list-only field: a row copied from a list or another machine must not write reply text into the log.
     if let EventPayload::ThreadCreated { thread } | EventPayload::ThreadUpdated { thread } = &mut payload {
         thread.latest_reply_preview = None;
+        thread.next_turn_target = None;
     }
     let at = Utc::now();
     let kind = payload.kind();
@@ -3747,6 +3748,7 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         recap: r.get::<_, Option<String>>(41)?.and_then(|json| serde_json::from_str(&json).ok()),
         forked_from: r.get::<_, Option<String>>(27)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         latest_reply_preview: None,
+        next_turn_target: None,
         diff_layout: DiffLayout::from_stored(r.get::<_, Option<String>>(28)?.as_deref()),
         interaction_mode: InteractionMode::from_stored(r.get::<_, Option<String>>(35)?.as_deref()),
         quoted_from: r.get::<_, Option<String>>(29)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
@@ -4656,6 +4658,7 @@ mod tests {
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
+            next_turn_target: None,
             quoted_from: None,
             comparison_group_id: None,
             read_only: false,
@@ -4747,6 +4750,7 @@ mod tests {
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
+            next_turn_target: None,
             quoted_from: None,
             comparison_group_id: None,
             read_only: false,
@@ -4902,6 +4906,7 @@ mod tests {
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
+            next_turn_target: None,
             quoted_from: None,
             comparison_group_id: None,
             read_only: false,
@@ -5062,6 +5067,7 @@ mod tests {
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
+            next_turn_target: None,
             quoted_from: None,
             comparison_group_id: None,
             read_only: false,
@@ -5967,6 +5973,7 @@ mod orchestration_tests {
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
+            next_turn_target: None,
             quoted_from: None,
             comparison_group_id: None,
             read_only: false,
@@ -6896,6 +6903,7 @@ mod coordinator_upgrade_tests {
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
+            next_turn_target: None,
             quoted_from: None,
             comparison_group_id: None,
             read_only: false,
