@@ -1,7 +1,7 @@
 // The words and groupings of the Machines screens added for the network (ADE-99 §2.1). Pure, so they are tested without a phone.
 import { plainReason } from "../state/problems.ts";
 import { doctorRows, outboxRows, type DoctorRow } from "../../../../packages/koko-client/src/networkSettings";
-import type { DoctorReport, MachineId, OutboxItem, TokenInfo } from "../../../../packages/koko-client/src/types";
+import type { DoctorReport, MachineCard, MachineId, OutboxItem, TokenInfo } from "../../../../packages/koko-client/src/types";
 
 export const MACHINES_COPY = {
   renameTitle: "Rename machine",
@@ -155,4 +155,47 @@ export function specRows(os: string | null | undefined, specs: { cpu: string | n
   if (specs.memory) rows.push({ label: "Memory", value: specs.memory });
   if (specs.gpus.length) rows.push({ label: "Graphics", value: specs.gpus.join(", ") });
   return rows;
+}
+
+// ---- one machine's update (#563) ----
+
+export interface MachineUpdateOffer {
+  subtitle: string;
+  title: string;
+  message: string;
+}
+
+/**
+ * The inline Update for one machine, only when that machine itself reported an
+ * available update and is reachable. Offline or paused machines get no offer:
+ * their version is unverified, never current.
+ */
+export function machineUpdateOffer(
+  machine: Pick<MachineCard, "name" | "status" | "version" | "update">,
+): MachineUpdateOffer | null {
+  const update = machine.update;
+  if (!update || update.status !== "available") return null;
+  if (machine.status === "offline" || machine.status === "paused") return null;
+  const from = machine.version || update.current_version;
+  const to = update.target_version || update.latest_version;
+  const change = from && to ? `${machine.name} goes from ${from} to ${to}. ` : "";
+  const busy = update.busy_thread
+    ? `It is running “${update.busy_thread}”. The update waits for that work, then the machine restarts.`
+    : "Running work waits, then the machine restarts.";
+  return {
+    subtitle: to ? `Update available: ${to}` : "Update available",
+    title: `Update ${machine.name}?`,
+    message: change + busy,
+  };
+}
+
+/** What an Updates row says before any update run touched it. */
+export function machineUpdateIdleText(
+  machine: Pick<MachineCard, "name" | "status" | "version" | "update">,
+): string {
+  const offer = machineUpdateOffer(machine);
+  if (offer) return offer.subtitle;
+  if (machine.status === "offline") return "Offline. Version not verified.";
+  if (machine.status === "paused") return "Paused. Version not verified.";
+  return "Check for updates";
 }
