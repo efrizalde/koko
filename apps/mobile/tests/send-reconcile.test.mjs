@@ -43,6 +43,27 @@ test("overlapping reconnect and foreground flushes share one pass", async () => 
   assert.equal(reconciler.size, 0);
 });
 
+test("a send dropped while a flush runs joins that flush", async () => {
+  const reconciler = new SendReconciler();
+  reconciler.add(send("m1"));
+  const attempts = [];
+  let releaseFirst;
+  const firstAttempt = new Promise((resolve) => { releaseFirst = resolve; });
+  const flushing = reconciler.flush(async (s) => {
+    attempts.push(s.id);
+    if (s.id === "m1") await firstAttempt;
+    return "delivered";
+  });
+  // A second send loses its connection while the reconnect flush is still
+  // resending the first. The running flush is the trigger that should take
+  // it too, instead of leaving it for a later retry.
+  reconciler.add(send("m2"));
+  releaseFirst();
+  await flushing;
+  assert.deepEqual(attempts, ["m1", "m2"]);
+  assert.equal(reconciler.size, 0);
+});
+
 test("a send settled another way is forgotten and never resent", async () => {
   const reconciler = new SendReconciler();
   reconciler.add(send("m1"));
