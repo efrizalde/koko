@@ -16,10 +16,15 @@
 // can clear it, so neither announcement is cut off.
 import { planProgress, planStepLabel, type PlanStep } from '../../../../packages/koko-client/src/plan.ts'
 
+/** The strip's all-done line, shared by the visible label and the spoken line. */
+export function planAllDoneLine(total: number): string {
+  return total === 1 ? 'All 1 task done' : `All ${total} tasks done`
+}
+
 /** The strip's own words: the done count, then the step in hand or next. */
 export function planStripLine(steps: readonly PlanStep[]): string {
   const { done, total, current } = planProgress(steps)
-  if (!current) return `All ${total} tasks done.`
+  if (!current) return `${planAllDoneLine(total)}.`
   return `Tasks, ${done} of ${total} done. ${current.status === 'running' ? 'Now' : 'Next'}: ${planStepLabel(current)}.`
 }
 
