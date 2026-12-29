@@ -413,6 +413,33 @@ fn group_project_wire_shape_is_stable() {
     insta::assert_json_snapshot!("threads_workspace_progress", schema_for!(ThreadsWorkspaceProgress));
     assert_eq!(THREADS_WORKSPACE_PROGRESS_NOTIFICATION, "threads.workspace_progress");
 
+    insta::assert_json_snapshot!("threads_session_progress", schema_for!(ThreadsSessionProgress));
+    assert_eq!(THREADS_SESSION_PROGRESS_NOTIFICATION, "threads.session_progress");
+    let starting = serde_json::to_value(ThreadsSessionProgress {
+        thread_id: uuid::Uuid::nil(),
+        turn_id: uuid::Uuid::nil(),
+        provider: ProviderKind::Antigravity,
+        provider_name: None,
+        phase: SessionStartupPhase::Starting,
+        finished: false,
+    })
+    .unwrap();
+    assert!(starting.get("provider_name").is_none());
+    assert!(starting.get("finished").is_none());
+    assert_eq!(starting["phase"], "starting");
+    let finished = serde_json::to_value(ThreadsSessionProgress {
+        thread_id: uuid::Uuid::nil(),
+        turn_id: uuid::Uuid::nil(),
+        provider: ProviderKind::Acp,
+        provider_name: Some("Gemini CLI".into()),
+        phase: SessionStartupPhase::Waking,
+        finished: true,
+    })
+    .unwrap();
+    assert_eq!(finished["provider_name"], "Gemini CLI");
+    assert_eq!(finished["phase"], "waking");
+    assert_eq!(finished["finished"], true);
+
     // A single project from an older daemon has none of the group fields, and
     // a single project still serializes without them.
     let at = "2026-10-24T00:00:00Z";

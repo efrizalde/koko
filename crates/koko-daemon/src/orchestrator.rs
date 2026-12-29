@@ -849,6 +849,10 @@ struct Inner {
     spaces_changed: tokio::sync::broadcast::Sender<methods::SpacesChangedNotification>,
     /// Worktree preparation during `threads.create`, forwarded as `threads.workspace_progress`.
     workspace_progress: tokio::sync::broadcast::Sender<methods::ThreadsWorkspaceProgress>,
+    /// Provider session startup/wake-up progress, forwarded as `threads.session_progress`.
+    session_progress: tokio::sync::broadcast::Sender<methods::ThreadsSessionProgress>,
+    /// Active provider startup states per thread, replayed on new WS connections.
+    session_startups: std::sync::Mutex<HashMap<ThreadId, ActiveSessionStartup>>,
     /// In-flight dependency seeding per thread (`threads.workspace_skip` sets the flag).
     workspace_skips: std::sync::Mutex<HashMap<ThreadId, Arc<std::sync::atomic::AtomicBool>>>,
     /// Group worktree threads: each deselected member's state when a turn started,
@@ -923,6 +927,39 @@ struct DetachedSession {
     instructions_carry_identity: bool,
 }
 
+struct ActiveSessionStartup {
+    turn_id: TurnId,
+    prompt_sent: bool,
+    provider_ready: bool,
+    payload: methods::ThreadsSessionProgress,
+}
+
+struct SessionStartupGuard {
+    orchestrator: Orchestrator,
+    thread_id: ThreadId,
+    turn_id: TurnId,
+    disarmed: bool,
+}
+
+impl SessionStartupGuard {
+    fn new(orchestrator: Orchestrator, thread_id: ThreadId, turn_id: TurnId) -> Self {
+        Self { orchestrator, thread_id, turn_id, disarmed: false }
+    }
+
+    fn complete(mut self, live_ready: bool) {
+        self.disarmed = true;
+        self.orchestrator.mark_session_prompt_sent(self.thread_id, self.turn_id, live_ready);
+    }
+}
+
+impl Drop for SessionStartupGuard {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            self.orchestrator.finish_session_startup(self.thread_id, Some(self.turn_id));
+        }
+    }
+}
+
 struct LiveSession {
     /// Daemon-local identity for one spawned process. Native tool credentials bind to it.
     session_instance_id: Uuid,
@@ -939,6 +976,8 @@ struct LiveSession {
     /// Set once the daemon decided to close this process on purpose, so the
     /// provider's exit is not reported as a failure.
     released: AtomicBool,
+    /// Set once the provider emits `SessionBound`, `ResponseStarted`, or a response event.
+    provider_ready: AtomicBool,
     /// Owns outgoing background services; root responses cannot re-enter the thread.
     retained: AtomicBool,
     /// This process failed on a broken or stale model catalog: it may finish
@@ -2130,6 +2169,8 @@ impl Orchestrator {
                 projects_changed: tokio::sync::broadcast::channel(64).0,
                 spaces_changed: tokio::sync::broadcast::channel(64).0,
                 workspace_progress: tokio::sync::broadcast::channel(256).0,
+                session_progress: tokio::sync::broadcast::channel(256).0,
+                session_startups: std::sync::Mutex::new(HashMap::new()),
                 workspace_skips: std::sync::Mutex::new(HashMap::new()),
                 outside_baselines: std::sync::Mutex::new(HashMap::new()),
                 upstream_baselines: std::sync::Mutex::new(HashMap::new()),
@@ -2771,6 +2812,9 @@ impl Orchestrator {
         ) {
             self.schedule_track_turn(&ev);
         }
+        if matches!(ev.payload, EventPayload::TurnCompleted { .. } | EventPayload::TurnFailed { .. } | EventPayload::ThreadArchived) {
+            self.finish_session_startup(thread_id, None);
+        }
         Ok(ev)
     }
 
@@ -3017,6 +3061,111 @@ impl Orchestrator {
     /// Worktree preparation progress of thread creates, for forwarding to connected clients.
     pub fn subscribe_workspace_progress(&self) -> tokio::sync::broadcast::Receiver<methods::ThreadsWorkspaceProgress> {
         self.inner.workspace_progress.subscribe()
+    }
+
+    /// Provider startup and wake-up progress, for forwarding to connected clients.
+    pub fn subscribe_session_progress(&self) -> tokio::sync::broadcast::Receiver<methods::ThreadsSessionProgress> {
+        self.inner.session_progress.subscribe()
+    }
+
+    /// Currently active provider startup states, replayed when a client connects.
+    pub fn active_session_progress(&self) -> Vec<methods::ThreadsSessionProgress> {
+        self.inner
+            .session_startups
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .map(|entry| entry.payload.clone())
+            .collect()
+    }
+
+    fn session_provider_name(&self, provider: &ProviderInstance) -> Option<String> {
+        if provider.kind != ProviderKind::Acp {
+            return None;
+        }
+        self.inner
+            .settings
+            .get()
+            .providers
+            .get(&ProviderKind::Acp)
+            .and_then(|settings| settings.accounts.get(&provider.instance))
+            .map(|account| account.name.trim().to_string())
+            .filter(|name| !name.is_empty())
+    }
+
+    pub(crate) fn begin_session_startup(&self, thread: &Thread, turn_id: TurnId, phase: methods::SessionStartupPhase) {
+        let payload = methods::ThreadsSessionProgress {
+            thread_id: thread.id,
+            turn_id,
+            provider: thread.provider.kind,
+            provider_name: self.session_provider_name(&thread.provider),
+            phase,
+            finished: false,
+        };
+        let replaced = {
+            let mut startups = self.inner.session_startups.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(existing) = startups.get(&thread.id)
+                && existing.turn_id == turn_id
+                && existing.payload.phase == phase
+            {
+                return;
+            }
+            let previous = startups
+                .insert(thread.id, ActiveSessionStartup { turn_id, prompt_sent: false, provider_ready: false, payload: payload.clone() });
+            previous.filter(|entry| entry.turn_id != turn_id).map(|entry| entry.payload)
+        };
+        if let Some(mut stale) = replaced {
+            stale.finished = true;
+            let _ = self.inner.session_progress.send(stale);
+        }
+        let _ = self.inner.session_progress.send(payload);
+    }
+
+    fn mark_session_provider_ready(&self, thread_id: ThreadId) {
+        let finished = {
+            let mut startups = self.inner.session_startups.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            match startups.get_mut(&thread_id) {
+                Some(entry) => {
+                    entry.provider_ready = true;
+                    if entry.prompt_sent { startups.remove(&thread_id).map(|done| done.payload) } else { None }
+                }
+                None => None,
+            }
+        };
+        if let Some(mut payload) = finished {
+            payload.finished = true;
+            let _ = self.inner.session_progress.send(payload);
+        }
+    }
+
+    fn mark_session_prompt_sent(&self, thread_id: ThreadId, turn_id: TurnId, live_ready: bool) {
+        let finished = {
+            let mut startups = self.inner.session_startups.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            match startups.get_mut(&thread_id) {
+                Some(entry) if entry.turn_id == turn_id => {
+                    entry.prompt_sent = true;
+                    entry.provider_ready |= live_ready;
+                    if entry.provider_ready { startups.remove(&thread_id).map(|done| done.payload) } else { None }
+                }
+                _ => None,
+            }
+        };
+        if let Some(mut payload) = finished {
+            payload.finished = true;
+            let _ = self.inner.session_progress.send(payload);
+        }
+    }
+
+    fn finish_session_startup(&self, thread_id: ThreadId, only_turn: Option<TurnId>) {
+        let finished = {
+            let mut startups = self.inner.session_startups.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let matches = startups.get(&thread_id).is_some_and(|entry| only_turn.is_none_or(|turn_id| entry.turn_id == turn_id));
+            if matches { startups.remove(&thread_id).map(|done| done.payload) } else { None }
+        };
+        if let Some(mut payload) = finished {
+            payload.finished = true;
+            let _ = self.inner.session_progress.send(payload);
+        }
     }
 
     /// Changes to the project list, for forwarding to connected clients.
@@ -5666,7 +5815,8 @@ impl Orchestrator {
         // A native session whose transcript is gone can't be resumed: start fresh with the conversation so far.
         let thread = self.check_native_transcript(thread, turn_id).await;
         self.prepare_for_mentioned_tools(&thread, &message).await;
-        let (live, session_reused, prewarm_outcome) = match self.ensure_session_reporting(&thread).await {
+        let startup_guard = SessionStartupGuard::new(self.clone(), thread.id, turn_id);
+        let (live, session_reused, prewarm_outcome) = match self.ensure_session_reporting(&thread, Some(turn_id)).await {
             Ok(live) => live,
             Err(error) => {
                 // A resent turn that Stop already ended has nothing left to fail.
@@ -6057,6 +6207,7 @@ impl Orchestrator {
             self.delegation_turn_finished(thread_id, turn_id, delegation::TurnOutcome::Failed(text));
             return Err(e.into());
         }
+        startup_guard.complete(live.provider_ready.load(Ordering::Acquire));
         if !is_compact_message(&message) {
             self.inner
                 .store
@@ -8200,14 +8351,20 @@ impl Orchestrator {
     }
 
     async fn ensure_session(&self, thread: &Thread) -> Result<(Arc<LiveSession>, bool)> {
-        let (live, reused, _) = self.ensure_session_reporting(thread).await?;
+        let (live, reused, _) = self.ensure_session_reporting(thread, None).await?;
         Ok((live, reused))
     }
 
     /// [`Self::ensure_session`], also reporting how a prewarmed draft
     /// session (`prewarm.rs`) related to this start, for the turn-startup
-    /// timing log.
-    async fn ensure_session_reporting(&self, thread: &Thread) -> Result<(Arc<LiveSession>, bool, prewarm::PrewarmOutcome)> {
+    /// timing log. When `startup_turn` is set, emits transient
+    /// `threads.session_progress` notifications only if this call actually
+    /// waits for a provider process to start or wake up.
+    async fn ensure_session_reporting(
+        &self,
+        thread: &Thread,
+        startup_turn: Option<TurnId>,
+    ) -> Result<(Arc<LiveSession>, bool, prewarm::PrewarmOutcome)> {
         let migrated = self.migrate_cursor_model(thread.clone())?;
         let thread = &migrated;
         let mut prewarm_outcome = prewarm::PrewarmOutcome::None;
@@ -8295,25 +8452,51 @@ impl Orchestrator {
             self.spawn_released_close(thread.id, vec![live], barrier, "retained session did not close cleanly", None);
         }
         let waiting = self.releasing().get(&thread.id).cloned().unwrap_or_default();
-        if !waiting.is_empty() {
-            // Bounded: a close that never finishes must fail this turn with a
-            // clear reason instead of hanging every later send behind it.
-            Self::wait_for_release(waiting, RELEASE_WAIT).await?;
-        }
         // A prewarmed draft session (`prewarm.rs`) is adopted only for the
         // first turn it predicted: no native session to resume, no rewind
         // to fork, and a start identical to the prediction. Anything else
         // discards it and starts normally below.
-        if thread.provider_session_id.is_none() && !self.inner.pending_rewinds.lock().await.contains_key(&thread.id) {
-            let (adopted, outcome) = self.adopt_prewarm(thread).await;
+        if waiting.is_empty() && thread.provider_session_id.is_none() && !self.inner.pending_rewinds.lock().await.contains_key(&thread.id) {
+            let (adopted, outcome) = self.adopt_prewarm(thread, startup_turn).await;
             prewarm_outcome = outcome;
             if let Some(live) = adopted {
                 return Ok((live, true, prewarm_outcome));
+            }
+        } else if !waiting.is_empty() {
+            if let Some(turn_id) = startup_turn {
+                let phase = if thread.provider_session_id.is_some() {
+                    methods::SessionStartupPhase::Waking
+                } else {
+                    methods::SessionStartupPhase::Starting
+                };
+                self.begin_session_startup(thread, turn_id, phase);
+            }
+            // Bounded: a close that never finishes must fail this turn with a
+            // clear reason instead of hanging every later send behind it.
+            Self::wait_for_release(waiting, RELEASE_WAIT).await?;
+            if thread.provider_session_id.is_none() && !self.inner.pending_rewinds.lock().await.contains_key(&thread.id) {
+                let (adopted, outcome) = self.adopt_prewarm(thread, startup_turn).await;
+                prewarm_outcome = outcome;
+                if let Some(live) = adopted {
+                    return Ok((live, true, prewarm_outcome));
+                }
+            } else if self.inner.prewarms.lock().await.contains_key(&thread.id) {
+                let this = self.clone();
+                let thread_id = thread.id;
+                tokio::spawn(async move { this.discard_prewarm(thread_id, "the thread already has a session").await });
             }
         } else if self.inner.prewarms.lock().await.contains_key(&thread.id) {
             let this = self.clone();
             let thread_id = thread.id;
             tokio::spawn(async move { this.discard_prewarm(thread_id, "the thread already has a session").await });
+        }
+        if let Some(turn_id) = startup_turn {
+            let phase = if thread.provider_session_id.is_some() {
+                methods::SessionStartupPhase::Waking
+            } else {
+                methods::SessionStartupPhase::Starting
+            };
+            self.begin_session_startup(thread, turn_id, phase);
         }
         let rewind = self.inner.pending_rewinds.lock().await.remove(&thread.id);
         let rewinding = rewind.is_some();
@@ -8754,6 +8937,7 @@ impl Orchestrator {
             browser_tools,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
+            provider_ready: AtomicBool::new(false),
             retained: AtomicBool::new(false),
             catalog_broken: AtomicBool::new(false),
             stop_cleanup: AtomicBool::new(false),
@@ -9330,6 +9514,9 @@ impl Orchestrator {
             // Forced interruption owns task and turn settlement. Other exits
             // (including shutdown/archive) still need the cleanup below.
             if live.stop_cleanup.load(Ordering::Relaxed) {
+                if sessions.get(&thread_id).is_none_or(|current| Arc::ptr_eq(current, &live)) {
+                    self.finish_session_startup(thread_id, None);
+                }
                 return;
             }
             if sessions.get(&thread_id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
@@ -9337,6 +9524,7 @@ impl Orchestrator {
                 live.mark_released();
                 sessions.remove(&thread_id);
                 self.revoke_native_session(&live);
+                self.finish_session_startup(thread_id, None);
                 Some(barrier)
             } else {
                 None
@@ -9902,6 +10090,10 @@ impl Orchestrator {
                 | DriverEvent::TurnCompleted { .. }
                 | DriverEvent::TurnFailed { .. }
         );
+        if matches!(&ev, DriverEvent::SessionBound { .. } | DriverEvent::ResponseStarted) || response_event {
+            live.provider_ready.store(true, Ordering::Release);
+            self.mark_session_provider_ready(thread_id);
+        }
         if response_event
             && let Some(turn) = turn_guard.as_mut()
             && !turn.first_event_observed
@@ -12652,6 +12844,7 @@ mod tests {
             browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
+            provider_ready: AtomicBool::new(false),
             retained: AtomicBool::new(false),
             catalog_broken: AtomicBool::new(false),
             stop_cleanup: AtomicBool::new(false),
@@ -13124,6 +13317,7 @@ mod tests {
                 browser_tools: false,
                 last_activity: std::sync::Mutex::new(SessionActivityTime { monotonic: last_activity, wall: SystemTime::now() }),
                 released: AtomicBool::new(false),
+                provider_ready: AtomicBool::new(false),
                 retained: AtomicBool::new(false),
                 catalog_broken: AtomicBool::new(false),
                 stop_cleanup: AtomicBool::new(false),
@@ -13170,6 +13364,7 @@ mod tests {
                 browser_tools: false,
                 last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
                 released: AtomicBool::new(false),
+                provider_ready: AtomicBool::new(false),
                 retained: AtomicBool::new(false),
                 catalog_broken: AtomicBool::new(false),
                 stop_cleanup: AtomicBool::new(false),
@@ -15212,6 +15407,7 @@ mod tests {
             browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
+            provider_ready: AtomicBool::new(false),
             retained: AtomicBool::new(false),
             catalog_broken: AtomicBool::new(false),
             stop_cleanup: AtomicBool::new(false),
@@ -15315,6 +15511,7 @@ mod tests {
             browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
+            provider_ready: AtomicBool::new(false),
             retained: AtomicBool::new(false),
             catalog_broken: AtomicBool::new(false),
             stop_cleanup: AtomicBool::new(false),
@@ -18618,6 +18815,7 @@ for line in sys.stdin:
             browser_tools: false,
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
+            provider_ready: AtomicBool::new(false),
             retained: AtomicBool::new(false),
             catalog_broken: AtomicBool::new(false),
             stop_cleanup: AtomicBool::new(false),

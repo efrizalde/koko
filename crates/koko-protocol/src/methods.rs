@@ -2615,6 +2615,33 @@ method!(
 
 pub const THREADS_WORKSPACE_PROGRESS_NOTIFICATION: &str = "threads.workspace_progress";
 
+pub const THREADS_SESSION_PROGRESS_NOTIFICATION: &str = "threads.session_progress";
+
+/// Whether the daemon is starting a fresh provider process or waking a saved one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionStartupPhase {
+    Starting,
+    Waking,
+}
+
+/// Params of the transient `threads.session_progress` notification, sent while
+/// a turn starts a fresh provider session or wakes a released one. Not an event;
+/// clients keep only the newest value per thread and clear it on `finished`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsSessionProgress {
+    pub thread_id: ThreadId,
+    pub turn_id: TurnId,
+    pub provider: ProviderKind,
+    /// Configured name for a custom ACP agent (`provider == acp`); absent for built-ins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
+    pub phase: SessionStartupPhase,
+    /// Startup ended (provider ready, failed, or cancelled): clear this thread's startup state.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finished: bool,
+}
+
 /// Params of the transient `threads.workspace_progress` notification, sent while
 /// a thread's worktrees are prepared: before creation starts, throttled while
 /// git reports checkout or fetch progress, and once at the end with
