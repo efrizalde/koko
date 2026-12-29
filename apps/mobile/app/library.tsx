@@ -12,6 +12,7 @@ import { useLayout } from "../src/state/layout";
 import { attentionSignals, dismissAttention, setOlderOpen, useListState } from "../src/state/listState";
 import { providerDisplayName, type Thread } from "../src/state/protocol";
 import { errorText, loadMoreThreads, omittedThreads, prefetchThreads, refreshAll, threadHasActivity, useApp } from "../src/state/runtime";
+import { useThreadMessages } from "../src/state/useThreadMessages";
 import { useLists } from "../src/state/useLists";
 import { progressOfLists, useLiveProgressVersion } from "../src/state/liveProgress";
 import { useMachineMenuItems } from "../src/features/MachineFilter";
@@ -124,9 +125,10 @@ export default function Library() {
   }, [regular]);
 
   const isWorking = useCallback((t: Thread) => threadHasActivity(t, lists.activity), [lists.activity]);
+  const { messageHits, searching } = useThreadMessages(lists, filter.query, filter.archived);
   const top = useMemo(
-    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter, isWorking, progressOf, hidden: palThreads }),
-    [lists.threads, lists.projects, spaceId, filter, isWorking, progressVersion, palThreads],
+    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter, messageHits, isWorking, progressOf, hidden: palThreads }),
+    [lists.threads, lists.projects, spaceId, filter, messageHits, isWorking, progressVersion, palThreads],
   );
   const children = useMemo(() => Object.values(list.children), [list.children]);
   // Unfiltered, the list is inbox shelves (#436): Pinned, Running and Needs you
@@ -225,6 +227,7 @@ export default function Library() {
     () => ({
       variant: "list",
       query: filter.query,
+      messageHits,
       projectName: (thread) => lists.projectLabelOf(thread),
       compareLabel: (thread) => compareLabels.get(thread.id),
       machine: lists.machineOfThread,
@@ -232,7 +235,7 @@ export default function Library() {
       onToggleChildren: (id, open) => setExpanded((value) => ({ ...value, [id]: open })),
       onError: setError,
     }),
-    [lists, filter.query, compareLabels],
+    [lists, filter.query, messageHits, compareLabels],
   );
 
   const offset = useSharedValue(0);
@@ -331,7 +334,7 @@ export default function Library() {
         menu={{ label: "More", items: menu }}
       />
       {Platform.OS === "ios" && (
-        <ListSearch autoFocus={search === "1"} value={filter.query} onChangeText={(query) => setFilter((f) => ({ ...f, query }))} placeholder="Search threads" />
+        <ListSearch autoFocus={search === "1"} value={filter.query} onChangeText={(query) => setFilter((f) => ({ ...f, query }))} placeholder="Search threads and messages" />
       )}
       <PullRefresh offset={offset} refreshing={refreshing} onRefresh={reload} label="Refreshing threads">
         <Animated.FlatList
@@ -352,7 +355,7 @@ export default function Library() {
           ListHeaderComponent={
             <View style={{ paddingHorizontal: space.lg, gap: space.md, paddingTop: space.sm }}>
               {Platform.OS !== "ios" && (
-                <ListSearch autoFocus={search === "1"} value={filter.query} onChangeText={(query) => setFilter((f) => ({ ...f, query }))} placeholder="Search threads" />
+                <ListSearch autoFocus={search === "1"} value={filter.query} onChangeText={(query) => setFilter((f) => ({ ...f, query }))} placeholder="Search threads and messages" />
               )}
               {filter.archived ? (
                 <SectionHeader
@@ -421,8 +424,8 @@ export default function Library() {
           ListEmptyComponent={
             <Empty
               icon={filter.query ? "magnifyingglass" : filter.archived ? "archivebox.fill" : "text.bubble"}
-              title={empty.title}
-              detail={empty.detail}
+              title={searching ? "Searching messages…" : empty.title}
+              detail={searching ? undefined : empty.detail}
               action={
                 isFiltering({ ...filter, query: "" }) ? (
                   <Button role="plain" size="medium" onPress={clear}>

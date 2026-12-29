@@ -268,12 +268,17 @@ impl Drop for TestDir {
 }
 
 /// Use the browser unpacked in this folder, for tests that drive a real one.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn link_for_test(root: &Path, unpacked: &Path) {
     let version = cache(root).join(VERSION);
     std::fs::create_dir_all(&version).expect("a cache folder");
     let platform = release().expect("a pinned browser").platform;
-    std::os::unix::fs::symlink(unpacked, version.join(format!("chrome-headless-shell-{platform}"))).expect("a link to the browser");
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_dir as symlink;
+
+    symlink(unpacked, version.join(format!("chrome-headless-shell-{platform}"))).expect("a link to the browser");
 }
 
 #[cfg(test)]

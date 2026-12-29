@@ -319,9 +319,9 @@ pub struct ProviderCatalogAnswer {
 
 /// Keeps expensive, harness-owned model discovery off repeated app boots.
 ///
-/// The cache key includes project context and provider settings. A single
-/// refresh lock also coalesces concurrent desktop/CLI requests without adding
-/// any provider-specific policy to the daemon. The `providers.list` path also
+/// The cache key includes project context and provider settings. Project discovery
+/// and single-account lookups each coalesce refreshes independently, so one slow
+/// full catalog cannot block a model picker. The `providers.list` path also
 /// seeds from the last catalog saved for the exact same key (#478): a cold
 /// start answers at once while one background refresh replaces the seed, so
 /// first paint never waits on the slowest CLI. A settings change is a
@@ -329,7 +329,8 @@ pub struct ProviderCatalogAnswer {
 /// that cannot affect providers leave the key alone and start no probe.
 pub struct ProviderCatalogCache {
     entries: Mutex<HashMap<String, CachedProviderCatalog>>,
-    refresh: Mutex<()>,
+    discovery: tokio::sync::Semaphore,
+    account: tokio::sync::Semaphore,
     /// Bumped by `invalidate`: a refresh that began before it describes the machine as it was.
     generation: std::sync::atomic::AtomicU64,
     last_known: std::sync::Mutex<LastKnown>,
@@ -346,7 +347,8 @@ impl Default for ProviderCatalogCache {
     fn default() -> Self {
         Self {
             entries: Mutex::default(),
-            refresh: Mutex::default(),
+            discovery: tokio::sync::Semaphore::new(1),
+            account: tokio::sync::Semaphore::new(1),
             generation: std::sync::atomic::AtomicU64::default(),
             last_known: std::sync::Mutex::default(),
             seed_refreshing: std::sync::Mutex::default(),
@@ -546,7 +548,16 @@ impl ProviderCatalogCache {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Vec<ProviderStatus>>,
     {
-        self.refresh_answer(key, force_refresh, false, refresh).await.providers
+        self.refresh_answer(key, force_refresh, false, &self.discovery, refresh).await.providers
+    }
+
+    /// Account model lookups use their own permit while a full discovery is running.
+    pub async fn account_catalog<F, Fut>(&self, key: String, force_refresh: bool, refresh: F) -> Vec<ProviderStatus>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Vec<ProviderStatus>>,
+    {
+        self.refresh_answer(key, force_refresh, false, &self.account, refresh).await.providers
     }
 
     /// The `providers.list` read (#478): a fresh entry answers as before; with
@@ -582,18 +593,25 @@ impl ProviderCatalogCache {
                             }
                         }
                         let _clear = Clear { cache: &cache, key: &background_key };
-                        cache.refresh_answer(background_key.clone(), false, true, refresh).await;
+                        cache.refresh_answer(background_key.clone(), false, true, &cache.discovery, refresh).await;
                     });
                 }
                 return ProviderCatalogAnswer { providers: seed.providers, checked_at: Some(seed.saved_at), refreshing: true };
             }
         }
-        self.refresh_answer(key, force_refresh, true, refresh).await
+        self.refresh_answer(key, force_refresh, true, &self.discovery, refresh).await
     }
 
     /// Probe (or join the probe already running) and keep the answer. With
     /// `persist_seed`, a kept answer also becomes the seed for its key.
-    async fn refresh_answer<F, Fut>(&self, key: String, force_refresh: bool, persist_seed: bool, refresh: F) -> ProviderCatalogAnswer
+    async fn refresh_answer<F, Fut>(
+        &self,
+        key: String,
+        force_refresh: bool,
+        persist_seed: bool,
+        lane: &tokio::sync::Semaphore,
+        refresh: F,
+    ) -> ProviderCatalogAnswer
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Vec<ProviderStatus>>,
@@ -603,7 +621,13 @@ impl ProviderCatalogCache {
             return answer;
         }
 
-        let _refresh = self.refresh.lock().await;
+        let _permit = match lane.acquire().await {
+            Ok(permit) => permit,
+            Err(error) => {
+                tracing::warn!(%error, "catalog gate closed");
+                return ProviderCatalogAnswer { providers: refresh().await, checked_at: Some(Utc::now()), refreshing: false };
+            }
+        };
         if force_refresh {
             // A concurrent request already refreshed this exact account after
             // this call began. Share its result instead of probing it again.
@@ -746,12 +770,23 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
     #[tokio::test]
+    async fn account_catalog_can_answer_during_full_discovery() {
+        let cache = ProviderCatalogCache::default();
+        let discovery = cache.get_or_refresh("all".into(), false, std::future::pending);
+        tokio::pin!(discovery);
+        assert!(futures::poll!(&mut discovery).is_pending());
+        let account = cache.account_catalog("account".into(), false, || async { Vec::new() });
+        tokio::pin!(account);
+        assert!(futures::poll!(&mut account).is_ready());
+    }
+
+    #[tokio::test]
     async fn simultaneous_forced_account_catalog_refreshes_share_one_native_probe() {
         let cache = ProviderCatalogCache::default();
         let calls = AtomicUsize::new(0);
         let entered = tokio::sync::Notify::new();
         let release = tokio::sync::Notify::new();
-        let first = cache.get_or_refresh("named-account".into(), true, || async {
+        let first = cache.account_catalog("named-account".into(), true, || async {
             calls.fetch_add(1, Ordering::SeqCst);
             entered.notify_one();
             release.notified().await;
@@ -759,12 +794,12 @@ mod tests {
         });
         let second = async {
             entered.notified().await;
-            let second = cache.get_or_refresh("named-account".into(), true, || async {
+            let second = cache.account_catalog("named-account".into(), true, || async {
                 calls.fetch_add(1, Ordering::SeqCst);
                 Vec::new()
             });
             tokio::pin!(second);
-            // Poll into the refresh lock before allowing the first probe to end.
+            // Poll into the refresh gate before allowing the first probe to end.
             assert!(futures::poll!(&mut second).is_pending());
             release.notify_one();
             second.await

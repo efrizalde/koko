@@ -11,6 +11,7 @@ import { attentionSignals, dismissAttention, setOlderOpen, useListState } from "
 import { isFreeChatProject, providerDisplayName, type Thread } from "../state/protocol";
 import { setDraft } from "../state/draft";
 import { threadHasActivity, useApp } from "../state/runtime";
+import { useThreadMessages } from "../state/useThreadMessages";
 import { useLists } from "../state/useLists";
 import { progressOfLists, useLiveProgressVersion } from "../state/liveProgress";
 import { currentSpaceId, useSpaces } from "../state/spaces";
@@ -144,13 +145,13 @@ function SidebarSearch({ value, onChangeText }: { value: string; onChangeText: (
         ref={input}
         value={value}
         onChangeText={onChangeText}
-        placeholder="Search threads"
+        placeholder="Search threads and messages"
         placeholderTextColor={colors.muted}
         {...inputSelection(colors)}
         autoCapitalize="none"
         autoCorrect={false}
         returnKeyType="search"
-        accessibilityLabel="Search threads"
+        accessibilityLabel="Search threads and messages"
         maxFontSizeMultiplier={maxScale("footnote")}
         underlineColorAndroid="transparent"
         style={[typography.footnote, { flex: 1, color: colors.ink, paddingVertical: 8 }]}
@@ -310,9 +311,10 @@ export function Sidebar() {
     else router.navigate("/");
   }, [homeStyle, pathname, activeId, lists.threads, list.children]);
   const isWorking = useCallback((t: Thread) => threadHasActivity(t, lists.activity), [lists.activity]);
+  const { messageHits, searching } = useThreadMessages(lists, filter.query, filter.archived);
   const top = useMemo(
-    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter, isWorking, progressOf, hidden: palThreads }),
-    [lists.threads, lists.projects, spaceId, filter, isWorking, progressVersion, palThreads],
+    () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter, messageHits, isWorking, progressOf, hidden: palThreads }),
+    [lists.threads, lists.projects, spaceId, filter, messageHits, isWorking, progressVersion, palThreads],
   );
   const filteringNow = isFiltering(filter);
   // Unfiltered, shelves (#436) sit above the project sections (Recent); search,
@@ -342,6 +344,7 @@ export function Sidebar() {
     () => ({
       variant: "sidebar",
       query: filter.query,
+      messageHits,
       activeId,
       projectName: (thread) => lists.projectLabelOf(thread),
       compareLabel: (thread) => compareLabels.get(thread.id),
@@ -349,7 +352,7 @@ export function Sidebar() {
       activity: lists.activity,
       onToggleChildren: (id, open) => setExpanded((value) => ({ ...value, [id]: open })),
     }),
-    [activeId, lists, filter.query, compareLabels],
+    [activeId, lists, filter.query, messageHits, compareLabels],
   );
 
   // Shelf and flat rows sit outside a project group, so their subtitle names the project.
@@ -551,7 +554,7 @@ export function Sidebar() {
             );
           })}
           {top.length === 0 ? (
-            <Empty variant="inline" title={`${empty.title}.`} />
+            <Empty variant="inline" title={searching ? "Searching messages…" : `${empty.title}.`} />
           ) : null}
         </ScrollView>
         <View

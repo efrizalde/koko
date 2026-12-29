@@ -797,10 +797,13 @@ async fn dispatch_part_5(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                 updated_before: p.updated_before,
                 has_changes: p.has_changes,
             };
-            let mut page = state
-                .store
-                .search_thread_history(project_id, preferred_project_id, p.query.as_deref(), &filters, p.cursor.as_deref(), p.limit)
-                .map_err(bad)?;
+            let store = state.store.clone();
+            let mut page = tokio::task::spawn_blocking(move || {
+                store.search_thread_history(project_id, preferred_project_id, p.query.as_deref(), &filters, p.cursor.as_deref(), p.limit)
+            })
+            .await
+            .map_err(internal)?
+            .map_err(bad)?;
             if ctx.principal.allowed_projects.is_some() {
                 page.threads.retain(|t| ctx.principal.allows_project(t.thread.project_id));
             }

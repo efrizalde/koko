@@ -361,3 +361,17 @@ test("comparisonLabels numbers live runs oldest first and drops archived or lone
     ["third", "Compare 3 of 3"],
   ]);
 });
+
+test("message matches add a thread once without bypassing list filters", () => {
+  const threads = [thread("old"), thread("second", { project_id: "p2" }), thread("closed", { status: "archived" }), thread("needle")];
+  const messageHits = new Map(threads.map((t) => [t.id, { thread: t, matched_seq: 4 }]));
+  const search = (overrides) => filterThreads({
+    threads, projects, spaceId: "s1", filter: { ...DEFAULT_FILTER, query: "needle", ...overrides },
+    isWorking: working, messageHits,
+  }).map((t) => t.id);
+  assert.deepEqual(search({}), ["needle", "old"]);
+  messageHits.set("older", { thread: thread("older"), matched_seq: 7 });
+  assert.deepEqual(search({}).sort(), ["needle", "old", "older"]);
+  assert.deepEqual(search({ archived: true }), ["closed"]);
+  assert.deepEqual(search({ scope: "pinned" }), []);
+});

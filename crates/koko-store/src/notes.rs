@@ -436,26 +436,31 @@ impl Store {
         if needle.is_empty() {
             return Ok(Vec::new());
         }
-        let mut notes = self.with(|c| query_notes(c, "WHERE n.deleted_at IS NULL", []))?;
+        let mut notes = self.with_scan_reader(|c| query_notes(c, "WHERE n.deleted_at IS NULL", []))?;
         notes.sort_by_key(|note| std::cmp::Reverse(note.summary.updated_at));
         let mut title_hits = Vec::new();
         let mut body_hits = Vec::new();
         for note in &notes {
             let in_title = find_folded(&note.summary.title, &needle).is_some();
             // The snippet comes from the body when it matches, else from the start of the note.
-            let (hit, found) = if find_folded(&note.body, &needle).is_some() {
+            let hit = if find_folded(&note.body, &needle).is_some() {
                 // Snippets are plain text: the match is shown without the markdown around it.
                 let plain = plain_text(&note.body, None);
                 let text = if find_folded(&plain, &needle).is_some() { snippet(&plain, &needle) } else { snippet(&plain, &[]) };
-                (NoteSearchHit { id: note.summary.id, snippet: text }, true)
-            } else {
+                NoteSearchHit { id: note.summary.id, snippet: text }
+            } else if in_title {
                 let excerpt = if note.summary.preview.is_empty() { &note.summary.title } else { &note.summary.preview };
-                (NoteSearchHit { id: note.summary.id, snippet: crate::text::grapheme_prefix(excerpt, SNIPPET_CHARS).to_string() }, in_title)
+                NoteSearchHit { id: note.summary.id, snippet: crate::text::grapheme_prefix(excerpt, SNIPPET_CHARS).to_string() }
+            } else {
+                continue;
             };
-            match (in_title, found) {
-                (true, _) => title_hits.push(hit),
-                (false, true) => body_hits.push(hit),
-                (false, false) => {}
+            if in_title {
+                title_hits.push(hit);
+                if title_hits.len() == limit {
+                    break;
+                }
+            } else if body_hits.len() < limit {
+                body_hits.push(hit);
             }
         }
         title_hits.extend(body_hits);

@@ -531,7 +531,7 @@ impl Store {
     /// possible after a crash, and rows without files also need cleanup.
     fn asset_candidates(&self, dir: &crate::MediaDir, grace: std::time::Duration) -> Result<HashMap<Uuid, Vec<PathBuf>>> {
         let mut candidates = upload_files(dir)?;
-        self.with_upload_reader(|c| {
+        self.with_scan_reader(|c| {
             let mut statement = c.prepare("SELECT id, created_at FROM assets")?;
             let mut rows = statement.query([])?;
             while let Some(row) = rows.next()? {
@@ -554,7 +554,7 @@ impl Store {
         if candidates.is_empty() {
             return Ok(());
         }
-        self.with_upload_reader(|c| {
+        self.with_scan_reader(|c| {
             for table in store_tables(c)? {
                 let mut statement = c.prepare(&format!("SELECT * FROM main.{}", quote_ident(&table)))?;
                 let columns = statement.column_count();
@@ -574,14 +574,18 @@ impl Store {
         })
     }
 
-    fn with_upload_reader<T>(&self, scan: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    pub(super) fn with_scan_reader<T>(&self, scan: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let Some(path) = &self.path else {
             // A private in-memory database cannot be reopened.
             return self.with(scan);
         };
         let _reader = self.storage.readers.read().map_err(|_| anyhow!("storage reader lock poisoned"))?;
         let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        scan(&reader)
+        // Keep multi-statement scans on one WAL snapshot while the writer proceeds.
+        let snapshot = reader.unchecked_transaction()?;
+        let result = scan(&snapshot)?;
+        snapshot.commit()?;
+        Ok(result)
     }
 
     pub fn storage_stats(&self) -> Result<StorageStats> {

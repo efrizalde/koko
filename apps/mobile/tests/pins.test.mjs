@@ -91,3 +91,11 @@ test("a jump request is pending until its generation clears", () => {
   clearPinJump(request.generation);
   assert.equal(pendingPinJump(), null);
 });
+
+test("message search opens a streamed answer even when the completion seq differs", () => {
+  const target = { seq: 12, matchedItemId: "a1" };
+  assert.equal(pinRowIndex(rows, target), 2);
+  assert.equal(jumpTurnId([rows[2].block], target), "t1");
+  assert.equal(jumpFallbackRowIndex(rows.slice(0, 2), [rows[2].block], target), 1);
+  assert.equal(pinRowIndex(rows, { seq: 5, matchedItemId: "gone" }), -1);
+});

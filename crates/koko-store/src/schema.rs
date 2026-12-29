@@ -1301,6 +1301,9 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN recap TEXT;
     COMMIT;
     ",
+    // History search and message paging skip streaming deltas and tool events.
+    "CREATE INDEX events_history_messages ON events(thread_id, seq)
+       WHERE kind IN ('turn_started','assistant_message_completed');",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

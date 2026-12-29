@@ -210,7 +210,10 @@ impl Store {
         // The fingerprint keeps the raw spelling, so a quoted query never
         // reuses a plain query cursor even when both parse alike.
         let scope = search_scope_fingerprint(project_id, preferred_project_id, filters, raw_query);
-        self.with(|connection| {
+        self.with_scan_reader(|connection| {
+            if self.path.is_some() {
+                crate::search_fold::register_search_functions(connection)?;
+            }
             let decoded = cursor.map(decode_cursor).transpose()?;
             if let Some(decoded) = &decoded {
                 ensure!(decoded.version == 1 && decoded.scope == scope, "thread search cursor belongs to another query or scope");
@@ -954,6 +957,30 @@ mod tests {
         let paged = store.search_thread_history(Some(project), None, None, &archived_only, None, 1).unwrap();
         let cursor = paged.next_cursor.unwrap();
         assert!(store.search_thread_history(Some(project), None, None, &both, Some(&cursor), 1).is_err());
+    }
+
+    #[test]
+    fn file_search_uses_the_message_index_and_a_separate_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("history.sqlite")).unwrap();
+        let project = uuid::Uuid::now_v7();
+        let now = Utc::now();
+        insert_project(&store, project, now);
+        store.thread_upsert(&thread(project, "Café", now)).unwrap();
+        store
+            .with_scan_reader(|reader| {
+                assert!(store.conn.try_lock().is_ok());
+                assert!(reader.is_readonly(rusqlite::MAIN_DB)?);
+                crate::search_fold::register_search_functions(reader)?;
+                let sql = format!("EXPLAIN QUERY PLAN SELECT t.id FROM threads t WHERE {}", message_match_sql("t.id", "search_fold", "?1"));
+                let mut statement = reader.prepare(&sql)?;
+                let plan = statement.query_map(["cafe"], |row| row.get::<_, String>(3))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                assert!(plan.iter().any(|step| step.contains("events_history_messages")), "{plan:?}");
+                Ok(())
+            })
+            .unwrap();
+        let page = store.search_thread_history(None, None, Some("cafe"), &ThreadSearchFilters::default(), None, 10).unwrap();
+        assert_eq!(page.threads.len(), 1);
     }
 
     #[test]

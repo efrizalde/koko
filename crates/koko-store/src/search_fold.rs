@@ -56,11 +56,21 @@ fn expansion(character: char) -> Option<&'static str> {
 
 /// Fold `text` for accent-insensitive substring matching.
 pub fn fold_search_text(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
     let mut folded = String::with_capacity(text.len());
     // A combining mark folds with the base letter before it, so decomposed
     // spellings strip exactly like precomposed ones.
     let mut strip_marks = false;
     for character in text.chars() {
+        // Mixed prose and code still contains long ASCII runs. Keep the base
+        // character state for a following decomposed accent.
+        if character.is_ascii() {
+            strip_marks = is_stripped_script(character);
+            folded.push(character.to_ascii_lowercase());
+            continue;
+        }
         if is_diacritic(character) {
             if !strip_marks {
                 folded.extend(character.to_lowercase().flat_map(|lower| lower.nfd()));
@@ -89,6 +99,9 @@ pub fn fold_search_text(text: &str) -> String {
 /// The accent-sensitive form: NFC plus lowercase, so composed and decomposed
 /// spellings compare equal while accents still count.
 pub fn exact_search_text(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
     // Per-character lowercasing never yields a final sigma, so fold the
     // typed final form to sigma here too, as case folding does.
     text.nfc().flat_map(char::to_lowercase).map(|c| if c == 'ς' { 'σ' } else { c }).collect()

@@ -1484,3 +1484,20 @@ test("a result unknown mark folds live, seeds from history, and a real result cl
   })
   assert.equal(seeded.blocks[0].resultUnknown, true)
 })
+
+test("streaming across a rewind keeps late text out of the replacement turn", () => {
+  let state = emptyThreadState()
+  const send = (turn_id, kind, delta) => {
+    state = applyEvent(state, { at: AT, seq: state.lastSeq + 1, turn_id, kind, message_id: "shared", origin: ROOT, delta })
+  }
+  send("old", "assistant_text_delta", "before")
+  send("old", "assistant_text_delta", " rewind")
+  state = applyEvent(state, { at: AT, seq: 3, turn_id: "old", kind: "workspace_reverted", removed_turn_ids: ["old"], commit: "rev" })
+  send("old", "assistant_text_delta", " dropped")
+  send("new", "assistant_thinking_delta", "reason")
+  send("new", "assistant_text_delta", "after")
+  send("old", "assistant_text_delta", " stale")
+  send("new", "assistant_text_delta", " rewind")
+  assert.equal(state.lastSeq, 8)
+  assert.deepEqual(state.blocks.filter(b => b.kind === "assistant").map(b => b.text), ["before rewind", "after rewind"])
+})

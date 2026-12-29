@@ -170,6 +170,7 @@ const SLOW: &[&str] = &[
     "threads.worktree.merge",
     "files.search",
     "files.search_content",
+    "threads.search",
     "threads.find",
     "threads.export",
     "previews.probe",
@@ -434,6 +435,7 @@ mod tests {
             "providers.list",
             "providers.accounts.list",
             "previews.probe",
+            "threads.search",
             "files.search",
             "peer.federated.read",
         ] {

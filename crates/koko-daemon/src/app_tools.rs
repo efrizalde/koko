@@ -117,7 +117,11 @@ impl AppTools {
             "koko_runtime_tasks" => self.runtime_tasks(thread_id, parse(arguments)?),
             "koko_list_terminals" => self.list_terminals(thread_id, parse(arguments)?),
             "koko_read_terminal" => self.read_terminal(thread_id, parse(arguments)?),
-            "koko_threads_search" => self.threads_search(thread_id, parse(arguments)?),
+            "koko_threads_search" => {
+                let args = parse(arguments)?;
+                let tools = self.clone();
+                tokio::task::spawn_blocking(move || tools.threads_search(thread_id, args)).await?
+            }
             "koko_thread_read" => self.thread_read(parse(arguments)?),
             _ => bail!("unknown Koko app tool: {name}"),
         }?;
