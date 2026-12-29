@@ -65,6 +65,51 @@ const JPEG_QUALITY: u8 = 72;
 const MAX_WINDOWS_LISTED: usize = 60;
 const MAX_WAIT_MS: u64 = 10_000;
 const REPEAT_LIMIT: usize = 3;
+/// One action's identity for the repeat guard: a hash, never the raw step,
+/// so text an agent typed is not kept in the guard's history.
+type ActionHash = [u8; 32];
+
+/// Hash one step in one window. Object keys are sorted first, so the same
+/// action written with its fields in another order is the same action.
+fn action_hash(window_id: u64, raw: &Value) -> ActionHash {
+    fn canonical(value: &Value, out: &mut String) {
+        match value {
+            Value::Object(fields) => {
+                let mut keys: Vec<&String> = fields.keys().collect();
+                keys.sort();
+                out.push('{');
+                for (index, key) in keys.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&serde_json::to_string(key).unwrap_or_default());
+                    out.push(':');
+                    canonical(&fields[*key], out);
+                }
+                out.push('}');
+            }
+            Value::Array(items) => {
+                out.push('[');
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        out.push(',');
+                    }
+                    canonical(item, out);
+                }
+                out.push(']');
+            }
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    let mut text = String::new();
+    canonical(raw, &mut text);
+    let mut hasher = Sha256::new();
+    hasher.update(b"koko computer action v1");
+    hasher.update(window_id.to_le_bytes());
+    hasher.update(text.as_bytes());
+    hasher.finalize().into()
+}
+
 /// A desktop that polled a thread's frame this recently counts as watching.
 const WATCH_WINDOW: Duration = Duration::from_secs(6);
 const FRAME_EDGE: u32 = 720;
@@ -194,7 +239,10 @@ struct ThreadState {
     windows: HashMap<u64, WindowState>,
     turn_grants: HashSet<(TurnId, String, Mode)>,
     session_grants: HashSet<(String, Mode)>,
-    recent_unconfirmed: VecDeque<String>,
+    /// Hashed identities of recent unconfirmed actions, for the repeat
+    /// guard. Hashes only: typed text and other raw arguments are never
+    /// retained here.
+    recent_unconfirmed: VecDeque<ActionHash>,
     /// Apps whose quirk note this session has already seen.
     noted_apps: HashSet<String>,
 }
@@ -1163,7 +1211,7 @@ impl ComputerUse {
                     continue;
                 }
             }
-            let signature = format!("{window_id}:{}", serde_json::to_string(&step.raw).unwrap_or_default());
+            let signature = action_hash(window_id, &step.raw);
             if self.repeated(ctx.thread_id, &signature).await {
                 lines.push(StepLine::Note(format!(
                     "{number} {} refused: it already ran {REPEAT_LIMIT} times without a confirmed effect. Observe the window or take a screenshot, then try a different approach.",
@@ -1392,20 +1440,20 @@ impl ComputerUse {
         }
     }
 
-    async fn repeated(&self, thread_id: ThreadId, signature: &str) -> bool {
+    async fn repeated(&self, thread_id: ThreadId, signature: &ActionHash) -> bool {
         let threads = self.inner.threads.lock().await;
         threads
             .get(&thread_id)
-            .is_some_and(|state| state.recent_unconfirmed.iter().filter(|recent| recent.as_str() == signature).count() >= REPEAT_LIMIT)
+            .is_some_and(|state| state.recent_unconfirmed.iter().filter(|recent| *recent == signature).count() >= REPEAT_LIMIT)
     }
 
-    async fn clear_repeat(&self, thread_id: ThreadId, signature: &str) {
+    async fn clear_repeat(&self, thread_id: ThreadId, signature: &ActionHash) {
         if let Some(state) = self.inner.threads.lock().await.get_mut(&thread_id) {
             state.recent_unconfirmed.retain(|recent| recent != signature);
         }
     }
 
-    async fn note_unconfirmed(&self, thread_id: ThreadId, signatures: Vec<String>) {
+    async fn note_unconfirmed(&self, thread_id: ThreadId, signatures: Vec<ActionHash>) {
         let mut threads = self.inner.threads.lock().await;
         let state = threads.entry(thread_id).or_default();
         for signature in signatures {
@@ -1736,7 +1784,7 @@ enum StepLine {
         number: usize,
         summary: String,
         verdict: Verdict,
-        signature: Option<String>,
+        signature: Option<ActionHash>,
     },
 }
 
@@ -2525,6 +2573,31 @@ mod tests {
         assert_eq!(physical.describe(Mode::Foreground, false, true), "✓ (used the real cursor)");
         let pixel = Verdict(Outcome::refused("no such control", Some(Escalation::Pixel)));
         assert!(pixel.describe(Mode::Background, false, true).ends_with("Try click_at on a screenshot"));
+    }
+
+    #[test]
+    fn action_hashes_keep_no_raw_arguments() {
+        let typed = json!({"type": "hunter2", "into": "@2"});
+        let reordered = json!({"into": "@2", "type": "hunter2"});
+        assert_eq!(action_hash(7, &typed), action_hash(7, &reordered), "field order is not a different action");
+        assert_ne!(action_hash(7, &typed), action_hash(8, &typed), "another window is another action");
+        assert_ne!(action_hash(7, &typed), action_hash(7, &json!({"type": "other", "into": "@2"})));
+        assert_ne!(action_hash(7, &json!({"menu": ["File", "Save"]})), action_hash(7, &json!({"menu": ["Save", "File"]})));
+    }
+
+    #[tokio::test]
+    async fn the_repeat_guard_refuses_a_fourth_unconfirmed_action() {
+        let rig = Rig::new(Fake::new(everything()));
+        for _ in 0..REPEAT_LIMIT {
+            rig.fake.outcomes.lock().unwrap().push_back(Outcome::of(Effect::Unverifiable));
+            let report = rig.act(json!([{"type": "hunter2", "into": "@2"}])).await;
+            assert!(report.contains("effect not confirmed"), "{report}");
+        }
+        // The same action with its fields written the other way round is
+        // still the same action, and it is refused before anything is sent.
+        let report = rig.act(json!([{"into": "@2", "type": "hunter2"}])).await;
+        assert!(report.contains("refused: it already ran 3 times without a confirmed effect"), "{report}");
+        assert_eq!(rig.fake.acts().len(), REPEAT_LIMIT);
     }
 
     #[test]
