@@ -36,8 +36,13 @@ export function commandPreview(command: string, text: string, _output: JsonValue
         if (porcelain || human || untrackedPath) {
           const status = porcelain?.[1] ?? human?.[1] ?? "??"
           const path = porcelain?.[2] ?? human?.[2] ?? untrackedPath!
-          const parts = path.split(" -> ")
-          files.push(parts.length === 2 ? { path: parts[1]!, oldPath: parts[0]!, status } : { path, status })
+          // Only a rename or copy carries "old -> new"; the same arrow in
+          // any other status is part of the file name itself.
+          const renamed = /[RC]/.test(status) || /^(?:renamed|copied)$/i.test(status)
+          const arrow = renamed ? path.indexOf(" -> ") : -1
+          files.push(
+            arrow >= 0 ? { path: path.slice(arrow + 4), oldPath: path.slice(0, arrow), status } : { path, status },
+          )
           recognized = true
         }
       }

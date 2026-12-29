@@ -209,7 +209,7 @@ export function createParams(draft: PalDraft) {
     ...(draft.emoji.trim() ? { avatar: { kind: "emoji" as const, emoji: draft.emoji.trim() } } : {}),
     ...(draft.hue != null ? { hue: draft.hue } : {}),
     soul: draft.soul,
-    capabilities: { memory: true, tasks: true, automations: true, own_skills: true, model: draft.model },
+    capabilities: { memory: true, tasks: true, automations: true, own_skills: true, browser: true, model: draft.model },
   };
 }
 

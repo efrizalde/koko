@@ -16,6 +16,7 @@ export function normalizeDaemonUrl(input: string): string {
     // The platform says "Invalid URL"; say what to fix instead.
     throw new Error(INVALID_ADDRESS);
   }
+  if (url.port === "0") throw new Error(INVALID_ADDRESS);
   if (
     !["ws:", "wss:", "http:", "https:"].includes(url.protocol) ||
     !url.hostname ||

@@ -43,6 +43,12 @@ pub(crate) fn remember_viewer(key: String, id: String, now: Instant) {
     map.insert(key, (id, now));
 }
 
+/// A remote path without its clone suffix: exactly one `.git` comes off, so a
+/// repository actually named `foo.git` (cloned from `foo.git.git`) keeps its name.
+pub(crate) fn without_git_suffix(path: &str) -> &str {
+    path.strip_suffix(".git").unwrap_or(path)
+}
+
 /// A rename title the host will take: trimmed, non-empty, one line, within the
 /// host's character limit. The words never quote the title back.
 pub(crate) fn rename_title(raw: Option<&str>, limit: usize, noun: &str) -> Result<String> {

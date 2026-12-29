@@ -30,6 +30,20 @@ test("balancing spreads by load: the idle machine wins over the busy local one",
   assert.match(busy.reason, /fewest running threads \(1\)/);
 });
 
+test("the reason names the tiebreak that actually separated the pick", () => {
+  const local = balancedChoice(choices, on());
+  assert.equal(local.machineId, "mac");
+  assert.match(local.reason, /the machine you are at$/);
+  const lastRan = balancedChoice(choices, { ...on(), lastUsed: "studio" });
+  assert.equal(lastRan.machineId, "studio");
+  assert.match(lastRan.reason, /where this project last ran$/);
+  const remoteMachines = machines.slice(0, 2).map((machine) => ({ ...machine, isLocal: false }));
+  const remoteChoices = machineChoices({ machines: remoteMachines, project });
+  const first = balancedChoice(remoteChoices, on());
+  assert.equal(first.machineId, "mac");
+  assert.match(first.reason, /first in the list$/);
+});
+
 test("an often-offline machine is picked only when nothing else can take the thread", () => {
   // Laptop is idle and the steady machines are busy: a steady machine still wins, by load.
   const pick = balancedChoice(choices, { ...on(), load: new Map([["mac", 5], ["studio", 4], ["laptop", 0]]) });

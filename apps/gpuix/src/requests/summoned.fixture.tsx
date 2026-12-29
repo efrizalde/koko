@@ -35,6 +35,7 @@ const REMOTE_GH = { ...LOGIN, machine_id: 'fedora-machine', machine_name: 'fedor
 const WRANGLER_PAGE = 'https://dash.cloudflare.com/oauth2/auth?response_type=code&client_id=54d11594-84e4-41aa-b438-e81b8fa78ee7&redirect_uri=http%3A%2F%2Flocalhost%3A8976%2Foauth%2Fcallback&state=Xq3v'
 const LOGIN_PROBLEM = (title: string, hint: string, detail?: string) => ({ kind: 'internal', subject: 'login_request', title, hint, ...(detail ? { detail } : {}), action: { id: 'retry', label: 'Try again' }, retryable: true })
 const SUDO = { purpose: 'sudo', prompt: '[sudo] password for mymac:', secret: true, confirm: false, command: 'sudo brew services start postgresql@17', harness: 'Claude Code', attempt: 1, wait_seconds: 300 }
+const WEB = { purpose: 'web_password', prompt: 'Password', secret: true, confirm: false, harness: 'Claude Code', host: 'accounts.studio-example.net', submits: true, attempt: 1, wait_seconds: 300 }
 const PERMISSION = { pane: 'camera', app: 'Anamorphia', list_name: 'Anamorphia Gallery', app_icon: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=', step: 1, steps: 2, bundle_id: 'com.anamorphia.gallery', reason: 'The scan screen needs the camera so I can test the capture flow in the simulator build.', pane_label: 'Privacy & Security › Camera', url: 'x-apple.systempreferences:com.apple.preference.security?Privacy_Camera', needs_app_added: false, relaunch: false, detects: true }
 const QUESTION = { questions: [{ question: 'Where should the tab strip sit?', header: 'Tabs', multiSelect: false, options: [{ label: 'In the thread header', description: 'No extra height; it reads like the title bar.' }, { label: 'In a 32 px row', description: 'Room for more tabs below the header.' }] }] }
 
@@ -59,6 +60,10 @@ function card(): { approval: ApprovalRequest; progress?: Partial<RequestProgress
     case 'password-hostkey': return { approval: a('koko_askpass', { ...SUDO, purpose: 'ssh_host_key', confirm: true, secret: false, prompt: 'Are you sure you want to continue connecting (yes/no)?', command: 'ssh deploy@203.0.113.24 "systemctl restart gallery"', host: '203.0.113.24', key_type: 'ED25519', fingerprint: 'SHA256:p2Qk7v1fZ0Yx9mDcR8Lh3uWnB4tE6sJaKqV5oGiXy1M' }) }
     case 'password-git-user': return { approval: a('koko_askpass', { ...SUDO, purpose: 'git_username', secret: false, prompt: "Username for 'https://git.studio-example.net':", command: 'git fetch studio --tags', host: 'git.studio-example.net', harness: 'Pi' }) }
     case 'password-git-pass': return { approval: a('koko_askpass', { ...SUDO, purpose: 'git_password', prompt: "Password for 'https://efrizalde@git.studio-example.net':", command: 'git fetch studio --tags', host: 'git.studio-example.net', harness: 'Pi' }) }
+    case 'password-web': return { approval: a('koko_askpass', WEB) }
+    case 'password-web-wrong': return { approval: a('koko_askpass', { ...WEB, attempt: 2, prompt: 'Studio passphrase' }) }
+    case 'password-web-frame': return { approval: a('koko_askpass', { ...WEB, host: 'login.studio-example.net:8443', embedded_in: 'gallery.local', unencrypted: true }) }
+    case 'password-web-code': return { approval: a('koko_askpass', { ...WEB, purpose: 'web_code', prompt: 'Enter the 6-digit code' }) }
     case 'permission-ask': return { approval: a('koko_request_permission', PERMISSION) }
     case 'permission-wait': return { approval: a('koko_request_permission', PERMISSION), progress: { kind: 'permission', phase: 'waiting', url: PERMISSION.url } }
     case 'permission-wait-added': return { approval: a('koko_request_permission', { ...PERMISSION, pane: 'full_disk_access', pane_label: 'Privacy & Security › Full Disk Access', app_path: '/Applications/Anamorphia Gallery.app', needs_app_added: true }), progress: { kind: 'permission', phase: 'waiting', url: PERMISSION.url } }
@@ -87,6 +92,8 @@ function recordBlocks(): Block[] {
     resolved('koko_askpass', { ...SUDO, command: 'git push' }, { decision: 'deny' }),
     resolved('koko_askpass', { ...SUDO, purpose: 'ssh_host_key', confirm: true, host: '203.0.113.24', key_type: 'ED25519' }, { decision: 'submit', response: { confirmed: true } }),
     resolved('koko_askpass', { ...SUDO, purpose: 'ssh_passphrase', command: 'git push' }, { decision: 'deny', reason: 'timed out' }),
+    resolved('koko_askpass', WEB, { decision: 'submit', response: { secret: '[redacted]' } }),
+    resolved('koko_askpass', { ...WEB, purpose: 'web_code' }, { decision: 'deny' }),
     resolved('koko_request_permission', PERMISSION, { decision: 'submit', response: { status: 'granted', pane: 'camera', app: 'Anamorphia' } }),
     resolved('AskUserQuestion', QUESTION, { decision: 'submit', response: { answers: { 'Where should the tab strip sit?': 'In a 32 px row' }, auto: { at: '2026-10-23T02:00:00+08:00', waited_seconds: 600 } } }),
   ]
@@ -123,8 +130,8 @@ writeFileSync(path.join(process.env.KOKO_DATA_DIR, 'daemon.token'), 'fixture', {
 connect()
 setSettings({ ask_deadlines: { enabled: true, max_seconds: 900 } } as unknown as Settings)
 
-const MODES = ['login-ask', 'login-wait', 'login-terminal', 'login-paste', 'login-done', 'login-failed', 'login-remote-ask', 'login-remote-wait', 'login-remote-paste', 'login-remote-failed', 'password-sudo', 'password-wrong', 'password-passphrase', 'password-hostkey', 'password-git-user', 'password-git-pass', 'permission-ask', 'permission-wait', 'permission-wait-added', 'permission-done', 'permission-off', 'permission-fda', 'deadline', 'deadline-paused', 'deadline-last', 'records', 'settings']
-const FORMS = new Set(['login-paste', 'password-sudo', 'password-wrong', 'password-passphrase', 'password-hostkey', 'password-git-user', 'password-git-pass', 'deadline', 'deadline-paused', 'deadline-last'])
+const MODES = ['login-ask', 'login-wait', 'login-terminal', 'login-paste', 'login-done', 'login-failed', 'login-remote-ask', 'login-remote-wait', 'login-remote-paste', 'login-remote-failed', 'password-sudo', 'password-wrong', 'password-passphrase', 'password-hostkey', 'password-git-user', 'password-git-pass', 'password-web', 'password-web-wrong', 'password-web-frame', 'password-web-code', 'permission-ask', 'permission-wait', 'permission-wait-added', 'permission-done', 'permission-off', 'permission-fda', 'deadline', 'deadline-paused', 'deadline-last', 'records', 'settings']
+const FORMS = new Set(['login-paste', 'password-sudo', 'password-wrong', 'password-passphrase', 'password-hostkey', 'password-git-user', 'password-git-pass', 'password-web', 'password-web-wrong', 'password-web-frame', 'password-web-code', 'deadline', 'deadline-paused', 'deadline-last'])
 
 function show(next: string) {
   forgetProgress(`approval-${sequence}`)

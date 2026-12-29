@@ -34,4 +34,21 @@ A fresh phone pairing normally gets the `agent` role. It can supervise threads a
 
 Koko’s project scopes protect RPC access. Processes still run with the host user’s applicable permissions. For host isolation, use a dedicated user, VM, container, or firewall. Treat connected machines and full-access provider processes as trusted for the data they can see, and revoke access when a device changes hands.
 
+### Pages in the agents' browser
+
+[Browser use](GUIDE.md#let-agents-use-a-browser) is off by default. What a page says reaches the agent marked as untrusted information, and these limits hold in every permission mode, whatever a page or an agent asks for:
+
+- A page from the internet cannot reach this computer, its network, link-local or cloud metadata addresses. Each chat's traffic passes a guard that checks the address it really connects to, so a DNS answer that changes does not get around it. One way back is open: a site may return to a page of this computer that was opened on purpose, as after a sign-in, but never with a form.
+- Koko's own ports and common service ports (databases, SSH and the like) are never opened.
+- Agents cannot type into password, one-time code or card fields, or press a payment, on any site that is not on this computer. Cards and payments are handed to you in the live view. A payment is known by its button's words in 23 languages, by card details next to it, and by the button that Enter would press. A site that takes money with a button that says something else gets past this, so do not sign an agent in to an account that has a saved card.
+- A password or code comes from you alone, on a card that names the site it goes to and warns when the field belongs to another site than the page or the connection is not encrypted. An unencrypted page on the internet cannot ask. The value goes from your screen to the daemon and into that field, after a second check that the page is still the same one. Koko never writes it to a transcript, log or file. It stays in memory until the chat's browser closes, so that Koko can recognize it and hide it if the page shows it back: text the agent reads says `[hidden]` in its place, pictures for the agent cover the filled fields, and a page that prints the value gets no picture. The live view is yours and shows the page as it is. The site itself gets the password, as in any browser.
+- A page of a device on your network can use that network, as in any browser, but not this computer.
+- Each chat has its own cookies, held in memory, and cannot paste what another chat copied. Only the addresses of its open tabs are kept on disk, in Koko's data folder, until the browser is closed. Nothing comes from your own browser, and downloads are refused.
+- Agents can run JavaScript only on pages of this computer.
+- Stop ends the running step and any open question at once, and keeps the agent out until you hand the browser back or send a message.
+
+Outside Full access, a step that leaves a mark waits for your answer. What Koko cannot read counts as such a step: a button without a name, or one in a language it does not know. So does carrying text away: once a chat has read one site, an address or a box that takes more than a few words to another site asks first. Short pieces are not caught, so give a chat that reads private pages the sites it needs and no more.
+
+The guard protects against web pages, not against an agent with a shell: a process the agent starts can still use the network as your user.
+
 Read [permission boundaries](GUIDE.md#security-boundaries-and-untrusted-inputs), [network destinations](NETWORK.md), [credential lending](CREDENTIAL-LENDING.md), and [release verification](RELEASING.md#update-behavior-and-installers) for the separate controls.

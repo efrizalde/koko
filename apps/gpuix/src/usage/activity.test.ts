@@ -1,6 +1,11 @@
 import { expect, test } from 'bun:test'
+import { tokens } from '../shared/lib/format.ts'
 import type { ProviderKind, UsageRow } from '../../../../packages/koko-client/src/types.ts'
 import { activity, amount, combine, inputTokens, missing, rangeStart } from './activity.ts'
+
+test('token counts switch to billions before rounding to 1000M', () => {
+  expect([280_600_000, 999_950_000, 1_000_000_000, 2_543_100_000].map(tokens)).toEqual(['280.6M', '1.00B', '1.00B', '2.54B'])
+})
 
 const now = Date.parse('2026-01-02T02:45:00Z')
 const row = (provider: ProviderKind, key: string, cost: number): UsageRow => ({
@@ -15,7 +20,7 @@ test('the same model on different providers filters without dropping part of its
   expect(all.cost_estimated).toBe(true)
   expect(inputTokens(all)).toBe(44)
   expect(all.usage.cache_read_tokens).toBe(160)
-  expect(amount(all, 'tokens')).toBe(54)
+  expect(amount(all, 'tokens')).toBe(214)
   expect(all.cache_saved_usd).toBeUndefined()
   const [saved] = combine([{ ...row('codex', 'shared', 2), cache_saved_usd: 1.5 }, row('omp', 'shared', 5)], '')
   expect(saved.cache_saved_usd).toBe(1.5)
@@ -29,7 +34,7 @@ test('a seven day chart keeps empty days and independent provider amounts across
   const { buckets } = activity(rows, '7', now, 'cost', '')
   expect(buckets.map(b => b.value)).toEqual([0, 0, 0, 0, 3, 0, 4])
   expect([...buckets[4].parts]).toEqual([['codex', 1], ['omp', 2]])
-  expect(activity(rows, '7', now, 'tokens', 'omp').buckets.map(b => b.value)).toEqual([0, 0, 0, 0, 27, 0, 27])
+  expect(activity(rows, '7', now, 'tokens', 'omp').buckets.map(b => b.value)).toEqual([0, 0, 0, 0, 107, 0, 107])
   expect(activity(rows, 'all', now, 'cost', '').buckets.map(b => b.value)).toEqual([3, 4])
 })
 

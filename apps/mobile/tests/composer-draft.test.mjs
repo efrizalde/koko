@@ -77,6 +77,21 @@ test("a failed send returns its text beside a newer draft, never over it", () =>
     text: "a fresh thought\n\nship it",
     sentPasteShift: "a fresh thought".length + 2,
   });
+  // The sent words inside a longer word are a different draft, not a copy
+  // already held: the failed text still comes back.
+  assert.deepEqual(failedSendTextRestore("yesterday plan", "yes"), {
+    text: "yesterday plan\n\nyes",
+    sentPasteShift: "yesterday plan".length + 2,
+  });
+  assert.deepEqual(failedSendTextRestore("ship itchy", "ship it"), {
+    text: "ship itchy\n\nship it",
+    sentPasteShift: "ship itchy".length + 2,
+  });
+  // An edited draft that still holds the sent words whole is not duplicated.
+  assert.deepEqual(failedSendTextRestore("ship it please", "ship it"), {
+    text: "ship it please",
+    sentPasteShift: 0,
+  });
   const sentAttachment = { asset: "sent" };
   const newerAttachment = { asset: "newer" };
   assert.deepEqual(mergedAfterFailedSend([newerAttachment], [sentAttachment]), [

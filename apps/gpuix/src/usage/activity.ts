@@ -10,7 +10,7 @@ export const inputTokens = (r: UsageRow) => r.usage.input_tokens + r.usage.cache
 export function amount(r: UsageRow, metric: Metric): number {
   switch (metric) {
     case 'cost': return r.cost_usd
-    case 'tokens': return inputTokens(r) + r.usage.output_tokens
+    case 'tokens': return inputTokens(r) + r.usage.output_tokens + r.usage.cache_read_tokens
     case 'turns': return r.turns
   }
 }

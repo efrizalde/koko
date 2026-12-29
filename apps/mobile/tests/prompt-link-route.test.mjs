@@ -49,6 +49,10 @@ test("one toast carries the project sentence first, with a short repo name", () 
   assert.equal(shortRepoName(long).length, 40);
   assert.ok(shortRepoName(long).endsWith("…"));
   assert.equal(shortRepoName("koko"), "koko");
+  // An emoji straddling the cut stays whole, never a lone surrogate in the toast.
+  const emojiAtCut = `${"a".repeat(38)}\u{1F600}bbbbb`;
+  assert.equal(shortRepoName(emojiAtCut), `${"a".repeat(38)}\u{1F600}…`);
+  assert.equal(shortRepoName(`${"a".repeat(39)}\u{1F600}b`), `${"a".repeat(39)}…`);
 });
 
 test("switching project clears group choices and the quote, and restores worktree", () => {
