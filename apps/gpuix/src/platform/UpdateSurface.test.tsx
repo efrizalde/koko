@@ -8,9 +8,10 @@ import { receive } from '../harnessUpdates/store.tsx'
 import { controlsFor } from '../kit/controls.ts'
 import { materialFor, over, THEMES } from '../theme.ts'
 import { ThemeProvider, ThemeScope } from '../ui.tsx'
+import * as app from '../state.ts'
 import * as updates from './update.ts'
 import { gargantuaVoidBg } from '../onboarding/Gargantua.tsx'
-import { ArtworkClose, RailUpdateButton, ReleaseArtwork } from './UpdateSurface.tsx'
+import { ArtworkClose, RailDaemonWarning, RailUpdateButton, ReleaseArtwork } from './UpdateSurface.tsx'
 
 type Variant = keyof typeof THEMES
 
@@ -139,6 +140,40 @@ function mount(variant: Variant) {
 }
 
 describe('RailUpdateButton', () => {
+  test('shows the older local daemon even without updates and clears on reconnect', () => {
+    const previous = app.getState().status
+    const state = spyOn(updates, 'useAppUpdate').mockImplementation(select =>
+      select({ ...updates.getAppUpdate(), appVersion: '0.5.4' }))
+    let version = '0.5.3'
+    const client = spyOn(app, 'getClient').mockImplementation(() =>
+      ({ info: { version } } as ReturnType<typeof app.getClient>))
+    try {
+      app.set({ status: 'open' })
+      const h = harness()
+      active = h
+      const render = () => h.render(<ThemeProvider><div><RailDaemonWarning /><RailUpdateButton /></div></ThemeProvider>)
+      render()
+      expect(h.find('rail-update')).toBeUndefined()
+      const warning = h.find('rail-daemon-warning')!
+      expect(h.props(warning)['aria-label']).toBe('Daemon v0.5.3 needs a restart to match Koko v0.5.4.')
+      seedUpdate()
+      render()
+      h.fire(h.find('rail-daemon-warning')!, { eventType: 'keyDown', key: 'enter' })
+      expect(h.find('rail-daemon-details')).toBeDefined()
+      expect(h.find('rail-update-card')).toBeUndefined()
+      expect(h.props(h.find('rail-update')!)['aria-label']).toBe('Updates available')
+      for (version of ['0.5.4', '0.5.5', 'unknown']) {
+        render()
+        expect(h.find('rail-daemon-warning')).toBeUndefined()
+        expect(h.props(h.find('rail-update')!)['aria-label']).toBe('Updates available')
+      }
+    } finally {
+      client.mockRestore()
+      state.mockRestore()
+      app.set({ status: previous })
+    }
+  })
+
   test('explains a coordinated restart and disables repeat installs while waiting', () => {
     const check = spyOn(updates, 'canCheckForUpdates').mockReturnValue(true)
     const state = spyOn(updates, 'useAppUpdate').mockImplementation(select =>
