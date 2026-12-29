@@ -402,11 +402,26 @@ fn yaml_line(line: &str) -> Option<(usize, &str)> {
     let indent = line.len() - trimmed.len();
     let mut quote = None;
     let mut end = trimmed.len();
-    for (i, c) in trimmed.char_indices() {
+    let mut chars = trimmed.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
         match (quote, c) {
-            (None, '\'' | '"') => quote = Some(c),
+            // A quote only opens a quoted scalar where a scalar can start:
+            // after a key, a list dash, or flow punctuation. An apostrophe
+            // inside a plain scalar (`description: don't deploy`) is text,
+            // so a comment after it still counts.
+            (None, '\'' | '"') if trimmed[..i].trim_end().is_empty() || trimmed[..i].trim_end().ends_with([':', '-', '[', '{', ',']) => {
+                quote = Some(c);
+            }
+            // A doubled single quote is an escaped quote, and a backslash
+            // escapes the next character of a double-quoted scalar.
+            (Some('\''), '\'') if chars.peek().is_some_and(|(_, next)| *next == '\'') => {
+                chars.next();
+            }
+            (Some('"'), '\\') => {
+                chars.next();
+            }
             (Some(q), c) if c == q => quote = None,
-            (None, '#') if i > 0 && trimmed[..i].ends_with(' ') => {
+            (None, '#') if i > 0 && trimmed[..i].ends_with([' ', '\t']) => {
                 end = i;
                 break;
             }
@@ -418,7 +433,10 @@ fn yaml_line(line: &str) -> Option<(usize, &str)> {
 
 fn unquote(value: &str) -> String {
     let v = value.trim();
-    if v.len() >= 2 && ((v.starts_with('"') && v.ends_with('"')) || (v.starts_with('\'') && v.ends_with('\''))) {
+    if v.len() >= 2 && v.starts_with('\'') && v.ends_with('\'') {
+        return v[1..v.len() - 1].replace("''", "'");
+    }
+    if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
         return v[1..v.len() - 1].to_owned();
     }
     v.to_owned()
@@ -953,6 +971,17 @@ jobs:
         assert!(!parse_dispatch("on: push\n").dispatchable);
         assert!(!parse_dispatch("on:\n  push:\n    branches: [main]\njobs:\n  workflow_dispatch:\n").dispatchable);
         assert!(parse_dispatch("on:\n  workflow_dispatch:\n").inputs.is_empty());
+    }
+
+    #[test]
+    fn dispatch_comments_survive_apostrophes_in_plain_scalars() {
+        let yaml = "on:\n  workflow_dispatch:\n    inputs:\n      mode:\n        description: don't deploy # manual only\n        default: don't\t# keep this default\n      note:\n        description: 'don''t # ship' # quoted hash stays\n        default: \"say \\\"hi # there\\\"\" # comment\n";
+        let r = parse_dispatch(yaml);
+        assert!(r.dispatchable);
+        assert_eq!(r.inputs[0].description, "don't deploy");
+        assert_eq!(r.inputs[0].default, "don't");
+        assert_eq!(r.inputs[1].description, "don't # ship");
+        assert_eq!(r.inputs[1].default, "say \\\"hi # there\\\"");
     }
 
     fn spec(jobs: &[WorkflowJobSpec], id: &str) -> WorkflowJobSpec {
