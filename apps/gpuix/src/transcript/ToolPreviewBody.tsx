@@ -1,10 +1,11 @@
 import { createContext, useContext, type ReactNode } from 'react'
-import { failureParts, fileTree, type FileNode } from '../../../../packages/koko-client/src/toolPreviewDisplay.ts'
+import { commandOutputWindow, failureParts, fileTree, type FileNode } from '../../../../packages/koko-client/src/toolPreviewDisplay.ts'
 import type { ToolPreview } from '../../../../packages/koko-client/src/toolPreviewTypes.ts'
 import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { Button } from '../kit/Button.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { FONT_MONO } from '../theme.ts'
+import { muted } from './kit.tsx'
 import { threadClient, usePaneAccess } from '../state.ts'
 import { openTabFromPane } from '../tabs/open.ts'
 import { openUrl } from '../pulls/PrStates.tsx'
@@ -139,7 +140,7 @@ function Preview({ preview, threadId, commandShown }: PreviewProps) {
       )
     }
     case 'command': {
-      const output = preview.text.slice(-8192).trimEnd().split('\n').slice(-32).join('\n')
+      const { text: output, truncated } = commandOutputWindow(preview.text, 8192, 32)
       return (
         <div style={{ ...column, gap: 8 }}>
           {(preview.exitCode !== undefined || preview.durationMs !== undefined) && (
@@ -151,6 +152,7 @@ function Preview({ preview, threadId, commandShown }: PreviewProps) {
             </Text>
           )}
           {(!output || !commandShown) && <Text mono color={t.text}>{limit(`$ ${preview.command}`, 1000)}</Text>}
+          {truncated && <Label size={12} lineHeight={18} color={muted(t)}>Earlier output omitted</Label>}
           {!!output && (
             <div style={{ ...column, minWidth: 0, maxHeight: 320, overflowY: 'scroll' }}>
               <Text mono color={preview.exitCode ? t.red : undefined}>{output}</Text>

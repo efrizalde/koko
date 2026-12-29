@@ -16,4 +16,4 @@ export type ToolPreview =
   | { kind: "json"; value: JsonValue }
   | { kind: "text"; text: string; title?: string; format?: "diff" | "terminal" }
 
-export type CommandPreview = Extract<ToolPreview, { kind: "tests" | "gitStatus" | "gitLog" | "command" }>
+export type CommandPreview = Extract<ToolPreview, { kind: "tests" | "gitStatus" | "gitLog" | "command" | "text" }>

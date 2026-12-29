@@ -885,3 +885,58 @@ test("a search limited to a file pattern names the pattern when there is no fold
   assert.deepEqual(toolTarget(call("Bash", { command: "rg -g '*.ts' useFresh src" })), { kind: "query", query: "useFresh", scope: "src" })
   assert.equal(toolLine(call("Bash", { command: "rg useFresh" }), false).detail, "for useFresh")
 })
+
+test("git activity labels only standalone git invocations across shells and wrappers", () => {
+  for (const command of [
+    "git diff",
+    "git -C repo diff",
+    "git --no-pager diff",
+    "git -c color.ui=always diff",
+    "git.exe diff -- src/a.ts",
+    "cd /repo && git diff",
+    "cd /repo; git diff",
+    "Set-Location 'C:\\repo'; git diff",
+    "Push-Location dir; git diff",
+    'cmd /c "git diff"',
+    'cmd.exe /d /s /c "cd /d C:\\repo && git diff"',
+    "command -v git >/dev/null 2>&1 && git diff",
+  ]) {
+    assert.deepEqual(toolLine(call("Bash", { command }), true), {
+      verb: "Reviewed",
+      detail: "changes",
+      mono: true,
+      kind: "read",
+    }, command)
+  }
+  assert.deepEqual(toolLine(call("run_command", { CommandLine: "git diff" }), false), {
+    verb: "Reviewing",
+    detail: "changes",
+    mono: true,
+    kind: "read",
+  })
+  assert.deepEqual(toolLine(call("run_command", { commandLine: "git diff" }), true), {
+    verb: "Reviewed",
+    detail: "changes",
+    mono: true,
+    kind: "read",
+  })
+  assert.deepEqual(toolLine(call("run_command", { command_line: "git diff" }), true), {
+    verb: "Reviewed",
+    detail: "changes",
+    mono: true,
+    kind: "read",
+  })
+  assert.equal(toolVisualKind(call("Bash", { command: "Set-Location C:\\repo; git.exe diff" })), "github")
+
+  for (const command of [
+    "cd /repo; git diff -- src/a.ts; git log --oneline -6",
+    "git status && echo hi",
+    "git diff | head -n 20",
+    "git diff > out.patch",
+  ]) {
+    const shown = toolLine(call("Bash", { command }), true)
+    assert.equal(shown.kind, "command", command)
+    assert.notEqual(shown.verb, "Reviewed", command)
+    assert.notEqual(shown.verb, "Checked", command)
+  }
+})

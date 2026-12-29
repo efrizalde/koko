@@ -1,7 +1,7 @@
 import type { JsonValue, ToolCall } from "./types.ts"
 import type { ToolPreview } from "./toolPreviewTypes.ts"
 import { imageSafeOutput, imageSafeValue } from "./responseImages.ts"
-import { readSelector, toolLine, toolTarget, runtimeActivityPrompt, runtimeActivityResult, unwrapShellCommand } from "./toolActivity.ts"
+import { COMMAND_INPUT_KEYS, readSelector, toolLine, toolTarget, runtimeActivityPrompt, runtimeActivityResult, unwrapShellCommand } from "./toolActivity.ts"
 import { commandPreview } from "./commandPreview.ts"
 import { nativePreview } from "./nativeToolPreview.ts"
 import { dynamicResult, nativeName, nativeResult } from "./nativeToolResult.ts"
@@ -62,6 +62,8 @@ function textOf(value: unknown, depth = 0): string | undefined {
     "content",
     "text",
     "result",
+    "value",
+    "raw",
     "message",
     "error",
   ]) {
@@ -93,6 +95,7 @@ function field(value: unknown, keys: string[], depth = 0): unknown {
     "item",
     "data",
     "result",
+    "value",
     "structuredContent",
     "content",
     "output",
@@ -117,6 +120,14 @@ function powershellRead(command: string, text: string): ToolPreview | null {
   return { kind: "read", path, startLine: Number(skipped?.[1] ?? 0) + 1, text }
 }
 
+const COMMAND_ENVELOPE = /^Command exited with code (\d+)\.(?:\r?\n\r?\nCommand output:\r?\n([\s\S]*)|\r?\n?)$/
+
+function unwrapCommandEnvelope(text: string): { text: string; exitCode?: number } {
+  const match = COMMAND_ENVELOPE.exec(text)
+  if (!match) return { text }
+  return { text: match[2] ?? "", exitCode: Number(match[1]) }
+}
+
 export function toolPreview(
   call: ToolCall,
   output: JsonValue | null,
@@ -129,15 +140,20 @@ export function toolPreview(
   output = nativeName(call.name) ? nativeResult(output) : dynamicResult(output)
   const activity = toolLine(call, complete)
   const target = toolTarget(call, activity)
-  const rawCommand = field(call.input, ["command", "cmd"])
+  const rawCommand =
+    field(call.input, [...COMMAND_INPUT_KEYS]) ??
+    field(field(call.input, ["actions", "commandActions"]), ["command", "cmd"])
   const command =
     typeof rawCommand === "string"
       ? rawCommand
       : Array.isArray(rawCommand) && rawCommand.every((v) => typeof v === "string")
         ? rawCommand.join(" ")
         : ""
-  const text = safeText(textOf(output) || stream || "")
-  const exitCode = field(output, ["exitCode", "exit_code", "exit_status"])
+  const rawText = safeText(textOf(output) || stream || "")
+  const envelope = command ? unwrapCommandEnvelope(rawText) : null
+  const text = envelope ? envelope.text : rawText
+  const reportedExit = field(output, ["exitCode", "exit_code", "exit_status"])
+  const exitCode = typeof reportedExit === "number" ? reportedExit : envelope?.exitCode
   const failed = isError || (typeof exitCode === "number" && exitCode !== 0)
   if (command && complete) {
     const unwrapped = unwrapShellCommand(command)

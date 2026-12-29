@@ -1,6 +1,18 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { commandPreview } from "../src/commandPreview.ts"
+import { unwrapShellCommand } from "../src/toolActivity.ts"
+
+const SAMPLE_DIFF = [
+  "diff --git a/src/a.ts b/src/a.ts",
+  "index 1111111..2222222 100644",
+  "--- a/src/a.ts",
+  "+++ b/src/a.ts",
+  "@@ -1,3 +1,3 @@",
+  " const a = 1",
+  "-const b = 2",
+  "+const b = 3",
+].join("\n")
 
 test("parses git status and log", () => {
   assert.deepEqual(commandPreview("git status --porcelain -b", "## main\n M src/a.ts\nR  old -> new\n?? C:\\tmp\\x", null), {
@@ -81,4 +93,82 @@ test("reads through charset designations and mixed line endings", () => {
       { path: "new.ts", status: "??" },
     ],
   })
+})
+
+test("previews standalone git diff across global flags, prefixes, and wrappers", () => {
+  for (const raw of [
+    "git diff",
+    "git -C repo diff",
+    "git --no-pager diff",
+    "git -c color.ui=always diff",
+    "git.exe diff",
+    "cd /repo && git diff",
+    "cd /repo; git diff",
+    "Set-Location 'C:\\repo'; git diff",
+    "Push-Location dir; git diff",
+    'cmd /c "git diff"',
+    'cmd.exe /d /s /c "cd /d C:\\repo && git diff"',
+    "command -v git >/dev/null 2>&1 && git diff",
+    'git diff -- "a;b.ts"',
+  ]) {
+    const command = unwrapShellCommand(raw)
+    assert.deepEqual(commandPreview(command, SAMPLE_DIFF.replace(/\n/g, "\r\n"), null), {
+      kind: "text",
+      title: "Changes",
+      text: SAMPLE_DIFF,
+      format: "diff",
+    }, raw)
+  }
+})
+
+test("rejects non-diff git diff output while keeping diffs that contain error lines", () => {
+  for (const output of [
+    "",
+    " src/a.ts | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n",
+    "src/a.ts\nsrc/b.ts\n",
+    "M\tsrc/a.ts\n",
+    "fatal: not a git repository",
+  ]) {
+    assert.equal(commandPreview("git diff", output, null), null, output)
+  }
+  const diffWithError = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    "@@ -1,2 +1,2 @@",
+    "-error: old message",
+    "+error: new message",
+  ].join("\n")
+  assert.deepEqual(commandPreview("git diff", diffWithError, null), {
+    kind: "text",
+    title: "Changes",
+    text: diffWithError,
+    format: "diff",
+  })
+})
+
+test("previews git show commit diffs and leaves stat or blob reads alone", () => {
+  const show = `commit abcdef123\nAuthor: Jane\n\n    Fix bug\n\n${SAMPLE_DIFF}`
+  assert.deepEqual(commandPreview("git show abcdef123", show, null), {
+    kind: "text",
+    title: "Commit",
+    text: show,
+    format: "diff",
+  })
+  assert.equal(commandPreview("git show --stat abcdef123", " src/a.ts | 2 +-\n", null), null)
+  assert.equal(commandPreview("git show HEAD:src/a.ts", "export const a = 1\n", null), null)
+})
+
+test("supports leading dir prefixes for git status, git log, tests, and quoted args", () => {
+  assert.equal(commandPreview("cd /repo && git status", "## main\n M a.ts", null).kind, "gitStatus")
+  assert.equal(commandPreview("cd /repo; git log --oneline -3", "abc1234 Fix bug", null).kind, "gitLog")
+  assert.equal(commandPreview('git log --format="%h | %s"', "abc1234 | Fix bug", null).kind, "gitLog")
+  assert.equal(commandPreview("Set-Location C:\\repo; bun test", " 2 pass\n 0 fail", null).kind, "tests")
+  for (const compound of [
+    "cd /repo; git diff -- a.ts; git log --oneline -6",
+    "git status && echo hi",
+    "git diff | head -n 20",
+  ]) {
+    assert.equal(commandPreview(compound, SAMPLE_DIFF, null), null, compound)
+  }
 })
