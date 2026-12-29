@@ -1053,8 +1053,9 @@ export const ThreadRow = memo(function ThreadRow({
   // Keep Activity View's trailing reserve matched between resting (time + glyph) and
   // hover (Pin + Settle/Wake) so hovering never shifts or squeezes the title.
   const activityActionWidth = actionInset(settleAction || snoozed ? 2 : 1)
+  // Reserve 40 px for the time, right inset and title gap, plus 20 for the optional glyph.
   const trailingPad = activityView
-    ? (reveal ? activityActionWidth : hasGlyph || thread.pinned ? Math.max(50, activityActionWidth) : 34)
+    ? Math.max(activityActionWidth, hasGlyph || thread.pinned ? 60 : 40)
     : (reveal ? actionInset(2) : hasGlyph || thread.pinned ? 28 : 8)
   const showProjectLineCue = !activityView && !renaming && !tagging && !!cue
   const showProjectLineExtras = !activityView && !renaming && !tagging && (wide || !cue)

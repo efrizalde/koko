@@ -144,12 +144,16 @@ pub fn checked_svg(content_type: &str, body: &[u8]) -> Result<String> {
         ensure!(!lower.contains(refused), "the icon has {refused:?}");
     }
     ensure!(!has_event_handler(&lower), "the icon has an event handler");
-    // Only same-document references (`url(#clip)`, `href="#a"`).
-    for marker in ["href=\"", "href='", "url("] {
-        for (at, _) in lower.match_indices(marker) {
-            let after = lower[at + marker.len()..].trim_start_matches(['"', '\'', ' ']);
-            ensure!(after.starts_with('#'), "the icon refers to something outside it");
-        }
+    // Only same-document references (`url(#clip)`, `href="#a"`). Whitespace around the `=` is
+    // valid in an attribute, so `href = "https://..."` must not slip past the check.
+    for (at, _) in lower.match_indices("href") {
+        let Some(rest) = lower[at + 4..].trim_start().strip_prefix('=') else { continue };
+        let Some(value) = rest.trim_start().strip_prefix(['"', '\'']) else { continue };
+        ensure!(value.trim_start_matches(' ').starts_with('#'), "the icon refers to something outside it");
+    }
+    for (at, _) in lower.match_indices("url(") {
+        let after = lower[at + 4..].trim_start_matches(['"', '\'', ' ']);
+        ensure!(after.starts_with('#'), "the icon refers to something outside it");
     }
     Ok(text.to_owned())
 }
@@ -182,6 +186,8 @@ mod tests {
         assert_eq!(checked_svg("image/svg+xml; charset=utf-8", exported.as_bytes()).unwrap(), GEMINI);
         let clipped = r##"<svg viewBox="0 0 16 16"><defs><clipPath id="a"><rect width="16" height="16"/></clipPath></defs><g clip-path="url(#a)"><path d="M0 0h16"/></g></svg>"##;
         assert!(checked_svg("image/svg+xml", clipped.as_bytes()).is_ok());
+        let spaced = "<svg viewBox=\"0 0 16 16\"><defs><path id=\"a\" d=\"M0 0h16\"/></defs><use href = \"#a\"/></svg>";
+        assert!(checked_svg("image/svg+xml", spaced.as_bytes()).is_ok());
     }
 
     #[test]
@@ -207,6 +213,8 @@ mod tests {
             r#"<svg><foreignObject><div/></foreignObject></svg>"#,
             r#"<svg><image href="https://example.com/a.png"/></svg>"#,
             r#"<svg><use href="https://example.com/sprite.svg#a"/></svg>"#,
+            r#"<svg><use href = "https://example.com/sprite.svg#a"/></svg>"#,
+            "<svg><use xlink:href\t=\n'https://example.com/sprite.svg#a'/></svg>",
             r#"<svg><path fill="url(https://example.com/x)" d="M0 0"/></svg>"#,
             r#"<svg><style>@import url(https://example.com/a.css);</style></svg>"#,
             r#"<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///etc/passwd">]><svg>&x;</svg>"#,

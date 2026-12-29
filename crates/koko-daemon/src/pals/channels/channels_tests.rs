@@ -625,8 +625,8 @@ fn guest_turns_get_no_about_you_and_a_closed_memory_tool() {
             json!({"action": "write", "type": "user", "name": "coffee", "title": "Drinks oat flat whites", "description": "Coffee order", "body": "Oat flat white."}),
         )
         .unwrap();
-    let owner_prompt = s.service.session_prompt(owner_lane).unwrap().text;
-    let shared_prompt = s.service.session_prompt(shared_lane).unwrap().text;
+    let owner_prompt = s.service.session_prompt(owner_lane, true).unwrap().text;
+    let shared_prompt = s.service.session_prompt(shared_lane, true).unwrap().text;
     assert!(owner_prompt.contains("Drinks oat flat whites"));
     assert!(!shared_prompt.contains("Drinks oat flat whites"), "a shared chat withholds About you");
     assert!(shared_prompt.contains("## Talking on Slack"));
@@ -652,7 +652,7 @@ fn guest_turns_get_no_about_you_and_a_closed_memory_tool() {
 
     // A lane whose connection was deleted stays shared.
     s.service.channel_delete(channel.id).unwrap();
-    assert!(!s.service.session_prompt(owner_lane).unwrap().text.contains("Drinks oat flat whites"));
+    assert!(!s.service.session_prompt(owner_lane, true).unwrap().text.contains("Drinks oat flat whites"));
 }
 
 // ---- the supervisor, with a fake platform ----

@@ -18,6 +18,7 @@ const ALL_TABS: SettingsTabId[] = [
   'plugins',
   'projects',
   'computer',
+  'browser',
   'machines',
   'devices',
   'background',
@@ -29,7 +30,7 @@ describe('settings loading helpers', () => {
   test('only tabs backed by settings.get wait for the settings document', () => {
     const required = ALL_TABS.filter(tabRequiresSettings)
     const independent = ALL_TABS.filter((tab) => !tabRequiresSettings(tab))
-    expect(required).toEqual(['general', 'notifications', 'agents', 'projects', 'computer', 'background'])
+    expect(required).toEqual(['general', 'notifications', 'agents', 'projects', 'computer', 'browser', 'background'])
     expect(independent).toEqual([
       'appearance',
       'keyboard',

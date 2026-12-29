@@ -48,9 +48,15 @@ export function inlineHeadingText(raw: string): string {
   text = text.replace(/\b_([^_]+)_\b/g, '$1')
   text = text.replace(/<[^>]+>/g, '')
   text = text.replace(/\\([\\`*{}\[\]()#+\-.!_>~|])/g, '$1')
-  text = text.replace(/&(#\d+|#x[0-9a-fA-F]+|amp|lt|gt|quot|apos|nbsp);/g, (_whole, entity: string) => {
-    if (entity.startsWith('#x')) return String.fromCodePoint(parseInt(entity.slice(2), 16))
-    if (entity.startsWith('#')) return String.fromCodePoint(parseInt(entity.slice(1), 10))
+  text = text.replace(/&(#\d+|#[xX][0-9a-fA-F]+|amp|lt|gt|quot|apos|nbsp);/g, (whole, entity: string) => {
+    if (entity.startsWith('#')) {
+      const hex = entity[1] === 'x' || entity[1] === 'X'
+      const code = parseInt(entity.slice(hex ? 2 : 1), hex ? 16 : 10)
+      // An out of range or surrogate reference is not a character; keep it as
+      // written instead of throwing or emitting a lone surrogate.
+      const valid = code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
+      return valid ? String.fromCodePoint(code) : whole
+    }
     return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }[entity] ?? ''
   })
   return text.replace(/\s+/g, ' ').trim()

@@ -12,9 +12,9 @@ describe('githubImage', () => {
   })
 
   test('an issue cannot make this computer fetch from its own network', () => {
-    for (const url of ['https://example.com/a.png', 'https://img.shields.io/badge/x.svg', 'https://8.8.8.8/a.png', 'https://[2606:4700::1]/a.png'])
+    for (const url of ['https://example.com/a.png', 'https://example.com./a.png', 'https://img.shields.io/badge/x.svg', 'https://8.8.8.8/a.png', 'https://[2606:4700::1]/a.png'])
       expect(publicImageUrl(url)).toBe(true)
-    for (const url of ['http://example.com/a.png', 'https://localhost/a.png', 'https://printer.local/a.png', 'https://intranet/a.png', 'https://127.0.0.1/a.png',
+    for (const url of ['http://example.com/a.png', 'https://localhost/a.png', 'https://localhost./a.png', 'https://printer.local/a.png', 'https://printer.local./a.png', 'https://intranet/a.png', 'https://intranet./a.png', 'https://127.0.0.1/a.png',
       'https://10.0.0.5/a.png', 'https://172.20.1.1/a.png', 'https://192.168.1.10/a.png', 'https://169.254.169.254/latest', 'https://100.64.0.1/a.png',
       'https://[::1]/a.png', 'https://[fd00::1]/a.png', 'https://[fe80::1]/a.png', 'https://user:pw@example.com/a.png'])
       expect(publicImageUrl(url)).toBe(false)

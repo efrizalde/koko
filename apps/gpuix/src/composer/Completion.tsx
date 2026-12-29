@@ -35,7 +35,7 @@ import {
 } from '../shared/views/composerMentions.ts'
 import { noteScopeLabel, noteTitle } from '@/state/notesModel'
 import { keyMatchesQuery, PRIORITY_LABEL, STATUS_LABEL } from '@/state/tasksModel'
-import { COMPUTER_MENTION_PATH, folderMentionPart, modelMentionPart, noteMentionPart, palMentionPart, parseKokoMention, projectMentionPart, taskMentionPart, type ModelReference } from '../../../../packages/koko-client/src/userInput.ts'
+import { BROWSER_MENTION_PATH, COMPUTER_MENTION_PATH, folderMentionPart, modelMentionPart, noteMentionPart, palMentionPart, parseKokoMention, projectMentionPart, taskMentionPart, type ModelReference } from '../../../../packages/koko-client/src/userInput.ts'
 import { palForThread, rankMentionPals, supportsThreadPalMentions } from '../../../../packages/koko-client/src/pals.ts'
 import { PalAvatar } from '../pals/PalAvatar.tsx'
 import { recordPalMention, useMachinePals, useRecentMentionPalIds } from '../pals/store.ts'
@@ -88,6 +88,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
 import { EDGE_FADE } from '../native/local-build.ts'
 import { G } from './glyphs.ts'
+import { T } from '../transcript/glyphs.ts'
 import { AttachedGroup, type AttachedRow } from './AttachedGroup.tsx'
 import { muted, PICKER_RADIUS, PopupLayer, PopupPresence, type PopupExit, popoverStyle, SectionLabel } from './Menu.tsx'
 
@@ -136,7 +137,7 @@ const threadReference = (r: { token: string }): TokenReference => ({ token: r.to
 const pullReference = (r: ComposerPullReference): TokenReference => ({ token: r.token, label: r.token, icon: tokenIcon('pull', r.token) })
 const fileReference = (path: string): TokenReference => ({ token: `@${path}`, label: path, icon: tokenIcon('file', `@${path}`) })
 export const skillReference = (skill: Pick<SkillInfo, 'name' | 'display_name' | 'path' | 'scope'>): TokenReference => skill.scope === 'plugin'
-  ? { token: `@${skill.display_name ?? skill.name}`, label: skill.display_name ?? skill.name, icon: tokenIcon(skill.path === COMPUTER_MENTION_PATH ? 'computer' : 'plugin', '') }
+  ? { token: `@${skill.display_name ?? skill.name}`, label: skill.display_name ?? skill.name, icon: tokenIcon(skill.path === COMPUTER_MENTION_PATH ? 'computer' : skill.path === BROWSER_MENTION_PATH ? 'browser' : 'plugin', '') }
   : { token: `$${skill.name}`, label: skill.name, icon: tokenIcon('skill', '') }
 
 /** `origin`: the agent's own skills, or the ones listed from other agents' folders (`home` set). Best first, with each score. */
@@ -1071,7 +1072,7 @@ function RowIcon({ item, active, machineId }: { item: Item; active: boolean; mac
             : item.type === 'note' ? G.note
               : item.type === 'command' ? item.command.icon
                 : item.type === 'skill' || item.type === 'elsewhere' ? G.skill
-                  : item.type === 'plugin' ? (item.skill.path === COMPUTER_MENTION_PATH ? G.laptop : G.plugin)
+                  : item.type === 'plugin' ? (item.skill.path === COMPUTER_MENTION_PATH ? G.laptop : item.skill.path === BROWSER_MENTION_PATH ? T.agentBrowser : G.plugin)
                     : G.file
   return <Icon source={source} size={16} color={color} style={style} />
 }

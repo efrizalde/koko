@@ -386,6 +386,7 @@ function Navigation() {
         <Stack.Screen name="settings-role" options={{ title: "Model", ...sheet }} />
         <Stack.Screen name="computer-note" options={{ title: "App note" }} />
         <Stack.Screen name="computer-live" options={{ title: "Live view" }} />
+        <Stack.Screen name="agent-browser" options={{ title: "Agent browser" }} />
         <Stack.Screen name="app-updates" options={{ title: "App updates" }} />
         <Stack.Screen name="projects" options={{ animation: "fade", title: "Projects", headerLargeTitleEnabled: true }} />
         <Stack.Screen name="project" options={{ title: "Project" }} />
