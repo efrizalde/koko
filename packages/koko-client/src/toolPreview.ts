@@ -1,10 +1,11 @@
 import type { JsonValue, ToolCall } from "./types.ts"
 import type { ToolPreview } from "./toolPreviewTypes.ts"
 import { imageSafeOutput, imageSafeValue } from "./responseImages.ts"
-import { readSelector, toolLine, toolTarget, runtimeActivityPrompt, runtimeActivityResult, unwrapShellCommand } from "./toolActivity.ts"
+import { COMMAND_INPUT_KEYS, readSelector, toolLine, toolTarget, runtimeActivityPrompt, runtimeActivityResult, unwrapShellCommand } from "./toolActivity.ts"
 import { commandPreview } from "./commandPreview.ts"
 import { nativePreview } from "./nativeToolPreview.ts"
 import { dynamicResult, nativeName, nativeResult } from "./nativeToolResult.ts"
+import { stripAnsi } from "./terminalText.ts"
 
 const record = (v: unknown): Record<string, unknown> | null =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null
@@ -62,6 +63,8 @@ function textOf(value: unknown, depth = 0): string | undefined {
     "content",
     "text",
     "result",
+    "value",
+    "raw",
     "message",
     "error",
   ]) {
@@ -93,6 +96,7 @@ function field(value: unknown, keys: string[], depth = 0): unknown {
     "item",
     "data",
     "result",
+    "value",
     "structuredContent",
     "content",
     "output",
@@ -117,6 +121,14 @@ function powershellRead(command: string, text: string): ToolPreview | null {
   return { kind: "read", path, startLine: Number(skipped?.[1] ?? 0) + 1, text }
 }
 
+const COMMAND_ENVELOPE = /^Command exited with code (\d+)\.(?:\r?\n\r?\nCommand output:\r?\n([\s\S]*)|\r?\n?)$/
+
+function unwrapCommandEnvelope(text: string): { text: string; exitCode?: number } {
+  const match = COMMAND_ENVELOPE.exec(text)
+  if (!match) return { text }
+  return { text: match[2] ?? "", exitCode: Number(match[1]) }
+}
+
 export function toolPreview(
   call: ToolCall,
   output: JsonValue | null,
@@ -129,15 +141,20 @@ export function toolPreview(
   output = nativeName(call.name) ? nativeResult(output) : dynamicResult(output)
   const activity = toolLine(call, complete)
   const target = toolTarget(call, activity)
-  const rawCommand = field(call.input, ["command", "cmd"])
+  const rawCommand =
+    field(call.input, [...COMMAND_INPUT_KEYS]) ??
+    field(field(call.input, ["actions", "commandActions"]), ["command", "cmd"])
   const command =
     typeof rawCommand === "string"
       ? rawCommand
       : Array.isArray(rawCommand) && rawCommand.every((v) => typeof v === "string")
         ? rawCommand.join(" ")
         : ""
-  const text = safeText(textOf(output) || stream || "")
-  const exitCode = field(output, ["exitCode", "exit_code", "exit_status"])
+  const rawText = safeText(textOf(output) || stream || "")
+  const envelope = command ? unwrapCommandEnvelope(rawText) : null
+  const text = envelope ? envelope.text : rawText
+  const reportedExit = field(output, ["exitCode", "exit_code", "exit_status"])
+  const exitCode = typeof reportedExit === "number" ? reportedExit : envelope?.exitCode
   const failed = isError || (typeof exitCode === "number" && exitCode !== 0)
   if (command && complete) {
     const unwrapped = unwrapShellCommand(command)
@@ -178,7 +195,9 @@ export function toolPreview(
       ...(progress ? { progress } : {}),
     }
   }
-  if (activity.kind === "read" && target?.kind === "files" && target.paths.length === 1 && text) {
+  const plain = command ? stripAnsi(text) : text
+  const gitErrorOrTree = !!command && /^(?:(?:fatal|error):|tree\s+[^\n]+\r?\n\r?\n)/i.test(plain.trimStart())
+  if (activity.kind === "read" && !gitErrorOrTree && target?.kind === "files" && target.paths.length === 1 && text) {
     const start = field(call.input, ["offset", "start_line", "startLine"]) ?? readSelector(call)?.start
     const lines = text.split(/\r?\n/),
       first = /^\s*(\d+)→/.exec(lines[0] ?? "")
@@ -190,9 +209,9 @@ export function toolPreview(
       text: numbered ? lines.map((line) => line.replace(/^\s*\d+→/, "")).join("\n") : text,
     }
   }
-  if (activity.kind === "search" && text && text.length < 200_000) {
+  if (activity.kind === "search" && !gitErrorOrTree && plain && plain.length < 200_000) {
     const groups = new Map<string, { line?: number; text: string }[]>()
-    for (const line of text.split(/\r?\n/)) {
+    for (const line of plain.split(/\r?\n/)) {
       const match = /^(.*?):(\d+):\s?(.*)$/.exec(line)
       if (!match) {
         if (line.trim()) {
@@ -207,8 +226,8 @@ export function toolPreview(
     }
     if (groups.size) return { kind: "search", groups: [...groups].map(([path, matches]) => ({ path, matches })) }
   }
-  if (activity.kind === "list" && text && text.length < 200_000) {
-    const lines = text.split(/\r?\n/).filter(Boolean)
+  if (activity.kind === "list" && !gitErrorOrTree && plain && plain.length < 200_000) {
+    const lines = plain.split(/\r?\n/).filter(Boolean)
     if (lines.length && lines.every((line) => !/^\s|\t|^[d-][rwx-]{9}\s|^total \d+$/.test(line)))
       return {
         kind: "list",

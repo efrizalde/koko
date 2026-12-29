@@ -121,6 +121,8 @@ const READ_COMMANDS = new Set([
   "less",
   "more",
 ])
+export const COMMAND_INPUT_KEYS = ["command", "cmd", "commandLine", "command_line", "CommandLine"] as const
+const DIR_CHANGE_COMMANDS = new Set(["cd", "chdir", "pushd", "set-location", "push-location", "sl"])
 const SEARCH_COMMANDS = new Set(["rg", "grep", "ag", "ack"])
 
 export function asRecord(value: unknown): JsonRecord | null {
@@ -151,7 +153,7 @@ function commandLabel(value: string): string | undefined {
 
 function directString(record: JsonRecord, key: string): string | undefined {
   const value = record[key]
-  if (typeof value === "string" && (key === "command" || key === "cmd")) return commandLabel(value)
+  if (typeof value === "string" && (COMMAND_INPUT_KEYS as readonly string[]).includes(key)) return commandLabel(value)
   if (typeof value === "string")
     return value.split("\n")[0]?.trim() || undefined
   if (Array.isArray(value) && value.every((part) => typeof part === "string"))
@@ -1215,6 +1217,44 @@ function unwrapScript(command: string, spans: ShellSpan[]): string | null {
   return null
 }
 
+function unwrapCmdShell(command: string, spans: ShellSpan[]): string | null {
+  let sawS = false
+  for (let idx = 1; idx < spans.length; idx += 1) {
+    const span = spans[idx]!
+    const flag = command.slice(span.start, span.end).toLowerCase()
+    if (flag === "/c" || flag === "/k") {
+      let rest = command.slice(span.end).trim()
+      if (!rest) return null
+      if (rest.startsWith('"') && rest.endsWith('"') && rest.length >= 2) {
+        if (sawS || rest.indexOf('"', 1) === rest.length - 1) {
+          rest = rest.slice(1, -1).trim()
+        }
+      }
+      return rest || null
+    }
+    if (flag === "/s") {
+      sawS = true
+      continue
+    }
+    if (
+      flag === "/d" ||
+      flag === "/q" ||
+      flag === "/a" ||
+      flag === "/u" ||
+      flag === "/e:on" ||
+      flag === "/e:off" ||
+      flag === "/f:on" ||
+      flag === "/f:off" ||
+      flag === "/v:on" ||
+      flag === "/v:off"
+    ) {
+      continue
+    }
+    return null
+  }
+  return null
+}
+
 function unwrapOnce(command: string): string | null {
   // PowerShell call operator: `&"C:\tools\app.exe" run`, `& 'path' args`.
   if (command.startsWith("&") && command[1] !== "&") {
@@ -1229,6 +1269,7 @@ function unwrapOnce(command: string): string | null {
   const spans = shellSpans(command)
   if (!spans || spans.length < 2) return null
   const name = executable(spans[0]!.value).replace(/\.exe$/, "")
+  if (name === "cmd") return unwrapCmdShell(command, spans)
   if (name === "pwsh" || name === "powershell")
     return unwrapPowerShell(command, spans)
   if (name === "script") return unwrapScript(command, spans)
@@ -1433,17 +1474,335 @@ function stripWrapper(segment: string): string {
   return offset === null ? segment : segment.trimStart().slice(offset)
 }
 
-function meaningfulCommandTokens(segment: string): string[] {
-  // A PowerShell call operator leads the segment (`&"C:\tools\app.exe" run`):
-  // the executable is the quoted path, unquoted by PowerShell's own rules.
-  const text = segment.trim()
-  if (text.startsWith("&") && text[1] !== "&") {
-    const rest = text.slice(1).trimStart()
-    const first = psFirstToken(rest)
-    return first ? [first.value, ...shellTokens(first.rest)] : shellTokens(rest)
+/** Strip leading `cd`/`pushd`/`Set-Location` and lookup-guard prefixes. */
+export function stripLeadingShellPrefixes(command: string): string {
+  let rest = command.trim()
+  for (let pass = 0; pass < 4; pass += 1) {
+    const guarded = stripLookupGuard(rest)
+    if (guarded !== null) {
+      rest = guarded.trim()
+      continue
+    }
+    let quote: "" | "single" | "double" | "ansi" | "backtick" = ""
+    let depth = 0
+    let sepStart = -1
+    let sepEnd = -1
+    let bailed = false
+    for (let i = 0; i < rest.length; i += 1) {
+      const char = rest[i]!
+      if (quote === "single") {
+        if (char === "'") quote = ""
+        continue
+      }
+      if (quote === "double" || quote === "ansi" || quote === "backtick") {
+        if (char === "\\") {
+          i += 1
+          continue
+        }
+        if (char === (quote === "double" ? '"' : quote === "ansi" ? "'" : "`"))
+          quote = ""
+        continue
+      }
+      if (char === "\\") {
+        i += 1
+        continue
+      }
+      if (char === "$" && rest[i + 1] === "'") {
+        quote = "ansi"
+        i += 1
+        continue
+      }
+      if (char === "'") {
+        quote = "single"
+        continue
+      }
+      if (char === '"') {
+        quote = "double"
+        continue
+      }
+      if (char === "`") {
+        if (depth === 0) {
+          bailed = true
+          break
+        }
+        quote = "backtick"
+        continue
+      }
+      if (char === "$" && rest[i + 1] === "(" && depth === 0) {
+        bailed = true
+        break
+      }
+      if (char === "(") {
+        depth += 1
+        continue
+      }
+      if (char === ")") {
+        depth = Math.max(0, depth - 1)
+        continue
+      }
+      if (depth !== 0) continue
+      if (char === ";" || char === "\n") {
+        sepStart = i
+        sepEnd = i + 1
+        break
+      }
+      if (char === "&" && rest[i + 1] === "&") {
+        sepStart = i
+        sepEnd = i + 2
+        break
+      }
+      if (char === "|" || char === "&" || char === "<" || char === ">") {
+        bailed = true
+        break
+      }
+    }
+    if (bailed || sepStart < 0) break
+    const head = rest.slice(0, sepStart).trim()
+    const headTool = executable(meaningfulCommandTokens(head)[0] ?? "").replace(/\.exe$/, "")
+    if (!DIR_CHANGE_COMMANDS.has(headTool)) break
+    rest = rest.slice(sepEnd).trim()
   }
-  // Look through wrappers for the program that names the work, interleaving
-  // the timer/priority strip with the older wrappers so either order works.
+  return rest
+}
+
+function hasShellComposition(command: string): boolean {
+  let quote: "" | "single" | "double" | "ansi" = ""
+  for (let i = 0; i < command.length; i += 1) {
+    const char = command[i]!
+    if (quote === "single") {
+      if (char === "'") quote = ""
+      continue
+    }
+    if (quote === "double") {
+      if (char === "\\") {
+        i += 1
+        continue
+      }
+      if (char === "`" || (char === "$" && command[i + 1] === "(")) return true
+      if (char === '"') quote = ""
+      continue
+    }
+    if (quote === "ansi") {
+      if (char === "\\") {
+        i += 1
+        continue
+      }
+      if (char === "'") quote = ""
+      continue
+    }
+    if (char === "\\") {
+      i += 1
+      continue
+    }
+    if (char === "$" && command[i + 1] === "'") {
+      quote = "ansi"
+      i += 1
+      continue
+    }
+    if (char === "'") {
+      quote = "single"
+      continue
+    }
+    if (char === '"') {
+      quote = "double"
+      continue
+    }
+    if (
+      char === ";" ||
+      char === "&" ||
+      char === "|" ||
+      char === "\n" ||
+      char === "\r" ||
+      char === "<" ||
+      char === ">" ||
+      char === "`"
+    ) {
+      return true
+    }
+    if (char === "$" && command[i + 1] === "(") return true
+  }
+  return quote !== ""
+}
+
+/** Return the command without leading dir/lookup prefixes when it runs one command. */
+export function singleShellCommand(command: string): string | null {
+  const rest = stripLeadingShellPrefixes(command)
+  if (!rest || hasShellComposition(rest)) return null
+  return rest
+}
+
+const GIT_VALUE_LONGS = new Set([
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--config-env",
+  "--super-prefix",
+  "--exec-path",
+])
+const GIT_BOOL_LONGS = new Set([
+  "--paginate",
+  "--no-pager",
+  "--bare",
+  "--no-replace-objects",
+  "--literal-pathspecs",
+  "--glob-pathspecs",
+  "--noglob-pathspecs",
+  "--icase-pathspecs",
+  "--no-optional-locks",
+  "--no-lazy-fetch",
+])
+
+/** The git subcommand and remaining arguments after global options, or null when not a recognized git invocation. */
+export function gitSubcommandArgs(tokens: readonly string[]): { subcommand: string; args: string[] } | null {
+  if (executable(tokens[0] ?? "").replace(/\.exe$/, "") !== "git") return null
+  for (let i = 1; i < tokens.length; i += 1) {
+    const arg = tokens[i]!
+    if (arg === "-C" || arg === "-c") {
+      i += 1
+      if (i >= tokens.length) return null
+      continue
+    }
+    if (/^-[Cc].+/.test(arg)) continue
+    if (arg === "-p" || arg === "-P") continue
+    if (arg.startsWith("--")) {
+      const eq = arg.indexOf("=")
+      const name = eq >= 0 ? arg.slice(0, eq) : arg
+      if (GIT_VALUE_LONGS.has(name)) {
+        if (eq < 0) {
+          i += 1
+          if (i >= tokens.length) return null
+        }
+        continue
+      }
+      if (GIT_BOOL_LONGS.has(name) && eq < 0) continue
+      return null
+    }
+    if (arg.startsWith("-")) return null
+    return { subcommand: arg, args: tokens.slice(i + 1) }
+  }
+  return null
+}
+
+/** The git subcommand after global options, or null when not a recognized git invocation. */
+export function gitSubcommand(tokens: readonly string[]): string | null {
+  return gitSubcommandArgs(tokens)?.subcommand ?? null
+}
+
+/** The file path inside a single `git show <rev>:<path>` or `git show :[0-3:]<path>` argument, or null otherwise. */
+export function gitShowBlobPath(args: readonly string[]): string | null {
+  if (args.length !== 1) return null
+  const spec = args[0]!
+  if (!spec || spec.startsWith("-")) return null
+  if (/^[a-z]+:\/\//i.test(spec) || /^[A-Za-z]:[\\/]/.test(spec)) return null
+  const stage = /^:(?:[0-3]:)?(.+)$/.exec(spec)
+  if (stage) {
+    const path = stage[1]!
+    if (!path || path.startsWith("/") || path.endsWith("/")) return null
+    return path.replace(/^\.\//, "")
+  }
+  const rev = /^([A-Za-z0-9._/@~^+-]+):(.+)$/.exec(spec)
+  if (!rev) return null
+  const [, revision, path] = rev
+  if (revision!.includes("..") || !path || path.startsWith("/") || path.endsWith("/")) return null
+  return path.replace(/^\.\//, "")
+}
+
+const GIT_GREP_VALUE_FLAGS = new Set([
+  "-e",
+  "--regexp",
+  "-f",
+  "-A",
+  "-B",
+  "-C",
+  "-m",
+  "--max-count",
+  "--max-depth",
+  "--threads",
+  "-O",
+  "--open-files-in-pager",
+  "--parent-basename",
+])
+
+function gitGrepTarget(args: readonly string[]): { query?: string; scope?: string } {
+  let query: string | undefined
+  const beforeSep: string[] = []
+  const paths: string[] = []
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!
+    if (arg === "--") {
+      paths.push(...args.slice(i + 1))
+      break
+    }
+    if (arg === "-e" || arg === "--regexp") {
+      const value = args[++i]
+      if (query === undefined && value !== undefined) query = value
+      continue
+    }
+    if (arg.startsWith("-e") && arg.length > 2) {
+      if (query === undefined) query = arg.slice(2)
+      continue
+    }
+    if (arg.startsWith("--regexp=")) {
+      if (query === undefined) query = arg.slice("--regexp=".length)
+      continue
+    }
+    if (GIT_GREP_VALUE_FLAGS.has(arg)) {
+      i += 1
+      continue
+    }
+    if (arg.startsWith("-")) continue
+    if (query === undefined) query = arg
+    else beforeSep.push(arg)
+  }
+  const scope = paths.at(-1) ?? (beforeSep.length > 0 ? beforeSep.at(-1) : undefined)
+  return { ...(query !== undefined ? { query } : {}), ...(scope !== undefined ? { scope } : {}) }
+}
+
+const GIT_LS_FILES_REJECTED = new Set(["-s", "--stage", "-t", "-v", "--debug", "--eol", "-z"])
+
+function gitListTarget(subcommand: "ls-files" | "ls-tree", args: readonly string[]): { ok: boolean; path?: string } {
+  const dashDash = args.indexOf("--")
+  const before = dashDash >= 0 ? args.slice(0, dashDash) : args
+  const after = dashDash >= 0 ? args.slice(dashDash + 1) : []
+  if (subcommand === "ls-files") {
+    for (const arg of before) {
+      if (GIT_LS_FILES_REJECTED.has(arg) || arg === "--format" || arg.startsWith("--format=")) {
+        return { ok: false }
+      }
+      if (arg.startsWith("-") && !arg.startsWith("--") && /[stvz]/.test(arg.slice(1))) {
+        return { ok: false }
+      }
+    }
+    const path = after[0] ?? before.find((arg) => !arg.startsWith("-"))
+    return { ok: true, ...(path ? { path } : {}) }
+  }
+  let nameOnly = false
+  const positional: string[] = []
+  for (const arg of before) {
+    if (arg === "--name-only") {
+      nameOnly = true
+      continue
+    }
+    if (arg === "-z" || arg === "--format" || arg.startsWith("--format=")) {
+      return { ok: false }
+    }
+    if (arg.startsWith("-") && !arg.startsWith("--") && arg.slice(1).includes("z")) {
+      return { ok: false }
+    }
+    if (arg.startsWith("-")) continue
+    positional.push(arg)
+  }
+  if (!nameOnly) return { ok: false }
+  const treeish = positional[0]
+  const colon = treeish ? treeish.indexOf(":") : -1
+  const path = after[0] ?? positional[1] ?? (colon >= 0 ? treeish!.slice(colon + 1) : undefined)
+  return { ok: true, ...(path ? { path } : {}) }
+}
+
+/** A segment with leading wrapper commands (`time`, `nice`, `rtk`, `sudo`, `command`, `timeout`, `env`) removed. */
+export function stripCommandWrappers(segment: string): string {
+  const text = segment.trim()
+  if (text.startsWith("&") && text[1] !== "&") return text
   let rest = text
   for (let pass = 0; pass < 8; pass += 1) {
     const offset = wrapperProgramOffset(rest)
@@ -1476,7 +1835,19 @@ function meaningfulCommandTokens(segment: string): string[] {
     }
     break
   }
-  return shellTokens(rest)
+  return rest
+}
+
+export function meaningfulCommandTokens(segment: string): string[] {
+  // A PowerShell call operator leads the segment (`&"C:\tools\app.exe" run`):
+  // the executable is the quoted path, unquoted by PowerShell's own rules.
+  const text = segment.trim()
+  if (text.startsWith("&") && text[1] !== "&") {
+    const rest = text.slice(1).trimStart()
+    const first = psFirstToken(rest)
+    return first ? [first.value, ...shellTokens(first.rest)] : shellTokens(rest)
+  }
+  return shellTokens(stripCommandWrappers(text))
 }
 
 function positionalArgs(args: readonly string[]): string[] {
@@ -1501,7 +1872,9 @@ function positionalArgs(args: readonly string[]): string[] {
 function shellWrite(input: JsonValue): { path: string; content: string } | null {
   for (const fields of inputRecords(input)) {
     const actions = fields.actions ?? fields.commandActions
-    const value = fields.command ?? fields.cmd ?? (Array.isArray(actions) && actions.length === 1 ? asRecord(actions[0])?.command : null)
+    const value =
+      COMMAND_INPUT_KEYS.map((key) => fields[key]).find((v) => v !== undefined && v !== null) ??
+      (Array.isArray(actions) && actions.length === 1 ? asRecord(actions[0])?.command : null)
     const raw = Array.isArray(value) && value.every(part => typeof part === "string") ? value.join(" ") : value
     if (typeof raw !== "string" || !raw.includes("<<")) continue
     // Avoid tokenizing a whole source file to unwrap a plain cat command.
@@ -1570,13 +1943,13 @@ function searchGlob(args: readonly string[]): { glob?: string; rest: string[] } 
 function commandLine(rawCommand: string, complete: boolean): ToolActivityLine {
   const command = unwrapShellCommand(rawCommand)
   const segments = shellSegments(command)
-  const segment =
-    segments.find((candidate) => {
-      const tool = executable(meaningfulCommandTokens(candidate)[0] ?? "")
-      return tool !== "cd" && tool !== "pushd" && !isLookupGuard(candidate)
-    }) ?? command
+  const meaningful = segments.filter((candidate) => {
+    const tool = executable(meaningfulCommandTokens(candidate)[0] ?? "").replace(/\.exe$/, "")
+    return !DIR_CHANGE_COMMANDS.has(tool) && !isLookupGuard(candidate)
+  })
+  const segment = meaningful[0] ?? command
   const tokens = meaningfulCommandTokens(segment)
-  const tool = executable(tokens[0] ?? "")
+  const tool = executable(tokens[0] ?? "").replace(/\.exe$/, "")
   const args = tokens.slice(1)
   const positional = positionalArgs(args)
 
@@ -1627,8 +2000,9 @@ function commandLine(rawCommand: string, complete: boolean): ToolActivityLine {
       compactPath(positional.at(-1)) || "current directory",
       complete
     )
-  if (tool === "git") {
-    switch (args[0]) {
+  if (tool === "git" && meaningful.length === 1 && singleShellCommand(command) !== null) {
+    const git = gitSubcommandArgs(tokens)
+    switch (git?.subcommand) {
       case "status":
         return line(
           "read",
@@ -1646,13 +2020,41 @@ function commandLine(rawCommand: string, complete: boolean): ToolActivityLine {
           complete ? "Reviewed" : "Reviewing"
         )
       case "log":
-      case "show":
         return line("read", "Git history", complete)
+      case "show": {
+        const blob = gitShowBlobPath(git.args)
+        if (blob) return readLine(compactPath(blob), complete, blob)
+        return line("read", "Git history", complete)
+      }
+      case "grep": {
+        const { query, scope } = gitGrepTarget(git.args)
+        const path = compactPath(scope)
+        return line(
+          "search",
+          query && path
+            ? `for ${query} in ${path}`
+            : query
+              ? `for ${query}`
+              : path
+                ? `in ${path}`
+                : "",
+          complete
+        )
+      }
+      case "ls-files":
+      case "ls-tree": {
+        const listed = gitListTarget(git.subcommand, git.args)
+        if (listed.ok) return line("list", compactPath(listed.path) || "repository files", complete)
+        break
+      }
       default:
         break
     }
   }
-  return line("command", compactText(stripWrapper(segment) || rawCommand), complete)
+  const detail = meaningful.length > 1
+    ? stripWrapper(stripLeadingShellPrefixes(command)) || stripWrapper(segment) || rawCommand
+    : stripWrapper(segment) || rawCommand
+  return line("command", compactText(detail), complete)
 }
 
 function titleLine(
@@ -1814,7 +2216,7 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
       if (activity) return activity
     }
     const actionCommand = actions.find((action) => action.command)?.command
-    const command = actionCommand ?? inputString(input, ["command", "cmd"])
+    const command = actionCommand ?? inputString(input, COMMAND_INPUT_KEYS)
     if (command) return commandLine(command, complete)
     const title = inputString(input, ["title"])
     const titled = titleLine(title, complete)
@@ -2071,7 +2473,7 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
   }
   const titled = titleLine(inputString(input, ["title"]), complete)
   if (titled) return titled
-  const command = inputString(input, ["command", "cmd"])
+  const command = inputString(input, COMMAND_INPUT_KEYS)
   if (command) return commandLine(command, complete)
   const detail =
     inputString(input, ["title", "query", "path", "file_path", "filePath"]) ??
@@ -2102,7 +2504,7 @@ export function toolVisualKind(
   const actions = commandActions(call.input)
   const rawCommand =
     actions.find((action) => action.command)?.command ??
-    inputString(call.input, ["command", "cmd"])
+    inputString(call.input, COMMAND_INPUT_KEYS)
   if (name.includes("github") || isGitCommand(rawCommand)) return "github"
   if (toolSurface(call)?.kind === "computer") return "computer"
   if (toolSurface(call)?.kind === "browser") return "browser"
@@ -2129,9 +2531,9 @@ function isGitCommand(command: string | undefined): boolean {
   if (!command) return false
   const unwrapped = unwrapShellCommand(command)
   for (const segment of shellSegments(unwrapped)) {
-    const tool = executable(meaningfulCommandTokens(segment)[0] ?? "")
+    const tool = executable(meaningfulCommandTokens(segment)[0] ?? "").replace(/\.exe$/, "")
     if (tool === "git" || tool === "gh") return true
-    if (tool !== "cd" && tool !== "pushd") return false
+    if (!DIR_CHANGE_COMMANDS.has(tool)) return false
   }
   return false
 }
@@ -2301,7 +2703,7 @@ export function toolTarget(call: ToolCall, activity: ToolActivityLine = toolLine
   const write = activity.kind === "edit" ? shellWrite(input) : null
   if (write) return { kind: "files", paths: [write.path] }
   const actions = commandActions(input)
-  const command = actions.find((action) => action.command)?.command ?? inputString(input, ["command", "cmd"])
+  const command = actions.find((action) => action.command)?.command ?? inputString(input, COMMAND_INPUT_KEYS)
   const operands = command ? commandOperands(command) : null
   switch (activity.kind) {
     case "read":
@@ -2317,6 +2719,11 @@ export function toolTarget(call: ToolCall, activity: ToolActivityLine = toolLine
         actions.find((action) => action.path && /read/i.test(action.type))?.path
       if (direct) return { kind: "files", paths: [readSelector(call)?.path ?? direct] }
       if (!operands) return null
+      if (activity.kind === "read" && operands.tool === "git" && command && singleShellCommand(unwrapShellCommand(command)) !== null) {
+        const git = gitSubcommandArgs([operands.tool, ...operands.args])
+        const blob = git?.subcommand === "show" ? gitShowBlobPath(git.args) : null
+        if (blob) return { kind: "files", paths: [blob] }
+      }
       const path = operands.tool === "cat" ? (redirectTarget(operands.args) ?? operands.positional.at(-1)) : READ_COMMANDS.has(operands.tool) ? operands.positional.at(-1) : undefined
       return path ? { kind: "files", paths: [path] } : null
     }
@@ -2344,6 +2751,13 @@ export function toolTarget(call: ToolCall, activity: ToolActivityLine = toolLine
         return { kind: "query", query, ...(scope ? { scope } : {}) }
       }
       if (!operands) return null
+      if (operands.tool === "git" && command && singleShellCommand(unwrapShellCommand(command)) !== null) {
+        const git = gitSubcommandArgs([operands.tool, ...operands.args])
+        if (git?.subcommand === "grep") {
+          const { query, scope } = gitGrepTarget(git.args)
+          return query ? { kind: "query", query, ...(scope ? { scope } : {}) } : null
+        }
+      }
       const nameAt = operands.args.findIndex((arg) => arg === "-name" || arg === "-iname")
       if (SEARCH_COMMANDS.has(operands.tool)) {
         const { glob, rest } = searchGlob(operands.args)
@@ -2359,16 +2773,16 @@ export function toolTarget(call: ToolCall, activity: ToolActivityLine = toolLine
   }
 }
 
-/** The tool and operands of the first meaningful segment of a shell command (`cd` hops skipped). */
+/** The tool and operands of the first meaningful segment of a shell command (`cd` hops and lookup guards skipped). */
 function commandOperands(rawCommand: string): { tool: string; args: string[]; positional: string[] } {
   const command = unwrapShellCommand(rawCommand)
   const segment = shellSegments(command).find((candidate) => {
-    const tool = executable(meaningfulCommandTokens(candidate)[0] ?? "")
-    return tool !== "cd" && tool !== "pushd"
+    const tool = executable(meaningfulCommandTokens(candidate)[0] ?? "").replace(/\.exe$/, "")
+    return !DIR_CHANGE_COMMANDS.has(tool) && !isLookupGuard(candidate)
   }) ?? command
   const tokens = meaningfulCommandTokens(segment)
   const args = tokens.slice(1)
-  return { tool: executable(tokens[0] ?? ""), args, positional: positionalArgs(args) }
+  return { tool: executable(tokens[0] ?? "").replace(/\.exe$/, ""), args, positional: positionalArgs(args) }
 }
 
 /** `changes[].path` of a patch-style edit, uncompacted (a chip opens the file). */
