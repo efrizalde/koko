@@ -11,7 +11,13 @@ export function homeOf(dataDir: string | null | undefined): string | null {
 export function shortPath(path: string, home: string | null): string {
   if (!home) return path;
   if (path === home) return "~";
-  return path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
+  // A Windows host reports backslash paths (`C:\Users\me\projects\ade`),
+  // and homeOf already reads its data dir that way, so the separator after
+  // home may be either slash. The rest of the path keeps its own spelling.
+  const separator = path[home.length];
+  return path.startsWith(home) && (separator === "/" || separator === "\\")
+    ? `~${path.slice(home.length)}`
+    : path;
 }
 
 /** “Remove “koko” from Koko?” — the confirmation names the project. */

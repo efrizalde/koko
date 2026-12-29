@@ -9,5 +9,10 @@ test("project paths abbreviate the host's home", () => {
   assert.equal(shortPath("/Users/me/projects/ade", "/Users/me"), "~/projects/ade");
   assert.equal(shortPath("/Users/meow/x", "/Users/me"), "/Users/meow/x");
   assert.equal(shortPath("/srv/app", null), "/srv/app");
+  // A Windows host reports backslash paths, home included.
+  assert.equal(homeOf("C:\\Users\\me\\.koko"), "C:\\Users\\me");
+  assert.equal(shortPath("C:\\Users\\me\\projects\\ade", "C:\\Users\\me"), "~\\projects\\ade");
+  assert.equal(shortPath("C:\\Users\\meow\\x", "C:\\Users\\me"), "C:\\Users\\meow\\x");
+  assert.equal(shortPath("\\\\server\\share\\ade", "\\\\server\\share"), "~\\ade");
   assert.equal(removeProjectTitle("koko"), "Remove “koko” from Koko?");
 });
