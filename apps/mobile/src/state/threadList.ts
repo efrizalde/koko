@@ -21,6 +21,7 @@ import {
   type SpaceId,
   type Thread,
   type ThreadActivitySummary,
+  type ThreadSearchHit,
 } from "../../../../packages/koko-client/src/types.ts";
 
 export type ThreadScope = "all" | "working" | "pinned";
@@ -70,6 +71,7 @@ export function filterThreads({
   isWorking,
   progressOf,
   hidden,
+  messageHits,
 }: {
   threads: readonly Thread[];
   projects: readonly Project[];
@@ -80,11 +82,19 @@ export function filterThreads({
   progressOf?: LiveProgressOf;
   /** Threads listed elsewhere: a Pal's conversations show under the Pal (#248). */
   hidden?: ReadonlySet<string>;
+  messageHits?: ReadonlyMap<string, ThreadSearchHit>;
 }): Thread[] {
   reconcileRestoredPlaces(threads);
   const query = prepareSearchQuery(filter.query);
   const exactById = new Map<string, boolean>();
-  return threads
+  // Search can reach older settled threads beyond the list's loaded pages.
+  // Keep listed rows authoritative, including a recent archive or restore.
+  let candidates = threads;
+  if (query.folded && messageHits?.size) {
+    const listed = new Set(threads.map((t) => t.id));
+    candidates = [...threads, ...Array.from(messageHits.values(), (hit) => hit.thread).filter((t) => !listed.has(t.id))];
+  }
+  return candidates
     .filter((t) => {
       if (isChildThread(t)) return false;
       // Side chats live beside their parent, not in the main list (#51);
@@ -103,8 +113,8 @@ export function filterThreads({
         prepareSearchText(`${t.title} ${project} ${providerDisplayName(t.provider.kind) ?? ""} ${(t.tags ?? []).join(" ")}`),
         query,
       );
-      if (!match) return false;
-      exactById.set(t.id, match.exact);
+      if (!match && !messageHits?.has(t.id)) return false;
+      exactById.set(t.id, match?.exact ?? false);
       return true;
     })
     // Exact-accent matches first; within a tier the pinned/recent order is

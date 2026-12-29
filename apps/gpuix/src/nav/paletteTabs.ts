@@ -3,7 +3,7 @@
 // step, which threads each tab may list, and how archived threads fetched
 // from several machines merge into one bounded, deduplicated list.
 import { isChildThread, isInboundThread } from '../../../../packages/koko-client/src/subagents.ts'
-import type { Thread } from '../../../../packages/koko-client/src/types.ts'
+import type { Thread, ThreadSearchHit } from '../../../../packages/koko-client/src/types.ts'
 
 export type PaletteStatusTab = 'active' | 'archived' | 'all'
 
@@ -38,18 +38,34 @@ export function paletteTabStep(event: { key?: string; modifiers?: { ctrl?: boole
   return m.shift ? -1 : 1
 }
 
-/** The threads the Active tab may list: never an archived one, from any machine. */
-export function activePaletteThreads<T extends Pick<Thread, 'status'>>(threads: readonly T[]): T[] {
-  return threads.filter((thread) => thread.status !== 'archived')
+export type PaletteHit = ThreadSearchHit & { machineId?: string }
+type PaletteThread = Thread & { machineId?: string }
+
+export function paletteThreadId(thread: PaletteThread) {
+  return thread.machineId ? 'thread:' + thread.machineId + ':' + thread.id : 'thread:' + thread.id
 }
 
-/** An archived thread and the machine that owns it (unset for the machine the user is at). */
-export interface ArchivedPaletteThread {
-  thread: Thread
-  machineId?: string
-  /** The matched message's identity when a message matched (#734); absent for title/browse hits. */
-  matched_seq?: number | null
-  matched_item_id?: string | null
+/** Include older matches beyond the loaded list, preferring live status for a listed row. */
+export function activePaletteThreads(threads: readonly PaletteThread[], messages?: ReadonlyMap<string, PaletteHit>): PaletteThread[] {
+  const active = threads.filter((thread) => thread.status !== 'archived')
+  if (messages?.size) {
+    const listed = new Set(threads.map(paletteThreadId))
+    for (const [key, hit] of messages) {
+      if (!listed.has(key) && hit.thread.status !== 'archived') active.push({ ...hit.thread, machineId: hit.machineId })
+    }
+  }
+  return active
+}
+
+/** Match messages to the owning machine's row, even if two machines share an id. */
+export function paletteMessageHits(entries: readonly PaletteHit[]) {
+  const hits = new Map<string, PaletteHit>()
+  for (const entry of entries) {
+    const { thread, machineId } = entry
+    if (thread.status === 'archived' || isChildThread(thread) || isInboundThread(thread) || entry.matched_seq == null) continue
+    hits.set(machineId ? 'thread:' + machineId + ':' + thread.id : 'thread:' + thread.id, entry)
+  }
+  return hits
 }
 
 /**
@@ -58,9 +74,9 @@ export interface ArchivedPaletteThread {
  * machine (thread ids are unique per machine, not across them), most
  * recently active first, bounded.
  */
-export function mergeArchivedPaletteThreads(entries: readonly ArchivedPaletteThread[], limit = PALETTE_ARCHIVED_LIMIT): ArchivedPaletteThread[] {
+export function mergeArchivedPaletteThreads(entries: readonly PaletteHit[], limit = PALETTE_ARCHIVED_LIMIT): PaletteHit[] {
   const seen = new Set<string>()
-  const merged: ArchivedPaletteThread[] = []
+  const merged: PaletteHit[] = []
   for (const entry of entries) {
     const { thread } = entry
     if (thread.status !== 'archived' || isChildThread(thread) || isInboundThread(thread)) continue

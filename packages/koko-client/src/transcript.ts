@@ -500,12 +500,13 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
   // must not reappear, and a late completion must not empty a replacement
   // reply that reused its message id. Output with no turn attribution once
   // a replacement turn has started cannot be matched and is left as is.
+  let removed: ReadonlySet<TurnId> | undefined
   if (
     (isAssistantEvent(ev) || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered") &&
-    (!("origin" in ev) || !ev.origin || ev.origin.kind === "root") &&
-    removedTurnIdSet(blocks).has(turnId)
+    (!("origin" in ev) || !ev.origin || ev.origin.kind === "root")
   ) {
-    return { ...state, lastSeq: ev.seq }
+    removed = removedByHistory.get(blocks) ?? removedTurnIdSet(blocks)
+    if (removed.has(turnId)) return { ...state, lastSeq: ev.seq }
   }
   // Output after a settled response (a late background report, scoped or
   // from an older daemon without a turn id) opens its own segment in
@@ -1092,6 +1093,11 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
     }
     default:
       break
+  }
+  // Replacing text in an open segment cannot change rewind markers or turn
+  // order. A new segment, history page or rewind gets a fresh scan.
+  if (removed && (ev.kind === "assistant_text_delta" || ev.kind === "assistant_thinking_delta") && blocks.length === state.blocks.length) {
+    removedByHistory.set(blocks, removed)
   }
   return { subagentMessages: state.subagentMessages, notes, pins, goal, pendingQuestions, providerCommands: state.providerCommands, providerUsage: state.providerUsage, contextMeter: state.contextMeter, thread, blocks, pendingApprovals: pending, checkpoints, lastSeq: ev.seq, loaded: state.loaded, nextBeforeSeq: state.nextBeforeSeq, loadingEarlier: state.loadingEarlier }
 }
@@ -2150,6 +2156,8 @@ export function pullRequestBlockId(turnId: TurnId, link: Pick<PullRequestLink, "
   return `pr:${turnId}:${link.owner.toLowerCase()}/${link.repo.toLowerCase()}#${link.number}`
 }
 
+const removedByHistory = new WeakMap<readonly Block[], ReadonlySet<TurnId>>()
+
 /**
  * The turns a rewind took out of the conversation. Rewinding to before the target turn drops the target and
  * every turn that had already run after it; a turn that starts after the rewind event is new work and stays.
@@ -2178,6 +2186,7 @@ function removedTurnIdSet(blocks: readonly Block[]): Set<TurnId> {
 }
 
 export function rewoundTurnIds(blocks: readonly Block[], filesOnly = false): Set<TurnId> {
+  if (!blocks.some((block) => block.kind === "reverted")) return new Set()
   const order: TurnId[] = []
   const startSeq = new Map<TurnId, number>()
   const reverts: Extract<Block, { kind: "reverted" }>[] = []
