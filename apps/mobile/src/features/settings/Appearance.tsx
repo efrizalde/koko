@@ -44,7 +44,6 @@ import { useOwnBubbleColor } from "../../state/ownBubbleColor";
 import {
   OWN_BUBBLE_PRESETS,
   ownBubbleFill,
-  ownBubblePresetFor,
 } from "../../../../../packages/koko-client/src/ownBubbleColor";
 
 export const APPEARANCE_LABELS: Record<Appearance, string> = {
@@ -425,7 +424,7 @@ export function AppearanceSettings() {
       </SectionFooter>
       <SectionHeader title="Your message color" inset />
       <InsetGroup>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", padding: space.md, gap: space.xs }}>
+        <View style={{ flexDirection: "row", paddingHorizontal: space.sm, paddingVertical: space.md, gap: space.xs }}>
           {OWN_BUBBLE_PRESETS.map((preset) => {
             const selected = preset.hex === ownColor;
             const fill = ownBubbleFill(preset.hex, colors.ink, colors.raised);
@@ -436,7 +435,7 @@ export function AppearanceSettings() {
                 checked={selected}
                 label={`${preset.label} message color`}
                 onPress={() => setOwnColor(preset.hex)}
-                style={{ width: 44, minHeight: 56, alignItems: "center", gap: 4 }}
+                style={{ flex: 1, minWidth: 0, minHeight: 56, alignItems: "center", gap: 4 }}
               >
                 <View
                   style={{
@@ -452,14 +451,23 @@ export function AppearanceSettings() {
                 >
                   {selected ? <Icon name="checkmark" size={14} color={colors.ink} /> : null}
                 </View>
-                <T variant="caption" tone={selected ? "ink" : "secondary"}>{preset.label}</T>
+                <T
+                  variant="caption"
+                  tone={selected ? "ink" : "secondary"}
+                  numberOfLines={1}
+                  // At larger text sizes the longest names shrink to their column rather than wrapping.
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.7}
+                >
+                  {preset.label}
+                </T>
               </Tap>
             );
           })}
         </View>
       </InsetGroup>
       <SectionFooter inset>
-        {`Tints only the bubbles of messages you send, on this phone. ${ownBubblePresetFor(ownColor)?.label ?? "Custom"} is picked. Colors soften so your text stays readable in light and dark.`}
+        Tints only the bubbles of messages you send, on this phone. Colors soften so your text stays readable in light and dark.
       </SectionFooter>
       <SectionHeader title="Diffs" inset />
       <InsetGroup>
