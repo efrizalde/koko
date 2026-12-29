@@ -12,7 +12,9 @@ pub(super) fn clean_title(text: &str) -> String {
     };
     let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
     let line = trim(&strip_title_preamble(&trim(line)));
-    let title: String = sentence_case(&line).chars().take(80).collect();
+    // Cut on a grapheme boundary, as `title_from_message` does: a char cut
+    // can split a flag, a ZWJ emoji, or a combining sequence in half.
+    let title = koko_store::text::grapheme_prefix(&sentence_case(&line), 80).to_string();
     if title.split_whitespace().count() > 12 { String::new() } else { title }
 }
 
@@ -44,4 +46,21 @@ pub fn title_from_message(message: &UserMessage) -> String {
         return DEFAULT_TITLE.to_string();
     }
     koko_store::text::clip_graphemes(line, 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_title;
+
+    #[test]
+    fn a_shortened_title_keeps_a_character_whole() {
+        // 79 letters, then a ZWJ family (one grapheme, seven chars) at the
+        // 80 limit: the whole family stays, the letter after it is cut.
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
+        let title = clean_title(&format!("{}{family}x", "a".repeat(79)));
+        assert_eq!(title, format!("{}{family}", "A".to_string() + &"a".repeat(78)));
+        // A decomposed accent at the limit keeps its combining mark.
+        let title = clean_title(&format!("{}e\u{0301}x", "a".repeat(79)));
+        assert!(title.ends_with("e\u{0301}"), "{title:?}");
+    }
 }
