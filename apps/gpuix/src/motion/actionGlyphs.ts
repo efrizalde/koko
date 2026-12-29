@@ -178,7 +178,7 @@ export const A = {
   attachImageAnswer: glyph('image-add-01'),
   openFolderEnv: glyph('folder-01'),
   openRepositoryEnv: glyph('repository'),
-  threadDetails: glyph('sidebar-right'),
+  threadDetails: glyph('message-01'),
   windowCapture: glyph('camera-01'),
   shareInSchedules: glyph('share-01'),
   showFileExplorer: glyph('list-tree'),
