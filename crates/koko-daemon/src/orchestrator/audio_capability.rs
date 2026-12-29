@@ -79,7 +79,7 @@ pub(crate) fn claims_audio(name: &str, media_type: &str) -> bool {
         return true;
     }
     let ext = name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
-    matches!(ext.as_str(), "wav" | "mp3" | "m4a" | "ogg" | "opus") && name.contains('.')
+    matches!(ext.as_str(), "wav" | "mp3" | "m4a" | "ogg" | "opus" | "flac") && name.contains('.')
 }
 
 /// The audio parts of a message: how many, their names when named, and
@@ -131,6 +131,9 @@ pub(crate) fn sniff_audio(head: &[u8]) -> Option<AudioFormat> {
     }
     if head.len() >= 12 && &head[4..8] == b"ftyp" && matches!(&head[8..12], b"M4A " | b"M4B " | b"F4A " | b"F4B ") {
         return format("audio/mp4", None);
+    }
+    if head.starts_with(b"fLaC") {
+        return format("audio/flac", None);
     }
     if head.starts_with(b"OggS") && (contains(head, b"OpusHead") || contains(head, b"\x01vorbis")) {
         return format("audio/ogg", None);
@@ -302,6 +305,8 @@ mod tests {
         assert_eq!(sniff_audio(&[0xff, 0xfb, 0x90, 0x00]).map(|f| f.media_type), Some("audio/mpeg"));
         assert_eq!(sniff_audio(b"\0\0\0\x18ftypM4A \0\0\0\0").map(|f| f.media_type), Some("audio/mp4"));
         assert_eq!(sniff_audio(b"OggS\0\x02\0\0\0\0OpusHead\x01").map(|f| f.media_type), Some("audio/ogg"));
+        assert_eq!(sniff_audio(b"fLaC\0\0\0\x22").map(|f| f.media_type), Some("audio/flac"));
+        assert!(claims_audio("take.FLAC", "application/octet-stream"), "a flac name is unambiguously audio");
         assert_eq!(sniff_audio(b"OggS\0\x02\0\0\0\0\x01vorbis").map(|f| f.media_type), Some("audio/ogg"));
         // A video MP4 brand and a plain text file are not audio.
         assert_eq!(sniff_audio(b"\0\0\0\x18ftypisom\0\0\0\0"), None);

@@ -82,6 +82,8 @@ export const NAV_COMMANDS: readonly BindableCommand[] = [
   // terminal off macOS keeps the shipped chord for its shell; an explicit
   // binding is the override that reaches the app (`nav/keys.ts`).
   { id: 'toggle-dock', label: 'Toggle dock', defaultChord: 'mod+j', context: 'Thread' },
+  // Antigravity swarm board: Alt+S matches Antigravity's own shortcut.
+  { id: 'toggle-swarm', label: 'Toggle Swarm board', defaultChord: 'alt+s', context: 'Thread' },
   // Find in thread (#35): mod+f ships as the default, so a person whose
   // terminal or window manager owns it can move or unassign it. A focused
   // terminal keeps the shipped chord for its own find; an explicit binding

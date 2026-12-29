@@ -3,6 +3,7 @@
 import {
   findPromptLinkProject,
   promptLinkRepoLabel,
+  promptLinkRepoRemote,
   type PromptLinkProjectLike,
 } from "../../../../packages/koko-client/src/promptLinks.ts";
 import { clipGraphemesWithin } from "../../../../packages/koko-client/src/text.ts";
@@ -80,6 +81,19 @@ export function promptLinkToast(
       `Removed ${removedInvisible} invisible character${removedInvisible === 1 ? "" : "s"} from the shared prompt.`,
     );
   return parts.length ? parts.join(" ") : null;
+}
+
+/**
+ * The clone address to offer for a missing repo, or undefined when the
+ * link named only a plain project name or path. Built from the origin
+ * reading, so a vendor pull request URL offers its repository and any
+ * credential, query, or fragment riding in the link never reaches the
+ * clone form. The form still shows the address for review: opening it
+ * clones nothing.
+ */
+export function promptLinkCloneAddress(missingRepo: string | undefined): string | undefined {
+  const remote = promptLinkRepoRemote(missingRepo);
+  return remote ? `https://${remote}` : undefined;
 }
 
 /**

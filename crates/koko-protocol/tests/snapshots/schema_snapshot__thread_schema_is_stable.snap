@@ -248,6 +248,17 @@ expression: schema_for!(Thread)
         "null"
       ]
     },
+    "next_turn_target": {
+      "description": "The manually chosen next-turn target (#496), set only while it differs\nfrom what the thread runs now. The daemon fills it on `threads.list`,\n`threads.get` and the peer list snapshot only; it is not stored with\nthe row, so a thread inside an event never carries it. Absent when no\npick is pending and on older daemons.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionTarget"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "quoted_from": {
       "description": "Set when this thread was started from a quoted selection in another\nthread (#290): the source thread and message, so clients can render\nthe linkage and jump back. Written once at creation.",
       "anyOf": [
@@ -1447,6 +1458,30 @@ expression: schema_for!(Thread)
           "type": "string",
           "const": "stopped"
         }
+      ]
+    },
+    "SessionTarget": {
+      "description": "The target of the next message, separate from the admitted live session.",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/ProviderInstance"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "provider"
       ]
     },
     "QuotedFrom": {

@@ -87,10 +87,12 @@ function graphemeHead(text: string, cap: number): string {
 
 /** Cut `text` to `cap` characters on a word boundary, ending with "…". */
 export function cutAtWord(text: string, cap: number): string {
-  if (text.length <= cap) return text;
   // Grapheme-safe head (#73): a UTF-16 slice can split a surrogate pair or a
   // combining sequence at the cap, leaving a broken glyph before the "…".
+  // The cap counts graphemes, so a preview that fits stays whole even when
+  // its UTF-16 length runs past the cap, as emoji text does.
   const head = graphemeHead(text, cap);
+  if (head === text) return text;
   const boundary = head.lastIndexOf(" ");
   return `${(boundary > 0 ? head.slice(0, boundary) : head).trimEnd()}…`;
 }

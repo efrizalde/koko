@@ -2,9 +2,16 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { dockGeometry, legacyTerminalThreads, restoreDockChoices } from './store.ts'
+import { dockGeometry, dockTabLabel, legacyTerminalThreads, restoreDockChoices } from './store.ts'
 
 describe('dock layout and thread choices', () => {
+  test('a renamed tab label keeps a character whole at the cap', () => {
+    const family = '👨‍👩‍👧'
+    expect(dockTabLabel(`  ${'a'.repeat(79)}${family}  `)).toBe('a'.repeat(79))
+    expect(dockTabLabel(`${'a'.repeat(72)}${family}`)).toBe(`${'a'.repeat(72)}${family}`)
+    const restored = restoreDockChoices([['thread-1', { tabs: ['explorer'], tab: 'explorer', labels: { explorer: `${'a'.repeat(79)}${family}` } }]])
+    expect(restored.get('thread-1')?.labels?.explorer).toBe('a'.repeat(79))
+  })
   test('reserves 320px for chat and overlays below 736px of available space', () => {
     expect(dockGeometry(1280, 256, 900)).toEqual({ overlay: false, max: 644, width: 644 })
     expect(dockGeometry(980, 256, 900)).toEqual({ overlay: true, max: 664, width: 664 })

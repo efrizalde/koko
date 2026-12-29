@@ -1,7 +1,9 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { PROVIDER_DISPLAY_NAME } from "../src/types.ts"
+import { toolLine, toolTarget } from "../src/toolActivity.ts"
 import { toolPreview, rawToolOutput } from "../src/toolPreview.ts"
-import { failureParts, previewTitle, fileTree, numberedSource, previewText } from "../src/toolPreviewDisplay.ts"
+import { commandOutputWindow, failureParts, previewTitle, fileTree, numberedSource, previewText } from "../src/toolPreviewDisplay.ts"
 const call = (name, input) => ({ id: "1", name, input })
 
 test("an edit without a reliable patch keeps metadata behind View raw", () => {
@@ -156,4 +158,146 @@ test("OMP read selectors keep the preview offset and open the actual file", () =
   for (const literal of ["https://example.org:443", "a:notes", "C:\\dir\\file"]) {
     assert.equal(toolPreview(call("read", { path: literal }), "test", "", false, true).path, literal)
   }
+})
+
+test("all registered providers preview standalone git diff and fall back on chained commands", () => {
+  const diff = [
+    "diff --git a/src/a.ts b/src/a.ts",
+    "index 1111111..2222222 100644",
+    "--- a/src/a.ts",
+    "+++ b/src/a.ts",
+    "@@ -1,2 +1,2 @@",
+    "-const a = 1",
+    "+const a = 2",
+  ].join("\n")
+  const compound = (base) => `${base}; git log --oneline -3`
+  const agyOut = `Command exited with code 0.\n\nCommand output:\n${diff}\n`
+  const fixtures = {
+    "claude-code": ["Bash", { command: "git diff" }, { content: diff }],
+    codex: [
+      "shell",
+      { actions: [{ type: "unknown", command: "cd /repo && git diff" }] },
+      { content: diff, exit_code: 0, status: "completed" },
+    ],
+    opencode: ["bash", { command: "cd /repo; git diff" }, { content: diff, metadata: {} }],
+    pi: ["bash", { command: "git diff -- src/a.ts" }, { content: [{ type: "text", text: diff }] }],
+    omp: ["bash", { command: "Set-Location C:\\repo; git diff" }, { content: [{ type: "text", text: diff }], details: {} }],
+    cursor: ["shell", { command: "git diff" }, { status: "success", value: { exitCode: 0, stdout: diff } }],
+    antigravity: ["Bash", { CommandLine: "git diff" }, agyOut],
+    "grok-build": ["execute", { raw: { command: 'cmd /c "git diff"' } }, { status: "completed", raw: { stdout: diff }, content: [] }],
+    muse: ["Bash", { command: "git diff" }, { content: diff, exit_code: 0, status: "completed" }],
+    acp: ["execute", { raw: { command: "git diff" } }, { status: "completed", raw: { stdout: diff }, content: [] }],
+  }
+  assert.deepEqual(Object.keys(fixtures).sort(), Object.keys(PROVIDER_DISPLAY_NAME).sort())
+  for (const [provider, [name, input, output]] of Object.entries(fixtures)) {
+    const tool = call(name, input)
+    assert.deepEqual(toolLine(tool, true), { verb: "Reviewed", detail: "changes", mono: true, kind: "read" }, provider)
+    assert.deepEqual(toolPreview(tool, output, "", false, true), {
+      kind: "text",
+      title: "Changes",
+      text: provider === "antigravity" ? `${diff}\n` : diff,
+      format: "diff",
+    }, provider)
+    const chainedInput = structuredClone(input)
+    if (chainedInput.command) chainedInput.command = compound(chainedInput.command)
+    else if (chainedInput.CommandLine) chainedInput.CommandLine = compound(chainedInput.CommandLine)
+    else if (chainedInput.raw?.command) chainedInput.raw.command = compound(chainedInput.raw.command)
+    else if (chainedInput.actions?.[0]?.command) chainedInput.actions[0].command = compound(chainedInput.actions[0].command)
+    const chained = call(name, chainedInput)
+    assert.equal(toolLine(chained, true).kind, "command", `${provider} compound label`)
+    assert.equal(toolPreview(chained, output, "", false, true).kind, "command", `${provider} compound preview`)
+  }
+  assert.equal(rawToolOutput(agyOut, ""), agyOut)
+  assert.deepEqual(
+    toolPreview(call("Bash", { command: "git diff" }), "Command exited with code 2.\n\nCommand output:\nfatal: bad", "", false, true),
+    { kind: "command", command: "git diff", text: "fatal: bad", exitCode: 2 },
+  )
+})
+
+test("git grep, ls-files, ls-tree, and tree outputs route to native previews or terminal", () => {
+  const grepOut = "\u001b[35msrc/a.ts\u001b[m\u001b[36m:\u001b[m12\u001b[36m:\u001b[mconst foo = 1\nsrc/b.ts:4:export { foo }\n"
+  assert.deepEqual(toolPreview(call("Bash", { command: 'git grep -n "foo"' }), grepOut, "", false, true), {
+    kind: "search",
+    groups: [
+      { path: "src/a.ts", matches: [{ line: 12, text: "const foo = 1" }] },
+      { path: "src/b.ts", matches: [{ line: 4, text: "export { foo }" }] },
+    ],
+  })
+  assert.equal(toolPreview(call("Bash", { command: 'git grep -l "foo"' }), "src/a.ts\nsrc/b.ts\n", "", false, true).kind, "command")
+  assert.equal(toolPreview(call("Bash", { command: 'git grep -n "foo"' }), "fatal: bad revision\n", "", false, true).kind, "command")
+
+  assert.deepEqual(
+    toolPreview(call("Bash", { command: "git ls-files apps/gpuix" }), "apps/gpuix/src/a.ts\napps/gpuix/src/b.ts\n", "", false, true),
+    {
+      kind: "list",
+      entries: [
+        { path: "apps/gpuix/src/a.ts", directory: false },
+        { path: "apps/gpuix/src/b.ts", directory: false },
+      ],
+    },
+  )
+  assert.deepEqual(
+    toolPreview(call("Bash", { command: "git ls-tree --name-only origin/main src/" }), "src/lib/\nsrc/main.ts\n", "", false, true),
+    {
+      kind: "list",
+      entries: [
+        { path: "src/lib", directory: true },
+        { path: "src/main.ts", directory: false },
+      ],
+    },
+  )
+  assert.equal(toolPreview(call("Bash", { command: "git show HEAD:dir" }), "tree HEAD:dir\n\nfoo.ts\n", "", false, true).kind, "command")
+})
+
+test("all registered providers preview git show blob reads as read previews", () => {
+  const source = "pub fn find() -> Option<i32> {\n    None\n}\n"
+  const agyOut = `Command exited with code 0.\n\nCommand output:\n${source}`
+  const fixtures = {
+    "claude-code": ["Bash", { command: "git show origin/main:src/a.rs" }, { content: source }],
+    codex: [
+      "shell",
+      { actions: [{ type: "unknown", command: "cd /repo && git show origin/main:src/a.rs" }] },
+      { content: source, exit_code: 0, status: "completed" },
+    ],
+    opencode: ["bash", { command: "cd /repo; git show origin/main:src/a.rs" }, { content: source, metadata: {} }],
+    pi: ["bash", { command: "git show origin/main:src/a.rs" }, { content: [{ type: "text", text: source }] }],
+    omp: ["bash", { command: "Set-Location C:\\repo; git show origin/main:src/a.rs" }, { content: [{ type: "text", text: source }], details: {} }],
+    cursor: ["shell", { command: "git show origin/main:src/a.rs" }, { status: "success", value: { exitCode: 0, stdout: source } }],
+    antigravity: ["Bash", { CommandLine: "git show origin/main:src/a.rs" }, agyOut],
+    "grok-build": ["execute", { raw: { command: 'cmd /c "git show origin/main:src/a.rs"' } }, { status: "completed", raw: { stdout: source }, content: [] }],
+    muse: ["Bash", { command: "git show origin/main:src/a.rs" }, { content: source, exit_code: 0, status: "completed" }],
+    acp: ["execute", { raw: { command: "git show origin/main:src/a.rs" } }, { status: "completed", raw: { stdout: source }, content: [] }],
+  }
+  assert.deepEqual(Object.keys(fixtures).sort(), Object.keys(PROVIDER_DISPLAY_NAME).sort())
+  for (const [provider, [name, input, output]] of Object.entries(fixtures)) {
+    const tool = call(name, input)
+    assert.equal(toolLine(tool, true).kind, "read", provider)
+    assert.equal(toolLine(tool, true).verb, "Read", provider)
+    assert.deepEqual(toolTarget(tool), { kind: "files", paths: ["src/a.rs"] }, provider)
+    assert.deepEqual(toolPreview(tool, output, "", false, true), {
+      kind: "read",
+      path: "src/a.rs",
+      startLine: 1,
+      text: source,
+    }, provider)
+  }
+})
+
+test("commandOutputWindow preserves short output, drops broken leading lines, and marks truncation", () => {
+  assert.deepEqual(commandOutputWindow("", 100, 32), { text: "", truncated: false })
+  assert.deepEqual(commandOutputWindow("a\nb\n\n", 100, 32), { text: "a\nb", truncated: false })
+
+  const manyLines = Array.from({ length: 40 }, (_, i) => `line-${i}`).join("\n")
+  const byLines = commandOutputWindow(manyLines, 8192, 32)
+  assert.equal(byLines.truncated, true)
+  assert.equal(byLines.text.split("\n").length, 32)
+  assert.equal(byLines.text.split("\n")[0], "line-8")
+  assert.equal(byLines.text.split("\n").at(-1), "line-39")
+
+  const byChars = commandOutputWindow("first-very-long-line\nsecond\nthird", 16, 32)
+  assert.deepEqual(byChars, { text: "second\nthird", truncated: true })
+
+  const singleLong = "z".repeat(100)
+  const hardCut = commandOutputWindow(singleLong, 20, 32)
+  assert.deepEqual(hardCut, { text: "z".repeat(20), truncated: true })
 })

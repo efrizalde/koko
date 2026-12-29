@@ -96,6 +96,7 @@ impl Host {
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
+            next_turn_target: None,
             quoted_from: None,
             comparison_group_id: None,
             read_only: false,
@@ -2144,6 +2145,7 @@ async fn harness_updates_wait_for_turns_and_block_new_sends_during_installation(
         thread.status = status;
         host.state.store.thread_upsert(&thread).unwrap();
         assert!(host.state.orchestrator.idle_harness_for_update(thread.provider.kind).await.unwrap().is_none());
+        assert_eq!(host.state.orchestrator.running_chats(thread.provider.kind).unwrap(), 1);
     }
     thread.status = ThreadStatus::Idle;
     host.state.store.thread_upsert(&thread).unwrap();
@@ -4063,6 +4065,7 @@ async fn project_scoped_token_isolates_rpc_http_and_wildcard_ws_broadcasts() {
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
+            next_turn_target: None,
             quoted_from: None,
             comparison_group_id: None,
             read_only: false,

@@ -127,3 +127,29 @@ test("a step waiting when its thread goes silent or the level drops never speaks
   level = "status";
   assert.equal(a.flushStep("t1"), null);
 });
+
+test("lowering the level mid-turn drops a held message instead of speaking it beside status", () => {
+  let level = "messages";
+  const a = new TurnAnnouncer(() => level);
+  a.handle(message("First finding."), open);
+  level = "status";
+  assert.deepEqual(a.handle(event({ kind: "approval_requested" }), open), ["Needs approval."]);
+  level = "messages";
+  assert.deepEqual(a.handle(event({ kind: "user_input_requested" }), open), ["Needs your input."]);
+});
+
+test("turning spoken status off drops a held message and a waiting step", () => {
+  let level = "messages";
+  const a = new TurnAnnouncer(() => level);
+  a.handle(message("First finding."), open);
+  level = "off";
+  assert.deepEqual(a.handle(event({ kind: "approval_requested" }), open), []);
+  level = "status";
+  assert.deepEqual(a.handle(event({ kind: "approval_requested" }), open), ["Needs approval."]);
+  level = "everything";
+  a.handle(tool("Read", { file_path: "/tmp/a.ts" }), open);
+  level = "off";
+  a.handle(event({ kind: "turn_started" }), open);
+  level = "everything";
+  assert.equal(a.flushStep("t1"), null);
+});

@@ -18,7 +18,6 @@ const now=new Date().toISOString()
 const project={id:'fixture',name:'Fixture',path:scratch,is_git:true,created_at:now,updated_at:now}
 let accounts=[{provider:{kind:'codex',instance:'work'},name:'Work',color:'blue',status:'signed_in',is_default:false,projects:[],identity:{email:'fixture@example.test'}},{provider:{kind:'codex',instance:'default'},name:'CLI account',status:'signed_in',is_default:true,projects:[]}]
 let notes=[{bundle_id:'com.fixture.App',app:'Fixture app',text:'Original hint',updated_at:now}]
-let cursor={sdk_version:'fixture',installed:false,installing:false,signing_in:false,account:'signed_out'}
 const calls:{method:string;params:any}[]=[]
 const server=Bun.serve({port:0,hostname:'127.0.0.1',fetch(req,server){if(server.upgrade(req))return;return new Response('fixture')},websocket:{message(ws,raw){
  const {id,method,params}=JSON.parse(String(raw));calls.push({method,params});let result:any={};let error=''
@@ -26,8 +25,7 @@ const server=Bun.serve({port:0,hostname:'127.0.0.1',fetch(req,server){if(server.
  case 'daemon.info':result={protocol_version:PROTOCOL_VERSION,environment_id:'settings-fixture',version:'1.0.0',hostname:'Fixture',os:'macOS',arch:'arm64',data_dir:scratch};break
  case 'projects.list':result={projects:[project]};break
  case 'threads.list':result={threads:[],activity:[]};break
- // Cursor without its SDK: its Installed agents row carries the install button.
- case 'providers.list':result={providers:[{kind:'cursor',display_name:'Cursor',available:false,binary_path:null,version:null,unavailable_reason:'fixture',supported_permission_modes:['auto'],supports_fork:false,supports_model_switch:true,supports_effort_switch:true,supported_efforts:[],models:[],instances:['default']}]};break
+ case 'providers.list':result={providers:[{kind:'pi',display_name:'pi',available:false,binary_path:null,version:null,unavailable_reason:'fixture',supported_permission_modes:['auto'],supports_fork:false,supports_model_switch:true,supports_effort_switch:true,supported_efforts:[],models:[],instances:['default']}]};break
  case 'settings.get':result=settings;break
  case 'settings.update':settings=params.settings;result=settings;ws.send(JSON.stringify({jsonrpc:'2.0',method:'settings.changed',params:{settings}}));break
  case 'providers.accounts.list':result={accounts:accounts.map(a=>({...a,is_default:(settings.providers.codex?.default_account??'default')===a.provider.instance}))};break
@@ -38,8 +36,6 @@ const server=Bun.serve({port:0,hostname:'127.0.0.1',fetch(req,server){if(server.
  case 'usage.limits':result={providers:[],accounts:[],refreshing:[]};break
  case 'harness_updates.list':result={updates:[]};break
  case 'helper_models.health':result={candidates:[]};break
- case 'cursor.status':result=cursor;break
- case 'cursor.setup':cursor={...cursor,installed:true,signing_in:params.action==='sign_in',account:params.action==='sign_out'?'signed_out':cursor.account};result=cursor;break
  case 'computer.status':case 'computer.setup':result={supported:true,installed:false,enabled:true,signed:false,ready:false,required_version:'1',accessibility:'unknown',screen_recording:'unknown',checks:[]};break
  case 'computer.notes.list':result={notes};break
  case 'computer.notes.set':notes=params.text?[{...notes[0]!,text:params.text}]:[];result={notes};break
@@ -76,10 +72,10 @@ try{
  await click('settings-tab-notifications');assert.match(await a.getByTestId('page-settings').textContent(), /OS notifications require the packaged Koko.app/);assert.equal(await a.getByTestId('settings-notification-access').count(),1)
 // Accounts, Computer use, Integrations and the Add account sheet are checked against a real scratch daemon by `verify9a.ts`.
  if(!process.argv.includes('--about-only')) {
- await click('settings-tab-agents');await click('cursor-install');assert.equal(cursor.installed,true)
- await click('cursor-sign-in');assert.equal(cursor.signing_in,true);await click('cursor-cancel');assert.equal(cursor.signing_in,false)
+ // An agent this machine doesn't have offers its install, and no switch to turn on.
+ await click('settings-tab-agents');await a.getByTestId('agent-install-pi').waitFor({timeoutMs:10000});assert.equal(await a.getByTestId('settings-agent-enabled-pi').count(),0)
  }
  await click('settings-tab-about');await scroll(800);await a.getByTestId('cli-bundled').fill(bundled);await a.getByTestId('cli-target').fill(target);await click('cli-check');await click('cli-install');await a.screenshot({path:`${out}/cli-result-${mode}.png`});for(let i=0;!existsSync(target)&&i<30;i++)await Bun.sleep(100);assert.ok(existsSync(target));await click('cli-install');for(let i=0;existsSync(target)&&i<30;i++)await Bun.sleep(100);assert.ok(!existsSync(target))
  await a.screenshot({path:`${out}/about-${mode}.png`})
- console.log(`PASS ${mode}: ${process.argv.includes('--about-only')?'': 'account edit/default/project/sign-out, app note save, Cursor install/sign-in/cancel, '}CLI temp symlink install/uninstall; mocked RPCs only`)
+ console.log(`PASS ${mode}: ${process.argv.includes('--about-only')?'': 'account edit/default/project/sign-out, app note save, a missing agent, '}CLI temp symlink install/uninstall; mocked RPCs only`)
 }catch(error){await a.screenshot({path:`${out}/settings-failure-${mode}.png`});console.log(await a.getByTestId('page-settings').textContent());throw error}finally{await f.close();server.stop(true);rmSync(scratch,{recursive:true,force:true});for(const {file,before} of artifacts){if(before)writeFileSync(file,before);else rmSync(file,{force:true})}}

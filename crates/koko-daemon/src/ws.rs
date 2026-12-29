@@ -1116,6 +1116,14 @@ impl Drop for VisibilitySlot {
     }
 }
 
+async fn replay_session_progress(state: &AppState, ctx: &ConnectionCtx) {
+    for progress in state.orchestrator.active_session_progress() {
+        if ctx.thread_allowed(state, progress.thread_id).await {
+            let _ = ctx.out.notify(koko_protocol::methods::THREADS_SESSION_PROGRESS_NOTIFICATION, progress).await;
+        }
+    }
+}
+
 async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
     let _slot = ConnectionSlot::claim(&state);
     let ClientSocket { sink, mut stream } = socket;
@@ -1164,6 +1172,7 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
         (ctx.principal.has(Scope::OrchestrationRead) && ctx.principal.allowed_projects.is_none()).then(|| state.network.subscribe_outbox());
     let mut utility = ctx.principal.has(Scope::OrchestrationRead).then(|| state.network.subscribe_utility());
     let mut workspace_progress = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.subscribe_workspace_progress());
+    let mut session_progress = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.subscribe_session_progress());
     let mut spaces = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.subscribe_spaces());
     let mut preview_requests = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.subscribe_preview_requests());
     let mut request_progress = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.requests().subscribe());
@@ -1201,6 +1210,9 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
     let (ping_tx, ping_rx) = mpsc::channel::<()>(1);
     let watchdog = spawn_watchdog(liveness.clone(), LivenessTiming::DEFAULT, ping_tx, closed.clone(), id);
     let mut writer = tokio::spawn(run_writer(sink, out_rx, ping_rx, closed.clone()));
+    if session_progress.is_some() {
+        replay_session_progress(&state, &ctx).await;
+    }
     let mut refused = false;
 
     loop {
@@ -1544,6 +1556,23 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
                     // Progress is transient; the create's result settles it.
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(_) => workspace_progress = None,
+                }
+            }
+            progress = async {
+                match session_progress.as_mut() {
+                    Some(progress) => progress.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match progress {
+                    Ok(progress) => {
+                        if ctx.thread_allowed(&state, progress.thread_id).await {
+                            let _ = ctx.out.notify(koko_protocol::methods::THREADS_SESSION_PROGRESS_NOTIFICATION, progress).await;
+                        }
+                    }
+                    // Progress is transient; the next update or turn end settles it.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(_) => session_progress = None,
                 }
             }
             changed = async {
@@ -2551,6 +2580,106 @@ mod resource_budget_tests {
         assert_eq!(ctx.subs.lock().await.len(), MAX_SUBSCRIPTIONS_PER_CONNECTION);
         ctx.unsubscribe(held.pop().unwrap()).await;
         assert!(ctx.subscribe(None, 0, true, false).await.is_some(), "a freed slot can be taken again");
+    }
+
+    #[tokio::test]
+    async fn replay_session_progress_enforces_allowed_projects() {
+        let dir = crate::network::testutil::TempDir::new("ws-session-progress");
+        let paths = crate::config::Paths::resolve(Some(dir.path().join("data"))).unwrap();
+        let state = AppState::initialize_in_memory(&paths).unwrap();
+        let allowed_dir = dir.path().join("allowed");
+        let blocked_dir = dir.path().join("blocked");
+        std::fs::create_dir_all(&allowed_dir).unwrap();
+        std::fs::create_dir_all(&blocked_dir).unwrap();
+        let allowed = state.orchestrator.add_project(allowed_dir.to_string_lossy().into_owned(), Some("allowed".into()), None).unwrap();
+        let blocked = state.orchestrator.add_project(blocked_dir.to_string_lossy().into_owned(), Some("blocked".into()), None).unwrap();
+        let make_thread = |project: &Project| {
+            let now = chrono::Utc::now();
+            let thread = Thread {
+                roots: Vec::new(),
+                id: Uuid::now_v7(),
+                project_id: project.id,
+                title: "Test".into(),
+                provider: ProviderInstance::default_for(ProviderKind::Antigravity),
+                model: None,
+                effort: None,
+                permission_mode: PermissionMode::Supervised,
+                status: ThreadStatus::Running,
+                worktree: None,
+                cwd: project.path.clone(),
+                provider_session_id: Some("sess".into()),
+                pinned: false,
+                created_at: now,
+                updated_at: now,
+                last_seq: 0,
+                parent_thread_id: None,
+                coordinator_project_id: None,
+                origin: None,
+                inbound: None,
+                moved: None,
+                older_at: None,
+                keep_out_of_older: false,
+                snoozed_until: None,
+                snoozed_indefinitely: false,
+                snooze_woke_at: None,
+                last_turn_attention: None,
+                recap: None,
+                problem: None,
+                archived_with: None,
+                diff_layout: None,
+                interaction_mode: Default::default(),
+                branch: None,
+                tags: Vec::new(),
+                latest_reply_preview: None,
+                quoted_from: None,
+                comparison_group_id: None,
+                read_only: false,
+                subagent: None,
+                delegation: None,
+                members: Vec::new(),
+                forked_from: None,
+            };
+            state.store.thread_upsert(&thread).unwrap();
+            thread
+        };
+        let allowed_thread = make_thread(&allowed);
+        let blocked_thread = make_thread(&blocked);
+        state.orchestrator.begin_session_startup(&allowed_thread, Uuid::now_v7(), koko_protocol::methods::SessionStartupPhase::Waking);
+        state.orchestrator.begin_session_startup(&blocked_thread, Uuid::now_v7(), koko_protocol::methods::SessionStartupPhase::Starting);
+
+        let (sender, mut receiver) = mpsc::channel(16);
+        let ctx = ConnectionCtx {
+            id: Uuid::now_v7(),
+            principal: Principal {
+                token_id: Uuid::nil(),
+                label: "scoped".into(),
+                scopes: vec![Scope::OrchestrationRead],
+                kind: PrincipalKind::Device,
+                role: None,
+                expires_at: None,
+                allowed_machines: None,
+                allowed_projects: Some(vec![allowed.id.to_string()]),
+            },
+            heads: Arc::new(SubscribeHeads::default()),
+            delivery: Mutex::new(()),
+            subs: Mutex::new(HashMap::new()),
+            thread_projects: Mutex::new(HashMap::new()),
+            terminal_subs: Mutex::new(HashMap::new()),
+            terminal_activity: AtomicBool::new(true),
+            out: Outbox {
+                sender,
+                budget: Arc::new(tokio::sync::Semaphore::new(OUTBOX_BYTES)),
+                closed: tokio_util::sync::CancellationToken::new(),
+            },
+        };
+
+        replay_session_progress(&state, &ctx).await;
+        let frame = receiver.try_recv().expect("allowed thread startup should be replayed");
+        let parsed: serde_json::Value = serde_json::from_str(&frame.text).unwrap();
+        assert_eq!(parsed["method"], koko_protocol::methods::THREADS_SESSION_PROGRESS_NOTIFICATION);
+        assert_eq!(parsed["params"]["thread_id"], allowed_thread.id.to_string());
+        assert_eq!(parsed["params"]["phase"], "waking");
+        assert!(receiver.try_recv().is_err(), "disallowed project startup must not be replayed");
     }
 
     #[test]

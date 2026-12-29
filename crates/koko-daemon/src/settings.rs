@@ -505,10 +505,18 @@ pub fn diagnose_settings(path: &Path) -> SettingsDiagnosis {
     }
 }
 
+/// Settings text without a leading UTF-8 byte order mark. Windows editors add one when a person
+/// saves a hand-edited file, and the JSON parser rejects it, so a valid file would refuse to
+/// load and push the user toward a reset. The next save writes the file without the mark.
+fn without_byte_order_mark(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 /// Parse and validate settings text. On success returns the settings (network values normalized)
 /// and any unknown top-level entries, which are kept as written for forward compatibility but
 /// worth a warning, since a typo looks the same.
 fn parse_and_validate(path: &Path, text: &str) -> std::result::Result<(Settings, serde_json::Map<String, Value>), Box<SettingsDiagnosis>> {
+    let text = without_byte_order_mark(text);
     let rejected = |kind, field, line, column, reason, detail, unknown_keys| {
         Box::new(SettingsDiagnosis {
             path: path.display().to_string(),
@@ -710,7 +718,7 @@ fn set_aside_unreadable_accounts(path: &Path, text: String) -> String {
 /// unknown provider entry is kept whole under `settings`, with its reason under `problems`.
 /// Changes nothing on disk.
 fn split_unreadable_accounts(path: &Path, text: &str) -> Option<(String, serde_json::Map<String, Value>)> {
-    let mut document = serde_json::from_str::<Value>(text).ok()?;
+    let mut document = serde_json::from_str::<Value>(without_byte_order_mark(text)).ok()?;
     let providers = document.get_mut("providers").and_then(Value::as_object_mut)?;
     let mut aside = serde_json::Map::new();
     let names: Vec<String> = providers.keys().cloned().collect();
@@ -781,7 +789,10 @@ fn split_unreadable_accounts(path: &Path, text: &str) -> Option<(String, serde_j
 /// id, and a newer unknown provider entry replaces the older one whole.
 fn keep_unreadable_accounts(file: &Path, aside: serde_json::Map<String, Value>) -> Result<()> {
     let mut kept = match std::fs::read_to_string(file) {
-        Ok(text) => serde_json::from_str::<Value>(&text).ok().and_then(|value| value.as_object().cloned()).unwrap_or_default(),
+        Ok(text) => serde_json::from_str::<Value>(without_byte_order_mark(&text))
+            .ok()
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_default(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
         Err(error) => return Err(error.into()),
     };
@@ -1391,6 +1402,27 @@ mod diagnosis_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A settings file saved by a Windows editor carries a byte order mark. It is still the
+    /// same settings, so diagnosis and startup accept it, including the set-aside pass for an
+    /// entry this version cannot read.
+    #[test]
+    fn a_byte_order_mark_does_not_reject_the_settings_file() {
+        let text = format!("\u{feff}{}", serde_json::to_string_pretty(&default_json()).unwrap());
+        let (dir, path) = temp_settings(&text);
+        assert_eq!(diagnose_settings(&path).status, SettingsStatus::Healthy);
+        assert_eq!(SettingsStore::load(&path).unwrap().get(), Settings::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let mut json = default_json();
+        json["providers"] = serde_json::json!({ "future-harness": { "accounts": {}, "model": "future-model" } });
+        let text = format!("\u{feff}{}", serde_json::to_string_pretty(&json).unwrap());
+        let (dir, path) = temp_settings(&text);
+        assert_eq!(diagnose_settings(&path).status, SettingsStatus::Healthy);
+        assert!(SettingsStore::load(&path).is_ok(), "the unknown entry is set aside, mark or not");
+        assert!(unreadable_accounts_path(&path).exists(), "the set-aside copy was kept");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn backup_and_reset_preserves_the_rejected_bytes_and_starts_on_defaults() {
         let rejected = "{\n  \"network\": {\n    \"port\": 4173,\n  }\n}";
@@ -1487,6 +1519,34 @@ mod diagnosis_tests {
         SettingsStore::load(&path).unwrap();
         let again: Value = serde_json::from_str(&std::fs::read_to_string(&aside).unwrap()).unwrap();
         assert_eq!(again["acp"]["accounts"].as_object().unwrap().len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// #422: a hand-registered record that only lacks the audit fields (where the program came
+    /// from, registry id and version) loads as a local command. It is not set aside, and a
+    /// truly unreadable record beside it still does not take the rest down.
+    #[test]
+    fn a_record_missing_only_audit_fields_loads_as_a_local_command() {
+        let good_dir = std::env::temp_dir().join("koko-good-agent");
+        let mut json = default_json();
+        json["providers"] = serde_json::json!({
+            "acp": {
+                "accounts": {
+                    "hand": { "name": "Hand", "directory": good_dir, "acp": { "program": "goose" } },
+                    "broken": { "name": "Old", "directory": good_dir, "acp": { "args": ["--x"] } }
+                }
+            }
+        });
+        let (dir, path) = temp_settings(&serde_json::to_string_pretty(&json).unwrap());
+        let store = SettingsStore::load(&path).unwrap();
+        let acp = store.get().providers[&koko_protocol::ProviderKind::Acp].clone();
+        assert_eq!(acp.accounts.keys().collect::<Vec<_>>(), ["hand"]);
+        let agent = acp.accounts["hand"].acp.as_ref().unwrap();
+        assert_eq!(agent.source, koko_protocol::AcpAgentSource::Local);
+        assert_eq!(agent.registry_id, None);
+        assert_eq!(agent.version, None);
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(unreadable_accounts_path(&path)).unwrap()).unwrap();
+        assert_eq!(kept["acp"]["accounts"].as_object().unwrap().keys().collect::<Vec<_>>(), ["broken"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

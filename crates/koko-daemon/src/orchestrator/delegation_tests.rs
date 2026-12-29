@@ -2215,3 +2215,80 @@ async fn retrying_a_delegate_after_a_cancelled_worktree_create_reuses_the_identi
     assert_eq!(retry["task_id"], result["task_id"]);
     assert_eq!(t.fixture.store.delegation_children(t.parent.id).unwrap().len(), 1, "a further retry is the same child");
 }
+
+
+#[test]
+fn limit_signals_name_their_retry_time() {
+    let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    let at = |text: &str| super::delegation::limit_retry_at(text, now).map(|at| at.timestamp() - now.timestamp());
+    assert_eq!(at("API Error: 429 rate_limit_error, retry after 60 seconds"), Some(60));
+    assert_eq!(at("The API is overloaded. Retrying in 13 s (attempt 3 of 10)."), Some(13));
+    assert_eq!(at("You've hit your usage limit, resets in 2 hours"), Some(7200));
+    assert_eq!(at("quota exhausted, try again in 5 minutes"), Some(300));
+    assert_eq!(at("Error 429 RESOURCE_EXHAUSTED retryDelay:42s"), Some(42));
+    assert_eq!(at("Error 429 quotaResetDelay:1h30m"), Some(5400));
+    assert_eq!(
+        super::delegation::limit_retry_at("rate limit will reset at 2027-01-15T12:30:00Z", now).map(|at| at.to_rfc3339()),
+        Some("2027-01-15T12:30:00+00:00".to_string())
+    );
+    assert_eq!(at("usage limit reached, no time named"), None);
+    assert!(super::delegation::is_limit_signal("API overloaded, retrying", None));
+    assert!(!super::delegation::is_limit_signal("the parser failed", None));
+}
+
+#[tokio::test]
+async fn a_limit_pause_holds_delegate_launches_but_not_other_providers() {
+    let t = Delegating::new().await;
+    // The parent's own account and model are paused, as a limit signal
+    // from another turn would leave them.
+    t.fixture.orchestrator.pause_delegate_launches_for_test(
+        &t.parent.provider,
+        t.parent.model.as_deref(),
+        chrono::Utc::now() + chrono::TimeDelta::milliseconds(600),
+    );
+    let held = t.delegate(json!({"task": "held job"})).await;
+    assert_eq!(held["status"], "running", "the child exists while it waits: {held}");
+    let child = t.delegation(&held["task_id"]);
+    // It says why it waits, in its own thread, and has not started.
+    let notices: Vec<String> = t
+        .fixture
+        .store
+        .events_for_thread(child.id)
+        .unwrap()
+        .into_iter()
+        .filter_map(|event| match event.payload {
+            EventPayload::ProviderNotice { text, .. } => Some(text),
+            _ => None,
+        })
+        .collect();
+    assert!(notices.iter().any(|text| text.contains("Waiting to start")), "{notices:?}");
+    let spawned = t.spawned.lock().unwrap().clone();
+    for agent in spawned {
+        assert!(!agent.transcript().await.contains("held job"), "the held brief was sent early");
+    }
+    // Another provider is not stalled by this pause.
+    let other = t.delegate(json!({"task": "other provider job", "provider": "codex"})).await;
+    assert_eq!(other["status"], "running");
+    t.agent("other provider job").await;
+    // Once the pause lifts the held delegate starts on its own.
+    t.agent("held job").await;
+}
+
+#[tokio::test]
+async fn a_waiting_delegate_can_be_cancelled_before_it_starts() {
+    let t = Delegating::new().await;
+    t.fixture.orchestrator.pause_delegate_launches_for_test(
+        &t.parent.provider,
+        t.parent.model.as_deref(),
+        chrono::Utc::now() + chrono::TimeDelta::seconds(3600),
+    );
+    let held = t.delegate(json!({"task": "never starts"})).await;
+    let cancelled = t.tool("koko_agent_cancel", json!({"task_id": held["task_id"]})).await.unwrap();
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(t.delegation(&held["task_id"]).delegation.unwrap().status, DelegationStatus::Cancelled);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let spawned = t.spawned.lock().unwrap().clone();
+    for agent in spawned {
+        assert!(!agent.transcript().await.contains("never starts"), "a cancelled waiting delegate started");
+    }
+}

@@ -47,6 +47,7 @@ export const A = {
   forkHere: glyph('git-fork'),
   lineage: glyph('hierarchy'),
   panelLineage: glyph('flowchart-01'),
+  panelSwarm: glyph('grid-table'),
   removeWorktree: glyph('trash'),
   mergeBranch: glyph('git-compare-arrows'),
   sideChat: glyph('bubble-chat-add'),
@@ -178,7 +179,8 @@ export const A = {
   attachImageAnswer: glyph('image-add-01'),
   openFolderEnv: glyph('folder-01'),
   openRepositoryEnv: glyph('repository'),
-  threadDetails: glyph('sidebar-right'),
+  // Match the Line sidebar outline, with the divider across the bottom third.
+  threadDetails: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 15H21"/></svg>',
   windowCapture: glyph('camera-01'),
   shareInSchedules: glyph('share-01'),
   showFileExplorer: glyph('list-tree'),

@@ -1,14 +1,17 @@
 import { router, useLocalSearchParams } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { View } from "react-native";
+import { supportsProjectClone } from "../../../packages/koko-client/src/projectClone";
 import { promptLinkFromParams, promptLinkRepoRemote } from "../../../packages/koko-client/src/promptLinks";
 import { NATIVE_PROVIDER_KINDS, type ProviderKind } from "../../../packages/koko-client/src/types";
 import { beginFreeChat, getDraft, seedComposerText, setDraft } from "../src/state/draft";
 import { supportsWorktree } from "../src/state/groups";
+import { machineClient } from "../src/state/machineRequests";
 import { isFreeChatProject } from "../src/state/protocol";
 import {
   findPromptProject,
   projectSwitchPatch,
+  promptLinkCloneAddress,
   promptLinkToast,
   promptLinkWaits,
   providerSwitchPatch,
@@ -79,7 +82,20 @@ export default function PromptLinkRoute() {
     // Seeding prepends, so words already drafted stay. Nothing sends.
     seedComposerText("new", link.pullRequest ? `${link.text}\n\nPull request: ${link.pullRequest}` : link.text);
     const toast = promptLinkToast(project ? undefined : namedRepo, link.removedInvisible);
-    if (toast) showToast(toast);
+    // A missing repo the link named by address gets one offer: open the
+    // clone form prefilled for review. The draft above already opened
+    // without it, so ignoring the offer continues as before, and
+    // nothing clones until Clone is pressed there.
+    const cloneAddress = project ? undefined : promptLinkCloneAddress(namedRepo);
+    const offerClone = cloneAddress && supportsProjectClone(machineClient(undefined)?.info?.features);
+    if (toast)
+      showToast(
+        toast,
+        offerClone
+          ? { title: "Clone", onPress: () => router.push({ pathname: "/add-project", params: { clone: cloneAddress } }) }
+          : undefined,
+        offerClone ? 8000 : 4000,
+      );
     router.replace("/new-thread");
   }, [params, projects, projectsLoaded, spaces, waited]);
 

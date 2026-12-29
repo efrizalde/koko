@@ -1,0 +1,69 @@
+---
+source: crates/koko-protocol/tests/schema_snapshot.rs
+expression: schema_for!(ThreadsSessionProgress)
+---
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ThreadsSessionProgress",
+  "description": "Params of the transient `threads.session_progress` notification, sent while\na turn starts a fresh provider session or wakes a released one. Not an event;\nclients keep only the newest value per thread and clear it on `finished`.",
+  "type": "object",
+  "properties": {
+    "thread_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "turn_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "provider": {
+      "$ref": "#/$defs/ProviderKind"
+    },
+    "provider_name": {
+      "description": "Configured name for a custom ACP agent (`provider == acp`); absent for built-ins.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "phase": {
+      "$ref": "#/$defs/SessionStartupPhase"
+    },
+    "finished": {
+      "description": "Startup ended (provider ready, failed, or cancelled): clear this thread's startup state.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "thread_id",
+    "turn_id",
+    "provider",
+    "phase"
+  ],
+  "$defs": {
+    "ProviderKind": {
+      "description": "Coding agent backends the daemon can drive. Each has its own native driver.",
+      "type": "string",
+      "enum": [
+        "claude-code",
+        "codex",
+        "opencode",
+        "pi",
+        "omp",
+        "cursor",
+        "antigravity",
+        "grok-build",
+        "muse",
+        "acp"
+      ]
+    },
+    "SessionStartupPhase": {
+      "description": "Whether the daemon is starting a fresh provider process or waking a saved one.",
+      "type": "string",
+      "enum": [
+        "starting",
+        "waking"
+      ]
+    }
+  }
+}

@@ -277,7 +277,6 @@ pub(crate) fn link_for_test(root: &Path, unpacked: &Path) {
     use std::os::unix::fs::symlink;
     #[cfg(windows)]
     use std::os::windows::fs::symlink_dir as symlink;
-
     symlink(unpacked, version.join(format!("chrome-headless-shell-{platform}"))).expect("a link to the browser");
 }
 

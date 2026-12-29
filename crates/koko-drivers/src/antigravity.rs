@@ -25,6 +25,7 @@ mod edit_location;
 mod login;
 mod stream;
 mod subagents;
+pub mod swarm;
 pub(crate) mod tools;
 mod usage;
 

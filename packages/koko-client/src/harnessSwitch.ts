@@ -70,6 +70,26 @@ export function pendingNextTurn(
   return state.pending_next_turn ? state.target : null;
 }
 
+/**
+ * The thread list's pending line (#496): "Next: <model>" while a manual
+ * next-turn pick is stored, so a listed thread shows where its next message
+ * goes beside what it runs now. Only the changed part names itself: another
+ * harness by name, else the model, else the effort, else the account. Null
+ * when nothing is pending, and once the thread already runs the pick (the
+ * send that consumed it), so a kept list value never outlives its send.
+ */
+export function nextTurnListLabel(
+  thread: Pick<Thread, "provider" | "model" | "effort" | "next_turn_target">,
+): string | null {
+  const target = thread.next_turn_target;
+  if (!target) return null;
+  if (target.provider.kind !== thread.provider.kind) return `Next: ${providerName(target.provider.kind)}`;
+  if ((target.model ?? null) !== (thread.model ?? null)) return target.model ? `Next: ${target.model}` : null;
+  if ((target.effort ?? null) !== (thread.effort ?? null)) return target.effort ? `Next: ${target.effort} effort` : null;
+  if (target.provider.instance !== thread.provider.instance) return "Next: another account";
+  return null;
+}
+
 /** Turns ids into the words the client's pickers use. */
 export interface PickNames {
   account: (provider: ProviderInstance) => string;

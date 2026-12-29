@@ -1,18 +1,58 @@
 import { stripAnsi } from "./terminalText.ts"
+import { gitShowBlobPath, gitSubcommandArgs, meaningfulCommandTokens, singleShellCommand, stripCommandWrappers } from "./toolActivity.ts"
 import type { JsonValue } from "./types.ts"
 import type { CommandPreview } from "./toolPreviewTypes.ts"
 
+const HUNK_HEADER = /^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/
+const ERROR_PREFIX = /^(?:fatal|error):/i
+
+function looksLikeUnifiedDiff(text: string): boolean {
+  const lines = text.split("\n")
+  let firstDiff = -1
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!
+    if (
+      line.startsWith("diff --git ") ||
+      HUNK_HEADER.test(line) ||
+      (line.startsWith("--- ") && lines[i + 1]?.startsWith("+++ "))
+    ) {
+      firstDiff = i
+      break
+    }
+  }
+  if (firstDiff < 0) return false
+  for (let i = 0; i < firstDiff; i += 1) {
+    if (ERROR_PREFIX.test(lines[i]!)) return false
+  }
+  return true
+}
+
 export function commandPreview(command: string, text: string, _output: JsonValue | null): CommandPreview | null {
   // Shell composition makes it impossible to associate the output with one command.
-  if (/[;&|\n`<>]/.test(command) || /\$\(/.test(command)) return null
+  const single = singleShellCommand(command)
+  if (!single) return null
   const clean = stripAnsi(text)
   const lines = clean.split("\n")
-  const git = command
-    .trim()
-    .match(/^git\s+(?:(?:-C\s+(?:"[^"]*"|'[^']*'|\S+)|--git-dir(?:=|\s+)\S+|--work-tree(?:=|\s+)\S+)\s+)*(status|log)(?:\s|$)/)
-  if (git) {
-    if (lines.some((line) => /^(?:fatal|error):/i.test(line))) return null
-    if (git[1] === "status") {
+  const tokens = meaningfulCommandTokens(single)
+  const git = gitSubcommandArgs(tokens)
+  if (git?.subcommand === "show") {
+    const blob = gitShowBlobPath(git.args)
+    if (blob) {
+      const normalized = clean.replace(/\r\n/g, "\n")
+      if (!normalized.trim() || ERROR_PREFIX.test(normalized.trimStart()) || /^tree\s+[^\n]+\n\n/.test(normalized)) {
+        return null
+      }
+      return { kind: "read", path: blob, startLine: 1, text: normalized }
+    }
+  }
+  if (git?.subcommand === "diff" || git?.subcommand === "show") {
+    const normalized = clean.replace(/\r\n/g, "\n")
+    if (!looksLikeUnifiedDiff(normalized)) return null
+    return { kind: "text", title: git.subcommand === "show" ? "Commit" : "Changes", text: normalized, format: "diff" }
+  }
+  if (git?.subcommand === "status" || git?.subcommand === "log") {
+    if (lines.some((line) => ERROR_PREFIX.test(line))) return null
+    if (git.subcommand === "status") {
       const files: { path: string; status: string; oldPath?: string }[] = []
       let branch: string | undefined
       let recognized = false,
@@ -63,9 +103,10 @@ export function commandPreview(command: string, text: string, _output: JsonValue
     }
     return commits.length ? { kind: "gitLog", commits } : null
   }
+  const unwrapped = stripCommandWrappers(single).trim()
   if (
     !/^(?:cargo\s+(?:nextest\s+run|test)|bun\s+test|pytest|(?:npx\s+)?(?:vitest|jest)|node\s+(?:\S+\s+)*--test|(?:npm|pnpm|yarn)\s+(?:run\s+)?test)(?:\s|$)/i.test(
-      command.trim(),
+      unwrapped,
     )
   )
     return null

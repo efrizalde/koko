@@ -171,6 +171,7 @@ fn threads_list(state: &AppState, principal: &crate::auth::Principal, p: Threads
         pending_child_request: child_pending.get(id).copied(),
     }));
     state.store.fill_reply_previews(&mut threads).map_err(internal)?;
+    state.orchestrator.fill_next_turn_targets(&mut threads);
     let mut archived = if p.parent_thread_id.is_none() && !p.include_archived {
         state
             .store

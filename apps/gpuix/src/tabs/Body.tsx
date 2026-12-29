@@ -24,6 +24,7 @@ import { DiffPane } from '../dock/Diff.tsx'
 import { PdfAttachmentTab } from '../dock/PdfPreview.tsx'
 import { ReviewPane } from '../dock/Review.tsx'
 import { RecapPane } from '../recap/RecapPane.tsx'
+import { SwarmCanvasTab } from '../dock/SwarmCanvas.tsx'
 import { ArtifactTab } from '../dock/Artifacts.tsx'
 import { Screen } from '../terminal/Terminal.tsx'
 import { clientFor, useMachines } from '../machines/index.ts'
@@ -110,6 +111,7 @@ function TabBody({ leafId, threadId, tab, children }: { leafId: string; threadId
     case 'preview': return <PreviewPane threadId={threadId} />
     case 'review': return thread ? <Measured>{(width) => <ReviewPane thread={thread} width={width} />}</Measured> : <LoadingLines />
     case 'recap': return <RecapPane threadId={threadId} />
+    case 'swarm': return <Measured>{(width) => <SwarmCanvasTab threadId={threadId} width={width} />}</Measured>
     case 'pr': return <PrTab projectId={tab.projectId} number={tab.number} repo={tab.repo} viewKey={`${threadId}:${tabKey(tab)}`} onClose={() => closeTabAction(leafId, tabKey(tab))} />
     case 'note': return <Measured>{(width) => <NoteEditor key={tab.id} id={tab.id} width={width} onClose={() => closeTabAction(leafId, tabKey(tab))} />}</Measured>
     case 'task': return <TaskTab id={tab.id} onClose={() => closeTabAction(leafId, tabKey(tab))} />

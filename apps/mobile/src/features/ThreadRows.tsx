@@ -36,6 +36,7 @@ import { archiveThread, threadMenuItems, togglePinThread } from "./threadActions
 import { isSnoozed, wakeLabel } from "../../../../packages/koko-client/src/snooze";
 import { THREAD_PROBLEM_LABEL, threadHasProblem } from "../../../../packages/koko-client/src/threadProblem";
 import { threadMachineWord } from "../state/threadMachineModel";
+import { nextTurnListLabel } from "../../../../packages/koko-client/src/harnessSwitch";
 import { sameThreadRowShown, threadRowShown } from "../state/threadRowEquality";
 
 const untitled = (thread: Thread) => thread.title.trim() || "Untitled thread";
@@ -394,6 +395,9 @@ function ThreadListRowView({
     const parts = withProject ? [ctx.projectName(thread), agent] : [agent];
     const compare = ctx.compareLabel?.(thread);
     if (compare) parts.push(compare);
+    // A pending next-turn pick (#496) beside the agent it will replace.
+    const nextTurn = nextTurnListLabel(thread);
+    if (nextTurn) parts.push(nextTurn);
     // A thread another machine started by a fork or a delegation says where it came from.
     const from = originLabel(thread);
     if (from) parts.push(from);
