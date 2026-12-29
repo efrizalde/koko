@@ -29,7 +29,7 @@ import { onWindowKeyDown } from '../nav/keys.ts'
 // Evidence only: a picture behind the window, so whole-window glass has something to frost (`shots.ts` sets it).
 const WALLPAPER = process.env.FIXTURE_WALLPAPER
 const at = '2026-10-15T06:00:00Z'
-let mode = 'secret', sequence = 0
+let mode = process.env.FIXTURE_MODE ?? 'secret', sequence = 0
 let nativeMessages: SubagentMessage[] = []
 let deleted = false
 let responded = '', queued = ''
@@ -56,6 +56,9 @@ const approval = (): ApprovalRequest | null => {
   if (mode === 'plan') return { ...base, tool_name: 'ExitPlanMode', input: { plan: PLAN } } as ApprovalRequest
   if (mode === 'plan-read') return { ...base, tool_name: 'Read', summary: 'read: src/date.ts', input: { file_path: '/tmp/fixture/src/date.ts', koko_plan_read_once: true }, suggestions: [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: 'Read', ruleContent: 'src/**' }] }] } as ApprovalRequest
   if (mode === 'connector') return { ...base, tool_name: 'mcp_elicitation', input: { serverName: 'Linear', message: 'Allow Linear to create an issue?', _meta: { codex_approval_kind: 'mcp_tool_call', connector_name: 'Linear', subtitle: 'Linear receives the title and description.', persist: ['session', 'always'] } } } as ApprovalRequest
+  if (mode === 'browser') return { ...base, tool_name: 'koko_browser_use', input: { ask: 'site', site: 'greenleaf.example' } } as ApprovalRequest
+  if (mode === 'browser-act') return { ...base, tool_name: 'koko_browser_use', input: { ask: 'act', site: 'greenleaf.example', action: 'Press “Delete address”' } } as ApprovalRequest
+  if (mode === 'browser-hand-over') return { ...base, tool_name: 'koko_browser_use', input: { ask: 'hand_over', action: 'Sign in to your Greenleaf account' } } as ApprovalRequest
   if (mode === 'computer') return { ...base, tool_name: 'koko_computer_use', input: { app: 'Safari', mode: 'background' } } as ApprovalRequest
   if (mode === 'computer-fg') return { ...base, tool_name: 'koko_computer_use', input: { app: 'Safari', mode: 'foreground' } } as ApprovalRequest
   if (mode === 'note') return { ...base, summary: 'Create the task “Show the full chained command”', tool_name: 'koko_notes_tasks', input: { action: 'create_task', title: 'Show the full chained command', priority: 2, priority_label: 'High', criteria: 3, preview: 'The approval card summarises a && b to its first segment, so people approve commands they never saw.\n- [ ] Every segment of a chain is visible before approval\n- [ ] Long commands clamp at six lines with a way to expand\n- [ ] Covered in the request parity fixture' } } as ApprovalRequest
@@ -139,7 +142,7 @@ function Fixture() {
   if (page === 'tasks') return <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', backgroundColor: t.surface }}><Button testId="fixture-back" onClick={() => setNav({ page: 'home' })}>Back</Button><TasksPage /></div>
   return <div testId="fixture-ready" style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', position: 'relative', backgroundColor: WALLPAPER ? 'rgba(0, 0, 0, 0)' : t.surface }}>
     {WALLPAPER && <img src={WALLPAPER} alt="" objectFit="cover" style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' }} />}
-    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: 18 }}>{['secret', 'approval', 'command', 'long', 'edit', 'plan', 'plan-read', 'connector', 'computer', 'computer-fg', 'note', 'grant', 'question', 'question-multi', 'queue', 'sending', 'codex-command', 'codex-edit', 'acp-edit', 'acp-delete', 'acp-move', 'acp-command', 'activity', 'permissions', 'limit', 'brief', 'settings', 'merge', 'native-live', 'native-failed', 'readonly', 'details', 'item', 'task-item', 'task-chip'].map(name => <Button key={name} testId={`fixture-${name}`} variant={selected === name ? 'secondary' : 'ghost'} onClick={() => { choose(name); show(name) }}>{name}</Button>)}</div>
+    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, padding: 18 }}>{['secret', 'approval', 'command', 'long', 'edit', 'plan', 'plan-read', 'connector', 'computer', 'computer-fg', 'browser', 'browser-act', 'browser-hand-over', 'note', 'grant', 'question', 'question-multi', 'queue', 'sending', 'codex-command', 'codex-edit', 'acp-edit', 'acp-delete', 'acp-move', 'acp-command', 'activity', 'permissions', 'limit', 'brief', 'settings', 'merge', 'native-live', 'native-failed', 'readonly', 'details', 'item', 'task-item', 'task-chip'].map(name => <Button key={name} testId={`fixture-${name}`} variant={selected === name ? 'secondary' : 'ghost'} onClick={() => { choose(name); show(name) }}>{name}</Button>)}</div>
     <div style={{ flexGrow: 1 }} />
     {[...new Set(calls)].map(method => <div key={method} testId={`rpc-${method}`} style={{ width: 1, height: 1 }} />)}
     {responded && <div testId={`responded-${responded}`} style={{ width: 1, height: 1 }} />}

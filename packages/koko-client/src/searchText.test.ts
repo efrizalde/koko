@@ -39,6 +39,12 @@ test("accent folding and exact-accent preference survive word matching", () => {
   expect(searchTextMatch("notes on cafe", "café notes")).not.toBeNull();
 });
 
+test("a typed Greek final sigma matches a capital sigma", () => {
+  expect(searchTextMatch("ΟΔΟΣ notes", "οδος")).not.toBeNull();
+  expect(searchTextMatch("οδος notes", "ΟΔΟΣ")).not.toBeNull();
+  expect(foldSearchText("ΟΔΟΣ")).toBe(foldSearchText("οδος"));
+});
+
 test("a pre-folded candidate matches separate words in any order", () => {
   const match = (name: string, query: string) =>
     matchFoldedSearchText(foldSearchText(name), name.normalize("NFC").toLowerCase(), prepareSearchQuery(query));

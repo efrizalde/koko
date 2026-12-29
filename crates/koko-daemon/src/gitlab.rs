@@ -91,13 +91,13 @@ impl Remote {
         }
         let (host, project_path): (String, String) = if let Some(rest) = raw.strip_prefix("git@") {
             let (host, path) = rest.split_once(':')?;
-            (host.to_owned(), path.trim_start_matches('/').trim_end_matches(".git").to_owned())
+            (host.to_owned(), crate::forge::without_git_suffix(path.trim_start_matches('/')).to_owned())
         } else if let Some(rest) = raw.strip_prefix("ssh://") {
             let url = Url::parse(&format!("ssh://{rest}")).ok()?;
             if url.username() != "git" || url.password().is_some() {
                 return None;
             }
-            (url.host_str()?.to_owned(), url.path().trim_start_matches('/').trim_end_matches(".git").to_owned())
+            (url.host_str()?.to_owned(), crate::forge::without_git_suffix(url.path().trim_start_matches('/')).to_owned())
         } else {
             let url = Url::parse(raw).ok()?;
             if url.scheme() != "https" || url.password().is_some() {
@@ -105,7 +105,7 @@ impl Remote {
             }
             (
                 url[url::Position::BeforeHost..url::Position::AfterPort].to_owned(),
-                url.path().trim_start_matches('/').trim_end_matches(".git").to_owned(),
+                crate::forge::without_git_suffix(url.path().trim_start_matches('/')).to_owned(),
             )
         };
         let host = host.trim_end_matches('.').to_ascii_lowercase();
@@ -1559,6 +1559,9 @@ mod tests {
         assert_eq!(https.host, "gitlab.example.com");
         assert_eq!(https.project_path, "platform/tools/koko");
         assert_eq!(https.project_id(), "platform%2Ftools%2Fkoko");
+        // A project named with the suffix itself keeps it: only the clone suffix comes off.
+        let named = Remote::parse("git@gitlab.example.com:platform/tools/koko.git.git").unwrap();
+        assert_eq!(named.project_path, "platform/tools/koko.git");
     }
 
     #[test]

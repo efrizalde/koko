@@ -9,6 +9,7 @@
 export const READ_METHODS: readonly string[] = [
   "access.exposure.get", "access.pairing.status", "access.tokens.list", "accounts.offers",
   "acp.agents.list", "acp.registry.icons", "acp.registry.list", "approvals.list",
+  "browser.frame", "browser.status",
   "clipboard.get", "clipboard.status", "computer.frame", "computer.notes.list",
   "computer.status", "coordinator.get", "cursor.status", "daemon.activity",
   "daemon.info", "daemon_update.check", "daemon_update.status", "diagnostics.unrecognized",
@@ -45,7 +46,7 @@ export const READ_METHODS: readonly string[] = [
  * replay would be stale, and step-up confirmation. */
 export const NON_LEDGERED_METHODS: readonly string[] = [
   "access.step_up.confirm", "access.step_up.request", "app_updater.attach", "app_updater.report",
-  "clipboard.set", "daemon.drain", "daemon.drain_cancel", "daemon.shutdown",
+  "browser.command", "browser.input", "clipboard.set", "daemon.drain", "daemon.drain_cancel", "daemon.shutdown",
   "daemon_update.run", "events.subscribe", "events.unsubscribe", "git.push_cancel", "network.relay_page.close",
   "ports.forward", "ports.keep", "ports.stop", "previews.close",
   "previews.open", "previews.server.open", "terminals.activity.set", "terminals.input",

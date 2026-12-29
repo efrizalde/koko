@@ -47,6 +47,7 @@ export type InlineTokenKind =
   | "skill"
   | "plugin"
   | "computer"
+  | "browser"
   | "thread"
   | "note"
   | "task"

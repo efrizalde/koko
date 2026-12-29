@@ -70,6 +70,9 @@ export function promptRequestInput(approval: Approvalish): PromptRequestInput | 
     host: maybe(input.host),
     key_type: maybe(input.key_type),
     fingerprint: maybe(input.fingerprint),
+    embedded_in: maybe(input.embedded_in),
+    unencrypted: input.unencrypted === true,
+    submits: input.submits === true,
     attempt,
     wait_seconds: typeof input.wait_seconds === "number" && input.wait_seconds > 0 ? input.wait_seconds : 300,
   }
@@ -171,11 +174,11 @@ export const permissionWaitingLine = (input: Pick<PermissionRequestInput, "app" 
 export const permissionRecoveryLine = (input: Pick<PermissionRequestInput, "app" | "list_name">) =>
   `Switch already on? Select ${permissionAppName(input)} in the list, click the minus button to remove it, then add it again.`
 
-export type PasswordPurpose = "sudo" | "ssh_passphrase" | "ssh_host_key" | "git_username" | "git_password" | "other"
+export type PasswordPurpose = "sudo" | "ssh_passphrase" | "ssh_host_key" | "git_username" | "git_password" | "web_password" | "web_code" | "other"
 
 export function passwordPurpose(input: Pick<PromptRequestInput, "purpose" | "confirm">): PasswordPurpose {
   if (input.confirm) return "ssh_host_key"
-  return (["sudo", "ssh_passphrase", "ssh_host_key", "git_username", "git_password"] as const).find((p) => p === input.purpose) ?? "other"
+  return (["sudo", "ssh_passphrase", "ssh_host_key", "git_username", "git_password", "web_password", "web_code"] as const).find((p) => p === input.purpose) ?? "other"
 }
 
 export interface PasswordCopy {
@@ -187,17 +190,27 @@ export interface PasswordCopy {
   /** The word the records and the error use: "password", "passphrase", "username", "answer". */
   noun: string
   hint: string
+  /** The button that sends the answer. */
+  send: string
 }
 
-export function passwordCopy(input: Pick<PromptRequestInput, "purpose" | "confirm" | "host">): PasswordCopy {
+/** Whether a page asks, through browser use, and not a command. */
+export const isWebPassword = (input: Pick<PromptRequestInput, "purpose" | "confirm">) => passwordPurpose(input).startsWith("web_")
+
+export function passwordCopy(input: Pick<PromptRequestInput, "purpose" | "confirm" | "host"> & Partial<Pick<PromptRequestInput, "submits">>): PasswordCopy {
   const host = input.host
+  const fails = "Cancel makes the command fail."
+  const github = "For GitHub, Koko offers the sign-in card instead."
+  const send = "Send"
   switch (passwordPurpose(input)) {
-    case "sudo": return { glyph: "lock", title: "Enter your Mac password for sudo", label: null, placeholder: "Password", noun: "password", hint: "Cancel makes the command fail." }
-    case "ssh_passphrase": return { glyph: "key", title: "Enter the passphrase for your SSH key", label: null, placeholder: "Passphrase", noun: "passphrase", hint: "Cancel makes the command fail." }
-    case "ssh_host_key": return { glyph: "shield", title: "Trust this server?", label: null, placeholder: "", noun: "host key", hint: "" }
-    case "git_username": return { glyph: "lock", title: host ? `Sign in to ${host}` : "Sign in to the git server", label: "Username", placeholder: "Username", noun: "username", hint: "For GitHub, Koko offers the sign-in card instead." }
-    case "git_password": return { glyph: "lock", title: host ? `Sign in to ${host}` : "Sign in to the git server", label: "Password or access token", placeholder: "Password or token", noun: "password", hint: "For GitHub, Koko offers the sign-in card instead." }
-    case "other": return { glyph: "lock", title: "Answer the command's prompt", label: null, placeholder: "Answer", noun: "answer", hint: "Cancel makes the command fail." }
+    case "sudo": return { glyph: "lock", title: "Enter your Mac password for sudo", label: null, placeholder: "Password", noun: "password", hint: fails, send }
+    case "ssh_passphrase": return { glyph: "key", title: "Enter the passphrase for your SSH key", label: null, placeholder: "Passphrase", noun: "passphrase", hint: fails, send }
+    case "ssh_host_key": return { glyph: "shield", title: "Trust this server?", label: null, placeholder: "", noun: "host key", hint: "", send }
+    case "git_username": return { glyph: "lock", title: host ? `Sign in to ${host}` : "Sign in to the git server", label: "Username", placeholder: "Username", noun: "username", hint: github, send }
+    case "git_password": return { glyph: "lock", title: host ? `Sign in to ${host}` : "Sign in to the git server", label: "Password or access token", placeholder: "Password or token", noun: "password", hint: github, send }
+    case "web_password": return { glyph: "lock", title: `Your password for ${host ?? "this page"}`, label: null, placeholder: "Password", noun: "password", hint: "", send: input.submits ? "Sign in" : "Fill in" }
+    case "web_code": return { glyph: "key", title: `Your code for ${host ?? "this page"}`, label: null, placeholder: "One-time code", noun: "code", hint: "", send: input.submits ? "Continue" : "Fill in" }
+    case "other": return { glyph: "lock", title: "Answer the command's prompt", label: null, placeholder: "Answer", noun: "answer", hint: fails, send }
   }
 }
 
@@ -209,10 +222,34 @@ export function passwordMeta(input: Pick<PromptRequestInput, "purpose" | "confir
   }
   const asker = displayName?.trim() || input.harness
   const asked = threadTitle ? `${asker} asked in “${threadTitle}”.` : `${asker} asked.`
+  if (isWebPassword(input)) return `${asked} Koko types it into the page for you.`
   return `${asked} Koko never answers this on its own, even in Full access.`
 }
 
-export const lockLine = (agent: string) => `Used once for this command, then dropped. Koko never stores or logs it, and ${agent} never sees it.`
+/** What to look at before typing a password for a page, or null when nothing stands out. */
+export function passwordWarning(input: PromptRequestInput): string | null {
+  if (!isWebPassword(input)) return null
+  const noun = passwordCopy(input).noun
+  const parts = [
+    input.embedded_in ? `The field is part of ${input.embedded_in}, but your ${noun} goes to ${input.host}.` : "",
+    input.unencrypted ? `The connection to ${input.host} isn't encrypted. Others on your network could read your ${noun}.` : "",
+  ]
+  return parts.filter(Boolean).join(" ") || null
+}
+
+/** The line that quotes the prompt: a command's own words, or the page's name for its field when that says more than the title. */
+export function promptCaption(input: Pick<PromptRequestInput, "purpose" | "confirm" | "prompt">): { label: string; quote: string } | null {
+  const quote = input.prompt.trim()
+  if (!isWebPassword(input)) return quote ? { label: "The prompt says", quote } : null
+  return !quote || /^(your |enter )?(password|passcode|code|one.?time code)[*: ]*$/i.test(quote) ? null : { label: "The page calls it", quote }
+}
+
+export function lockLine(agent: string, input?: Pick<PromptRequestInput, "purpose" | "confirm">): string {
+  // The fallback for an agent without a name opens a sentence elsewhere.
+  const who = agent === "The agent" ? "the agent" : agent
+  if (input && isWebPassword(input)) return `Used once for this page. Koko never saves or logs it, and keeps it out of what ${who} sees.`
+  return `Used once for this command, then dropped. Koko never stores or logs it, and ${who} never sees it.`
+}
 
 /** sudo's default `passwd_tries`. */
 const SUDO_TRIES = 3
@@ -220,6 +257,7 @@ const SUDO_TRIES = 3
 /** The error under the field when the same command asked again: the previous answer was wrong. */
 export function wrongAnswerError(input: Pick<PromptRequestInput, "purpose" | "confirm" | "attempt">): string | null {
   if (input.attempt < 2) return null
+  if (isWebPassword(input)) return "The page asks for it again. Check it and try once more."
   if (passwordPurpose(input) !== "sudo") return "That didn't work. Try again."
   const left = SUDO_TRIES + 1 - input.attempt
   if (left <= 0) return "That password didn't work. Check it and try again."
@@ -458,6 +496,7 @@ function promptRecord(input: PromptRequestInput, decision: ApprovalDecision | nu
     if (decision?.decision === "submit" || (decision?.decision === "deny" && !endedReason(decision)) || endedReason(decision) === "declined")
       return { glyph: "cross", parts: [{ text: "Didn't connect to " }, host, { text: "." }, ...failed], tone: "declined" }
   }
+  if (isWebPassword(input)) return webPromptRecord(input, decision, live)
   if (decision?.decision === "submit") {
     if (purpose === "other") return { glyph: "lock", parts: [{ text: "Answered the prompt from " }, ...command], detail: "used once", tone: "done" }
     return { glyph: "lock", parts: [{ text: `Sent your ${copy.noun} to ` }, ...command], detail: "used once", tone: "done" }
@@ -470,6 +509,19 @@ function promptRecord(input: PromptRequestInput, decision: ApprovalDecision | nu
     return { glyph: "cross", parts: [{ text: reason === TURN_ENDED ? `The ${prompt} closed when the turn ended.` : `The ${prompt} closed before you answered.` }], tone: "ended" }
   if (decision?.decision === "deny") return { glyph: "cross", parts: [{ text: `You cancelled the ${prompt}.` }, ...failed], tone: "declined" }
   return { glyph: copy.glyph === "shield" ? "shield" : "lock", parts: [{ text: `Waiting for your ${copy.noun} for ` }, ...command], tone: "pending" }
+}
+
+function webPromptRecord(input: PromptRequestInput, decision: ApprovalDecision | null, live: boolean): RequestRecord {
+  const { noun } = passwordCopy(input)
+  const host: RecordPart = { text: input.host ?? "the page", strong: true }
+  const reason = endedReason(decision)
+  if (decision?.decision === "submit") return { glyph: "lock", parts: [{ text: `Filled in your ${noun} for ` }, host], detail: "used once", tone: "done" }
+  if (decision?.decision === "deny" && reason === TIMED_OUT)
+    return { glyph: "clock", parts: [{ text: `Nobody typed the ${noun} for ` }, host, { text: ` in ${waitText(input.wait_seconds)}.` }], tone: "ended" }
+  if ((decision?.decision === "deny" && approvalEndKind(decision)) || (!decision && !live))
+    return { glyph: "cross", parts: [{ text: `The question for your ${noun} closed ${reason === TURN_ENDED ? "when the turn ended" : "before you answered"}.` }], tone: "ended" }
+  if (decision?.decision === "deny") return { glyph: "cross", parts: [{ text: `You didn't give a ${noun} for ` }, host, { text: "." }], tone: "declined" }
+  return { glyph: "lock", parts: [{ text: `Waiting for your ${noun} for ` }, host], tone: "pending" }
 }
 
 function permissionRecord(input: PermissionRequestInput, decision: ApprovalDecision | null, live: boolean): RequestRecord {

@@ -80,7 +80,10 @@ pub fn idle_exit_due(idle_since: Option<DateTime<Utc>>, limit: Option<Duration>,
 /// Where the idle clock stands after one sweep. A busy daemon has no idle
 /// start. An idle one starts its clock at this sweep, but never earlier than
 /// its latest event: a whole turn can start and finish between two sweeps,
-/// and that work must push the exit deadline back.
+/// and that work must push the exit deadline back. The clock never stands
+/// after this sweep either: a future dated event, from a clock correction
+/// or imported history, counts as work now instead of idleness starting in
+/// the future and holding the exit back for the whole offset.
 pub fn next_idle_since(
     previous: Option<DateTime<Utc>>,
     busy: bool,
@@ -90,8 +93,8 @@ pub fn next_idle_since(
     if busy {
         return None;
     }
-    let started = previous.unwrap_or(now);
-    Some(latest_event.map_or(started, |event| event.max(started)))
+    let started = previous.unwrap_or(now).min(now);
+    Some(latest_event.map_or(started, |event| event.min(now).max(started)))
 }
 
 /// Whether the idle exit may stop this daemon. A daemon that keeps this machine reachable for its
@@ -222,6 +225,17 @@ mod tests {
             next_idle_since(Some(earlier), false, Some(turn_finished), now),
             Some(turn_finished),
             "a turn since the last sweep restarts it"
+        );
+        let future_event = now + chrono::Duration::days(30);
+        assert_eq!(
+            next_idle_since(Some(earlier), false, Some(future_event), now),
+            Some(now),
+            "a future dated event counts as work now, not idleness starting in the future"
+        );
+        assert_eq!(
+            next_idle_since(Some(future_event), false, None, now),
+            Some(now),
+            "a clock corrected backwards does not leave the idle start in the future"
         );
     }
 

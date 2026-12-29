@@ -7,12 +7,30 @@ import { HoverCard } from '../kit/HoverCard.tsx'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
 import { formatTokenCount, subagentDetail, subagentThreadPhase, subagentTokenCount, subagentPhaseWord, subagentTypeLabel, subagentSpan } from '../../../../packages/koko-client/src/subagents.ts'
 import { plainLine, previewText } from '../../../../packages/koko-client/src/delegations.ts'
-import { Label, ProviderMark, useTheme } from '../ui.tsx'
+import { Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { usePaneAccess } from '../state.ts'
 import { Elapsed } from './Elapsed.tsx'
 import { shortenPath } from '../shared/lib/format.ts'
 import { Para } from '../transcript/kit.tsx'
-import { WorkingGlyph } from '../kit/Working.tsx'
+import { ISLAND, NATIVE_PAINT_ANIMATIONS } from '../MatrixLoader.tsx'
+import { useLoopRunning } from '../native/loop-visibility.ts'
+import { useControls } from '../kit/controls.ts'
+
+const HEIGHTS = [5, 10, 14, 9, 5]
+const CYCLE_MS = 1050
+
+function HoverWave() {
+  const loop = useLoopRunning(!REDUCED_MOTION)
+  const { accent } = useControls()
+  return (
+    <div ref={loop.ref} aria-hidden {...ISLAND} style={{ display: 'flex', alignItems: 'center', gap: 1, flexShrink: 0, width: 14, height: 14, pointerEvents: 'none' }}>
+      {HEIGHTS.map((height, i) => (
+        <div key={i} {...(NATIVE_PAINT_ANIMATIONS && loop.running ? { paintAnimation: { kind: 'matrix', cycleMs: CYCLE_MS, delayMs: i * CYCLE_MS / HEIGHTS.length } } : {})}
+          style={{ width: 2, height, borderRadius: 1, backgroundColor: accent, pointerEvents: 'none' }} />
+      ))}
+    </div>
+  )
+}
 
 export function SubagentHover({ thread, children }: { thread: Thread; children: ReactElement }) {
   return (
@@ -56,7 +74,7 @@ function Preview({ thread }: { thread: Thread }) {
         {span && <Elapsed startedAt={span.startedAt} endedAt={span.endedAt} size={12} color={t.textSecondary} />}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        {phase === 'working' ? <WorkingGlyph /> : <Icon source={phase === 'failed' ? T.alert : phase === 'stopped' ? N.stop : T.check} size={14} color={color} />}
+        {phase === 'working' ? <HoverWave /> : <Icon source={phase === 'failed' ? T.alert : phase === 'stopped' ? N.stop : T.check} size={14} color={color} />}
         <Label color={color} size={12} lineHeight={18} style={{ flexShrink: 0 }}>{status}</Label>
         {phase === 'working' && detail && <Label color={t.text} size={12} truncate style={{ minWidth: 0, flexGrow: 1 }}>{`·  ${detail}`}</Label>}
       </div>

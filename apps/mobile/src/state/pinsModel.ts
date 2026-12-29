@@ -42,9 +42,15 @@ export function clearPinJump(generationDone: number) {
  * permission, branch, or worktree change.
  */
 export function threadLinkSeq(href: string): number | undefined {
+  const hash = href.indexOf("#");
   const at = href.indexOf("?");
-  if (at < 0) return undefined;
-  const seq = Number(new URLSearchParams(href.slice(at + 1).split("#")[0]).get("seq"));
+  // A "?" after the "#" is fragment text, not a query, so it names no seq.
+  if (at < 0 || (hash >= 0 && at > hash)) return undefined;
+  const raw = new URLSearchParams(href.slice(at + 1, hash >= 0 ? hash : undefined)).get("seq");
+  // Plain decimal only: "1e3", "0x10", "+7" and "7.0" are not the integer
+  // a saved excerpt link writes, however Number would read them.
+  if (!raw || !/^[0-9]+$/.test(raw)) return undefined;
+  const seq = Number(raw);
   return Number.isSafeInteger(seq) && seq > 0 ? seq : undefined;
 }
 

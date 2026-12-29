@@ -66,6 +66,7 @@ impl ActiveRound {
         PalGroupRound {
             id: self.id,
             responders: self.responders.clone(),
+            speaking_threads: speaking.iter().filter_map(|pal| self.speaking.get(pal).copied()).collect(),
             speaking,
             posted: self.posted,
             started_at: self.started_at,

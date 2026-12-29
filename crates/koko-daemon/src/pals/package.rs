@@ -792,6 +792,7 @@ impl PalService {
                 tasks: profile.capabilities.tasks,
                 automations: profile.capabilities.automations,
                 own_skills: profile.capabilities.own_skills,
+                browser: profile.capabilities.browser,
             },
             welcome: None,
             routines: kept_routines,
@@ -835,6 +836,7 @@ impl PalService {
                 tasks: caps.tasks,
                 automations: caps.automations,
                 own_skills: caps.own_skills,
+                browser: caps.browser,
                 model: Default::default(),
             },
         };
