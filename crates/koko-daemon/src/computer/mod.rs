@@ -2833,10 +2833,11 @@ mod tests {
         // covers one paste only: the second paste asks on the next card.
         call(json!([{"key": "primary+v"}])).await.unwrap();
         call(json!([{"menu": ["Edit", "Paste"]}])).await.unwrap();
-        let asked = gate.asked.lock().unwrap();
-        assert_eq!(asked.iter().map(|request| request.clipboard_read).collect::<Vec<_>>(), vec![Some(0), Some(1)]);
-        assert!(asked.iter().all(|request| request.first_action == "paste from your clipboard into Notes"));
-        drop(asked);
+        {
+            let asked = gate.asked.lock().unwrap();
+            assert_eq!(asked.iter().map(|request| request.clipboard_read).collect::<Vec<_>>(), vec![Some(0), Some(1)]);
+            assert!(asked.iter().all(|request| request.first_action == "paste from your clipboard into Notes"));
+        }
         let acts_before = rig.fake.acts().len();
         let error = call(json!([{"key": "primary+v"}])).await.unwrap_err().to_string();
         assert!(error.contains("declined to paste from their clipboard into Notes"), "{error}");
