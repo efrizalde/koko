@@ -90,6 +90,12 @@ test("pasted thread links are found in every copied shape", () => {
   assert.equal(block.agent, "Codex");
   assert.equal(`before\n${copied}\nafter`.slice(block.start, block.end), copied);
 
+  // The same block with Windows line ends is still one link, with nothing left above it.
+  const windows = copied.replaceAll("\n", "\r\n");
+  const [crlf] = threadLinksInText(windows);
+  assert.deepEqual([crlf.title, crlf.folder, crlf.agent], ["Login work", "/work/app", "Codex"]);
+  assert.equal(windows.slice(crlf.start, crlf.end), windows);
+
   const [bare] = threadLinksInText(`see koko://thread/${ID} please`);
   assert.deepEqual([bare.threadId, bare.title], [ID, undefined]);
   const [markdown] = threadLinksInText(`[From Login work](koko://thread/${ID})`);

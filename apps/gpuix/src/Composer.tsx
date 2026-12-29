@@ -3205,9 +3205,7 @@ export function ComposerView(input: ComposerViewProps) {
                         // A card waiting for a pause (`requests/typingGuard.ts`) starts its idle window over.
                         noteKeystroke()
                         setText(next)
-                        if (inserted && links.length) {
-                          for (const link of [...links].reverse()) completion.insertThreadChip(link, [inserted.start + link.start, inserted.start + link.end])
-                        }
+                        if (inserted && links.length) completion.insertThreadLinks(next, inserted.start, links)
                       }
                     }
                     if (error) setError(null)

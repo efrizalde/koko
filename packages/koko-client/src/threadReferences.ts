@@ -138,7 +138,8 @@ export function threadLinksInText(text: string): PastedThreadLink[] {
     at--;
     const take = (pattern: RegExp): string | undefined => {
       if (at < 0) return undefined;
-      const found = pattern.exec(lines[at]!);
+      // A block that went through a Windows app comes back with CRLF line ends.
+      const found = pattern.exec(lines[at]!.replace(/\r$/, ""));
       if (!found) return undefined;
       blockStart -= lines[at]!.length + 1;
       at--;

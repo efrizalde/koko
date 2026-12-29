@@ -62,7 +62,11 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
   const live = useRef(projection)
   live.current = projection
   const [history] = useState(() => new RichHistory({ doc: historyDoc(props.value), start: props.value.length, end: props.value.length }))
-  const nativeReplacement = useRef<string | null>(null)
+  /** Texts this editor wrote natively whose queued change events have not arrived yet, oldest first. More than one: the
+   * host can edit again inside the change of an edit (a pasted thread link becomes a chip). */
+  const nativeReplacements = useRef<string[]>([])
+  /** The host is handling a change: an edit it makes there joins that change's undo step. */
+  const changing = useRef(false)
   const lastEmitted = useRef(props.value)
   /** Values this editor emitted that the host has not committed back yet. A key handled before the host's render (Ctrl+Z
    * right after a Backspace, off macOS) emits again, and the late commit of the earlier value is this editor's own edit,
@@ -110,8 +114,14 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     const nextDoc = doc ?? tokenText(value, refs)
     live.current = nextDoc
     if (refs === references) projectionCache.current = { value, references, doc: nextDoc }
-    if (record) history.record({ doc: historyDoc(value), start: at, end: at }, typed)
-    props.onChange?.({ value, elementId: node.current?.id ?? 0, eventType: 'change' })
+    const nested = changing.current
+    if (record) {
+      const entry = { doc: historyDoc(value), start: at, end: at }
+      if (nested) history.entries[history.index] = entry
+      else history.record(entry, typed)
+    }
+    changing.current = true
+    try { props.onChange?.({ value, elementId: node.current?.id ?? 0, eventType: 'change' }) } finally { changing.current = nested }
   }
   /** The native range for a source selection in `doc`, or null when `doc` cannot address it (a caret inside a surrogate
    * pair or past the end): the native input rejects those, so they are skipped instead of thrown. */
@@ -126,17 +136,27 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     const previous = live.current, next = tokenText(value, refs), id = node.current.id
     // Only the changed range is replaced, so the native caret already ends after the inserted text (a picked chip).
     const change = snapToChips(previous, next, textEdit(previous.text, next.text))
-    nativeReplacement.current = next.text
+    nativeReplacements.current.push(next.text)
     eventRange.current = null
     nativeCapabilities(renderer).editInput(id, { ...change, expectedValue: previous.text })
     const wanted = selection ?? { start: at, end: at, reversed: false }
     emit(value, at, false, record, refs, next)
+    // The host edited again inside that change: the native buffer and the caret are that edit's now.
+    if (live.current !== next) return true
     caret.current = wanted
     // `editInput` is synchronous, so the native buffer is `next.text` right now: place the caret against it here rather
     // than from a timer that can run before or after the host's own value write.
     const range = nativeRange(next, wanted)
     if (range) { nativeCapabilities(renderer).setInputSelection(id, range.start, range.end, wanted.reversed); eventRange.current = null }
     return true
+  }
+  /** `install` for a key handler: the native input refuses a write while typing is still on its way, and a throw there would take the window down. */
+  const installFromKey = (action: string, ...args: Parameters<typeof install>) => {
+    try { return install(...args) } catch (error) {
+      console.error(error)
+      onEditorError?.(`Unable to ${action}. Try the keyboard shortcut again.`)
+      return false
+    }
   }
   useImperativeHandle(editorRef, () => ({ selection: read, select: (start, end) => {
     if (!node.current) return
@@ -207,7 +227,12 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     onChange={event => {
       adopt(event)
       const value = event.value ?? ''
-      if (nativeReplacement.current === value) { nativeReplacement.current = null; return }
+      if (nativeReplacements.current.length) {
+        const own = nativeReplacements.current.indexOf(value)
+        // Events arrive in order, so one that is not ours means every earlier write has been reported.
+        nativeReplacements.current.splice(0, own < 0 ? Infinity : own + 1)
+        if (own >= 0) return
+      }
       const previous = live.current, range = node.current ? nativeSelection(node.current.id) : null
       const next = range && !previous.spans.length ? { value, caret: range.start } : editTokenText(previous, value)
       const interim = tokenText(next.value, references)
@@ -251,7 +276,7 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
         if ((event.key === 'c' || event.key === 'x') && range.start !== range.end) {
           event.preventDefault()
           const source = live.current.source, selected = source.slice(range.start, range.end), cut = event.key === 'x' && !props.readOnly
-          const finish = () => { if (cut && live.current.source === source) install(source.slice(0, range.start) + source.slice(range.end), range.start, true) }
+          const finish = () => { if (cut && live.current.source === source) installFromKey('cut', source.slice(0, range.start) + source.slice(range.end), range.start, true) }
           if (process.platform === 'darwin') {
             try { writeClipboardTextSync(selected) } catch { onEditorError?.('Unable to copy. Try the keyboard shortcut again.'); return }
             finish()
@@ -264,8 +289,9 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
         }
         if (!props.readOnly && (event.key === 'z' || (event.key === 'y' && event.modifiers?.ctrl))) {
           event.preventDefault()
-          const entry = history.restore(event.key === 'y' || event.modifiers?.shift ? 1 : -1)
-          if (entry) install(entry.doc.text, entry.start, false, { start: entry.start, end: entry.end, reversed: !!entry.reversed })
+          const step = event.key === 'y' || event.modifiers?.shift ? 1 : -1
+          const entry = history.restore(step)
+          if (entry && !installFromKey(step > 0 ? 'redo' : 'undo', entry.doc.text, entry.start, false, { start: entry.start, end: entry.end, reversed: !!entry.reversed })) history.index -= step
           return
         }
       }
