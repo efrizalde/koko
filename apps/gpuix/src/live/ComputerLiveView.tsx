@@ -140,7 +140,7 @@ export function Caption({ action, live, size = 12 }: { action: string; live: boo
     {!live && <Icon source={N.check} size={12} color="#ffffff" />}
     {parts.map((part, index) => part.keys
       ? <div key={index} style={{ paddingLeft: 4, paddingRight: 4, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.16)' }}><Label color="#ffffff" size={size} lineHeight={size + 4} weight={500}>{part.text}</Label></div>
-      : live && index === lead && !part.subject ? <Shimmer key={index} text={part.text} color="rgba(255,255,255,0.62)" size={size} lineHeight={size + 4} />
+      : live && index === lead && !part.subject ? <Shimmer key={index} text={part.text} color="rgba(255,255,255,0.62)" size={size} lineHeight={size + 4} highlight="#ffffff" />
       : <Label key={index} color={part.subject ? '#ffffff' : 'rgba(255,255,255,0.62)'} size={size} lineHeight={size + 4} weight={part.subject ? 500 : undefined} truncate>{part.text}</Label>)}
   </div>
 }
