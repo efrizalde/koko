@@ -31,6 +31,7 @@ pub fn content_type(path: &Path) -> &'static str {
         "ogg" => "audio/ogg",
         "opus" => "audio/ogg",
         "m4a" => "audio/mp4",
+        "flac" => "audio/flac",
         "wasm" => "application/wasm",
         "txt" | "md" => "text/plain; charset=utf-8",
         "xml" => "application/xml; charset=utf-8",
@@ -68,6 +69,13 @@ mod tests {
         assert_eq!(content_type(Path::new("photo.JFIF")), "image/jpeg");
         assert_eq!(content_type(Path::new("photo.jpg")), "image/jpeg");
         assert_eq!(content_type(Path::new("photo.jfif.bak")), "application/octet-stream");
+    }
+
+    #[test]
+    fn a_flac_file_is_served_as_audio() {
+        assert_eq!(content_type(Path::new("take.flac")), "audio/flac");
+        assert_eq!(content_type(Path::new("take.FLAC")), "audio/flac");
+        assert_eq!(content_type(Path::new("take.flac.bak")), "application/octet-stream");
     }
 
     #[test]
