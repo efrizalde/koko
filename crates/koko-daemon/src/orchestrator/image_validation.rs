@@ -10,7 +10,8 @@
 //! wins over the name), and formats with a decoder in the tree are fully
 //! decoded, so a valid header with corrupt pixel data is caught too.
 //! AVIF and HEIC have no decoder in the tree; their container structure is
-//! walked instead, which still rejects header-only and truncated files.
+//! walked instead, down to the image size declared in `meta`, which still
+//! rejects header-only, truncated, and description-free files.
 //! A failure becomes a readable text part naming only the file, so nothing
 //! undecodable reaches the model or the stored message, and the same file
 //! can be attached again once it is fixed.
@@ -223,39 +224,98 @@ fn iso_bmff_image(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// Walk the top-level boxes of an AVIF/HEIC file: they must tile the file
-/// exactly, and the image data (`mdat`) and its description (`meta`) must
-/// both be present. A header-only or truncated file fails here even though
-/// no pixel decoder for these formats is in the tree.
+/// exactly, the image data (`mdat`) must be present and non-empty, and the
+/// description (`meta`) must declare a real image size. A header-only or
+/// truncated file fails here even though no pixel decoder for these formats
+/// is in the tree.
 fn validate_iso_bmff(bytes: &[u8]) -> Result<(), ImageProblem> {
     let mut offset = 0usize;
-    let (mut meta, mut mdat) = (false, false);
+    let (mut meta, mut mdat) = (None, false);
     while offset < bytes.len() {
-        let header = bytes.get(offset..offset + 8).ok_or(ImageProblem::Corrupt)?;
-        let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as u64;
-        let kind = &header[4..8];
-        let (box_len, payload_at) = match size {
-            1 => {
-                let large = bytes.get(offset + 8..offset + 16).ok_or(ImageProblem::Corrupt)?;
-                (u64::from_be_bytes(large.try_into().unwrap()), offset + 16)
-            }
-            0 => ((bytes.len() - offset) as u64, offset + 8),
-            size => (size, offset + 8),
-        };
-        let end = offset.checked_add(usize::try_from(box_len).map_err(|_| ImageProblem::Corrupt)?).ok_or(ImageProblem::Corrupt)?;
-        if end > bytes.len() || end <= payload_at && kind != b"free" {
-            return Err(ImageProblem::Corrupt);
-        }
+        let (kind, payload, end) = read_box(bytes, offset, bytes.len())?;
         match kind {
-            b"meta" => meta = true,
-            b"mdat" => mdat = end > payload_at,
+            b"meta" => meta = Some(payload),
+            b"mdat" => mdat = !payload.is_empty(),
             _ => {}
         }
         offset = end;
     }
-    if offset != bytes.len() || !meta || !mdat {
+    let meta = meta.filter(|_| mdat).ok_or(ImageProblem::Corrupt)?;
+    // `meta` is a full box: four bytes of version and flags, then children.
+    if meta.len() < 4 {
         return Err(ImageProblem::Corrupt);
     }
+    let children = meta.start + 4..meta.end;
+    let (width, height) = declared_size(bytes, children)?.ok_or(ImageProblem::Corrupt)?;
+    if width == 0 || height == 0 {
+        return Err(ImageProblem::Corrupt);
+    }
+    if width > MAX_DIMENSION || height > MAX_DIMENSION || u64::from(width) * u64::from(height) * 4 > MAX_DECODE_BYTES {
+        return Err(ImageProblem::TooLarge);
+    }
     Ok(())
+}
+
+/// One ISO-BMFF box starting at `offset` inside a parent ending at
+/// `parent_end`: its kind, its payload range, and where it ends. The box
+/// must fit inside its parent.
+fn read_box(bytes: &[u8], offset: usize, parent_end: usize) -> Result<(&[u8], std::ops::Range<usize>, usize), ImageProblem> {
+    let header = bytes.get(offset..offset + 8).filter(|_| offset + 8 <= parent_end).ok_or(ImageProblem::Corrupt)?;
+    let size = u32::from_be_bytes(header[..4].try_into().map_err(|_| ImageProblem::Corrupt)?) as u64;
+    let (box_len, payload_at) = match size {
+        1 => {
+            let large = bytes.get(offset + 8..offset + 16).filter(|_| offset + 16 <= parent_end).ok_or(ImageProblem::Corrupt)?;
+            (u64::from_be_bytes(large.try_into().map_err(|_| ImageProblem::Corrupt)?), offset + 16)
+        }
+        0 => ((parent_end - offset) as u64, offset + 8),
+        size => (size, offset + 8),
+    };
+    let end = offset.checked_add(usize::try_from(box_len).map_err(|_| ImageProblem::Corrupt)?).ok_or(ImageProblem::Corrupt)?;
+    if end > parent_end || (end <= payload_at && &header[4..8] != b"free") {
+        return Err(ImageProblem::Corrupt);
+    }
+    Ok((&header[4..8], payload_at..end, end))
+}
+
+/// The largest image size (`ispe`) declared under a `meta` box, walking the
+/// `iprp` and `ipco` containers that hold it. Every box level walked must
+/// tile its parent exactly, so a description that runs past its container
+/// or leaves a torn remainder is corrupt, not merely unusual. Thumbnails
+/// and grid tiles declare their own sizes; the largest is the one the
+/// decode budget has to cover.
+fn declared_size(bytes: &[u8], range: std::ops::Range<usize>) -> Result<Option<(u32, u32)>, ImageProblem> {
+    let mut largest: Option<(u32, u32)> = None;
+    let mut offset = range.start;
+    while offset < range.end {
+        let (kind, payload, end) = read_box(bytes, offset, range.end)?;
+        match kind {
+            b"ispe" => {
+                let body = bytes.get(payload).ok_or(ImageProblem::Corrupt)?;
+                // Full box header, then width and height.
+                if body.len() < 12 {
+                    return Err(ImageProblem::Corrupt);
+                }
+                let width = u32::from_be_bytes(body[4..8].try_into().map_err(|_| ImageProblem::Corrupt)?);
+                let height = u32::from_be_bytes(body[8..12].try_into().map_err(|_| ImageProblem::Corrupt)?);
+                if largest.is_none_or(|(w, h)| u64::from(width) * u64::from(height) > u64::from(w) * u64::from(h)) {
+                    largest = Some((width, height));
+                }
+            }
+            b"iprp" | b"ipco" => {
+                if let Some(size) = declared_size(bytes, payload)? {
+                    if largest.is_none_or(|(w, h)| u64::from(size.0) * u64::from(size.1) > u64::from(w) * u64::from(h)) {
+                        largest = Some(size);
+                    }
+                }
+            }
+            _ => {}
+        }
+        offset = end;
+    }
+    if offset != range.end {
+        return Err(ImageProblem::Corrupt);
+    }
+    Ok(largest)
 }
 
 #[cfg(test)]
@@ -335,18 +395,46 @@ mod tests {
         bytes
     }
 
+    /// A `meta` payload declaring one image of the given size, shaped the
+    /// way encoders write it: full box header, then `iprp` holding `ipco`
+    /// holding `ispe`.
+    fn meta_declaring(width: u32, height: u32) -> Vec<u8> {
+        fn boxed(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+            let mut bytes = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
+            bytes.extend_from_slice(kind);
+            bytes.extend_from_slice(payload);
+            bytes
+        }
+        let mut ispe = vec![0; 4];
+        ispe.extend_from_slice(&width.to_be_bytes());
+        ispe.extend_from_slice(&height.to_be_bytes());
+        let mut meta = vec![0; 4];
+        meta.extend_from_slice(&boxed(b"iprp", &boxed(b"ipco", &boxed(b"ispe", &ispe))));
+        meta
+    }
+
     #[test]
     fn avif_and_heic_containers_must_be_whole() {
-        let avif = bmff(b"avif", &[(b"meta", &[0; 16]), (b"mdat", &[1; 32])]);
+        let meta = meta_declaring(640, 480);
+        let avif = bmff(b"avif", &[(b"meta", &meta), (b"mdat", &[1; 32])]);
         assert_eq!(validate(&avif), Ok("image/avif"));
-        let heic = bmff(b"heic", &[(b"meta", &[0; 16]), (b"mdat", &[1; 32])]);
+        let heic = bmff(b"heic", &[(b"meta", &meta), (b"mdat", &[1; 32])]);
         assert_eq!(validate(&heic), Ok("image/heic"));
         // Header only, missing image data, and a box running past the end.
         assert_eq!(validate(&bmff(b"avif", &[])), Err(ImageProblem::Corrupt));
-        assert_eq!(validate(&bmff(b"avif", &[(b"meta", &[0; 16])])), Err(ImageProblem::Corrupt));
+        assert_eq!(validate(&bmff(b"avif", &[(b"meta", &meta)])), Err(ImageProblem::Corrupt));
         let mut truncated = avif.clone();
         truncated.truncate(truncated.len() - 8);
         assert_eq!(validate(&truncated), Err(ImageProblem::Corrupt));
+        // Image data with no declared size, a zero size, and a size past
+        // the decode budget are each named for what they are.
+        assert_eq!(validate(&bmff(b"avif", &[(b"meta", &[0; 16]), (b"mdat", &[1; 32])])), Err(ImageProblem::Corrupt));
+        assert_eq!(validate(&bmff(b"heic", &[(b"meta", &meta_declaring(0, 480)), (b"mdat", &[1; 32])])), Err(ImageProblem::Corrupt));
+        assert_eq!(validate(&bmff(b"heic", &[(b"meta", &meta_declaring(40_000, 480)), (b"mdat", &[1; 32])])), Err(ImageProblem::TooLarge));
+        // A description box torn inside `meta` does not tile its parent.
+        let mut torn = meta.clone();
+        torn.truncate(torn.len() - 4);
+        assert_eq!(validate(&bmff(b"avif", &[(b"meta", &torn), (b"mdat", &[1; 32])])), Err(ImageProblem::Corrupt));
     }
 
     #[test]
