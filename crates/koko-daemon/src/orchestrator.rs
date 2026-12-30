@@ -9368,6 +9368,9 @@ impl Orchestrator {
         if resumed || task.status.is_active() || !next_status.is_active() {
             task.status = next_status;
         }
+        if let Some(title) = update.title {
+            task.title = title;
+        }
         if let Some(model) = update.model {
             task.model = Some(model);
         }
@@ -18716,12 +18719,18 @@ for line in sys.stdin:
         o.handle_driver_event(thread.id, &live, DriverEvent::RuntimeTaskStarted(task)).await.unwrap();
         // Codex can report the resolved settings after the first child event.
         for update in [
-            DriverRuntimeTaskUpdate { id: "child-thread".into(), model: Some("resolved".into()), ..Default::default() },
+            DriverRuntimeTaskUpdate {
+                id: "child-thread".into(),
+                title: Some("Check tests".into()),
+                model: Some("resolved".into()),
+                ..Default::default()
+            },
             DriverRuntimeTaskUpdate { id: "child-thread".into(), effort: Some("medium".into()), ..Default::default() },
         ] {
             o.handle_driver_event(thread.id, &live, DriverEvent::RuntimeTaskUpdated(update)).await.unwrap();
         }
         let child = child_of(&fixture, thread.id, "child-thread");
+        assert_eq!(child.title, "Check tests");
         assert_eq!(child.model.as_deref(), Some("resolved"));
         assert_eq!(child.effort.as_deref(), Some("medium"));
         assert_eq!(child.subagent.as_ref().unwrap().status, RuntimeTaskStatus::Running);
@@ -18832,6 +18841,30 @@ for line in sys.stdin:
             &event.payload,
             EventPayload::ToolCallStarted { .. } | EventPayload::ToolCallOutputDelta { .. } | EventPayload::AssistantTextDelta { .. }
         )));
+    }
+
+    #[tokio::test]
+    async fn subagent_prompt_after_output_is_recorded_once() {
+        let (fixture, thread, live) = subagent_fixture().await;
+        let o = &fixture.orchestrator;
+        let task = agent_task("child", None, None);
+        o.handle_driver_event(thread.id, &live, DriverEvent::RuntimeTaskStarted(task)).await.unwrap();
+        let child = child_of(&fixture, thread.id, "child");
+        let output = DriverEvent::TextDelta { message_id: "reply".into(), origin: EventOrigin::Root, delta: "Checking".into() };
+        o.handle_driver_event(thread.id, &live, DriverEvent::SubagentOnly { task_id: "child".into(), event: Box::new(output) })
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            o.handle_driver_event(
+                thread.id,
+                &live,
+                DriverEvent::SubagentPrompt { task_id: "child".into(), prompt: "Review the diff".into() },
+            )
+            .await
+            .unwrap();
+        }
+        let events = fixture.store.events_for_thread(child.id).unwrap();
+        assert_eq!(events.iter().filter(|event| matches!(&event.payload, EventPayload::MessageSteered { message, .. } if message == &UserMessage::text("Review the diff"))).count(), 1);
     }
 
     #[tokio::test]
