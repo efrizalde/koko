@@ -61,12 +61,12 @@ test("switching accounts clears entries and late replies cannot refill them", ()
   const misses = cache(now);
   const key = directoryMissKey("mac", "/work/gone");
   const late = misses.begin("acct-a");
-  misses.record(late, key, "not_found");
+  expect(misses.record(late, key, "not_found")).toBe(true);
   expect(misses.lookup("acct-a", key)).not.toBeNull();
   // Another account never sees the first account's misses.
   expect(misses.lookup("acct-b", key)).toBeNull();
   // The first account's in-flight reply lands after the switch: dropped.
-  misses.record(late, key, "not_found");
+  expect(misses.record(late, key, "not_found")).toBe(false);
   expect(misses.lookup("acct-b", key)).toBeNull();
   expect(misses.size).toBe(0);
 });
@@ -155,4 +155,41 @@ test("a plain folder, a failure and another account are never served from the de
   await misses.read("acct", key, async () => ({ is_git: false, missing: true }));
   await misses.read("other", key, async () => { calls += 1; return { is_git: true }; });
   expect(calls).toBe(5);
+});
+
+test("a denied Git status read is remembered for the window, then asked again (#479)", async () => {
+  const now = { at: 1_000 };
+  const misses = new GitStatusMisses(cache(now));
+  const key = gitStatusMissKey("machine-a", "thread-1");
+  const denied = problem("permission");
+  let calls = 0;
+  let answer: { is_git: boolean } | null = null;
+  const fetch = async () => { calls += 1; if (!answer) throw denied; return answer; };
+
+  await expect(misses.read("acct", key, fetch)).rejects.toBe(denied);
+  // Focus, visibility and timer reads inside the window hand back the same
+  // denial without asking again.
+  now.at += 30_000;
+  await expect(misses.read("acct", key, fetch)).rejects.toBe(denied);
+  expect(calls).toBe(1);
+  // Refresh (explicit) always asks, and its success ends the remembered denial.
+  answer = { is_git: true };
+  expect(await misses.read("acct", key, fetch, true)).toEqual({ is_git: true });
+  expect(calls).toBe(2);
+  await misses.read("acct", key, fetch);
+  expect(calls).toBe(3);
+  // A denial remembered again expires on its own window: hits do not renew it.
+  answer = null;
+  await expect(misses.read("acct", key, fetch)).rejects.toBe(denied);
+  now.at += 59_000;
+  await expect(misses.read("acct", key, fetch)).rejects.toBe(denied);
+  now.at += 1_001;
+  answer = { is_git: true };
+  expect(await misses.read("acct", key, fetch)).toEqual({ is_git: true });
+  // Another account never sees the denial.
+  answer = null;
+  await expect(misses.read("acct", key, fetch)).rejects.toBe(denied);
+  const before = calls;
+  await expect(misses.read("other", key, fetch)).rejects.toBe(denied);
+  expect(calls).toBe(before + 1);
 });

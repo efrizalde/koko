@@ -128,15 +128,21 @@ export class NegativeCache {
     return entry;
   }
 
+  /** Whether a probe still belongs to the current account, so its reply may change the cache. */
+  isCurrent(probe: NegativeProbe): boolean {
+    return probe.account === this.account && probe.generation === this.generation;
+  }
+
   /**
    * Remember a confirmed permanent miss. A probe from a previous account
-   * (its generation no longer current) records nothing. Re-recording a
-   * live entry keeps its original expiry: the window is never renewed.
+   * (its generation no longer current) records nothing and answers false.
+   * Re-recording a live entry keeps its original expiry: the window is
+   * never renewed.
    */
-  record(probe: NegativeProbe, key: string, kind: PermanentMissKind): void {
-    if (probe.account !== this.account || probe.generation !== this.generation) return;
+  record(probe: NegativeProbe, key: string, kind: PermanentMissKind): boolean {
+    if (!this.isCurrent(probe)) return false;
     const existing = this.entries.get(key);
-    if (existing && this.now() < existing.expiresAt) return;
+    if (existing && this.now() < existing.expiresAt) return true;
     this.entries.delete(key);
     while (this.entries.size >= this.maxEntries) {
       const oldest = this.entries.keys().next().value;
@@ -144,6 +150,7 @@ export class NegativeCache {
       this.entries.delete(oldest);
     }
     this.entries.set(key, { kind, expiresAt: this.now() + this.ttlMs });
+    return true;
   }
 
   /** The resource answered again (or an explicit action restored it): forget its miss at once. */
@@ -165,35 +172,59 @@ export const gitStatusMissKey = (device: string, threadId: string, rootId?: stri
 /**
  * Git status reads that remember a deleted working folder (#479). The daemon answers `missing: true` for a folder that
  * no longer exists; that answer is served again for the cache's window instead of asking on every render, focus and
- * reconnect, and the first read after the window asks again, so a restored folder reappears. Any other answer, and any
- * failure, is never remembered. An explicit action (Refresh) always asks.
+ * reconnect, and the first read after the window asks again, so a restored folder reappears. A denied read is the same
+ * permanent-miss class: its failure is remembered for the same window and handed back without asking, so focus,
+ * visibility and timers share one deadline instead of each re-probing a read that cannot succeed. Any other answer,
+ * and any transient failure, is never remembered. An explicit action (Refresh) always asks.
  */
 export class GitStatusMisses {
-  private readonly last = new Map<string, { missing?: boolean }>();
+  private readonly last = new Map<string, { status: { missing?: boolean } } | { error: unknown }>();
 
   constructor(private readonly cache: NegativeCache = sharedNegativeCache) {}
 
   async read<T extends { missing?: boolean }>(account: string, key: string, fetch: () => Promise<T>, explicit = false): Promise<T> {
-    const remembered = this.cache.lookup(account, key, explicit) ? (this.last.get(key) as T | undefined) : undefined;
-    if (remembered) return remembered;
+    const remembered = this.cache.lookup(account, key, explicit) ? this.last.get(key) : undefined;
+    if (remembered) {
+      if ("error" in remembered) throw remembered.error;
+      return remembered.status as T;
+    }
     const probe = this.cache.begin(account);
-    const status = await fetch();
-    if (status.missing) {
-      this.cache.record(probe, key, "not_found");
-      if (this.cache.lookup(account, key)) {
+    let status: T;
+    try {
+      status = await fetch();
+    } catch (error) {
+      const miss = permanentMissKind(error);
+      if (miss) this.remember(probe, key, miss, { error });
+      else if (this.cache.isCurrent(probe)) {
+        // A transient answer to an explicit probe ends the remembered miss:
+        // the next read asks again instead of serving the old denial.
+        this.cache.forget(account, key);
         this.last.delete(key);
-        this.last.set(key, status);
-        while (this.last.size > NEGATIVE_CACHE_MAX_ENTRIES) {
-          const oldest = this.last.keys().next().value;
-          if (oldest === undefined) break;
-          this.last.delete(oldest);
-        }
       }
-    } else {
+      throw error;
+    }
+    if (status.missing) this.remember(probe, key, "not_found", { status });
+    else if (this.cache.isCurrent(probe)) {
       this.cache.forget(account, key);
       this.last.delete(key);
     }
     return status;
+  }
+
+  private remember(
+    probe: NegativeProbe,
+    key: string,
+    kind: PermanentMissKind,
+    entry: { status: { missing?: boolean } } | { error: unknown },
+  ): void {
+    if (!this.cache.record(probe, key, kind)) return;
+    this.last.delete(key);
+    this.last.set(key, entry);
+    while (this.last.size > NEGATIVE_CACHE_MAX_ENTRIES) {
+      const oldest = this.last.keys().next().value;
+      if (oldest === undefined) break;
+      this.last.delete(oldest);
+    }
   }
 }
 
