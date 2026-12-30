@@ -19,17 +19,19 @@ export function forwardOf(forwards: readonly PortForward[], machine: { id: strin
   return machine ? forwards.find(f => f.machine_id === machine.id && f.remote_port === machine.port) : undefined
 }
 
-const mb = (bytes: number) => { const value = bytes / 1e6; return value >= 10 ? Math.round(value).toString() : value.toFixed(1) }
+const mb = (bytes: number) => { const value = Math.round((bytes / 1e6) * 10) / 10; return value >= 10 ? Math.round(value).toString() : value.toFixed(1) }
 
 /** `4.2 of 31 MB`, `850 KB`, `4.2 MB`. */
 export function amount(done: number, total?: number): string {
   if (total && total > done) return `${mb(done)} of ${mb(total)} MB`
-  return done >= 1e6 ? `${mb(done)} MB` : `${Math.max(1, Math.round(done / 1e3))} KB`
+  const kb = Math.max(1, Math.round(done / 1e3))
+  return kb >= 1000 ? `${mb(done)} MB` : `${kb} KB`
 }
 
 /** `90 KB/s`, `2.4 MB/s`. */
 export function rate(bytesPerSecond: number): string {
-  return bytesPerSecond >= 1e6 ? `${(bytesPerSecond / 1e6).toFixed(1)} MB/s` : `${Math.round(bytesPerSecond / 1e3)} KB/s`
+  const kb = Math.round(bytesPerSecond / 1e3)
+  return kb >= 1000 ? `${(bytesPerSecond / 1e6).toFixed(1)} MB/s` : `${kb} KB/s`
 }
 
 /** A low rate, or a long time left (or taken, with no estimate): the same rule as the daemon's `load::looks_slow`. */
