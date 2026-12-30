@@ -29,8 +29,27 @@ export function linkStateColor(state: LinkMetadata['state']): string | undefined
 /** Destinations only; the renderer keeps labels and their formatting unchanged. */
 export function markdownLinks(source: string): string[] {
   const out = new Set<string>()
-  for (const m of source.matchAll(/(?<!!)\[[^\]\n]+\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"\n]*")?\)/g)) out.add((m[1] ?? m[2])!)
-  for (const m of source.matchAll(/<?https?:\/\/[^\s<>\])]+/g)) out.add(m[0].replace(/^</, ''))
+  const written: [number, number][] = []
+  for (const m of source.matchAll(/(!?)\[[^\]\n]+\]\((?:<([^>]+)>|([^\s)]+))(?:\s+"[^"\n]*")?\)/g)) {
+    written.push([m.index, m.index + m[0].length])
+    if (!m[1]) out.add((m[2] ?? m[3])!)
+  }
+  for (const m of source.matchAll(/<?https?:\/\/[^\s<>\]`]+/g)) {
+    // A written link or image destination is already read above, exactly as
+    // written; only a bare link in prose ends where the sentence does, the
+    // same boundary the renderer autolinks (`linkifyBareUrls`).
+    if (written.some(([start, end]) => m.index >= start && m.index < end)) continue
+    let url = m[0].replace(/^</, '')
+    const cjkAt = url.search(/[。、，；：？！・…‥）】」』〉》]/)
+    if (cjkAt > 0) url = url.slice(0, cjkAt)
+    while (url.length > 'https://'.length) {
+      const last = url.at(-1)!
+      if ('.,;:!?。、，；：？！・…‥）】」』〉》'.includes(last)) url = url.slice(0, -1)
+      else if (last === ')' && url.split(')').length > url.split('(').length) url = url.slice(0, -1)
+      else break
+    }
+    out.add(url)
+  }
   return [...out].slice(0, 128).sort((a, b) => b.length - a.length)
 }
 
