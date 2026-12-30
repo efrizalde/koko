@@ -20,7 +20,7 @@ export type TableSegment =
   | { kind: "text"; text: string }
   | { kind: "table"; /** Source as written (quote markers kept), for rendering. */ text: string; table: ParsedTable };
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const DELIMITER_CELL = /^:?-+:?$/;
 
 /** The line with its blockquote markers (`> `, nested) removed. */
@@ -112,11 +112,14 @@ export function splitTables(text: string): TableSegment[] {
     const line = lines[i]!;
     const marker = FENCE.exec(stripped[i]!);
     if (fence) {
-      if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = "";
+      // A closing fence carries no info string: a ```md line inside a fence
+      // is code, not the end of it, so a table after it stays code too.
+      if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !marker[2]!.trim()) fence = "";
       pending.push(line);
       continue;
     }
-    if (marker) { fence = marker[1]!; pending.push(line); continue; }
+    // A backtick fence's info string holds no backtick; such a line is prose.
+    if (marker && !(marker[1]![0] === "`" && marker[2]!.includes("`"))) { fence = marker[1]!; pending.push(line); continue; }
     // A table may start here: a pipe-bearing line followed by a delimiter-looking one.
     const found = stripped[i]!.includes("|") && stripped[i + 1]?.includes("-") ? tableAt(stripped, i) : null;
     if (!found) { pending.push(line); continue; }
