@@ -604,6 +604,18 @@ pub fn approval_end_message(reason: Option<&str>) -> Option<&'static str> {
     })
 }
 
+/// The tool-result status for a denied approval, keeping its true cause: a
+/// timeout is `timed_out`, any other ending nobody answered is `cancelled`,
+/// and only the user's own decline (their note, or no note) is `declined`.
+/// Card tools report this instead of reading every denial as a refusal.
+pub fn approval_deny_status(reason: Option<&str>) -> &'static str {
+    match reason.map(str::trim) {
+        Some("timed out") => "timed_out",
+        _ if approval_end_message(reason).is_some() => "cancelled",
+        _ => "declined",
+    }
+}
+
 /// Normalized stream of what a provider is doing. Ordered per session.
 #[derive(Debug, Clone)]
 pub enum DriverEvent {
