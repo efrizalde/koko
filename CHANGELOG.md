@@ -1,5 +1,11 @@
 # Versions and what shipped
 
+### Stable 0.5.7 · 2026-12-30
+
+Pal Heartbeat check-in moves in-flow with a wavy divider, and a dead mention picker closes at once when typing ends it, across 1 update.
+
+- [[desktop] fix(pals): move Heartbeat check-in in-flow with wavy divider](https://github.com/efrizalde/koko/pull/2447)
+
 ### Stable 0.5.6 · 2026-12-30
 
 Experimental shared project memory joins desktop and mobile, agents can pause or delete schedules, gateway servers answer roots for the calling thread only, and computer use asks before clipboard paste with a stop control in the live view. Browser activity, audio references, submitted question expansion, merged pull requests in purple, table image previews, faster account defaults, mobile MCP settings, and release protection attestation land, while a long run of fixes keeps sizes, counts, labels, drafts, and previews honest across 89 updates.
