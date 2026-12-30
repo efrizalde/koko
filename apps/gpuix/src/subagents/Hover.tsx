@@ -1,14 +1,15 @@
 import { Icon } from '../icons.tsx'
 import { T } from '../transcript/glyphs.ts'
 import { N } from '../nav/glyphs.ts'
-import type { ReactElement } from 'react'
+import { useEffect, useState, type ReactElement } from 'react'
 import { PICKER_RADIUS } from '../composer/Menu.tsx'
 import { HoverCard } from '../kit/HoverCard.tsx'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
 import { formatTokenCount, subagentDetail, subagentThreadPhase, subagentTokenCount, subagentPhaseWord, subagentTypeLabel, subagentSpan } from '../../../../packages/koko-client/src/subagents.ts'
 import { plainLine, previewText } from '../../../../packages/koko-client/src/delegations.ts'
 import { Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
-import { usePaneAccess } from '../state.ts'
+import { promptText } from '../../../../packages/koko-client/src/prompts.ts'
+import { threadClientOrNull, usePaneAccess } from '../state.ts'
 import { Elapsed } from './Elapsed.tsx'
 import { shortenPath } from '../shared/lib/format.ts'
 import { Para } from '../transcript/kit.tsx'
@@ -60,8 +61,30 @@ function Preview({ thread }: { thread: Thread }) {
   const input = block?.kind === 'tool' ? block.call.input : null
   const prompt = input && typeof input === 'object' && !Array.isArray(input)
     ? ('prompt' in input ? input.prompt : 'task' in input ? input.task : null) : null
+  // Codex launches have no parent tool block. Read the opening messages
+  // only while the card is mounted, from the machine that owns this child.
+  const [assignment, setAssignment] = useState('')
+  const readChild = thread.provider.kind === 'codex' && !result && !prompt
+  useEffect(() => {
+    setAssignment('')
+    if (!readChild) return
+    const client = threadClientOrNull(thread.id)
+    if (!client) return
+    let active = true
+    void client.call('events.range', { thread_id: thread.id, after_seq: 0, limit: 16 }).then(({ events }) => {
+      if (!active) return
+      for (const event of events) {
+        if (event.kind !== 'turn_started' && event.kind !== 'message_steered') continue
+        const text = promptText(event.message).trim()
+        if (!text || text === 'Subagent' || text === thread.title) continue
+        setAssignment(text)
+        break
+      }
+    }).catch(() => { /* The activity line remains available offline. */ })
+    return () => { active = false }
+  }, [readChild, thread.id, thread.title])
   // GPUI clamps each paragraph separately. Keep long assignments to a single preview.
-  const source = result || (typeof prompt === 'string' ? prompt : '')
+  const source = result || (typeof prompt === 'string' ? prompt : assignment)
   const summary = plainLine(source.slice(0, 2048).replace(/\s+/g, ' '), 132)
   const calls = info?.stats?.tool_uses
   const usage = [formatTokenCount(subagentTokenCount(thread)), calls != null && `${calls} tool call${calls === 1 ? '' : 's'}`].filter(Boolean).join(' · ')

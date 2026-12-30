@@ -6,6 +6,7 @@ import {
   mergeProjects,
   mergeThreads,
   mergedThreadRows,
+  sameGroupRepos,
   scopedKey,
   showMachineGlyph,
   threadParentKey,
@@ -325,4 +326,21 @@ test("checkouts that share any root commit are one project; a shallow clone join
   );
   assert.deepEqual(merged.map((p) => p.key), ["root:r1"]);
   assert.equal(merged[0].instances.length, 4);
+});
+
+test("a group pairs up even when the first member could take either of the other's repositories", () => {
+  // One member carries two root commits (merged histories), so it matches
+  // both of the other group's members; the second member matches only the
+  // first. Pairing in order would strand it, but the groups are the same.
+  const mine = { repos: [{ root_commit: "aaa", root_commits: ["aaa", "bbb"] }, { root_commit: "aaa" }] };
+  const theirs = { repos: [{ root_commit: "aaa" }, { root_commit: "bbb" }] };
+  assert.equal(sameGroupRepos(mine, theirs), true);
+  assert.equal(sameGroupRepos(theirs, mine), true);
+  // A different repository, a missing member, and an empty group never pair up.
+  assert.equal(sameGroupRepos(mine, { repos: [{ root_commit: "aaa" }, { root_commit: "ccc" }] }), false);
+  assert.equal(sameGroupRepos(mine, { repos: [{ root_commit: "aaa" }] }), false);
+  assert.equal(sameGroupRepos({ repos: [] }, { repos: [] }), false);
+  // A member known by its remote only pairs with the same remote.
+  const byRemote = { repos: [{ remote: "github.com/example/api" }, { root_commit: "bbb" }] };
+  assert.equal(sameGroupRepos(byRemote, { repos: [{ root_commit: "bbb" }, { remote: "github.com/example/api" }] }), true);
 });

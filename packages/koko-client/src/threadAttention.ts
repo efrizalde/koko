@@ -256,7 +256,9 @@ export interface BelowFoldAttention {
  * has not reported, or the anchor left) names nothing, so the pill cannot
  * stick. One mark per thread: a thread both waiting and unread counts
  * once, as waiting, and any waiting thread below the fold takes
- * precedence over unread ones. Null when nothing below needs the reader.
+ * precedence over unread ones. A snoozed thread's unread mark stays
+ * quiet until it wakes, as its row does; a blocked one still counts.
+ * Null when nothing below needs the reader.
  */
 export function belowFoldAttention(
   rows: readonly { thread: Thread | null; visible: boolean }[],
@@ -274,7 +276,7 @@ export function belowFoldAttention(
     if (!thread || seen.has(thread.id)) continue;
     seen.add(thread.id);
     if (attentionKind(thread, signals) === "blocked") waiting.push(thread);
-    else if (thread.status !== "archived" && !thread.parent_thread_id && !thread.subagent && isUnread(thread, signals))
+    else if (thread.status !== "archived" && !thread.parent_thread_id && !thread.subagent && isUnread(thread, signals) && !isSnoozed(thread, signals.now ?? Date.now()))
       unread.push(thread);
   }
   const named = waiting.length ? { kind: "waiting" as const, threads: waiting } : unread.length ? { kind: "unread" as const, threads: unread } : null;

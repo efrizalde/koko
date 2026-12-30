@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { tokens } from "./format.ts"
+import { tokens, usd } from "./format.ts"
 
 test("a token count that rounds up to the next unit takes that unit", () => {
   expect(tokens(999)).toBe("999")
@@ -13,4 +13,11 @@ test("a token count that rounds up to the next unit takes that unit", () => {
   expect(tokens(1_000_000)).toBe("1.0M")
   expect(tokens(999_949_999)).toBe("999.9M")
   expect(tokens(999_950_000)).toBe("1.00B")
+})
+
+test("a zero cost reads as zero, not as a fraction of a cent", () => {
+  expect(usd(0)).toBe("$0.00")
+  expect(usd(0.004)).toBe("<$0.01")
+  expect(usd(0.01)).toBe("$0.01")
+  expect(usd(12.5)).toBe("$12.50")
 })

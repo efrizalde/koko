@@ -28,7 +28,7 @@ import {
 } from "../../../packages/koko-client/src/projectRoots";
 import { PROJECT_ROOTS_MAX, codes, type ProjectsBrowseResult, type RootIssue } from "../../../packages/koko-client/src/types";
 import { FolderBrowser } from "../src/features/FolderBrowser";
-import { addFoldersLabel, parseInitialPaths, toggleFolder } from "../src/state/folderSelection";
+import { addFoldersLabel, additionalFoldersCap, parseInitialPaths, toggleFolder } from "../src/state/folderSelection";
 import { homeOf, shortPath } from "../src/state/projectList";
 import { errorText, machineHub, refresh, rpc } from "../src/state/runtime";
 import { machineClient } from "../src/state/machineRequests";
@@ -359,13 +359,14 @@ function FoldersEditor({ project, projects, initialPaths }: { project: NonNullab
         {!browse && !pickingProject ? (
           <>
             <Button role="tinted" icon="folder.badge.plus" disabled={busy !== null || full} onPress={() => void open(project.path)}>
-              {full ? `${PROJECT_ROOTS_MAX} folders is the most a project can have` : "Add folder…"}
+              Add folder…
             </Button>
             {canAddProject ? (
               <Button role="plain" disabled={busy !== null || full} onPress={() => setPickingProject(true)}>
                 Add a project…
               </Button>
             ) : null}
+            {full ? <SectionFooter>{additionalFoldersCap(PROJECT_ROOTS_MAX)}</SectionFooter> : null}
           </>
         ) : pickingProject ? (
           <Button role="plain" onPress={() => setPickingProject(false)}>

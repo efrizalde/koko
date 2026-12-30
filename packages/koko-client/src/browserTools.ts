@@ -21,8 +21,15 @@ export function usedBrowser(blocks: readonly { kind: string; call?: { name: stri
 
 /** `https://www.example.com/docs/?q=1` as a person says it: `example.com/docs`. */
 export function shortAddress(address: string): string {
-  const bare = address.trim().replace(/^[a-z][a-z\d+.-]*:\/\//i, "").replace(/^www\./, "").replace(/[?#].*$/, "").replace(/\/$/, "")
-  return bare.length > 60 ? `${bare.slice(0, 59)}…` : bare
+  const bare = address.trim().replace(/^[a-z][a-z\d+.-]*:\/\//i, "").replace(/[?#].*$/, "").replace(/\/$/, "")
+  // Sign-in details ride in the authority (`user:secret@example.com`), never in
+  // the label: drop everything up to its last `@`. An `@` in the path, as in
+  // `example.com/@handle`, is part of the address and stays.
+  const slash = bare.indexOf("/")
+  const authority = slash === -1 ? bare : bare.slice(0, slash)
+  const host = authority.slice(authority.lastIndexOf("@") + 1).replace(/^www\./i, "")
+  const shown = slash === -1 ? host : host + bare.slice(slash)
+  return shown.length > 60 ? `${shown.slice(0, 59)}…` : shown
 }
 
 const clip = (text: string, max = 40) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)

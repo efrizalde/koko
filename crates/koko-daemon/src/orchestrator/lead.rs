@@ -307,7 +307,7 @@ impl Orchestrator {
     pub(super) fn native_tool_restrictions(&self, thread: &Thread) -> Result<NativeToolRestrictions> {
         if self.pals().link_of(thread.id).is_some_and(|(_, role)| role == crate::pals::LinkRole::ThreadConsultation) {
             return Ok(NativeToolRestrictions {
-                denied_tools: vec!["koko_agent_delegate".into(), "koko_thread_send".into(), "koko_schedule_propose".into()],
+                denied_tools: super::thread_pals::CONSULTATION_DENIED_TOOLS.iter().map(|name| (*name).to_owned()).collect(),
                 ..NativeToolRestrictions::default()
             });
         }

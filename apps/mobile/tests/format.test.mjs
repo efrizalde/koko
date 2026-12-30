@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatUsd, nameList, turnFooterText } from "../src/state/format.ts";
+import { editedFilesLabel, formatUsd, nameList, turnFooterText } from "../src/state/format.ts";
 import { workDuration } from "../src/state/turnRows.ts";
 
 const clock = (date) => `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")}`;
@@ -29,6 +29,15 @@ test("a turn that did not complete says how it ended first", () => {
 
 test("a bad timestamp drops the time instead of printing Invalid Date", () => {
   assert.equal(turnFooterText({ ...turn, at: "nope" }, clock, workDuration), "1h 10m · $70.08");
+});
+
+test("the edited-files label counts one line in the singular", () => {
+  assert.equal(editedFilesLabel(false, false, 1, 1, 1), "Show edited files. 1 file edited, 1 line added, 1 removed");
+  assert.equal(editedFilesLabel(true, false, 3, 42, 7), "Hide edited files. 3 files edited, 42 lines added, 7 removed");
+  assert.equal(
+    editedFilesLabel(false, true, 1, 1, 0),
+    "Show discarded files. 1 file edited, 1 line added, 0 removed. These changes were reverted and are not in the workspace",
+  );
 });
 
 test("name lists stay short and whole", () => {

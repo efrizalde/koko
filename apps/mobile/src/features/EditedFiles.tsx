@@ -8,7 +8,7 @@ import type { ContentPart, Diff, FileChange } from "../state/protocol";
 import { isGeneratedFile, orderFilesGeneratedLast } from "../../../../packages/koko-client/src/generatedFiles";
 import { folderSharedWithRunningThread, rewindOutcomeText } from "../../../../packages/koko-client/src/rewind.ts";
 import { discardedTurnIds, rewoundTurnIds } from "../../../../packages/koko-client/src/transcript.ts";
-import { count } from "../state/format";
+import { count, editedFilesLabel } from "../state/format";
 import { restoreEditedMessage } from "../state/pendingSends";
 import { errorText, getState, loadThread, rpc, useThreadValue } from "../state/runtime";
 import type { ThreadState } from "../state/transcript";
@@ -154,7 +154,7 @@ export const EditedFilesCard = memo(function EditedFilesCard({ threadId, turnId 
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingStart: space.md, paddingEnd: space.xs, minHeight: 44 }}>
         <Tap
-          label={`${open ? "Hide" : "Show"} ${discarded ? "discarded" : "edited"} files. ${count(diff.files.length, "file")} edited, ${adds} lines added, ${dels} removed${discarded ? ". These changes were reverted and are not in the workspace" : ""}`}
+          label={editedFilesLabel(open, discarded, diff.files.length, adds, dels)}
           expanded={open}
           onPress={() => setOpenChoice(!open)}
           style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: space.sm }}

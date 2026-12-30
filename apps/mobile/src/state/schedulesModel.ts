@@ -195,6 +195,9 @@ export function scheduleRow(schedule: ListedSchedule, keeper: string, phoneZone:
   const next = schedule.enabled && schedule.next_run_at && !schedule.unavailable && !approval ? `Next run ${whenLabel(schedule.next_run_at, now)}` : "";
   const detail = [next, awake, schedule.last_run?.late_note ?? ""].filter(Boolean).join(" · ");
   const line = ((): ScheduleRowModel["line"] => {
+    // A waiting proposal stays marked as one even from the last known copy (#770):
+    // offline must not make it read like a normal schedule that merely cannot load.
+    if (proposal && schedule.unavailable) return { text: `Needs your approval · ${keeper} is offline`, tone: "danger" };
     if (schedule.unavailable) return { text: `${keeper} is offline · last known: ${timing}`, tone: "muted" };
     if (proposal) return { text: "Needs your approval", tone: "danger" };
     if (approval) return { text: `Needs approval on ${keeper}`, tone: "muted" };

@@ -6178,6 +6178,31 @@ pub(crate) mod harness_gap_tests {
         assert_eq!(crate::approval_end_message(None), None);
     }
 
+    #[test]
+    fn a_denied_card_status_keeps_its_cause() {
+        // Card tools report this status; only the user's own decline reads
+        // as declined, never a timeout, a block, or a release.
+        assert_eq!(crate::approval_deny_status(Some("timed out")), "timed_out");
+        for cause in [
+            "turn ended",
+            "daemon restarted",
+            "withdrawn by provider",
+            "no active turn",
+            "forked before it was answered",
+            "command exited",
+            "auto-blocked",
+            "blocked by automatic review",
+            "host released",
+            "thread archived",
+            "system abort",
+        ] {
+            assert_eq!(crate::approval_deny_status(Some(cause)), "cancelled", "{cause}");
+        }
+        assert_eq!(crate::approval_deny_status(Some("use rg instead")), "declined");
+        assert_eq!(crate::approval_deny_status(Some("")), "declined");
+        assert_eq!(crate::approval_deny_status(None), "declined");
+    }
+
     /// `/clear` (Claude Code 2.1.327 `conversation_reset`) empties the conversation, so the meter reads zero
     /// against the window the last result reported.
     #[tokio::test]

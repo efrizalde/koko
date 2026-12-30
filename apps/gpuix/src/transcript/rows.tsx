@@ -16,7 +16,7 @@ import { secretRequestInput, secretOutcomeLine, secretPartsText } from '../../..
 import { provisionCardInput, provisionRecordText } from '../../../../packages/koko-client/src/provision.ts'
 import { answerRowText, visualAnswerInput } from '../../../../packages/koko-client/src/visualAnswer.ts'
 import { coordinatorCardLine, cardPartsText } from '../../../../packages/koko-client/src/coordinatorCards.ts'
-import { recordText, requestRecord } from '../../../../packages/koko-client/src/requestCards.ts'
+import { recordText, requestRecord, submittedAnswers } from '../../../../packages/koko-client/src/requestCards.ts'
 import { approvalEndLabel } from '../../../../packages/koko-client/src/approvalOutcome.ts'
 import { RequestRecordRow } from './RequestRecord.tsx'
 import { SignInChip } from './SignInChip.tsx'
@@ -508,6 +508,10 @@ export const WorkRow = memo(function WorkRow({
       const secret = secretRequestInput(block.approval)
       const coordinator = coordinatorCardLine(block.approval, block.decision, live)
       const userInput = isUserInput(block.approval)
+      if (userInput && !block.auto && block.decision?.decision === 'submit') {
+        const replies = submittedAnswers(block.approval, block.decision)
+        if (replies.length) return <SubmittedAnswersRow id={block.approval.id} text={text} replies={replies} tree={tree} />
+      }
       const icon = secret || coordinator ? <RowIcon box={20} size={16} source={block.decision?.decision === 'submit' || block.decision?.decision === 'allow_once' ? T.check : secret ? T.key : T.note} color={block.decision?.decision === 'submit' ? t.green : muted(t)} /> : userInput ? (
         <RowIcon box={20} size={16} source={!block.decision ? T.question : denied ? T.alert : T.checkSquare} color={denied ? destructive(t, 0.85) : block.decision ? fg(t, 0.75) : muted(t)} />
       ) : null
@@ -557,6 +561,40 @@ export const WorkRow = memo(function WorkRow({
       return null
   }
 })
+
+function SubmittedAnswersRow({ id, text, replies, tree }: { id: string; text: string; replies: ReturnType<typeof submittedAnswers>; tree: ReturnType<typeof useTreeSlot> }) {
+  const t = useTheme()
+  const [open, setOpen] = useRowState(`answers:${id}`, false)
+  return (
+    <div paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingTop: 4, paddingBottom: 4, minWidth: 0 }}>
+      <div
+        testId="submitted-answers-toggle"
+        role="button"
+        tabIndex={0}
+        aria-label={text}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') setOpen(!open) }}
+        style={{ display: 'flex', alignSelf: 'flex-start', alignItems: 'center', gap: 8, cursor: 'pointer', borderRadius: 6, paddingRight: 4, hover: { backgroundColor: t.hover } }}
+      >
+        <RowIcon box={20} size={16} source={T.checkSquare} color={fg(t, 0.75)} />
+        <Label color={fg(t, 0.8)} lineHeight={ROW_LINE}>{text}</Label>
+        <Chevron open={open} size={12} color={muted(t, 0.7)} />
+      </div>
+      <Collapse open={open} testId="submitted-answers-panel">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginLeft: 28, marginTop: 6, minWidth: 0 }}>
+          {replies.map(({ question, answer }, i) => (
+            <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+              <BoundedMarkdown text={question} tone="muted" />
+              <Para color={t.text} size={13} lineHeight={19} selectable>{answer}</Para>
+            </div>
+          ))}
+        </div>
+      </Collapse>
+      {tree.lines}
+    </div>
+  )
+}
 
 /** A harness switch record (#218): one line naming both harnesses, expanding to the handoff summary and carried facts. */
 function HarnessSwitchRow({ blockId, text, notice, rise, lines }: { blockId: string; text: string; notice: HarnessSwitchNotice; rise: ReturnType<typeof useTreeSlot>['rise']; lines: React.ReactNode }) {

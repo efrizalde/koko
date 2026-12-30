@@ -45,3 +45,31 @@ test("one identity under two instances is one row, keeping the thread's instance
   assert.equal(rows.length, 1);
   assert.equal(rows[0].instance, "personal");
 });
+
+test("a signed-in duplicate beats a signed-out copy of the same identity", () => {
+  const rows = accountMenuRows(
+    ["work", "personal"],
+    [
+      account("work", { status: "signed_out", identity: { email: "a@example.com" } }),
+      account("personal", { identity: { email: "a@example.com" } }),
+    ],
+    "claude-code",
+    "default",
+  );
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].instance, "personal");
+  assert.equal(rows[0].disabled, false);
+  // The signed-in copy also wins when it comes first.
+  const flipped = accountMenuRows(
+    ["personal", "work"],
+    [
+      account("personal", { identity: { email: "a@example.com" } }),
+      account("work", { status: "signed_out", identity: { email: "a@example.com" } }),
+    ],
+    "claude-code",
+    "default",
+  );
+  assert.equal(flipped.length, 1);
+  assert.equal(flipped[0].instance, "personal");
+  assert.equal(flipped[0].disabled, false);
+});

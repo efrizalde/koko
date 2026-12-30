@@ -69,7 +69,7 @@ pub(crate) fn tool_definitions() -> Vec<koko_drivers::NativeToolDefinition> {
                 "picks your defaults for the user once that long has passed with no answer (capped by the user's own limit; the user sees a countdown and ",
                 "can wait, pick or change the answer later). Never use a deadline for anything risky or irreversible. Without deadline_seconds the ",
                 "question waits up to an hour. status is \"answered\", \"auto_answered\" (the deadline passed, so the answers are your defaults), ",
-                "\"declined\" (the user chose not to answer: continue without asking again), \"cancelled\" (the run ended) or \"timed_out\". ",
+                "\"declined\" (the user chose not to answer: continue without asking again), \"cancelled\" (ended without an answer, not a refusal) or \"timed_out\". ",
                 "Result: {status, answers: {question: label, or [labels] for multi_select}, attachments?: {question: [{kind, path}]}, waited_seconds?}; ",
                 "the user may attach images or files to an answer. The question is Markdown. An option's preview is text or a fenced code block shown ",
                 "while the option is focused; for anything richer, publish a visual with await_answer instead. Not for passwords, secrets, sign-ins or ",
@@ -553,9 +553,7 @@ pub(super) async fn wait_decision(receiver: &mut tokio::sync::watch::Receiver<Op
 
 fn deny_status(decision: &Option<ApprovalDecision>) -> &'static str {
     match decision {
-        Some(ApprovalDecision::Deny { reason }) if reason.as_deref() == Some("turn ended") => "cancelled",
-        Some(ApprovalDecision::Deny { reason }) if reason.as_deref() == Some("timed out") => "timed_out",
-        Some(ApprovalDecision::Deny { .. }) => "declined",
+        Some(ApprovalDecision::Deny { reason }) => koko_drivers::approval_deny_status(reason.as_deref()),
         _ => "cancelled",
     }
 }
@@ -947,8 +945,8 @@ impl Orchestrator {
             let decided = tokio::time::timeout(Duration::from_secs(10 * 60), wait_decision(&mut decision)).await;
             match decided {
                 Ok(Some(ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways)) => {}
-                Ok(Some(ApprovalDecision::Deny { reason })) if reason.as_deref() == Some("turn ended") => {
-                    return Ok(json!({ "status": "cancelled" }));
+                Ok(Some(ApprovalDecision::Deny { reason })) => {
+                    return Ok(json!({ "status": koko_drivers::approval_deny_status(reason.as_deref()) }));
                 }
                 Ok(Some(_)) => return Ok(json!({ "status": "declined" })),
                 Ok(None) => return Ok(json!({ "status": "cancelled" })),

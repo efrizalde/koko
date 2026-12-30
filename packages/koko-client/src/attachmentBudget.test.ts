@@ -48,6 +48,9 @@ test("the label shows count and size against the budget", () => {
   expect(budgetLabel({ count: 3, bytes: 12 * 1024 * 1024 })).toBe("3/20 · 12 MB/100 MB");
   expect(formatBudgetBytes(512)).toBe("512 B");
   expect(formatBudgetBytes(48 * 1024)).toBe("48 KB");
+  expect(formatBudgetBytes(1023 * 1024)).toBe("1023 KB");
+  expect(formatBudgetBytes(1023.6 * 1024)).toBe("1.0 MB");
+  expect(formatBudgetBytes(1024 * 1024 - 1)).toBe("1.0 MB");
   expect(formatBudgetBytes(1.5 * 1024 * 1024)).toBe("1.5 MB");
   expect(formatBudgetBytes(1024 * 1024 - 513)).toBe("1023 KB");
   expect(formatBudgetBytes(1024 * 1024 - 512)).toBe("1.0 MB");

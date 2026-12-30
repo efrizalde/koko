@@ -41,9 +41,22 @@ export function waitingUntil(target: LimitTargetLike | null | undefined, now = D
 export const limitPanelActive = (target: LimitTargetLike | null | undefined, now = Date.now()): boolean =>
   !!target?.quota_limited || waitingUntil(target, now) !== null;
 
-/** Local recovery time: "today at 15:00" or "Tue 15:00". */
+/**
+ * Local recovery time: "today at 15:00", "tomorrow at 15:00", a weekday
+ * inside the week, then the date itself. A weekly limit can reset seven
+ * days out, where the weekday alone reads as today.
+ */
 export function recoveryTimeLabel(until: Date, now = new Date()): string {
   const time = until.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  const sameDay = until.toDateString() === now.toDateString();
-  return sameDay ? `today at ${time}` : `${until.toLocaleDateString(undefined, { weekday: "short" })} at ${time}`;
+  const day = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+  const days = Math.round((day(until) - day(now)) / 86_400_000);
+  if (days === 0) return `today at ${time}`;
+  if (days === 1) return `tomorrow at ${time}`;
+  if (days > 1 && days < 7) return `${until.toLocaleDateString(undefined, { weekday: "short" })} at ${time}`;
+  const date = until.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(until.getFullYear() === now.getFullYear() ? {} : { year: "numeric" as const }),
+  });
+  return `on ${date} at ${time}`;
 }

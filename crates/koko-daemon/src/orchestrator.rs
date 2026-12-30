@@ -618,6 +618,12 @@ impl Orchestrator {
             if name == schedules::SCHEDULE_LIST_TOOL {
                 return self.execute_schedule_list(thread, arguments).await;
             }
+            if name == schedules::SCHEDULE_PAUSE_TOOL {
+                return self.execute_schedule_pause(thread, arguments).await;
+            }
+            if name == schedules::SCHEDULE_DELETE_TOOL {
+                return self.execute_schedule_delete(thread, arguments).await;
+            }
             if name == snooze::TOOL {
                 return self.execute_thread_snooze(thread, arguments);
             }
@@ -7129,8 +7135,16 @@ impl Orchestrator {
         request: crate::computer::ConsentRequest,
     ) -> Result<crate::computer::ConsentAnswer> {
         use crate::computer::{ConsentAnswer, Mode};
-        let key = format!("{}:{:?}", request.app_id.as_deref().unwrap_or(&request.app.to_lowercase()), request.mode);
+        // A clipboard read numbers its card (#219): a retry while it is open
+        // reuses it, and the next read, numbered higher, asks afresh. Control
+        // cards keep their per app and mode key.
+        let key = match request.clipboard_read {
+            Some(ask) => format!("clipboard:{}:{ask}", request.app_id.as_deref().unwrap_or(&request.app.to_lowercase())),
+            None => format!("{}:{:?}", request.app_id.as_deref().unwrap_or(&request.app.to_lowercase()), request.mode),
+        };
         let foreground = request.mode == Mode::Foreground;
+        // The card names the app and the act only. Clipboard content is never
+        // put in the input, the summary, or any log.
         let input = serde_json::json!({
             "app": request.app,
             // `bundle_id` is the older name for the same value.
@@ -7138,8 +7152,11 @@ impl Orchestrator {
             "app_id": request.app_id,
             "mode": if foreground { "foreground" } else { "background" },
             "action": request.first_action,
+            "clipboard": request.clipboard_read.is_some(),
         });
-        let summary = if foreground {
+        let summary = if request.clipboard_read.is_some() {
+            format!("Let this chat paste from your clipboard into {}", request.app)
+        } else if foreground {
             format!("Let this chat use your cursor and keyboard in {}", request.app)
         } else {
             format!("Let this chat control {} in the background", request.app)
@@ -9367,6 +9384,9 @@ impl Orchestrator {
         };
         if resumed || task.status.is_active() || !next_status.is_active() {
             task.status = next_status;
+        }
+        if let Some(title) = update.title {
+            task.title = title;
         }
         if let Some(model) = update.model {
             task.model = Some(model);
@@ -13474,6 +13494,7 @@ mod tests {
             app_id: Some("com.apple.Notes".into()),
             mode: Mode::Background,
             first_action: "press @1".into(),
+            clipboard_read: None,
         };
         let asking = {
             let (orchestrator, live, thread_id) = (fixture.orchestrator.clone(), live.clone(), thread.id);
@@ -13519,7 +13540,13 @@ mod tests {
         let asking = {
             let (orchestrator, live, thread_id) = (fixture.orchestrator.clone(), live.clone(), thread.id);
             tokio::spawn(async move {
-                let request = ConsentRequest { app: "Notes".into(), app_id: None, mode: Mode::Foreground, first_action: "click @2".into() };
+                let request = ConsentRequest {
+                    app: "Notes".into(),
+                    app_id: None,
+                    mode: Mode::Foreground,
+                    first_action: "click @2".into(),
+                    clipboard_read: None,
+                };
                 orchestrator.ask_computer_consent(thread_id, turn_id, &live, request).await
             })
         };
@@ -18716,12 +18743,18 @@ for line in sys.stdin:
         o.handle_driver_event(thread.id, &live, DriverEvent::RuntimeTaskStarted(task)).await.unwrap();
         // Codex can report the resolved settings after the first child event.
         for update in [
-            DriverRuntimeTaskUpdate { id: "child-thread".into(), model: Some("resolved".into()), ..Default::default() },
+            DriverRuntimeTaskUpdate {
+                id: "child-thread".into(),
+                title: Some("Check tests".into()),
+                model: Some("resolved".into()),
+                ..Default::default()
+            },
             DriverRuntimeTaskUpdate { id: "child-thread".into(), effort: Some("medium".into()), ..Default::default() },
         ] {
             o.handle_driver_event(thread.id, &live, DriverEvent::RuntimeTaskUpdated(update)).await.unwrap();
         }
         let child = child_of(&fixture, thread.id, "child-thread");
+        assert_eq!(child.title, "Check tests");
         assert_eq!(child.model.as_deref(), Some("resolved"));
         assert_eq!(child.effort.as_deref(), Some("medium"));
         assert_eq!(child.subagent.as_ref().unwrap().status, RuntimeTaskStatus::Running);
@@ -18832,6 +18865,30 @@ for line in sys.stdin:
             &event.payload,
             EventPayload::ToolCallStarted { .. } | EventPayload::ToolCallOutputDelta { .. } | EventPayload::AssistantTextDelta { .. }
         )));
+    }
+
+    #[tokio::test]
+    async fn subagent_prompt_after_output_is_recorded_once() {
+        let (fixture, thread, live) = subagent_fixture().await;
+        let o = &fixture.orchestrator;
+        let task = agent_task("child", None, None);
+        o.handle_driver_event(thread.id, &live, DriverEvent::RuntimeTaskStarted(task)).await.unwrap();
+        let child = child_of(&fixture, thread.id, "child");
+        let output = DriverEvent::TextDelta { message_id: "reply".into(), origin: EventOrigin::Root, delta: "Checking".into() };
+        o.handle_driver_event(thread.id, &live, DriverEvent::SubagentOnly { task_id: "child".into(), event: Box::new(output) })
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            o.handle_driver_event(
+                thread.id,
+                &live,
+                DriverEvent::SubagentPrompt { task_id: "child".into(), prompt: "Review the diff".into() },
+            )
+            .await
+            .unwrap();
+        }
+        let events = fixture.store.events_for_thread(child.id).unwrap();
+        assert_eq!(events.iter().filter(|event| matches!(&event.payload, EventPayload::MessageSteered { message, .. } if message == &UserMessage::text("Review the diff"))).count(), 1);
     }
 
     #[tokio::test]

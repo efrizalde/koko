@@ -70,11 +70,13 @@ function partLabel(part: ContentPart): string | null {
  * The order a merge will send in, when the person must confirm it first:
  * editing the merged message would change which paragraph an attachment
  * belongs to. That is when an attachment sits before text in its own
- * message (an edit joins the text first and the attachments follow), or
- * the later message opens with an attachment (it would land on the first
- * message's last paragraph). Null when the merge needs no confirmation:
- * attachments keep their paragraph either way. The labels name body,
- * images, and files in the exact order the daemon will keep.
+ * message (an edit joins the text first and the attachments follow), when
+ * the first message is attachments with no text before them and the later
+ * message carries the text they would move behind, or when the later
+ * message opens with an attachment (it would land on the first message's
+ * last paragraph). Null when the merge needs no confirmation: attachments
+ * keep their paragraph either way. The labels name body, images, and
+ * files in the exact order the daemon will keep.
  */
 export function mergeConfirmation(items: readonly QueuedMessage[], id: MessageId): { order: string[] } | null {
   const at = items.findIndex((item) => item.id === id);
@@ -84,7 +86,9 @@ export function mergeConfirmation(items: readonly QueuedMessage[], id: MessageId
   const interleaved = (parts: readonly ContentPart[]) =>
     parts.some((part, index) => isAttachment(part) && hasText(parts.slice(index + 1)));
   const opensWithAttachment = second.length > 0 && isAttachment(second[0]!) && hasText(first);
-  if (!interleaved(first) && !interleaved(second) && !opensWithAttachment) return null;
+  const attachmentBeforeLaterText =
+    hasText(second) && first.some((part, index) => isAttachment(part) && !hasText(first.slice(0, index)));
+  if (!interleaved(first) && !interleaved(second) && !opensWithAttachment && !attachmentBeforeLaterText) return null;
   const order = [...first, ...second].map(partLabel).filter((label): label is string => label !== null);
   return order.length ? { order } : null;
 }

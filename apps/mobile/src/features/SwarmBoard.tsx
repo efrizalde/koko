@@ -33,6 +33,7 @@ import {
 } from "../../../../packages/koko-client/src/swarm";
 import { sendFollowUp } from "../state/followUp";
 import type { SwarmMember, SwarmMessage, ThreadSwarmSnapshot } from "../state/protocol";
+import { collapsedText } from "../state/rowPreview";
 import { useListedThread, useThreadValue } from "../state/runtime";
 import type { ThreadState } from "../state/transcript";
 import { useSwarm } from "../state/useSwarm";
@@ -1049,9 +1050,10 @@ function MessageCard({
   onSelectMember: (name: string) => void;
 }) {
   const { colors } = useTheme();
-  const isLong = message.text.length > 420 || message.text.split("\n").length > 10;
+  const collapsed = collapsedText(message.text, 320, 10);
+  const isLong = collapsed !== null;
   const [expanded, setExpanded] = useState(!isLong);
-  const shownText = isLong && !expanded ? `${message.text.slice(0, 320)}…` : message.text;
+  const shownText = collapsed !== null && !expanded ? collapsed : message.text;
   const mentions = message.mentions ?? [];
 
   return (

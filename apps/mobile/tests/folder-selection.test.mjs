@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   addFoldersLabel,
+  additionalFoldersCap,
   folderName,
   newProjectPickLabel,
   parseInitialPaths,
@@ -27,6 +28,8 @@ test("folder names and batch labels read plainly", () => {
   // One pick in New project only fills the path field; it does not add yet.
   assert.equal(newProjectPickLabel(1), "Use this folder");
   assert.equal(newProjectPickLabel(3), "Add 3 folders");
+  // The cap counts additional folders only; Main sits on top of it.
+  assert.equal(additionalFoldersCap(63), "A project can have up to 63 additional folders.");
 });
 
 test("the rest of a batch is everything except Main", () => {

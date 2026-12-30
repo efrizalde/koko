@@ -10,10 +10,10 @@ use koko_protocol::methods::{GitStatus, PullRequest, RepoGitStatus};
 /// Member status probes at a time.
 const PARALLEL: usize = 4;
 
-fn no_repository() -> GitStatus {
+fn no_repository(missing: bool) -> GitStatus {
     GitStatus {
         is_git: false,
-        missing: false,
+        missing,
         branch: None,
         dirty_files: 0,
         staged_files: 0,
@@ -26,7 +26,10 @@ fn no_repository() -> GitStatus {
         upstream: None,
         remote_url: None,
         pull_request: None,
-        issue: None,
+        // A deleted member folder says so (#479), apart from a plain folder
+        // that is not a repository: clients remember the miss instead of
+        // asking again on every render, focus and reconnect.
+        issue: missing.then(|| "This folder no longer exists.".to_string()),
         files: Vec::new(),
         repos: Vec::new(),
     }
@@ -185,12 +188,14 @@ impl Orchestrator {
                 } else {
                     PathBuf::from(&member.source_path)
                 };
-                let status = if !dir.exists() {
-                    MemberStatus::Missing
-                } else if !dir.join(".git").exists() {
-                    MemberStatus::NotGit
-                } else {
-                    MemberStatus::Ok
+                // Only a confirmed not-found is missing (#479): a folder the
+                // daemon may not read is denied, not deleted, and stays
+                // uncached so fixing permissions is picked up at once.
+                let status = match std::fs::metadata(&dir) {
+                    Ok(meta) if meta.is_dir() && dir.join(".git").exists() => MemberStatus::Ok,
+                    Ok(_) => MemberStatus::NotGit,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => MemberStatus::Missing,
+                    Err(_) => MemberStatus::NotGit,
                 };
                 let git = match status {
                     MemberStatus::Ok => match github::status(&dir).await {
@@ -204,10 +209,11 @@ impl Orchestrator {
                         }
                         Err(error) => {
                             tracing::debug!(repo = member.path, %error, "member status failed");
-                            no_repository()
+                            no_repository(false)
                         }
                     },
-                    _ => no_repository(),
+                    MemberStatus::Missing => no_repository(true),
+                    MemberStatus::NotGit => no_repository(false),
                 };
                 let mut git = git;
                 // The review dock opens this pull request by member (`github.pr.detail` needs `repo`).
@@ -219,8 +225,15 @@ impl Orchestrator {
             .buffered(PARALLEL)
             .collect()
             .await;
-        let mut top =
-            rows.iter().find(|row| row.included && row.status == MemberStatus::Ok).map(|row| row.git.clone()).unwrap_or_else(no_repository);
+        // No live included member and at least one deleted: the whole answer
+        // is a remembered miss (#479), so clients stop re-probing the group.
+        // A live member keeps the top live, its deleted siblings ride in `repos`.
+        let deleted = rows.iter().any(|row| row.included && row.status == MemberStatus::Missing);
+        let mut top = rows
+            .iter()
+            .find(|row| row.included && row.status == MemberStatus::Ok)
+            .map(|row| row.git.clone())
+            .unwrap_or_else(|| no_repository(deleted));
         top.repos = rows;
         Ok(top)
     }

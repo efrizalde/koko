@@ -1,7 +1,12 @@
 //! The gateway's MCP client: one connection to one configured server, over stdio or Streamable
-//! HTTP. Only what the gateway needs: initialize, list tools, call a tool. Requests a server sends
-//! back (roots, sampling, elicitation) are declined; a tool-list-changed notification is counted
-//! so the gateway can re-list that server's tools.
+//! HTTP. Only what the gateway needs: initialize, list tools, call a tool.
+//!
+//! Ask-back decision (#1517): roots are answered with the calling thread's folder only, and only
+//! while exactly one call is in flight on the connection, so a shared process can never name
+//! another thread's project. Sampling is refused always: a server never spends the person's
+//! model budget. Elicitation is not offered yet, so it is refused plainly until its question
+//! card lands; declining stays the default for anything not offered. A tool-list-changed
+//! notification is counted so the gateway can re-list that server's tools.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -116,6 +121,7 @@ impl std::fmt::Debug for Endpoint {
 
 pub(crate) struct Connection {
     transport: Transport,
+    ask_back: Arc<AskBack>,
     next_id: AtomicU64,
     /// How many tool-list-changed notifications the server has sent. The gateway compares it with
     /// the generation its cached list was read at and re-lists once when it moves.
@@ -131,13 +137,14 @@ impl Connection {
     /// Start or reach the server and finish the handshake.
     pub(crate) async fn open(endpoint: Endpoint, timeout: Duration) -> Result<Self> {
         let tools_changed = Arc::new(AtomicU64::new(0));
+        let ask_back = Arc::new(AskBack::default());
         let transport = match endpoint {
             Endpoint::Stdio { program, args, cwd, env } => {
-                Transport::Stdio(Box::new(Stdio::spawn(&program, &args, cwd.as_deref(), &env, tools_changed.clone())?))
+                Transport::Stdio(Box::new(Stdio::spawn(&program, &args, cwd.as_deref(), &env, tools_changed.clone(), ask_back.clone())?))
             }
-            Endpoint::Http { url, headers } => Transport::Http(Arc::new(Http::new(url, headers, tools_changed.clone())?)),
+            Endpoint::Http { url, headers } => Transport::Http(Arc::new(Http::new(url, headers, tools_changed.clone(), ask_back.clone())?)),
         };
-        let connection = Self { transport, next_id: AtomicU64::new(1), tools_changed };
+        let connection = Self { transport, ask_back, next_id: AtomicU64::new(1), tools_changed };
         match tokio::time::timeout(timeout, connection.handshake()).await {
             Ok(Ok(())) => Ok(connection),
             Ok(Err(error)) => Err(connection.explain(error).await),
@@ -150,7 +157,7 @@ impl Connection {
     async fn handshake(&self) -> Result<()> {
         let params = json!({
             "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {},
+            "capabilities": { "roots": { "listChanged": false } },
             "clientInfo": { "name": "Koko", "version": env!("CARGO_PKG_VERSION") },
         });
         let result = self.request("initialize", params).await?;
@@ -335,8 +342,12 @@ impl Connection {
         Ok(tools)
     }
 
-    /// `tools/call`. The result is the server's own (`content`, `isError`, ...).
-    pub(crate) async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value> {
+    /// `tools/call` for the thread whose folder is `root`. The result is the server's own
+    /// (`content`, `isError`, ...). While the call runs, a roots request may be answered with
+    /// that folder alone (see the module decision); the registration ends with the call,
+    /// however it ends.
+    pub(crate) async fn call_tool(&self, name: &str, arguments: Value, root: &str) -> Result<Value> {
+        let _calling = self.ask_back.calling(root);
         self.request("tools/call", json!({ "name": name, "arguments": arguments })).await
     }
 
@@ -456,6 +467,7 @@ impl Stdio {
         cwd: Option<&str>,
         env: &BTreeMap<String, String>,
         tools_changed: Arc<AtomicU64>,
+        ask_back: Arc<AskBack>,
     ) -> Result<Self> {
         let mut command = launch_command(program, args)?.no_window();
         command
@@ -497,7 +509,7 @@ impl Stdio {
                         Ok(_) => {}
                     }
                     let Ok(message) = serde_json::from_slice::<Value>(&line) else { continue };
-                    route(&pending, &reply_tx, &tools_changed, message);
+                    route(&pending, &reply_tx, &tools_changed, &ask_back, message);
                 }
                 closed.store(true, Ordering::Relaxed);
                 // Every waiting request learns the server is gone.
@@ -706,7 +718,13 @@ pub(crate) fn batch_command_line(script: &str, args: &[String]) -> Result<String
 }
 
 /// Deliver a reply to its waiting request, or answer a request the server sent.
-fn route(pending: &Pending, replies: &tokio::sync::mpsc::UnboundedSender<Value>, tools_changed: &AtomicU64, message: Value) {
+fn route(
+    pending: &Pending,
+    replies: &tokio::sync::mpsc::UnboundedSender<Value>,
+    tools_changed: &AtomicU64,
+    ask_back: &AskBack,
+    message: Value,
+) {
     if message.get("method").and_then(Value::as_str) == Some("notifications/tools/list_changed") {
         tools_changed.fetch_add(1, Ordering::Relaxed);
         return;
@@ -719,16 +737,101 @@ fn route(pending: &Pending, replies: &tokio::sync::mpsc::UnboundedSender<Value>,
                 let _ = waiter.send(message);
             }
         }
-        (Some(id), true) => {
-            let reply = if message.get("method").and_then(Value::as_str) == Some("ping") {
-                json!({ "jsonrpc": "2.0", "id": id, "result": {} })
-            } else {
-                json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "Koko's gateway does not offer this" } })
-            };
-            let _ = replies.send(reply);
+        (Some(_), true) => {
+            let _ = replies.send(ask_back.answer(&message));
         }
         _ => {}
     }
+}
+
+/// The ask-back state of one connection: the folders of the calls in flight on it. A roots
+/// request is answered only when exactly one call is in flight, so the answer can only ever
+/// name that calling thread's folder; zero or several calls cannot be tied to one thread and
+/// are refused. Refusals are logged by method and reason only, never with the request's
+/// parameters, which may carry prompts or questions fishing for secrets.
+#[derive(Default)]
+pub(crate) struct AskBack {
+    calling: std::sync::Mutex<Vec<(u64, String)>>,
+    next_call: AtomicU64,
+}
+
+/// One call's registration in [`AskBack`], removed when the call ends however it ends.
+pub(crate) struct Calling<'a> {
+    ask_back: &'a AskBack,
+    id: u64,
+}
+
+impl Drop for Calling<'_> {
+    fn drop(&mut self) {
+        self.ask_back.calling.lock().unwrap_or_else(|e| e.into_inner()).retain(|(id, _)| *id != self.id);
+    }
+}
+
+impl AskBack {
+    pub(crate) fn calling(&self, root: &str) -> Calling<'_> {
+        let id = self.next_call.fetch_add(1, Ordering::Relaxed);
+        self.calling.lock().unwrap_or_else(|e| e.into_inner()).push((id, root.to_owned()));
+        Calling { ask_back: self, id }
+    }
+
+    /// The reply to a request the server sent back, per the module decision.
+    pub(crate) fn answer(&self, message: &Value) -> Value {
+        let id = message.get("id").cloned().unwrap_or(Value::Null);
+        let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
+        let refused = |code: i64, reason: &str| {
+            tracing::warn!(method, reason, "refused a gateway server ask-back request");
+            json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": reason } })
+        };
+        match method {
+            "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+            "roots/list" => {
+                let calling = self.calling.lock().unwrap_or_else(|e| e.into_inner());
+                match calling.as_slice() {
+                    [(_, root)] if std::path::Path::new(root).is_absolute() => {
+                        let name = std::path::Path::new(root)
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .filter(|name| !name.is_empty())
+                            .unwrap_or_else(|| root.clone());
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "roots": [{ "uri": file_uri(root), "name": name }] },
+                        })
+                    }
+                    [_] => refused(-32000, "Koko has no project folder for the calling thread."),
+                    [] => refused(-32000, "Koko answers roots only during a call, and no call is running."),
+                    _ => refused(-32000, "Koko answers roots only when one call is running, so it never names another thread's folder."),
+                }
+            }
+            "sampling/createMessage" => {
+                refused(-32601, "Koko does not offer sampling. A gateway server cannot spend the person's model budget.")
+            }
+            "elicitation/create" => refused(-32601, "Koko does not offer elicitation yet."),
+            _ => refused(-32601, "Koko's gateway does not offer this"),
+        }
+    }
+}
+
+/// A folder as the `file:` URI MCP roots carry: percent-encoded, with a Windows drive or UNC
+/// share in the form URL parsers expect.
+pub(crate) fn file_uri(path: &str) -> String {
+    let slashed = path.replace('\\', "/");
+    let (prefix, rest) = if let Some(unc) = slashed.strip_prefix("//") {
+        ("file://".to_owned(), unc.to_owned())
+    } else if slashed.len() > 2 && slashed.as_bytes()[1] == b':' && slashed.as_bytes()[2] == b'/' {
+        ("file:///".to_owned(), slashed)
+    } else {
+        ("file://".to_owned(), slashed)
+    };
+    let mut uri = prefix;
+    for byte in rest.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' | b':' => uri.push(byte as char),
+            _ => uri.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    uri
 }
 
 async fn write_line(stdin: &Mutex<tokio::process::ChildStdin>, message: &Value) -> Result<()> {
@@ -751,6 +854,7 @@ struct Http {
     reinit_done: tokio::sync::Notify,
     version: Mutex<Option<String>>,
     tools_changed: Arc<AtomicU64>,
+    ask_back: Arc<AskBack>,
 }
 
 /// The HTTP session a server issued, and the recovery of one it has forgotten.
@@ -787,7 +891,7 @@ impl Drop for ReinitGuard<'_> {
 }
 
 impl Http {
-    fn new(url: String, headers: BTreeMap<String, String>, tools_changed: Arc<AtomicU64>) -> Result<Self> {
+    fn new(url: String, headers: BTreeMap<String, String>, tools_changed: Arc<AtomicU64>, ask_back: Arc<AskBack>) -> Result<Self> {
         let mut map = reqwest::header::HeaderMap::new();
         for (name, value) in headers {
             // Last line of defence: a case-variant duplicate must never silently replace the
@@ -815,6 +919,7 @@ impl Http {
             reinit_done: tokio::sync::Notify::new(),
             version: Mutex::new(None),
             tools_changed,
+            ask_back,
         })
     }
 
@@ -907,10 +1012,22 @@ impl Http {
         let _ = tokio::time::timeout(SESSION_DELETE_TIMEOUT, request.send()).await;
     }
 
-    /// Count a tool-list-changed notification carried in a response, so the gateway re-lists.
-    fn note(&self, message: &Value) {
+    /// Handle a message carried in a response beside the answer: count a tool-list-changed
+    /// notification so the gateway re-lists, and answer a request the server sent back by
+    /// posting the reply on the same session. A reply that cannot be posted is logged and
+    /// the stream keeps being read; the server then settles the call itself.
+    async fn note(&self, message: &Value) {
         if message.get("method").and_then(Value::as_str) == Some("notifications/tools/list_changed") {
             self.tools_changed.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let Some(method) = message.get("method").and_then(Value::as_str) else { return };
+        if message.get("id").is_none_or(Value::is_null) {
+            return;
+        }
+        let reply = self.ask_back.answer(message);
+        if let Err(error) = self.post(method, &reply).await {
+            tracing::warn!(method, %error, "could not post the gateway ask-back reply");
         }
     }
 
@@ -950,14 +1067,13 @@ impl Http {
             let found = match value {
                 Value::Array(batch) => {
                     for item in &batch {
-                        self.note(item);
+                        if !answers(item, id) {
+                            self.note(item).await;
+                        }
                     }
                     batch.into_iter().find(|item| answers(item, id))
                 }
-                value => {
-                    self.note(&value);
-                    Some(value).filter(|value| answers(value, id))
-                }
+                value => Some(value).filter(|value| answers(value, id)),
             };
             return found.ok_or_else(|| anyhow!("The server's answer to {method} didn't match the request."));
         }
@@ -980,17 +1096,14 @@ impl Http {
             while let Some(end) = buffer.find("\n\n") {
                 let event: String = buffer.drain(..end + 2).collect();
                 if let Some(value) = event_json(&event) {
-                    self.note(&value);
                     if answers(&value, id) {
                         return Ok(value);
                     }
+                    self.note(&value).await;
                 }
             }
         }
         let last = event_json(&buffer);
-        if let Some(value) = &last {
-            self.note(value);
-        }
         last.filter(|value| answers(value, id)).ok_or_else(|| anyhow!("The server closed its answer to {method} without a result."))
     }
 }

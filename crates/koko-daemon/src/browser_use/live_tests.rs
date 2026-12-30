@@ -868,6 +868,11 @@ async fn the_user_watches_takes_over_and_stops() {
     rig.browser.user_spoke(rig.thread);
     has(&rig.call("read", json!({})).await, &["Todo"]);
 
+    // A human check directs the agent to the same consent card as a manual handover.
+    let check = serve(|_, _| Some("<label><input type=checkbox>I'm not a robot</label>".into())).await;
+    let challenge = rig.call("open", json!({ "url": format!("localhost:{check}") })).await;
+    has(&challenge, &["Human verification requested", "koko_browser_open", "hand_over"]);
+
     // Handing over: a card, then the user's turn, then back.
     rig.answer([ConsentAnswer::Turn]);
     let handed = rig.call("open", json!({ "hand_over": "Sign in to the app" }));

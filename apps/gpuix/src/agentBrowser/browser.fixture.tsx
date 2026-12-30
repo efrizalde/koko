@@ -26,6 +26,8 @@ const base: BrowserView = {
 const tabs = [...base.tabs, tab(2, 'https://greenleaf.example/care', 'Plant care'), tab(3, 'http://localhost:5173/', 'My shop')]
 const VIEWS: Record<string, BrowserView | null> = {
   watch: base,
+  loading: { ...base, busy: false, point: null, action: null, tabs: [{ ...base.tabs[0]!, loading: true }] },
+  challenge: { ...base, busy: false, point: null, hand_over: 'Complete the human check, then select Hand back.' },
   tabs: { ...base, tabs },
   drive: { ...base, tabs, driver: 'user', busy: false },
   'hand-over': { ...base, busy: false, hand_over: 'Sign in to your Greenleaf account' },

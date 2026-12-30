@@ -499,7 +499,7 @@ const PreviewRowView = memo(function PreviewRowView({ row, rowRef, first, last, 
     {row.parts.map((part, i) => {
       if (part.kind === 'image') {
         const local = base && imageSource(part.source)?.kind === 'local' && !part.source.startsWith('~/') && !part.source.startsWith('file:')
-        return <ThreadImage key={i} threadId={threadId ?? null} source={local ? p.resolve(p.dirname(base), part.source) : part.source} alt={part.alt} poster={part.poster} isVideo={part.isVideo} />
+        return <ThreadImage key={i} threadId={threadId ?? null} source={local ? p.resolve(p.dirname(base), part.source) : part.source} alt={part.alt} poster={part.poster} isVideo={part.isVideo} isAudio={part.isAudio} />
       }
       if (!interactive || !part.tasks) return <FencedMarkdown key={i} document wiki threadId={threadId} source={part.text} definitions={definitions} theme={theme} />
       return <div key={i} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
