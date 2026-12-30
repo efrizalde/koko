@@ -30,6 +30,21 @@ export interface DraftSnapshot {
   selectedParts: ContentPart[];
 }
 
+/** Whether a composer snapshot holds anything worth carrying to another chat id. */
+export function draftSnapshotHasContent(snapshot: DraftSnapshot): boolean {
+  return !!(
+    snapshot.text.trim() ||
+    snapshot.attachments.length ||
+    snapshot.foldedPastes.length ||
+    snapshot.selectedParts.length
+  );
+}
+
+/** The once-only carry key for a chat an older daemon made under its own id (#558). */
+export function adoptedDraftOperation(fromThreadId: string, toThreadId: string): string {
+  return `adopted:${fromThreadId}:${toThreadId}`;
+}
+
 const assetId = (entry: DraftAttachment): string | null =>
   entry.part.type === "attachment" ? entry.part.asset_id : null;
 
