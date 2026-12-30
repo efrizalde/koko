@@ -1507,6 +1507,7 @@ pub(crate) fn read_verified_handle(
     if_version: Option<&str>,
     read_only: bool,
     forced_encoding: Option<&str>,
+    list_archive: bool,
 ) -> Result<koko_protocol::methods::FilesReadResult> {
     use std::io::Read;
     let meta = file.metadata()?;
@@ -1533,7 +1534,9 @@ pub(crate) fn read_verified_handle(
     let truncated = size > max_bytes;
     // Binary detection is unchanged and runs first; only non-UTF-8 text
     // reaches the legacy detector, on a bounded sample (#167).
-    let archive = if binary { zip_listing(&mut file, size) } else { None };
+    // Only the containers the pane lists pay for the directory read; every
+    // other binary file would carry a listing nothing shows.
+    let archive = if binary && list_archive { zip_listing(&mut file, size) } else { None };
     let (content, encoding) = if binary {
         (String::new(), None)
     } else {
@@ -1551,6 +1554,14 @@ pub(crate) fn read_verified_handle(
         read_only,
         archive,
     })
+}
+
+/// The ZIP containers the file pane lists (#48), matching the desktop gate.
+pub(crate) fn is_zip_container(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    ["zip", "jar", "war", "ear"].iter().any(|kind| ext.eq_ignore_ascii_case(kind))
 }
 
 /// Archive listing bounds (#48): only the central directory is read, never an
@@ -1639,7 +1650,7 @@ fn zip_listing(file: &mut std::fs::File, size: u64) -> Option<koko_protocol::met
             name.push('\u{2026}');
         }
         entries.push(koko_protocol::methods::ArchiveEntry {
-            directory: name.ends_with('/'),
+            directory: name_bytes.last() == Some(&b'/'),
             encrypted: zip_u16(&directory, at + 8).unwrap_or(0) & 1 != 0,
             size: zip_u32(&directory, at + 24).unwrap_or(0) as u64,
             compressed_size: zip_u32(&directory, at + 20).unwrap_or(0) as u64,
@@ -1650,7 +1661,7 @@ fn zip_listing(file: &mut std::fs::File, size: u64) -> Option<koko_protocol::met
     if entries.is_empty() && total > 0 {
         return None;
     }
-    let truncated = malformed || directory_bytes > read_bytes || (entries.len() as u64) < total;
+    let truncated = malformed || (entries.len() as u64) < total;
     Some(koko_protocol::methods::ArchiveListing { entries, total_entries: total, truncated })
 }
 
@@ -1683,7 +1694,8 @@ pub async fn read_file_as(
         let canon_root = std::fs::canonicalize(&root)?;
         let target = resolve(&canon_root, &rel)?;
         let file = open_verified_read(&canon_root, &target)?;
-        read_verified_handle(file, max_bytes, if_version.as_deref(), false, encoding.as_deref())
+        let list_archive = is_zip_container(Path::new(&rel));
+        read_verified_handle(file, max_bytes, if_version.as_deref(), false, encoding.as_deref(), list_archive)
     })
     .await
 }
@@ -2768,6 +2780,16 @@ mod tests {
         end[16..20].copy_from_slice(&8u32.to_le_bytes());
         bytes.extend_from_slice(&end);
         bytes
+    }
+
+    #[test]
+    fn zip_container_gate_matches_the_pane() {
+        for path in ["bundle.zip", "app.JAR", "site.war", "app.ear"] {
+            assert!(super::is_zip_container(std::path::Path::new(path)), "{path}");
+        }
+        for path in ["book.docx", "book.epub", "src.tar", "photo.png", "zip"] {
+            assert!(!super::is_zip_container(std::path::Path::new(path)), "{path}");
+        }
     }
 
     #[test]
