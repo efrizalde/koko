@@ -1689,11 +1689,9 @@ fn zip_listing(file: &mut std::fs::File, size: u64) -> Option<koko_protocol::met
         }
         let name_bytes = &directory[at + 46..at + 46 + name_len];
         let extra = &directory[at + 46 + name_len..at + 46 + name_len + extra_len];
-        let Some((entry_size, compressed_size)) = zip_entry_sizes(
-            extra,
-            zip_u32(&directory, at + 24).unwrap_or(0),
-            zip_u32(&directory, at + 20).unwrap_or(0),
-        ) else {
+        let Some((entry_size, compressed_size)) =
+            zip_entry_sizes(extra, zip_u32(&directory, at + 24).unwrap_or(0), zip_u32(&directory, at + 20).unwrap_or(0))
+        else {
             malformed = true;
             break;
         };
