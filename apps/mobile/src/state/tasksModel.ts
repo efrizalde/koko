@@ -374,12 +374,15 @@ export function buildTaskPrompt(task: Pick<TaskItem, "title" | "body" | "pending
 /** About four characters a token: enough to say whether context is small or large. */
 export const approxTokens = (chars: number) =>
   Math.ceil(Math.max(0, chars) / 4);
-/** "0.7k", "1.8k", "24k". */
+/** "0.7k", "1.8k", "24k", "1.0M". The unit follows the rounded value, so a count
+ * just under a boundary never reads "10.0k" or "1000k". */
 export function formatTokens(tokens: number) {
-  if (tokens <= 0) return "0k";
+  if (!Number.isFinite(tokens) || tokens <= 0) return "0k";
   if (tokens < 100) return "0.1k";
-  if (tokens < 10_000) return `${(Math.round(tokens / 100) / 10).toFixed(1)}k`;
-  return `${Math.round(tokens / 1000)}k`;
+  if (tokens < 9_950) return `${(Math.round(tokens / 100) / 10).toFixed(1)}k`;
+  if (tokens < 999_500) return `${Math.round(tokens / 1000)}k`;
+  if (tokens < 9_950_000) return `${(Math.round(tokens / 100_000) / 10).toFixed(1)}M`;
+  return `${Math.round(tokens / 1_000_000)}M`;
 }
 
 /**
