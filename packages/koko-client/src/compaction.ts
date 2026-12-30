@@ -215,10 +215,13 @@ export function harnessCompaction(text: string, data: unknown): HarnessCompactio
   }
 }
 
-/** How much smaller the context got, as a whole percentage: 312K → 38K is 88. `null` without both sizes. */
+/** How much smaller the context got, as a whole percentage: 312K → 38K is 88. `null` without both sizes, and when
+ * the shrink rounds to nothing, so the pill never reads "−0%". Tokens left cap it at 99, never "−100%". */
 export function compactionSaving(before: number | null | undefined, after: number | null | undefined): number | null {
-  if (!before || after == null || after >= before) return null
-  return Math.round((1 - after / before) * 100)
+  if (!before || after == null || !Number.isFinite(before) || !Number.isFinite(after) || after < 0 || after >= before) return null
+  const saving = Math.round((1 - after / before) * 100)
+  if (saving === 0) return null
+  return after > 0 ? Math.min(99, saving) : saving
 }
 
 /** "312K → 38K", "now 38K", or `null` when the harness reported no size. */

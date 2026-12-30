@@ -135,10 +135,12 @@ use super::{ApprovalOutcome, Orchestrator};
 use crate::schedules::timing;
 use crate::schedules::wake::{self, WakeEvent, WakeGate, WakeSample};
 
+mod act;
 mod list;
 mod proposal;
 mod shared;
 
+pub(crate) use act::{DELETE_TOOL as SCHEDULE_DELETE_TOOL, PAUSE_TOOL as SCHEDULE_PAUSE_TOOL};
 pub(crate) use list::TOOL as SCHEDULE_LIST_TOOL;
 pub(crate) use proposal::TOOL as SCHEDULE_PROPOSE_TOOL;
 

@@ -1601,6 +1601,12 @@ fn should_register_subagent(
         && parent_id.is_some_and(|parent| Some(parent) == root_thread_id || known_subagents.contains_key(parent))
 }
 
+// Codex names tasks by path, e.g. /root/review_tests.
+fn codex_agent_name(path: &Value) -> Option<String> {
+    let name = path.as_str()?.trim_end_matches('/').rsplit('/').next()?.trim();
+    (!name.is_empty() && name != "root").then(|| name.replace(['_', '-'], " "))
+}
+
 // Thread snapshots and subAgentActivity carry the child's resolved settings.
 // A collab spawn request only describes what the parent asked for.
 fn codex_subagent_settings(value: &Value) -> (Option<String>, Option<String>) {
@@ -2034,16 +2040,15 @@ impl CodexSession {
         if !known_parent {
             return;
         }
-        let title = spawn
-            .get("agent_nickname")
-            .or_else(|| spawn.get("agentNickname"))
-            .or_else(|| spawn.get("agent_role"))
-            .or_else(|| spawn.get("agentRole"))
-            .and_then(Value::as_str)
-            .or_else(|| thread.get("name").and_then(Value::as_str))
-            .unwrap_or("Subagent")
-            .to_string();
-        let provider_type = spawn.get("agent_role").or_else(|| spawn.get("agentRole")).and_then(Value::as_str).map(str::to_string);
+        let field = |value: &Value| value.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let provider_type = field(&spawn["agent_role"]).or_else(|| field(&spawn["agentRole"])).or_else(|| field(&thread["agentRole"]));
+        let title = codex_agent_name(&spawn["agent_path"])
+            .or_else(|| codex_agent_name(&spawn["agentPath"]))
+            .or_else(|| field(&thread["name"]))
+            .or_else(|| field(&spawn["agent_nickname"]))
+            .or_else(|| field(&spawn["agentNickname"]))
+            .or_else(|| field(&thread["agentNickname"]))
+            .or_else(|| provider_type.clone());
         let is_new = {
             let mut state = self.state.lock().await;
             if let std::collections::hash_map::Entry::Vacant(entry) = state.subagents.entry(thread_id.clone()) {
@@ -2059,7 +2064,7 @@ impl CodexSession {
                 id: thread_id.clone(),
                 kind: RuntimeTaskKind::Agent,
                 status: RuntimeTaskStatus::Pending,
-                title,
+                title: title.unwrap_or_else(|| "Subagent".into()),
                 detail: None,
                 provider_type,
                 parent_id,
@@ -2074,9 +2079,15 @@ impl CodexSession {
                 capabilities: RuntimeTaskCapabilities::default(),
             }))
             .await;
-        } else if model.is_some() || effort.is_some() {
-            self.emit(DriverEvent::RuntimeTaskUpdated(DriverRuntimeTaskUpdate { id: thread_id, model, effort, ..Default::default() }))
-                .await;
+        } else if title.is_some() || model.is_some() || effort.is_some() {
+            self.emit(DriverEvent::RuntimeTaskUpdated(DriverRuntimeTaskUpdate {
+                id: thread_id,
+                title,
+                model,
+                effort,
+                ..Default::default()
+            }))
+            .await;
         }
     }
 
@@ -2886,6 +2897,7 @@ impl CodexSession {
                 let (model, effort) = codex_subagent_settings(item);
                 let update = DriverRuntimeTaskUpdate {
                     id: thread_id.to_string(),
+                    title: codex_agent_name(&item["agentPath"]),
                     model,
                     effort,
                     status: Some(status),
@@ -3464,13 +3476,13 @@ mod tests {
         let session = test_session(child, events, Some("root"), None);
         let snapshot = |id: &str| {
             json!({"thread": {
-                "id": id, "source": {"subAgent": {"thread_spawn": {"parent_thread_id": "root"}}},
+                "id": id, "source": {"subAgent": {"thread_spawn": {"parent_thread_id": "root", "agent_path": "/root/check_tests", "agent_nickname": null}}},
                 "model": "snapshot", "reasoningEffort": "medium"
             }})
         };
         session.handle_notification("thread/started", &snapshot("first")).await;
         assert!(matches!(rx.try_recv(), Ok(DriverEvent::RuntimeTaskStarted(t))
-            if t.id == "first" && t.model.as_deref() == Some("snapshot") && t.effort.as_deref() == Some("medium")));
+            if t.id == "first" && t.title == "check tests" && t.model.as_deref() == Some("snapshot") && t.effort.as_deref() == Some("medium")));
 
         let spawn = json!({
             "type": "collabAgentToolCall", "tool": "spawnAgent", "receiverThreadIds": ["second"],
@@ -3489,7 +3501,7 @@ mod tests {
             if t.id == "second" && t.model.as_deref() == Some("resolved") && t.effort.as_deref() == Some("high")));
         session.handle_notification("thread/started", &snapshot("second")).await;
         assert!(matches!(rx.try_recv(), Ok(DriverEvent::RuntimeTaskUpdated(t))
-            if t.id == "second" && t.status.is_none() && t.model.as_deref() == Some("snapshot") && t.effort.as_deref() == Some("medium")));
+            if t.id == "second" && t.title.as_deref() == Some("check tests") && t.status.is_none() && t.model.as_deref() == Some("snapshot") && t.effort.as_deref() == Some("medium")));
         session.child.kill().await;
     }
 

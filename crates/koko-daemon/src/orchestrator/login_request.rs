@@ -58,7 +58,7 @@ pub(crate) fn tool_definition() -> koko_drivers::NativeToolDefinition {
              for every project. For gh it also sets up git to use it. For any other CLI pass command (the exact sign-in command) and verify (a command that \
              exits 0 only when signed in); the user signs in from a terminal tab. reason says why you need it, in a sentence. The call waits up to \
              20 minutes. status is \"signed_in\" or \"already_signed_in\" (retry what failed; account says who, when known), \"declined\" (the user \
-             said no: do not ask again unless they ask), \"cancelled\" (the run ended) or \"timed_out\". Result: {{status, cli, account?}}."
+             said no: do not ask again unless they ask), \"cancelled\" (ended without an answer, not a refusal) or \"timed_out\". Result: {{status, cli, account?}}."
         ),
         input_schema: json!({
             "type": "object", "additionalProperties": false,
@@ -313,9 +313,9 @@ impl Orchestrator {
             tokio::select! {
                 decided = super::request_tools::wait_decision(&mut decision) => {
                     break Ok(match decided {
-                        Some(ApprovalDecision::Deny { reason }) if reason.as_deref() == Some("turn ended") => outcome("cancelled", &plan, None),
-                        Some(ApprovalDecision::Deny { reason }) if reason.as_deref() == Some("timed out") => outcome("timed_out", &plan, None),
-                        Some(ApprovalDecision::Deny { .. }) => outcome("declined", &plan, None),
+                        Some(ApprovalDecision::Deny { reason }) => {
+                            outcome(koko_drivers::approval_deny_status(reason.as_deref()), &plan, None)
+                        }
                         Some(ApprovalDecision::Submit { response }) => response,
                         _ => outcome("cancelled", &plan, None),
                     });

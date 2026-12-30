@@ -23,6 +23,13 @@ export const addFoldersLabel = (count: number): string =>
 export const newProjectPickLabel = (count: number): string =>
   count === 1 ? "Use this folder" : addFoldersLabel(count);
 
+/**
+ * Why no more folders can join: the cap counts additional folders only, so
+ * the main folder sits on top of it. Matches the save blocker wording.
+ */
+export const additionalFoldersCap = (max: number): string =>
+  `A project can have up to ${max} additional folders.`;
+
 /** The picked folders other than Main, in pick order. */
 export const restFolders = (selected: readonly string[], main: string): string[] =>
   selected.filter((path) => path !== main);

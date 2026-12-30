@@ -234,6 +234,44 @@ test("downloads: bounded, shared, queued reads intercepted, connection closed on
   refetched.release();
 });
 
+test("downloads: releasing a queued resumed download keeps its resume state", async () => {
+  const started = [];
+  const tasks = new Map();
+  const queue = new ImageDownloadQueue({
+    concurrency: 1,
+    start: (key, resume) => {
+      started.push({ key, resume });
+      const gate = deferred();
+      const task = {
+        promise: gate.promise,
+        gate,
+        pause: async () => `resume-${key}`,
+        cancel: () => {},
+      };
+      tasks.set(key, task);
+      return task;
+    },
+  });
+  // Pause one download so its entry holds only resume state.
+  queue.acquire("one").release();
+  await tick();
+  // Fill the one slot, queue the resumed download behind it, then leave
+  // before it starts: the resume state must survive for the next view.
+  const blocker = queue.acquire("blocker");
+  queue.acquire("one").release();
+  await tick();
+  assert.deepEqual(started.map((s) => s.key), ["one", "blocker"]);
+  tasks.get("blocker").gate.resolve("file-blocker");
+  assert.equal(await blocker.promise, "file-blocker");
+  blocker.release();
+  const again = queue.acquire("one");
+  await tick();
+  assert.deepEqual(started[2], { key: "one", resume: "resume-one" }, "the next view still resumes");
+  tasks.get("one").gate.resolve("file-one");
+  assert.equal(await again.promise, "file-one");
+  again.release();
+});
+
 test("downloads: a failing pause falls back to one cancel; failures are forgotten", async () => {
   let attempts = 0;
   const queue = new ImageDownloadQueue({

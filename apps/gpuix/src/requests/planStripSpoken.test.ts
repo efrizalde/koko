@@ -13,6 +13,7 @@ test('the line names the done count and the step in hand, next, or all done', ()
     .toBe('Tasks, 1 of 2 done. Next: Run the tests.')
   expect(planStripLine([step('1', 'Read the code', 'done'), step('2', 'Run the tests', 'done')]))
     .toBe('All 2 tasks done.')
+  expect(planStripLine([step('1', 'Read the code', 'done')])).toBe('All 1 task done.')
 })
 
 test('one pane claims the line, a leaving owner hands it over, delivered never repeats', () => {

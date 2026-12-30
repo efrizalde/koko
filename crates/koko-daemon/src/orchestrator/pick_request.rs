@@ -14,9 +14,6 @@ use uuid::Uuid;
 use super::{DaemonAnswer, LiveSession, Orchestrator};
 use crate::pick::{self, PickRequest};
 
-const TURN_ENDED: &str = "turn ended";
-const TIMED_OUT: &str = "timed out";
-
 impl Orchestrator {
     pub(super) async fn execute_request_pick(
         &self,
@@ -51,9 +48,7 @@ impl Orchestrator {
                     Some(assets.join(id.to_string()))
                 })
             }
-            ApprovalDecision::Deny { reason } if reason.as_deref() == Some(TURN_ENDED) => Ok(pick::outcome("cancelled", kind)),
-            ApprovalDecision::Deny { reason } if reason.as_deref() == Some(TIMED_OUT) => Ok(pick::outcome("timed_out", kind)),
-            ApprovalDecision::Deny { .. } => Ok(pick::outcome("declined", kind)),
+            ApprovalDecision::Deny { reason } => Ok(pick::outcome(koko_drivers::approval_deny_status(reason.as_deref()), kind)),
             _ => Err(anyhow!("The answer did not hold a pick. Call koko_request_pick again.")),
         }
     }

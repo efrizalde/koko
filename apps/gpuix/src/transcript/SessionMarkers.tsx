@@ -98,13 +98,13 @@ export const ContextChangedRow = memo(function ContextChangedRow({ block }: { bl
     <div style={{ display: 'flex', flexDirection: 'column' }}>
       {permission && (
         <WavyRow testId="permission-changed" ariaLabel={`Permissions: ${changeText(permission)}`} fresh={fresh} hint={eventHint(block.at)}>
-          <svg source={full ? G.lockOpen : G.lock} style={{ width: 12, height: 12, flexShrink: 0, color: full ? t.fullAccess : muted(t) }} />
+          <Icon source={full ? G.lockOpen : G.lock} size={12} color={full ? t.fullAccess : muted(t)} style={{ flexShrink: 0 }} />
           <ChangeLabel parts={permission} />
         </WavyRow>
       )}
       {branch && (
         <WavyRow testId="branch-changed" ariaLabel={block.previousBranch ? `${branch}, was ${block.previousBranch}` : branch} fresh={fresh} hint={eventHint(block.at, block.previousBranch ? `Was ${block.previousBranch}` : undefined)}>
-          <svg source={N.branch} style={{ width: 12, height: 12, flexShrink: 0, color: muted(t) }} />
+          <Icon source={N.branch} size={12} color={muted(t)} style={{ flexShrink: 0 }} />
           <Label color={muted(t)} size={LABEL.size} lineHeight={LABEL.lineHeight} truncate style={{ flexShrink: 1, minWidth: 0 }}>{branch}</Label>
         </WavyRow>
       )}

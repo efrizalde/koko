@@ -2,26 +2,6 @@
 // rules are testable in Node.
 
 /**
- * Text typed into a failed chat's composer, carried to the chat it becomes. An older daemon makes the chat under its
- * own id, and the page follows that id by remounting, which would otherwise drop the typed text with the old id.
- */
-export function createDraftCarry() {
-  const held = new Map<string, string>();
-  return {
-    /** Hold `text` for the chat that `to` names, if anything was typed. */
-    carry(to: string, text: string) {
-      if (text.trim()) held.set(to, text);
-    },
-    /** What was carried to `id`, once. */
-    take(id: string): string | undefined {
-      const text = held.get(id);
-      held.delete(id);
-      return text;
-    },
-  };
-}
-
-/**
  * Whether the composer's next send replaces the failed chat's first message. Edit on the failure banner puts the first
  * message in the composer; the user clearing the composer afterwards drops the edit, so what they type next is a
  * follow-up that keeps the first prompt ahead of it.
@@ -49,4 +29,3 @@ export function createFirstMessageEdit() {
   };
 }
 
-export const draftCarry = createDraftCarry();

@@ -69,6 +69,12 @@ test("only daemons from 0.15.0 take the client's thread ids", () => {
   assert.ok(!clientThreadIds("0.14.9"));
   assert.ok(!clientThreadIds(null));
   assert.ok(versionAtLeast("0.15.0-dev", "0.15.0"));
+  // A version reported without its patch part reads as that patch being 0,
+  // on either side: "0.15" is 0.15.0, not older than itself.
+  assert.ok(clientThreadIds("0.15"));
+  assert.ok(!clientThreadIds("0.14"));
+  assert.ok(versionAtLeast("0.15.1", "0.15"));
+  assert.ok(!versionAtLeast("0.15", "0.15.1"));
 });
 
 test("a create answered under another id is adopted: no ghost row, and the page can follow", async () => {

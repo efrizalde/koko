@@ -8,7 +8,7 @@ export const OUTBOX_UNREAD_MESSAGE = "Koko couldn’t read the sends already wai
 export interface OutboxReads<C extends object> {
   /** Run `run` (the outbox listing and what the client does with it) for `client`, remembering how it went. */
   read(client: C, run: () => Promise<void>): Promise<void>;
-  /** Whether the last finished read for `client` failed. */
+  /** Whether the latest read for `client` failed. */
   unread(client: C): boolean;
   /**
    * Before queueing through `client`: wait for a read on its way, and read again if the last one failed. Throws
@@ -20,13 +20,20 @@ export interface OutboxReads<C extends object> {
 export function createOutboxReads<C extends object>(): OutboxReads<C> {
   const failed = new WeakMap<C, () => Promise<void>>();
   const reading = new WeakMap<C, Promise<void>>();
+  // Reads can overlap (a machine returning starts another while the first is
+  // still out), and only the latest started one says how the outbox reads
+  // now: a slow older read landing after it must not clear a newer failure
+  // and let a send queue blind, nor revive one a newer read already healed.
+  const latest = new WeakMap<C, number>();
   const read = (client: C, run: () => Promise<void>): Promise<void> => {
+    const generation = (latest.get(client) ?? 0) + 1;
+    latest.set(client, generation);
     const attempt = run().then(
       () => {
-        failed.delete(client);
+        if (latest.get(client) === generation) failed.delete(client);
       },
       (error: unknown) => {
-        failed.set(client, () => read(client, run));
+        if (latest.get(client) === generation) failed.set(client, () => read(client, run));
         throw error;
       },
     );

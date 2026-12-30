@@ -82,14 +82,18 @@ export function toggleThreadRead(id: string): boolean {
   return true
 }
 
-export function clearThreadUnread(id: string) {
+export function clearAutomaticUnread(id: string) {
   const nav = getNav()
   if (nav.automaticUnread[id]) {
     const automaticUnread = { ...nav.automaticUnread }
     delete automaticUnread[id]
     setNav({ automaticUnread })
   }
-  const own = ownManualMark(nav.manualUnread, id, desktopDeviceId())
+}
+
+export function clearThreadUnread(id: string) {
+  clearAutomaticUnread(id)
+  const own = ownManualMark(getNav().manualUnread, id, desktopDeviceId())
   if (!own) return
   const thread = getState().threads.find((t) => t.id === id)
   void callThread(

@@ -119,7 +119,7 @@ function authorityEnd(text: string): number {
 }
 
 function isPathInput(text: string): boolean {
-  if (text.startsWith("/") || text.startsWith("~") || text.startsWith("./") || text.startsWith("../")) return true
+  if (text.startsWith("/") || text.startsWith("\\") || text.startsWith("~") || text.startsWith("./") || text.startsWith("../")) return true
   const bare = text.split(/[?#]/)[0]
   if (!/\.(?:html?|svg)$/i.test(bare)) return false
   if (!bare.includes("/")) return true
@@ -220,12 +220,13 @@ function fileTarget(raw: string, context: PreviewContext): PreviewTarget {
   if (!path) return { kind: "rejected", reason: "invalid" }
   if (path === "~" || path.startsWith("~/")) {
     if (context.home) path = `${trimSlash(context.home)}${path.slice(1)}`
-  } else if (!path.startsWith("/") && !/^[a-z]:[\\/]/i.test(path) && context.projectRoot) {
+  } else if (!/^[\\/]/.test(path) && !/^[a-z]:[\\/]/i.test(path) && context.projectRoot) {
     path = `${trimSlash(context.projectRoot)}/${path}`
   }
   path = normalizePath(path)
   const root = context.projectRoot ? normalizePath(context.projectRoot) : undefined
-  const relative = root && path.startsWith(`${root}/`) ? path.slice(root.length + 1) : undefined
+  const prefix = root ? (root.endsWith("/") ? root : `${root}/`) : undefined
+  const relative = prefix && path.startsWith(prefix) ? path.slice(prefix.length) : undefined
   return { kind: "file", path, ...(relative ? { relative } : {}) }
 }
 
@@ -234,17 +235,25 @@ function trimSlash(path: string): string {
 }
 
 function normalizePath(path: string): string {
-  const absolute = path.startsWith("/")
+  const slashed = path.replace(/\\/g, "/")
+  const unc = slashed.startsWith("//")
+  const drive = /^[a-z]:\//i.test(slashed)
+  const absolute = unc || drive || slashed.startsWith("/")
+  // The drive, or a share's server and share names, are the root: a `..`
+  // past them stays at the root instead of dropping it and leaving a
+  // relative path the project folder would then claim.
+  const floor = unc ? 2 : drive ? 1 : 0
   const out: string[] = []
-  for (const part of path.replace(/\\/g, "/").split("/")) {
+  for (const part of slashed.split("/")) {
     if (!part || part === ".") continue
     if (part === "..") {
-      if (out.length && out[out.length - 1] !== "..") out.pop()
+      if (out.length > floor && out[out.length - 1] !== "..") out.pop()
       else if (!absolute) out.push("..")
     } else out.push(part)
   }
   const joined = out.join("/")
-  return absolute ? `/${joined}` : joined
+  if (unc) return `//${joined}`
+  return absolute && !drive ? `/${joined}` : joined
 }
 
 /**

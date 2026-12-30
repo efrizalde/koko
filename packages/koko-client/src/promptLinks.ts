@@ -135,7 +135,10 @@ export function promptLinkRepoRemote(value: string | undefined): string | undefi
   }
   if (segments.length < 2) return undefined
   segments[segments.length - 1] = segments[segments.length - 1]!.replace(/\.git$/, "")
-  if (segments.some(segment => !segment || segment === "." || segment === ".." || /[\u0000-\u001f\u007f@]/.test(segment)))
+  // A separator that only appears after decoding (%2F, %3F) was one segment
+  // in the link, so joining it would name a different origin than the link
+  // wrote and could match another project. Refuse it instead.
+  if (segments.some(segment => !segment || segment === "." || segment === ".." || /[\u0000-\u001f\u007f@/\\?#]/.test(segment)))
     return undefined
   return `${host}/${segments.join("/")}`
 }

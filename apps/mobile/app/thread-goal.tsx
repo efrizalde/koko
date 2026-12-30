@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { Platform, ScrollView, View } from "react-native";
 import { MAX_THREAD_GOAL_CHARS, type ThreadGoal } from "../src/state/protocol";
 import { errorText, rpc, useThreadValue } from "../src/state/runtime";
-import { goalDraftState } from "../src/state/threadGoalModel";
+import { goalDraftState, goalTokenEstimateLabel } from "../src/state/threadGoalModel";
 import type { ThreadState } from "../src/state/transcript";
 import { HeaderActions } from "../src/ui/ActionMenu";
 import { haptics } from "../src/ui/haptics";
@@ -118,7 +118,7 @@ export default function ThreadGoalSheet() {
         />
         <View style={{ flexDirection: "row", justifyContent: "space-between", gap: space.sm }}>
           <T variant="footnote" tone="muted">
-            {chars && !over ? `About ${Math.ceil(chars / 4)} tokens each turn` : ""}
+            {chars && !over ? goalTokenEstimateLabel(chars) : ""}
           </T>
           <T variant="footnote" tone="muted">
             {chars ? `${chars} / ${MAX_THREAD_GOAL_CHARS}` : ""}
