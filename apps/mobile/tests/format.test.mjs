@@ -49,6 +49,14 @@ test("name lists stay short and whole", () => {
   assert.equal(nameList(["Ann", "Bo", "Cy", "Di"]), "Ann, Bo and 2 others");
 });
 
+test("library show-more label says 1 more thread, not 1 more threads", () => {
+  assert.equal(count(1, "more thread"), "1 more thread");
+  assert.equal(count(4, "more thread"), "4 more threads");
+  const library = readFileSync(new URL("../app/library.tsx", import.meta.url), "utf8");
+  assert.match(library, /countLabel\(next, "more thread"\)/);
+  assert.doesNotMatch(library, /\$\{next\} more threads/);
+});
+
 test("the folded paste notice says 1 line, not 1 lines", () => {
   assert.equal(count(1, "line"), "1 line");
   assert.equal(count(2, "line"), "2 lines");

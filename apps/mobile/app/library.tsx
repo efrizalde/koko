@@ -13,6 +13,7 @@ import { attentionSignals, dismissAttention, setOlderOpen, useListState } from "
 import { providerDisplayName, type Thread } from "../src/state/protocol";
 import { errorText, loadMoreThreads, omittedThreads, prefetchThreads, refreshAll, threadHasActivity, useApp } from "../src/state/runtime";
 import { useThreadMessages } from "../src/state/useThreadMessages";
+import { count as countLabel } from "../src/state/format";
 import { useLists } from "../src/state/useLists";
 import { progressOfLists, useLiveProgressVersion } from "../src/state/liveProgress";
 import { useMachineMenuItems } from "../src/features/MachineFilter";
@@ -72,7 +73,7 @@ const ShowMoreRow = memo(function ShowMoreRow({ remaining, onPress }: { remainin
       subtitle={remaining > next ? `${remaining} hidden` : undefined}
       subtitleLines={1}
       leading="chevron.down"
-      label={`Show ${next} more threads`}
+      label={`Show ${countLabel(next, "more thread")}`}
       onPress={onPress}
     />
   );
