@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  advanceMentionContinuation,
   capabilityPart,
   commandText,
   composerTrigger,
+  isCompletedMentionAt,
   rankSkillMatches,
   replaceComposerTrigger,
 } from "../src/state/capabilities.ts";
@@ -163,6 +165,38 @@ test("an open mention picker stays open across spaces, an old @ never reopens", 
   const file = { type: "file_mention", path: "docs/release notes.md" };
   const picked = insertComposerPart(text, { start: text.length, end: text.length }, file, true, undefined, start);
   assert.equal(picked.text, "see @docs/release notes.md ");
+});
+
+test("mention continuation clamps lagged carets and closes after picks or caret jumps", () => {
+  const prev = { start: 0, end: 4, text: "@Rir" };
+  // Typing with React Native's lagged caret still keeps continuation alive.
+  assert.deepEqual(advanceMentionContinuation(prev, "@Riri", 4), {
+    start: 0,
+    end: 5,
+    text: "@Riri",
+  });
+  // Deleting with a lagged caret past the new end clamps cleanly.
+  assert.deepEqual(advanceMentionContinuation(prev, "@Ri", 4), {
+    start: 0,
+    end: 3,
+    text: "@Ri",
+  });
+  // Jumping into later prose closes continuation immediately.
+  const sentence = { start: 0, end: 5, text: "@Riri what can you learn" };
+  assert.equal(advanceMentionContinuation(sentence, sentence.text, 6), null);
+  assert.equal(advanceMentionContinuation(sentence, sentence.text, sentence.text.length), null);
+
+  // Completed tokens suppress reopening at their right edge or after punctuation,
+  // while leaving a partial or a second mention open.
+  const tokens = ["@Riri", '@"Release notes"'];
+  assert.equal(isCompletedMentionAt("@Riri what", 5, 0, tokens), true);
+  assert.equal(isCompletedMentionAt('@"Release notes" ', 16, 0, tokens), true);
+  assert.equal(isCompletedMentionAt("@Riri @Ri", 9, 6, tokens), false);
+  assert.equal(isCompletedMentionAt("@Rir", 4, 0, tokens), false);
+
+  // Clearing continuation after picking keeps later typing closed.
+  assert.equal(composerTrigger("@Riri ", { start: 6, end: 6 }, null), null);
+  assert.equal(composerTrigger("@Riri what can you learn", { start: 24, end: 24 }, null), null);
 });
 
 test("connector login links wait for complete lines and reject credential-bearing URLs", async () => {

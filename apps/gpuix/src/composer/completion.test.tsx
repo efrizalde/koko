@@ -39,13 +39,14 @@ function harness() {
 }
 
 const attachment = (label: string, id: string): AttachmentReference => ({ token: `@${label}`, part: { type: 'attachment', asset_id: id, name: `${label}.png`, media_type: 'image/png', size: 1 } })
-let api: { text: string; setText: (text: string) => void; onKey: (key: string, shift: boolean, ctrl?: boolean, alt?: boolean, cmd?: boolean) => boolean; buildParts: () => unknown[] } | null = null
+let api: { text: string; setText: (text: string) => void; setCaret: (caret: number | undefined) => void; onKey: (key: string, shift: boolean, ctrl?: boolean, alt?: boolean, cmd?: boolean) => boolean; buildParts: () => unknown[] } | null = null
 
 /** The composer's shape without the native editor: the text is state, the caret sits at its end. */
-function Probe({ initial, caret, projectId, providers }: { initial: string; caret?: number; projectId?: string; providers?: never[] }) {
+function Probe({ initial, caret: initialCaret, projectId, providers }: { initial: string; caret?: number; projectId?: string; providers?: never[] }) {
   const [text, setText] = useState(initial)
+  const [caret, setCaret] = useState<number | undefined>(initialCaret)
   const completion = useCompletion({ draftKey: `probe:${initial}`, text, setText, caret, projectId, providers, attachments: [attachment('image1', 'a1'), attachment('image10', 'a10')], attachmentViews: new Map([['image1', { title: 'Pasted image 1', preview: null }], ['image10', { title: 'Pasted image 10', preview: null }]]), commands: [] })
-  api = { text, setText, onKey: completion.onKey, buildParts: completion.buildParts }
+  api = { text, setText, setCaret, onKey: completion.onKey, buildParts: completion.buildParts }
   return <div testId="probe">{completion.menu(600)}</div>
 }
 
@@ -193,4 +194,91 @@ test('typing spaces in a mention name keeps the picker open and the pick replace
   expect(api!.onKey('enter', false)).toBe(false)
   expect(api!.text).toBe('look @Pasted image')
   escaped.root.unmount()
+})
+
+test('picking a mention closes the picker and typing after it stays closed', () => {
+  const h = harness()
+  h.render(<Probe initial="look @Pasted" />)
+  flushSync(() => api!.setText('look @Pasted image'))
+  expect(h.has('completion')).toBe(true)
+  flushSync(() => api!.onKey('enter', false))
+  expect(api!.text).toBe('look @image1 ')
+  expect(h.has('completion')).toBe(false)
+  flushSync(() => api!.setText('look @image1 what can you learn from this threads'))
+  expect(h.has('completion')).toBe(false)
+  h.root.unmount()
+
+  const providers = [{
+    kind: 'codex', display_name: 'Codex', available: true, instances: ['default'], supported_permission_modes: [], supports_fork: false, supports_model_switch: true,
+    models: [
+      { id: 'gpt-5-mini', display_name: 'GPT-5 Mini', efforts: [] },
+    ],
+  }] as never[]
+  const model = harness()
+  model.render(<Probe initial="@model:gpt" providers={providers} />)
+  expect(model.has('completion-0')).toBe(true)
+  flushSync(() => api!.onKey('enter', false))
+  expect(api!.text).toBe('@"GPT-5 Mini" ')
+  expect(model.has('completion')).toBe(false)
+  flushSync(() => api!.setText('@"GPT-5 Mini" what can you learn from this threads'))
+  expect(model.has('completion')).toBe(false)
+  // Touching the right edge of an already-picked chip must not reopen the picker.
+  flushSync(() => api!.setCaret('@"GPT-5 Mini"'.length))
+  expect(model.has('completion')).toBe(false)
+  model.root.unmount()
+})
+
+test('picking right before closing punctuation closes the picker', () => {
+  const h = harness()
+  h.render(<Probe initial="你好，@im。" caret={6} />)
+  expect(h.has('completion-0')).toBe(true)
+  flushSync(() => api!.onKey('enter', false))
+  expect(api!.text).toBe('你好，@image1。')
+  expect(h.has('completion')).toBe(false)
+  h.root.unmount()
+})
+
+test('pressing space after a zero-match query closes the picker', () => {
+  const zero = harness()
+  zero.render(<Probe initial="look @zzzzz" />)
+  expect(zero.has('completion')).toBe(true)
+  flushSync(() => api!.setText('look @zzzzz '))
+  expect(zero.has('completion')).toBe(false)
+  flushSync(() => api!.setText('look @zzzzz what can you learn'))
+  expect(zero.has('completion')).toBe(false)
+  zero.root.unmount()
+
+  const second = harness()
+  second.render(<Probe initial="look @Pasted" />)
+  flushSync(() => api!.setText('look @Pasted '))
+  expect(second.has('completion-0')).toBe(true)
+  flushSync(() => api!.setText('look @Pasted nope'))
+  expect(second.has('completion')).toBe(true)
+  flushSync(() => api!.setText('look @Pasted nope '))
+  expect(second.has('completion')).toBe(false)
+  second.root.unmount()
+})
+
+test('moving the caret past the active mention closes the picker', () => {
+  const h = harness()
+  h.render(<Probe initial="check @Pasted what can you learn" caret={13} />)
+  expect(h.has('completion-0')).toBe(true)
+  flushSync(() => api!.setCaret(14))
+  expect(h.has('completion')).toBe(false)
+  flushSync(() => api!.setCaret(32))
+  expect(h.has('completion')).toBe(false)
+  h.root.unmount()
+})
+
+test('escape dismissal clears after leaving the trigger so retyping at the same offset reopens', () => {
+  const h = harness()
+  h.render(<Probe initial="@im" />)
+  expect(h.has('completion')).toBe(true)
+  flushSync(() => api!.onKey('escape', false))
+  expect(h.has('completion')).toBe(false)
+  flushSync(() => api!.setText(''))
+  expect(h.has('completion')).toBe(false)
+  flushSync(() => api!.setText('@im'))
+  expect(h.has('completion')).toBe(true)
+  h.root.unmount()
 })

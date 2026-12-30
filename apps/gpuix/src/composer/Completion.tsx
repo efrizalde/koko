@@ -26,9 +26,11 @@ import {
   MENTION_KINDS,
   mentionArrowsSwitchChips,
   mentionAtCaret,
+  advanceMentionContinuation,
   parseMentionQuery,
   rankMentionNotes,
   rankMentionTasks,
+  type MentionContinuation,
   type MentionFilter,
   type MentionKind,
   type MentionModel,
@@ -44,7 +46,7 @@ import { isMacKeys } from '../platform/keys.ts'
 import { MentionChips } from './MentionChips.tsx'
 import { completionSpoken } from './completionSpoken.ts'
 import { tokenIcon } from './token-icons.ts'
-import { struckLabel, type TokenReference } from './token-text.ts'
+import { struckLabel, tokenText, type TokenReference } from './token-text.ts'
 import { getAttachmentIconName, getFileIconName } from '../shared/lib/kit/fileIcons.ts'
 import { menuFileIcons } from '../native/diff-file-icons.ts'
 import { fileIconColors } from '../native/file-icon-colors.ts'
@@ -213,21 +215,46 @@ export function useCompletion({
   /** Optional override for whether Pal mentions are enabled (defaults to capability + regular-thread check). */
   canMentionPals?: boolean
 }) {
-  // The `@` whose picker is open, so typing spaces in a multi-word name keeps
-  // it open. Cleared the moment the caret leaves that query, so an old `@`
-  // in prose never reopens; Escape clears it too.
-  const [mentionContinuation, setMentionContinuation] = useState<number | null>(null)
-  const mention = useMemo(() => mentionAtCaret(text, caret, mentionContinuation), [text, caret, mentionContinuation])
-  const mentionStart = mention?.start
-  useEffect(() => { setMentionContinuation(mentionStart ?? null) }, [mentionStart])
-  const ownThread = useApp((s) => (currentThreadId ? s.threads.find((t) => t.id === currentThreadId) : undefined))
-  const threads = useApp((s) => (mention ? s.threads : EMPTY_THREADS))
-  const projects = useApp((s) => (mention ? s.projects : EMPTY_PROJECTS))
   const [mentionRefs, setMentionRefs] = useState<ComposerMentionReference[]>(() => referenceDrafts.get(draftKey)?.mentions ?? [])
   const [mentioned, setMentioned] = useState<Set<string>>(() => referenceDrafts.get(draftKey)?.mentioned ?? new Set())
   const [picked, setPicked] = useState<Map<string, SkillInfo>>(() => referenceDrafts.get(draftKey)?.picked ?? new Map())
   const [threadRefs, setThreadRefs] = useState<ComposerThreadReference[]>(() => referenceDrafts.get(draftKey)?.threads ?? [])
   const [pullRefs, setPullRefs] = useState<ComposerPullReference[]>(() => referenceDrafts.get(draftKey)?.pulls ?? [])
+  const pickedAtTokens = useMemo<readonly TokenReference[]>(() => {
+    const list: TokenReference[] = []
+    for (const r of mentionRefs) if (r.token.startsWith('@')) list.push({ token: r.token, label: r.token })
+    for (const r of threadRefs) if (r.token.startsWith('@')) list.push({ token: r.token, label: r.token })
+    for (const path of mentioned) list.push({ token: `@${path}`, label: `@${path}` })
+    for (const item of picked.values()) {
+      if (item.scope === 'plugin') {
+        const token = skillReference(item).token
+        if (token.startsWith('@')) list.push({ token, label: token })
+      }
+    }
+    return list
+  }, [mentionRefs, threadRefs, mentioned, picked])
+  // The `@` whose picker is open, so typing spaces in a multi-word name keeps
+  // it open. Cleared the moment the caret leaves that query, a pick lands, or
+  // Escape dismisses it, so an old `@` or completed chip never reopens.
+  const [mentionContinuation, setMentionContinuation] = useState<MentionContinuation | null>(null)
+  const activeContinuation = useMemo(
+    () => advanceMentionContinuation(mentionContinuation, text, caret),
+    [mentionContinuation, text, caret],
+  )
+  const mention = useMemo(() => {
+    const match = mentionAtCaret(text, caret, activeContinuation?.start ?? null)
+    if (!match) return null
+    if (
+      pickedAtTokens.length > 0 &&
+      tokenText(text, pickedAtTokens).spans.some(
+        (span) => span.sourceStart === match.start && span.sourceEnd <= caret,
+      )
+    ) return null
+    return match
+  }, [text, caret, activeContinuation, pickedAtTokens])
+  const ownThread = useApp((s) => (currentThreadId ? s.threads.find((t) => t.id === currentThreadId) : undefined))
+  const threads = useApp((s) => (mention ? s.threads : EMPTY_THREADS))
+  const projects = useApp((s) => (mention ? s.projects : EMPTY_PROJECTS))
   const hasText = text.length > 0
   useEffect(() => {
     referenceDrafts.delete(draftKey)
@@ -268,6 +295,10 @@ export function useCompletion({
     return projectClientOrNull(machine?.projectId ?? projectId, machine?.id)
   }
   const listLive = useMachineLive(listMachine)
+  // Subscribe to connection status so reconnects/disconnects recompute `hasClient`
+  // without gating tests that mock `projectClient`/`threadClient` directly.
+  useApp((s) => s.status)
+  const hasClient = listLive && !!listClient()
 
   // The chip picked for one `@` (keyed by its position); a new `@` starts on All.
   const [chip, setChip] = useState<{ key: string; filter: MentionFilter }>({ key: '', filter: 'all' })
@@ -324,7 +355,7 @@ export function useCompletion({
       live = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hashOpen, pullKey, listLive])
+  }, [hashOpen, pullKey, listLive, hasClient])
   // Pull requests this thread created or pushed to lead the `#` list, as do ones on its branch.
   const selectLinkedPulls = useMemo(() => {
     let seenBlocks: readonly Block[] | undefined
@@ -420,7 +451,7 @@ export function useCompletion({
       live = false
       clearTimeout(id)
     }
-  }, [term, projectId, currentThreadId, listMachine, listProject, listLive, searchFiles, searchThreads, searchNotes])
+  }, [term, projectId, currentThreadId, listMachine, listProject, listLive, hasClient, searchFiles, searchThreads, searchNotes])
 
   // The directory picker lists one folder at a time from the thread's machine, so empty folders are reachable too.
   const folderListKey = `${listMachine ?? ''}:${listProject ?? projectId ?? ''}:${currentThreadId ?? ''}:${browseDir}`
@@ -436,7 +467,7 @@ export function useCompletion({
       .catch(() => live && setFolderList({ key: folderListKey, dirs: [] }))
     return () => { live = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [browsing, folderListKey, listLive])
+  }, [browsing, folderListKey, listLive, hasClient])
 
   // Only @ needs connected apps. A slow app request must never hold up $ or / for the same account.
   const skillsOnly = !mention
@@ -455,7 +486,7 @@ export function useCompletion({
       live = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [needsSkills, catalogKey, catalogEpoch, listLive])
+  }, [needsSkills, catalogKey, catalogEpoch, listLive, hasClient])
   // An ACP agent's own `$` commands join its skills (the open thread's `available_commands_update`).
   const threadCommands = useApp((s) => (currentThreadId && s.open.thread?.id === currentThreadId ? s.open.providerCommands : undefined))
   const agentSkills = useMemo(() => agentCommandSkills(threadCommands ?? [], provider?.kind), [threadCommands, provider?.kind])
@@ -599,15 +630,15 @@ export function useCompletion({
   }, [mention, term, filter, attachmentsOnly, text, threadHits, files, folderList, folderListKey, browseDir, projects, projectId, skills, attachments, attachmentViews, skill, slash, commands, mentionPals, mentionNotes, mentionTasks, mentionProjects, mentionModels, elsewhere, hash, pullHits])
 
   const menuKey = hash ? `#${hash.start}` : mention ? `@${mention.start}` : skill ? `$${skill.start}` : slash ? `/${slash.start}` : null
-  const pullsLoading = !!hash && pullList.key !== pullKey
-  const pluginsLoading = wantsPlugins && !!provider && listLive && catalog.key !== catalogKey
+  const pullsLoading = !!hash && hasClient && pullList.key !== pullKey
+  const pluginsLoading = wantsPlugins && !!provider && hasClient && catalog.key !== catalogKey
   const pluginStatus = pluginsLoading && provider?.kind === 'codex' ? 'Checking Codex plugins and online apps' : null
   const loading = attachmentsOnly ? false : hash
     ? pullsLoading
     : mention && term !== null
-      ? (browsing && folderList.key !== folderListKey) || (searchFiles && files.query !== term) ||
-        (searchThreads && found.query !== term) || (searchNotes && noteHits.query !== term) || pluginsLoading
-      : (!!skill || !!slash) && catalog.key !== catalogKey
+      ? hasClient && ((browsing && folderList.key !== folderListKey) || (searchFiles && files.query !== term) ||
+        (searchThreads && found.query !== term) || (searchNotes && noteHits.query !== term) || pluginsLoading)
+      : (!!skill || !!slash) && hasClient && catalog.key !== catalogKey
   const empty = hash
     ? pullsLoading
       ? pullLabels.loading
@@ -663,8 +694,34 @@ export function useCompletion({
   // first row of the unsorted list, wherever that row moved to.
   const items = useMemo<Item[]>(() => (mention ? [...listed.filter((item) => attachedIds.has(item.id)), ...listed.filter((item) => !attachedIds.has(item.id))] : listed), [listed, attachedIds, mention !== null])
   const attachedCount = mention ? attachedIds.size : 0
-  const open = !composing && !!menuKey && dismissed !== menuKey
+  const deadSpacedMention =
+    !!mention && !attachmentsOnly && mention.query.endsWith(' ') && !!term && !loading && items.length === 0
+  const open = !composing && !!menuKey && dismissed !== menuKey && !deadSpacedMention
   useEffect(() => { if (open && instantClose) setInstantClose(false) }, [open, instantClose])
+  useEffect(() => {
+    if (dismissed !== null && dismissed !== menuKey) setDismissed(null)
+  }, [dismissed, menuKey])
+  const nextContinuation = useMemo<MentionContinuation | null>(() => {
+    if (!open || !mention) return null
+    const at = Math.max(0, Math.min(caret, text.length))
+    const end = activeContinuation && activeContinuation.start === mention.start
+      ? Math.max(activeContinuation.end, at)
+      : at
+    return { start: mention.start, end, text }
+  }, [open, mention, activeContinuation, caret, text])
+  useEffect(() => {
+    setMentionContinuation((prev) =>
+      prev?.start === nextContinuation?.start &&
+      prev?.end === nextContinuation?.end &&
+      prev?.text === nextContinuation?.text
+        ? prev
+        : nextContinuation,
+    )
+  }, [nextContinuation])
+  const closeAfterEdit = () => {
+    setMentionContinuation(null)
+    if (menuKey) setDismissed(menuKey)
+  }
   const itemIds = useMemo(() => items.map(item => item.id).join('|'), [items])
   const signature = `${menuKey}:${mention ? filter : ''}:${itemIds}`
   const index = sel.sig === signature ? sel.index : Math.max(0, items.findIndex((item) => item === listed[0]))
@@ -673,21 +730,29 @@ export function useCompletion({
     // A pick made with the caret inside (or directly after) a fenced code block lands outside the block:
     // the trigger leaves the code and the chip opens a new line after the closing fence.
     const fenced = chipInsertionEdit(text, start, caret, token)
+    let done: boolean
     if (fenced) {
-      if (edit) return edit(fenced.start, fenced.end, fenced.replacement, added ? [added] : undefined)
-      setText(`${text.slice(0, fenced.start)}${fenced.replacement}${text.slice(fenced.end)}`)
-      return true
+      if (edit) done = edit(fenced.start, fenced.end, fenced.replacement, added ? [added] : undefined)
+      else {
+        setText(`${text.slice(0, fenced.start)}${fenced.replacement}${text.slice(fenced.end)}`)
+        done = true
+      }
+    } else {
+      // Whitespace already after the caret stands in for the token's own trailing space; the replacement takes it over so
+      // the caret lands after it, ready for the next word, instead of gluing typing onto the chip.
+      const end = /\s/.test(text[caret] ?? '') && token.endsWith(' ') ? caret + 1 : caret
+      if (end > caret) token = token.slice(0, -1) + text[caret]
+      // Closing punctuation right after the caret takes no space before it, so a
+      // chip completed mid-sentence hugs the punctuation instead of leaving a gap.
+      else if (token.endsWith(' ') && CLOSING_AFTER_CARET.test(text[caret] ?? '')) token = token.slice(0, -1)
+      if (edit) done = edit(start, end, token, added ? [added] : undefined)
+      else {
+        setText(`${text.slice(0, start)}${token}${text.slice(end)}`)
+        done = true
+      }
     }
-    // Whitespace already after the caret stands in for the token's own trailing space; the replacement takes it over so
-    // the caret lands after it, ready for the next word, instead of gluing typing onto the chip.
-    const end = /\s/.test(text[caret] ?? '') && token.endsWith(' ') ? caret + 1 : caret
-    if (end > caret) token = token.slice(0, -1) + text[caret]
-    // Closing punctuation right after the caret takes no space before it, so a
-    // chip completed mid-sentence hugs the punctuation instead of leaving a gap.
-    else if (token.endsWith(' ') && CLOSING_AFTER_CARET.test(text[caret] ?? '')) token = token.slice(0, -1)
-    if (edit) return edit(start, end, token, added ? [added] : undefined)
-    setText(`${text.slice(0, start)}${token}${text.slice(end)}`)
-    return true
+    if (done) closeAfterEdit()
+    return done
   }
 
   /**
@@ -700,6 +765,7 @@ export function useCompletion({
     if (!change) return false
     if (edit) edit(change.start, change.end, change.replacement)
     else setText(`${text.slice(0, change.start)}${change.replacement}${text.slice(change.end)}`)
+    closeAfterEdit()
     return true
   }
 
@@ -787,6 +853,7 @@ export function useCompletion({
         // A false edit (no laid-out editor, read-only, a native throw) must not drop the loaded text: the
         // text state takes it instead, as chip insertion does when the composer's tab is behind another.
         if (!edit || !edit(change.start, change.end, change.body)) setText(`${now.slice(0, change.start)}${change.body}${now.slice(change.end)}`)
+        setMentionContinuation(null)
       })
       .catch((error) => toastProblem(error, { action: `insert ${name} as text` }))
       .finally(() => setSkillText(null))

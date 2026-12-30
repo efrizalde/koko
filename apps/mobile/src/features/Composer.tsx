@@ -44,9 +44,12 @@ import {
   type UserMessage,
 } from "../state/protocol";
 import {
+  advanceMentionContinuation,
   composerTrigger,
+  isCompletedMentionAt,
   replaceComposerTrigger,
   insertComposerPart,
+  type MentionContinuation,
 } from "../state/capabilities";
 import { inlineTokenSources, isInlinePart, partTokenKind, pickedToken, sameReference } from "../state/inlineMessage";
 import {
@@ -913,19 +916,68 @@ export const Composer = memo(function Composer({
   const [dismissed, setDismissed] = useState("");
   const commands = useThreadValue(thread?.id ?? "", selectCommands);
   const blocks = useThreadValue(thread?.id ?? "", selectBlocks);
+  const [selectedParts, setSelectedParts] = useState<ContentPart[]>([]);
   // The `@` whose picker is open, so typing spaces in a multi-word name
-  // keeps it open. Cleared when the caret leaves that query or the picker
-  // is dismissed, so an old `@` in prose never reopens.
+  // keeps it open. Cleared when the caret leaves that query, a pick lands,
+  // or the picker is dismissed, so an old `@` or completed chip never reopens.
   const [mentionContinuation, setMentionContinuation] = useState<
-    number | null
+    MentionContinuation | null
   >(null);
-  const trigger = composerTrigger(text, selection, mentionContinuation);
+  const activeContinuation =
+    selection.start === selection.end
+      ? advanceMentionContinuation(mentionContinuation, text, selection.start)
+      : null;
+  const pickedAtTokens = useMemo(
+    () =>
+      selectedParts
+        .map((part) => partToken(part))
+        .filter((token): token is string => !!token && token.startsWith("@")),
+    [selectedParts],
+  );
+  const rawTrigger = composerTrigger(
+    text,
+    selection,
+    activeContinuation?.start ?? null,
+  );
+  const trigger =
+    rawTrigger?.marker === "@" &&
+    isCompletedMentionAt(text, selection.start, rawTrigger.start, pickedAtTokens)
+      ? null
+      : rawTrigger;
   const triggerKey = trigger ? `${trigger.start}:${trigger.marker}` : "";
-  const triggerMarker = trigger?.marker;
-  const triggerStart = trigger?.start;
+  const suggestionsOpen = Boolean(trigger && triggerKey !== dismissed && !disabled);
   useEffect(() => {
-    setMentionContinuation(triggerMarker === "@" ? (triggerStart ?? null) : null);
-  }, [triggerMarker, triggerStart]);
+    if (dismissed && dismissed !== triggerKey) setDismissed("");
+  }, [dismissed, triggerKey]);
+  const clearMentionContinuation = useCallback(() => setMentionContinuation(null), []);
+  const clampedCaret = Math.max(0, Math.min(selection.start, text.length));
+  const nextContinuation: MentionContinuation | null =
+    suggestionsOpen && trigger?.marker === "@"
+      ? {
+          start: trigger.start,
+          end:
+            activeContinuation && activeContinuation.start === trigger.start
+              ? Math.max(activeContinuation.end, clampedCaret)
+              : clampedCaret,
+          text,
+        }
+      : null;
+  const nextStart = nextContinuation?.start ?? null;
+  const nextEnd = nextContinuation?.end ?? null;
+  const nextText = nextContinuation?.text ?? null;
+  useEffect(() => {
+    const next =
+      nextStart !== null && nextEnd !== null && nextText !== null
+        ? { start: nextStart, end: nextEnd, text: nextText }
+        : null;
+    setMentionContinuation((prev) =>
+      prev?.start === next?.start &&
+      prev?.end === next?.end &&
+      prev?.text === next?.text
+        ? prev
+        : next,
+    );
+  }, [nextStart, nextEnd, nextText]);
   const [adding, setAdding] = useState(false);
   // Draft attachments carry their stable `@image1` label with them (#244);
   // pre-uploads carry theirs in the queue manifest, across remounts.
@@ -937,7 +989,6 @@ export const Composer = memo(function Composer({
   const [pasteNoticeId, setPasteNoticeId] = useState<string | null>(null);
   const [previewingAttachment, setPreviewingAttachment] = useState<number | null>(null);
   const [previewingUpload, setPreviewingUpload] = useState<string | null>(null);
-  const [selectedParts, setSelectedParts] = useState<ContentPart[]>([]);
   // The live draft, readable from a send that waited: when it completes it
   // clears only its own snapshot, never a newer draft typed meanwhile.
   const draftRef = useRef({ text, attachments, foldedPastes, selectedParts });
@@ -2520,7 +2571,7 @@ export const Composer = memo(function Composer({
           />
         </MorphingMenu>
       )}
-      {trigger && triggerKey !== dismissed && !disabled && (
+      {suggestionsOpen && trigger && (
         <ComposerSuggestions
           trigger={trigger}
           projectId={thread?.project_id ?? draft.projectId}
@@ -2540,8 +2591,10 @@ export const Composer = memo(function Composer({
               { type: "text", text: `@${label}` },
               true,
               undefined,
-              mentionContinuation,
+              activeContinuation?.start ?? null,
             );
+            setMentionContinuation(null);
+            if (triggerKey) setDismissed(triggerKey);
             setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
             setText(next.text);
             moveCaret(next.caret);
@@ -2550,6 +2603,7 @@ export const Composer = memo(function Composer({
           onAction={runAction}
           onCatalog={setSkillCatalog}
           onDismiss={() => { setMentionContinuation(null); setDismissed(triggerKey); }}
+          onEmptySpace={clearMentionContinuation}
           onPick={(part) => {
             // An attachment picked from the menu counts against the same budget.
             if (part.type === "attachment" && partToken(part) === null) {
@@ -2564,7 +2618,9 @@ export const Composer = memo(function Composer({
               }
             }
             const literal = pickedToken(part, selectedParts) ?? undefined;
-            const next = insertComposerPart(text, selection, part, true, literal, mentionContinuation);
+            const next = insertComposerPart(text, selection, part, true, literal, activeContinuation?.start ?? null);
+            setMentionContinuation(null);
+            if (triggerKey) setDismissed(triggerKey);
             setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
             setText(next.text);
             moveCaret(next.caret);
@@ -3177,7 +3233,6 @@ export const Composer = memo(function Composer({
                 setPasteNoticeId(paste.id);
                 setText(folded.draft);
                 moveCaret(folded.at);
-                setDismissed("");
                 return;
               }
               // A pasted thread link (or copied reference) becomes a thread chip; typed text never converts.
@@ -3191,7 +3246,6 @@ export const Composer = memo(function Composer({
                 setFoldedPastes((prev) => adjustFoldedPastes(prev, text, value));
                 setText(value);
               }
-              setDismissed("");
             }}
             onSelectionChange={(event) => {
               const next = event.nativeEvent.selection;
