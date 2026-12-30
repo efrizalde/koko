@@ -22,6 +22,7 @@ import {
   recordText,
   requestRecord,
   shortUrl,
+  submittedAnswers,
   waitText,
   wrongAnswerError,
 } from "../src/requestCards.ts"
@@ -159,4 +160,40 @@ test("small formatting helpers", () => {
   assert.equal(waitText(5400), "1 h 30 min")
   assert.deepEqual(askDeadlineOptions(900).map((o) => o.label), ["5 minutes", "10 minutes", "15 minutes", "30 minutes", "1 hour", "4 hours"])
   assert.equal(askDeadlineOptions(1200).length, 7)
+})
+
+test("submitted replies follow prompt order and preserve choices and notes", () => {
+  const a = approval("AskUserQuestion", { questions: [{ question: "Where?" }, { question: "Which?" }] })
+  const response = {
+    answers: { "Which?": ["Warm, soft", "Cool"], "Where?": "Top" },
+    annotations: { "Where?": { notes: "Keep it visible\nAttached image: /private/shot" } },
+  }
+  assert.deepEqual(submittedAnswers(a, { decision: "submit", response }), [
+    { question: "Where?", answer: "Top\nKeep it visible" },
+    { question: "Which?", answer: "Warm, soft\nCool" },
+  ])
+  assert.deepEqual(submittedAnswers(a, { decision: "deny" }), [])
+  assert.deepEqual(submittedAnswers(a, { decision: "submit", response: {} }), [])
+})
+
+test("Codex uses question IDs, omits secrets and hides attachment paths", () => {
+  const a = approval("request_user_input", { questions: [{ id: "s", question: "Key?", isSecret: true }, { id: "c", question: "Color?" }] })
+  const response = { answers: { c: { answers: ["Teal", "Attached window capture: /private/shot"] }, s: { answers: ["private"] } } }
+  assert.deepEqual(submittedAnswers(a, { decision: "submit", response }), [{ question: "Color?", answer: "Teal" }])
+})
+
+test("Cursor labels are local to the question and OpenCode replies are positional", () => {
+  const questions = ["Left", "Blue"].map((label, i) => ({ id: String(i), question: ["Where?", "Color?"][i], options: [{ label, value: "a" }] }))
+  const expected = [{ question: "Where?", answer: "Left" }, { question: "Color?", answer: "Blue" }]
+  const answers = ["1", "0"].map((questionId) => ({ questionId, selectedOptionIds: ["a"] }))
+  assert.deepEqual(submittedAnswers({ ...approval("cursor_ask_question", {}), questions }, { decision: "submit", response: { answers } }), expected)
+  assert.deepEqual(submittedAnswers(approval("opencode_question", { questions }), { decision: "submit", response: { answers: [["Left"], ["Blue"]] } }), expected)
+})
+
+test("form replies keep false values and omit secret and unknown fields", () => {
+  const a = approval("mcp_elicitation", { requestedSchema: { properties: { key: { format: "password" }, sync: { title: "Sync?", type: "boolean" } } } })
+  const response = { content: { key: "private", sync: false, extra: "unknown" } }
+  assert.deepEqual(submittedAnswers(a, { decision: "submit", response }), [{ question: "Sync?", answer: "false" }])
+  const confirm = { ...approval("ui_confirm", {}), summary: "Continue?" }
+  assert.deepEqual(submittedAnswers(confirm, { decision: "submit", response: { confirmed: false } }), [{ question: "Continue?", answer: "Do not confirm" }])
 })
