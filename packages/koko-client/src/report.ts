@@ -313,7 +313,8 @@ export function stagedImageName(index: number, mediaType: string): string {
 /** "812 B", "123 KB", "1.4 MB": a staged screenshot's size as a person reads it. */
 export function stagedImageSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  // Just under a megabyte rounds to 1024 KB; read it as 1.0 MB instead.
+  if (bytes < 1024 * 1024 - 512) return `${Math.round(bytes / 1024)} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 

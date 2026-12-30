@@ -57,6 +57,15 @@ test("library show-more label says 1 more thread, not 1 more threads", () => {
   assert.doesNotMatch(library, /\$\{next\} more threads/);
 });
 
+test("the folded paste notice says 1 line, not 1 lines", () => {
+  assert.equal(count(1, "line"), "1 line");
+  assert.equal(count(2, "line"), "2 lines");
+  assert.equal(count(1234, "line"), "1,234 lines");
+  const composer = readFileSync(new URL("../src/features/Composer.tsx", import.meta.url), "utf8");
+  assert.match(composer, /count\(pasteNotice\.lines, "line"\)/);
+  assert.doesNotMatch(composer, /pasteNotice\.lines\.toLocaleString\(\)\} lines/);
+});
+
 test("sidebar thread counts say 1 thread, not 1 threads", () => {
   assert.equal(count(1, "thread"), "1 thread");
   assert.equal(count(2, "thread"), "2 threads");

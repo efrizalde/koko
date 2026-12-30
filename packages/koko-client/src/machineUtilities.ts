@@ -16,10 +16,10 @@ import type { ClipboardSetResult } from "./types.ts";
 
 /** `1.5 MiB`, `812 KiB`, `3 B`. */
 export function formatBytes(bytes: number): string {
-  // Promote where rounding would read 1024 of the smaller unit, so a
-  // size just under 1 MiB reads 1.0 MiB, never 1024 KiB.
-  if (bytes >= 1023.95 * 2 ** 20) return `${(bytes / 2 ** 30).toFixed(1)} GiB`;
-  if (bytes >= 1023.5 * 1024) return `${(bytes / 2 ** 20).toFixed(1)} MiB`;
+  // Promote at the rounding boundary, so a size just under the next unit
+  // never reads as 1024 KiB or 1024.0 MiB.
+  if (bytes >= 2 ** 30 - 2 ** 19 / 10) return `${(bytes / 2 ** 30).toFixed(1)} GiB`;
+  if (bytes >= 2 ** 20 - 512) return `${(bytes / 2 ** 20).toFixed(1)} MiB`;
   if (bytes >= 1 << 10) return `${Math.round(bytes / 1024)} KiB`;
   return `${bytes} B`;
 }
