@@ -27,3 +27,13 @@ test("waiting state and local recovery label", () => {
   assert.equal(limitPanelActive({ quota_limited: true }, now.getTime()), true);
   assert.equal(limitPanelActive({}, now.getTime()), false);
 });
+
+test("recovery label names the day a weekly limit resets", () => {
+  const now = new Date("2026-12-17T10:00:00");
+  assert.match(recoveryTimeLabel(new Date("2026-12-18T15:00:00"), now), /^tomorrow at /);
+  const insideWeek = recoveryTimeLabel(new Date("2026-12-23T15:00:00"), now);
+  assert.doesNotMatch(insideWeek, /^(today|tomorrow|on) /);
+  // Seven days out shares today's weekday, so the date itself is named.
+  assert.match(recoveryTimeLabel(new Date("2026-12-24T15:00:00"), now), /^on .*24.* at /);
+  assert.match(recoveryTimeLabel(new Date("2027-01-05T15:00:00"), now), /^on .*2027.* at /);
+});
