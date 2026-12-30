@@ -27,7 +27,7 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
   const [files, setFiles] = useState<Record<number, ReportFile[]>>({})
   const [openPath, setOpenPath] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<number | null>(null)
-  const [error, setError] = useState<{ id: number; message: string } | null>(null)
+  const [error, setError] = useState<{ id: number; text: string } | null>(null)
   const theme = useMemo(() => { const base = markdownTheme(t); return { ...base, markdown: { ...base.markdown, codeWrap: true } } }, [t])
 
   useEffect(() => {
@@ -51,7 +51,7 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
     setBusyId(artifact.id)
     prCall(projectId, 'github.actions.artifacts', { project_id: projectId, ...(repo ? { repo } : {}), head_sha: headSha, artifact_id: artifact.id }, machine)
       .then(result => setFiles(current => ({ ...current, [artifact.id]: result.files ?? [] })))
-      .catch(cause => setError({ id: artifact.id, message: errorMessage(cause) }))
+      .catch(cause => setError({ id: artifact.id, text: errorMessage(cause) }))
       .finally(() => setBusyId(null))
   }
 
@@ -75,7 +75,7 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
         const shown = files[artifact.id]
         // While one artifact reads, other rows are marked disabled instead of taking a dead click.
         const blocked = busyId != null && busyId !== artifact.id
-        const rowError = error?.id === artifact.id ? error.message : null
+        const rowError = error?.id === artifact.id ? error.text : null
         return <div key={artifact.id} style={column}>
           <div testId={`pr-report-${artifact.id}`} aria-label={reportArtifactLabel(artifact.name, artifact.size_bytes, artifact.expired === true)} aria-busy={busyId === artifact.id}
             {...(artifact.expired ? {} : { role: 'button' as const, tabIndex: blocked ? -1 : 0, 'aria-expanded': open, 'aria-disabled': blocked, onKeyDown: press(() => toggle(artifact)) })}
