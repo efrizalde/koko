@@ -32,7 +32,7 @@ export function opensOutsideOnOpen(path: string): boolean {
   return !ARCHIVE_FILE.test(path) && !OFFICE_FILE.test(path)
 }
 
-function fileSizeLabel(size: number): string {
+export function fileSizeLabel(size: number): string {
   if (size < 1024) return `${size} B`
   const units = ['KB', 'MB', 'GB']
   let value = size / 1024
@@ -51,7 +51,7 @@ function fileSizeLabel(size: number): string {
 export function binaryFileNote(path: string, size: number): { title: string; body: string } {
   const label = fileSizeLabel(size)
   if (ARCHIVE_FILE.test(path)) {
-    return { title: 'Archive file', body: `${label}. Koko does not preview archives yet, and nothing in this file has been unpacked.` }
+    return { title: 'Archive file', body: `${label}. Koko could not list this archive, and nothing in this file has been unpacked.` }
   }
   if (OFFICE_FILE.test(path)) {
     return { title: 'Office document', body: `${label}. Koko does not preview office documents yet, and no macros or scripts in this file have run.` }

@@ -33,7 +33,7 @@ test('archives and office documents never open outside Koko on their own', () =>
 test('a binary file names its kind and size instead of a bare placeholder', () => {
   expect(binaryFileNote('bundle.zip', 1536)).toEqual({
     title: 'Archive file',
-    body: '1.5 KB. Koko does not preview archives yet, and nothing in this file has been unpacked.',
+    body: '1.5 KB. Koko could not list this archive, and nothing in this file has been unpacked.',
   })
   expect(binaryFileNote('book.xlsx', 2 * 1024 * 1024).title).toBe('Office document')
   expect(binaryFileNote('book.xlsx', 2 * 1024 * 1024).body).toContain('2 MB')

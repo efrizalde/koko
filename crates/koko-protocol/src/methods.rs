@@ -7738,6 +7738,31 @@ pub struct FilesReadParams {
 fn default_files_read_max() -> u64 {
     512 * 1024
 }
+/// One entry in a ZIP archive listing (#48). The name is shown exactly as
+/// stored, traversal segments included; nothing is extracted or opened.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ArchiveEntry {
+    pub name: String,
+    /// Uncompressed size in bytes, as the directory declares it.
+    pub size: u64,
+    pub compressed_size: u64,
+    pub directory: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encrypted: bool,
+}
+
+/// A bounded ZIP central-directory listing (#48): the daemon reads only the
+/// directory at the end of the file, capped, and never unpacks an entry.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ArchiveListing {
+    pub entries: Vec<ArchiveEntry>,
+    /// Entries the directory declares, before the shown cap.
+    pub total_entries: u64,
+    /// True when entries past the cap, or a malformed tail, were left out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FilesReadResult {
     /// Decoded text (UTF-8, or a detected legacy encoding), empty for binary files.
@@ -7762,6 +7787,9 @@ pub struct FilesReadResult {
     /// True for a file outside the workspace the user allowed Koko to open: no write reaches it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// For a binary file that is a ZIP container, its bounded entry listing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<ArchiveListing>,
 }
 method!(FilesRead, "files.read", Some(Scope::OrchestrationRead), FilesReadParams, FilesReadResult);
 

@@ -1523,6 +1523,7 @@ pub(crate) fn read_verified_handle(
             version: Some(version),
             unchanged: true,
             read_only,
+            archive: None,
         });
     }
     let mut buf = Vec::with_capacity(size.min(max_bytes) as usize);
@@ -1532,6 +1533,7 @@ pub(crate) fn read_verified_handle(
     let truncated = size > max_bytes;
     // Binary detection is unchanged and runs first; only non-UTF-8 text
     // reaches the legacy detector, on a bounded sample (#167).
+    let archive = if binary { zip_listing(&mut file, size) } else { None };
     let (content, encoding) = if binary {
         (String::new(), None)
     } else {
@@ -1547,7 +1549,109 @@ pub(crate) fn read_verified_handle(
         version: Some(version),
         unchanged: false,
         read_only,
+        archive,
     })
+}
+
+
+/// Archive listing bounds (#48): only the central directory is read, never an
+/// entry body, so a decompression bomb costs the directory bytes alone.
+const MAX_ARCHIVE_ENTRIES_SHOWN: usize = 500;
+const MAX_ARCHIVE_DIRECTORY_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_ARCHIVE_NAME_CHARS: usize = 512;
+
+fn zip_u16(bytes: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes([*bytes.get(at)?, *bytes.get(at + 1)?]))
+}
+
+fn zip_u32(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes([*bytes.get(at)?, *bytes.get(at + 1)?, *bytes.get(at + 2)?, *bytes.get(at + 3)?]))
+}
+
+/// List a ZIP container from its central directory, or `None` when the file is
+/// not a readable single-disk ZIP (ZIP64 and multi-disk included: the pane
+/// keeps its archive note for those). Names are returned as stored and never
+/// resolved against the filesystem; no entry is extracted.
+fn zip_listing(file: &mut std::fs::File, size: u64) -> Option<koko_protocol::methods::ArchiveListing> {
+    use std::io::{Read, Seek, SeekFrom};
+    // The end record sits in the last 22 bytes plus a comment of up to 64 KiB.
+    let tail_len = size.min(22 + 65_535);
+    if tail_len < 22 {
+        return None;
+    }
+    file.seek(SeekFrom::Start(size - tail_len)).ok()?;
+    let mut tail = Vec::with_capacity(tail_len as usize);
+    file.by_ref().take(tail_len).read_to_end(&mut tail).ok()?;
+    if tail.len() as u64 != tail_len {
+        return None;
+    }
+    let mut end = None;
+    for at in (0..=tail.len() - 22).rev() {
+        if zip_u32(&tail, at) == Some(0x0605_4b50) && at + 22 + zip_u16(&tail, at + 20)? as usize == tail.len() {
+            end = Some(at);
+            break;
+        }
+    }
+    let end = end?;
+    let record = &tail[end..];
+    // Multi-disk archives and ZIP64 sentinels stay unlisted rather than guessed.
+    if zip_u16(record, 4)? != 0 || zip_u16(record, 6)? != 0 {
+        return None;
+    }
+    let total = zip_u16(record, 10)? as u64;
+    if zip_u16(record, 8)? as u64 != total || total == 0xffff {
+        return None;
+    }
+    let directory_bytes = zip_u32(record, 12)? as u64;
+    let directory_offset = zip_u32(record, 16)? as u64;
+    if directory_bytes == 0xffff_ffff || directory_offset == 0xffff_ffff {
+        return None;
+    }
+    let end_at = size - tail_len + end as u64;
+    // A prepended stub shifts every stored offset by the same amount.
+    let shift = end_at.checked_sub(directory_bytes)?.checked_sub(directory_offset)?;
+    let read_bytes = directory_bytes.min(MAX_ARCHIVE_DIRECTORY_BYTES);
+    file.seek(SeekFrom::Start(directory_offset + shift)).ok()?;
+    let mut directory = Vec::with_capacity(read_bytes as usize);
+    file.by_ref().take(read_bytes).read_to_end(&mut directory).ok()?;
+    let mut entries = Vec::new();
+    let mut at = 0usize;
+    let mut malformed = false;
+    while (entries.len() as u64) < total && entries.len() < MAX_ARCHIVE_ENTRIES_SHOWN {
+        let Some(name_len) = zip_u16(&directory, at + 28).map(usize::from) else {
+            malformed = true;
+            break;
+        };
+        let extra_len = zip_u16(&directory, at + 30).map(usize::from).unwrap_or(0);
+        let comment_len = zip_u16(&directory, at + 32).map(usize::from).unwrap_or(0);
+        let record_len = 46usize.checked_add(name_len).and_then(|len| len.checked_add(extra_len)).and_then(|len| len.checked_add(comment_len));
+        let Some(record_len) = record_len.filter(|len| at + len <= directory.len()) else {
+            malformed = true;
+            break;
+        };
+        if zip_u32(&directory, at) != Some(0x0201_4b50) {
+            malformed = true;
+            break;
+        }
+        let name_bytes = &directory[at + 46..at + 46 + name_len];
+        let mut name: String = String::from_utf8_lossy(name_bytes).chars().take(MAX_ARCHIVE_NAME_CHARS).collect();
+        if name.chars().count() == MAX_ARCHIVE_NAME_CHARS && String::from_utf8_lossy(name_bytes).chars().count() > MAX_ARCHIVE_NAME_CHARS {
+            name.push('\u{2026}');
+        }
+        entries.push(koko_protocol::methods::ArchiveEntry {
+            directory: name.ends_with('/'),
+            encrypted: zip_u16(&directory, at + 8).unwrap_or(0) & 1 != 0,
+            size: zip_u32(&directory, at + 24).unwrap_or(0) as u64,
+            compressed_size: zip_u32(&directory, at + 20).unwrap_or(0) as u64,
+            name,
+        });
+        at += record_len;
+    }
+    if entries.is_empty() && total > 0 {
+        return None;
+    }
+    let truncated = malformed || directory_bytes > read_bytes || (entries.len() as u64) < total;
+    Some(koko_protocol::methods::ArchiveListing { entries, total_entries: total, truncated })
 }
 
 /// Read up to `max_bytes` of a project file; binary files return no content.
@@ -2639,6 +2743,67 @@ mod tests {
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, vec!["sub"], "escaping/refused/broken links must be excluded: {names:?}");
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn zip_bytes(entries: &[(&str, u32, u32, u16)]) -> Vec<u8> {
+        let mut directory = Vec::new();
+        for (name, size, compressed, flags) in entries {
+            let mut record = vec![0u8; 46];
+            record[0..4].copy_from_slice(&0x0201_4b50u32.to_le_bytes());
+            record[8..10].copy_from_slice(&flags.to_le_bytes());
+            record[20..24].copy_from_slice(&compressed.to_le_bytes());
+            record[24..28].copy_from_slice(&size.to_le_bytes());
+            record[28..30].copy_from_slice(&(name.len() as u16).to_le_bytes());
+            directory.extend_from_slice(&record);
+            directory.extend_from_slice(name.as_bytes());
+        }
+        let mut bytes = vec![0u8; 8];
+        bytes.extend_from_slice(&directory);
+        let mut end = vec![0u8; 22];
+        end[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+        end[8..10].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+        end[10..12].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+        end[12..16].copy_from_slice(&(directory.len() as u32).to_le_bytes());
+        end[16..20].copy_from_slice(&8u32.to_le_bytes());
+        bytes.extend_from_slice(&end);
+        bytes
+    }
+
+    #[test]
+    fn zip_listing_shows_names_as_stored_and_extracts_nothing() {
+        let base = std::env::temp_dir().join(format!("koko-zip-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let path = base.join("bundle.zip");
+        std::fs::write(&path, zip_bytes(&[("../escape.txt", 10, 5, 0), ("docs/", 0, 0, 0), ("secret.txt", 3, 3, 1)])).unwrap();
+        let mut file = std::fs::File::open(&path).unwrap();
+        let listing = super::zip_listing(&mut file, std::fs::metadata(&path).unwrap().len()).unwrap();
+        assert_eq!(listing.total_entries, 3);
+        assert!(!listing.truncated);
+        assert_eq!(listing.entries[0].name, "../escape.txt");
+        assert_eq!(listing.entries[0].size, 10);
+        assert!(listing.entries[1].directory);
+        assert!(listing.entries[2].encrypted);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn zip_listing_rejects_garbage_and_caps_long_directories() {
+        let base = std::env::temp_dir().join(format!("koko-zip-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let garbage = base.join("garbage.zip");
+        std::fs::write(&garbage, b"\0not a zip at all, just bytes").unwrap();
+        let mut file = std::fs::File::open(&garbage).unwrap();
+        assert!(super::zip_listing(&mut file, std::fs::metadata(&garbage).unwrap().len()).is_none());
+        let names: Vec<String> = (0..600).map(|index| format!("file-{index}.txt")).collect();
+        let entries: Vec<(&str, u32, u32, u16)> = names.iter().map(|name| (name.as_str(), 1, 1, 0)).collect();
+        let many = base.join("many.zip");
+        std::fs::write(&many, zip_bytes(&entries)).unwrap();
+        let mut file = std::fs::File::open(&many).unwrap();
+        let listing = super::zip_listing(&mut file, std::fs::metadata(&many).unwrap().len()).unwrap();
+        assert_eq!(listing.entries.len(), super::MAX_ARCHIVE_ENTRIES_SHOWN);
+        assert_eq!(listing.total_entries, 600);
+        assert!(listing.truncated);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

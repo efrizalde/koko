@@ -6382,6 +6382,20 @@ export interface ThreadPdfResult {
   ticket?: string;
 }
 
+export interface ArchiveEntry {
+  name: string;
+  size: number;
+  compressed_size: number;
+  directory: boolean;
+  encrypted?: boolean;
+}
+
+export interface ArchiveListing {
+  entries: ArchiveEntry[];
+  total_entries: number;
+  truncated?: boolean;
+}
+
 export interface FilesReadResult {
   content: string;
   /** The legacy encoding `content` was decoded from, when it was not UTF-8. */
@@ -6395,6 +6409,8 @@ export interface FilesReadResult {
   unchanged?: boolean;
   /** A file outside the workspace the user allowed Koko to open: nothing writes to it. */
   read_only?: boolean;
+  /** For a binary file that is a ZIP container, its bounded entry listing. */
+  archive?: ArchiveListing;
 }
 
 export type SkillScope =
