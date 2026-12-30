@@ -103,10 +103,15 @@ pub(crate) fn claims_image(name: &str, media_type: &str) -> bool {
 /// they cannot be sent. BMP and TIFF report their real type here; the send
 /// path converts those to PNG, as uploads already do.
 pub(crate) fn validate(bytes: &[u8]) -> Result<&'static str, ImageProblem> {
-    if bytes.is_empty() {
+    // A text stub can carry a byte-order mark from the editor or checkout
+    // that last touched it. It changes nothing about the stub, so classify
+    // blank and pointer files past it. The format checks below still run
+    // on the exact bytes that would be sent.
+    let stub = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    if stub.iter().all(u8::is_ascii_whitespace) {
         return Err(ImageProblem::Empty);
     }
-    if is_pointer(bytes) {
+    if is_pointer(stub) {
         return Err(ImageProblem::Pointer);
     }
     if let Some(mime) = iso_bmff_image(bytes) {
@@ -132,7 +137,13 @@ pub(crate) fn validate(bytes: &[u8]) -> Result<&'static str, ImageProblem> {
 /// names the pointer format, left where the real file belongs until the
 /// checkout fetches it.
 fn is_pointer(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"version https://git-lfs.github.com/spec/v1")
+    // The pointer format is a first line of its own, so the version line
+    // must end the file or end at a line break. Text that merely starts
+    // with those words is not a pointer and keeps the generic error.
+    let Some(rest) = bytes.strip_prefix(b"version https://git-lfs.github.com/spec/v1") else {
+        return false;
+    };
+    matches!(rest.first(), None | Some(b'\n' | b'\r'))
 }
 
 /// Decode the exact bytes, every frame of an animated image included, so
@@ -294,6 +305,15 @@ mod tests {
         assert_eq!(validate(b"just some notes, renamed\n"), Err(ImageProblem::NotImage));
         let pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 1234\n";
         assert_eq!(validate(pointer), Err(ImageProblem::Pointer));
+        // Blank files and stubs touched by an editor or a Windows checkout
+        // keep their specific errors: whitespace only, a byte-order mark,
+        // and CRLF line endings change nothing about what the file is.
+        assert_eq!(validate(b"  \n\t\r\n"), Err(ImageProblem::Empty));
+        assert_eq!(validate(b"\xef\xbb\xbf"), Err(ImageProblem::Empty));
+        assert_eq!(validate(b"\xef\xbb\xbfversion https://git-lfs.github.com/spec/v1\noid sha256:abc\n"), Err(ImageProblem::Pointer));
+        assert_eq!(validate(b"version https://git-lfs.github.com/spec/v1\r\noid sha256:abc\r\n"), Err(ImageProblem::Pointer));
+        // Words after the version on its line mean plain text, not a pointer.
+        assert_eq!(validate(b"version https://git-lfs.github.com/spec/v1 notes\n"), Err(ImageProblem::NotImage));
         assert!(error_text(Some("empty.png"), ImageProblem::Empty).contains("empty.png"));
         assert!(error_text(Some("shot.png"), ImageProblem::Pointer).contains("fetch the real file first"));
         // Filename only, never a path.
