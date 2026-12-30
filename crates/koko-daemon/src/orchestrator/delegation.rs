@@ -1975,10 +1975,7 @@ impl Orchestrator {
         // a new turn. The delegation reports only when that later turn
         // settles, never with the holding text. A failed or interrupted turn
         // ends the delegation at once, whatever is still running.
-        let clean = matches!(
-            outcome,
-            TurnOutcome::Completed { stop_reason: StopReason::Completed | StopReason::MaxTurns, .. }
-        );
+        let clean = matches!(outcome, TurnOutcome::Completed { stop_reason: StopReason::Completed | StopReason::MaxTurns, .. });
         let agents_still_running = clean
             && self
                 .inner
@@ -2018,12 +2015,8 @@ impl Orchestrator {
     /// not reached it. A store error reads as nothing pending, so a broken
     /// read settles the delegation instead of holding it forever.
     fn delegation_restart_pending(&self, thread_id: ThreadId) -> bool {
-        let queued = self
-            .inner
-            .store
-            .queue_list(Some(thread_id))
-            .map(|queued| queued.iter().any(|message| !message.paused))
-            .unwrap_or(false);
+        let queued =
+            self.inner.store.queue_list(Some(thread_id)).map(|queued| queued.iter().any(|message| !message.paused)).unwrap_or(false);
         queued || self.inner.store.delegation_active_count(thread_id).unwrap_or(0) > 0
     }
 
