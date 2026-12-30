@@ -2763,7 +2763,7 @@ async fn list_skills_uncached(
             },
             _ => crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?,
         };
-        skills
+        Ok(skills)
     };
     let (mut skills, others) = tokio::try_join!(own_skills, other_agents)?;
     if p.include_other_agents {
