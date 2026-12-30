@@ -60,7 +60,7 @@ pub(crate) fn tool_definition() -> koko_drivers::NativeToolDefinition {
             "file is relative to the workspace and defaults to \".env\"; it must be inside the workspace and, in a git repository, ignored by git ",
             "(add it to .gitignore first or the call fails). An existing value for env_key is replaced. ",
             "The call waits for the user, up to timeout_seconds (default 600, 10 to 3600). ",
-            "status is \"saved\", \"declined\" (the user said no: do not ask again unless they ask you to), \"cancelled\" (the run ended) or \"timed_out\" ",
+            "status is \"saved\", \"declined\" (the user said no: do not ask again unless they ask you to), \"cancelled\" (ended without an answer, not a refusal) or \"timed_out\" ",
             "(call again only if you still need it). Result: {status, env_key, file, replaced}."
         )
         .into(),

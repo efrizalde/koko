@@ -8,7 +8,7 @@
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { buildShareCard, shareCardNeeds, type ShareAssets, type ShareFigure, type ShareImageAsset, type SharePalette } from '../../../../packages/koko-client/src/shareCard.ts'
-import { assetPath, imageSource, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
+import { assetPath, audioReference, imageSource, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 import { threadClient } from '../state.ts'
 import type { Theme } from '../theme.ts'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
@@ -52,7 +52,7 @@ async function figureFrom(file: { path: string; width: number; height: number } 
 }
 
 async function resolveImage(threadId: string | null, target: string, signal: AbortSignal): Promise<ShareImageAsset | null> {
-  if (videoReference(target)) return null
+  if (videoReference(target) || audioReference(target)) return null
   const source = imageSource(target.replace(/^<(.*)>$/, '$1'))
   if (!source) return null
   try {

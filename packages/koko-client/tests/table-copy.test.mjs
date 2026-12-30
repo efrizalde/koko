@@ -55,6 +55,14 @@ test("a table inside a blockquote is found through its markers", () => {
 test("tables inside code fences are not tables, and a half-arrived delimiter is not a table yet", () => {
   const fenced = ["```", "| A | B |", "| --- | --- |", "| 1 | 2 |", "```"].join("\n");
   assert.equal(hasTable(fenced), false);
+  // A fence line with an info string inside a fence does not close it, so
+  // the table in the example stays code; the bare fence after it closes,
+  // and a table past the close splits out again.
+  const nested = ["```md", "example:", "```md", "| A | B |", "| --- | --- |", "| 1 | 2 |", "```", "", "| C | D |", "| --- | --- |", "| 3 | 4 |"].join("\n");
+  assert.deepEqual(splitTables(nested).map((s) => s.kind), ["text", "table"]);
+  assert.deepEqual(onlyTable(nested).header, ["C", "D"]);
+  // A backtick in the info string means the line never opened a fence.
+  assert.equal(hasTable("```a`b\n| A | B |\n| --- | --- |\n| 1 | 2 |"), true);
   assert.equal(hasTable("| A | B |\n| --"), false);
   assert.equal(hasTable("| A | B |\n| --- | --- |"), true);
 });

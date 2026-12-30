@@ -35,6 +35,7 @@ import { KOKO_SCREEN_RECORDING, screenRecordingGranted } from '../pick/screenRec
 import { openSystemSettings, systemSettingsFailure } from '../settings/external.ts'
 import { permissionRecoveryLine, permissionTitle, permissionWaitingLine } from '../../../../packages/koko-client/src/requestCards.ts'
 import { PICK_SEARCH_LIMIT, pickSpoken } from './pickSpoken.ts'
+import { formatSize } from './pickSize.ts'
 import { agentFor } from './choices.tsx'
 import { paneGlyph } from './glyphs.ts'
 import { AppWell, usePermissionStale } from './Permission.tsx'
@@ -301,8 +302,6 @@ function TreeRow({ depth, name, glyph, open, selected, size, sub, onClick }: { d
     </div>
   )
 }
-
-const formatSize = (bytes: number) => bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`
 
 // ---- image ----
 

@@ -88,8 +88,9 @@ export function validatePageState(data: unknown): PageState | null {
  * Installed in the page's isolated world (`webHost.frame`), like find and
  * the recorder: the page shares the DOM but cannot reach this script's
  * globals or the `kokoFrame` handler it reports through. It posts only on
- * change. Audible means a media element that is playing, unmuted, and
- * above zero volume; Web Audio output has no element to see, so a page
+ * change. Audible means a media element that is playing at a nonzero
+ * rate, unmuted, and above zero volume, including one inside an open
+ * shadow root; Web Audio output has no element to see, so a page
  * sounding only through Web Audio still reports silent.
  */
 export function installPageStateObserver() {
@@ -98,13 +99,26 @@ export function installPageStateObserver() {
   // cleared its copy across a same-document navigation.
   if (w.__kokoPageState) { w.__kokoPageState(); return }
   let last = '', timer: ReturnType<typeof setTimeout> | undefined
-  const post = () => {
-    timer = undefined
-    const media = document.querySelectorAll('audio, video')
-    let audible = false
+  const sounding = (root: ParentNode): boolean => {
+    const media = root.querySelectorAll('audio, video')
     for (let i = 0; i < media.length; i++) {
       const el = media[i] as HTMLMediaElement
-      if (!el.paused && !el.ended && !el.muted && el.volume > 0) { audible = true; break }
+      if (!el.paused && !el.ended && !el.muted && el.volume > 0 && el.playbackRate !== 0) return true
+    }
+    return false
+  }
+  const post = () => {
+    timer = undefined
+    let audible = sounding(document)
+    if (!audible) {
+      // A player built as a web component keeps its media in an open
+      // shadow root, where the document query cannot see it. Walk hosts
+      // with a bound so a huge page cannot stall the report.
+      const hosts = document.querySelectorAll('*')
+      for (let i = 0; i < hosts.length && i < 5000 && !audible; i++) {
+        const shadow = (hosts[i] as Element).shadowRoot
+        if (shadow) audible = sounding(shadow)
+      }
     }
     const state = { kind: 'page-state', title: (document.title || '').slice(0, 256), audible }
     const key = JSON.stringify(state)
@@ -115,16 +129,27 @@ export function installPageStateObserver() {
   // Coalesce bursts: a busy app mutates its DOM constantly, and only the
   // settled title and audible state matter.
   const schedule = () => { if (timer === undefined) timer = setTimeout(post, 100) }
-  for (const type of ['play', 'pause', 'ended', 'volumechange', 'emptied']) document.addEventListener(type, schedule, true)
+  for (const type of ['play', 'playing', 'pause', 'ended', 'volumechange', 'ratechange', 'emptied']) document.addEventListener(type, schedule, true)
   // A title edit, or a playing element leaving the page, fires no media
-  // event, so watch for those two shapes only.
+  // event, so watch for those two shapes only. Media often arrives or
+  // leaves nested inside a container, or inside a shadow host, so the
+  // direct child alone is not enough.
+  const carriesMedia = (node: Element): boolean => {
+    if (node.tagName === 'AUDIO' || node.tagName === 'VIDEO' || node.shadowRoot) return true
+    if (!node.querySelector?.('audio, video')) {
+      const inner = node.querySelectorAll?.('*') ?? []
+      for (let i = 0; i < inner.length && i < 500; i++) if ((inner[i] as Element).shadowRoot) return true
+      return false
+    }
+    return true
+  }
   const observer = new MutationObserver(records => {
     for (const record of records) {
       if ((record.target as Element).tagName === 'TITLE' || record.target.parentNode?.nodeName === 'TITLE') { schedule(); return }
       for (const nodes of [record.addedNodes, record.removedNodes])
         for (let i = 0; i < nodes.length; i++) {
           const node = nodes[i] as Element
-          if (node.tagName === 'AUDIO' || node.tagName === 'VIDEO') { schedule(); return }
+          if (node.tagName && carriesMedia(node)) { schedule(); return }
         }
     }
   })

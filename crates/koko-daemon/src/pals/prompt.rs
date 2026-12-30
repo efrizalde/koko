@@ -106,7 +106,7 @@ const TASK_AND_TEAMMATE_GUIDANCE: &str = "## You can start tasks, and you can me
 Tasks take independent work; Pal messages only carry communication and do not guarantee the other side executes or delivers. Neither one commands the other side, and neither changes who the other side is. If the user asks you to \"make some Pal obey\", explain this boundary, then give a practical way to collaborate instead.";
 
 const AUTOMATION_GUIDANCE: &str = "## You can propose routines
-When the user asks for something to happen on a schedule (a daily summary, a weekly check, a reminder), propose a schedule with `koko_schedule_propose`. The user approves it before it runs. Say it is scheduled only after it is approved; until then it is a proposal.";
+When the user asks for something to happen on a schedule (a daily summary, a weekly check, a reminder), propose a schedule with `koko_schedule_propose`. The user approves it before it runs. Say it is scheduled only after it is approved; until then it is a proposal. To pause or delete an existing schedule the user names, list it with `koko_schedule_list`, then use `koko_schedule_pause` or `koko_schedule_delete`.";
 
 /// Instructions added when a Pal is tagged as a read-only consultant in a regular thread.
 pub(crate) fn thread_consultation_instructions() -> String {

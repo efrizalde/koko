@@ -53,6 +53,25 @@ test("bazel and pixi lockfiles classify by exact name only", () => {
   }
 });
 
+test("ecosystem lockfiles classify by exact name only", () => {
+  for (const path of ["ios/Podfile.lock", "android/gradle.lockfile", "src/App/packages.lock.json", "charts/app/Chart.lock", "conan.lock"]) {
+    expect(isGeneratedPath(path)).toBe(true);
+  }
+  for (const path of [
+    "ios/Podfile",
+    "podfile.lock",
+    "gradle.lockfile.md",
+    "packages.json",
+    "my-packages.lock.json",
+    "charts/app/Chart.yaml",
+    "chart.lock",
+    "conanfile.py",
+    "conan.lock.md",
+  ]) {
+    expect(isGeneratedPath(path)).toBe(false);
+  }
+});
+
 test("expand-all opens every listed file and leaves other entries alone", () => {
   const before = new Map([["elsewhere.ts", false]]);
   const after = setAllDiffFilesOpen(before, ["a.ts", "gen.ts"], true);

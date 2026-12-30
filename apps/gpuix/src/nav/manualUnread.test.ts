@@ -2,7 +2,7 @@
 // awake unread threads and leaves snoozed and other-machine marks standing.
 // The bell's dismiss-all runs the same sweep over its own items.
 import { expect, test } from 'bun:test'
-import { dismissAllAttention, markAllReadHere, markAllThreadsRead, toggleThreadRead } from './manualUnread.ts'
+import { clearAutomaticUnread, dismissAllAttention, markAllReadHere, markAllThreadsRead, toggleThreadRead } from './manualUnread.ts'
 import { desktopDeviceId } from './device.ts'
 import { getNav, setNav } from './store.ts'
 import { getState, set, type StateThread } from '../state.ts'
@@ -28,6 +28,17 @@ function seed() {
     attentionDismissals: {},
   })
 }
+
+test('a visible side reply clears only its automatic unread mark', () => {
+  seed()
+  const mark = { thread_id: 'here', device_id: desktopDeviceId(), token: 'side', marked_at: new Date().toISOString() }
+  setNav({ manualUnread: [mark] })
+  clearAutomaticUnread('here')
+  expect(getNav().automaticUnread.here).toBeUndefined()
+  expect(getNav().unread['also-here']).toBe(true)
+  expect(getNav().manualUnread).toEqual([mark])
+  expect(getNav().unread.here).toBe(true)
+})
 
 test('mark all as read clears this machine awake unread only', () => {
   seed()

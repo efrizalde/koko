@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { MAX_QUOTE_CHARS, serializeTerminalExplain } from "./quoteText.ts";
+import { capFileQuoteText, MAX_QUOTE_CHARS, serializeTerminalExplain } from "./quoteText.ts";
 
 test("a terminal selection serializes with its context and the ask", () => {
   const ask = serializeTerminalExplain(
@@ -37,4 +37,18 @@ test("an oversized selection is capped and states how much was omitted", () => {
   // A bridge that only carried part of the selection still reports the full omission.
   const partial = serializeTerminalExplain({ cwd: "/work" }, big.slice(0, 100), big.length);
   expect(partial?.omittedChars).toBe(big.length - 100);
+  const one = serializeTerminalExplain({ cwd: "/work" }, "x".repeat(MAX_QUOTE_CHARS + 1));
+  expect(one?.omittedChars).toBe(1);
+  expect(one?.text).toContain("Selection truncated: 1 character omitted.");
+});
+
+test("a file quote cut by the character cap ends at the last kept line", () => {
+  const line = "x".repeat(1000);
+  const capped = capFileQuoteText([line, line, line, line, line].join("\n"), 10, 14);
+  expect(capped.truncated).toBe(true);
+  expect(capped.text.split("\n")).toHaveLength(4);
+  expect(capped.endLine).toBe(13);
+  // A cut landing exactly on a line break keeps no empty trailing line.
+  const exact = capFileQuoteText(`${"x".repeat(MAX_QUOTE_CHARS)}\nlast`, 3, 4);
+  expect(exact.endLine).toBe(3);
 });

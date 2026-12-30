@@ -121,6 +121,17 @@ export function videoReference(source: string): { kind: "local" | "remote"; valu
 }
 const VIDEO_FILE = /\.(?:mp4|webm|mov|m4v)$/i
 
+/** A reply reference that names audio (MP3, WAV, M4A, OGG, OPUS or FLAC, the attachment classification) instead of
+ *  an image: a file the thread's machine streams (`threads.videos.get`, shared with video), or a web address.
+ *  Null for anything else. WebM stays video: its tracks decide, and a reference carries no track information. */
+export function audioReference(source: string): { kind: "local" | "remote"; value: string } | null {
+  const target = imageSource(source.replace(/^<(.*)>$/, "$1"))
+  if (target?.kind === "local") return AUDIO_FILE.test(target.value) ? { kind: "local", value: target.value } : null
+  if (target?.kind !== "remote") return null
+  try { return AUDIO_FILE.test(new URL(target.value).pathname) ? { kind: "remote", value: target.value } : null } catch { return null }
+}
+const AUDIO_FILE = /\.(?:mp3|wav|m4a|ogg|opus|flac)$/i
+
 const decodeHtmlAttr = (value: string) =>
   value.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
 
@@ -136,11 +147,13 @@ function htmlAttr(tag: string, name: string): string | undefined {
 }
 
 export const HTML_VIDEO_TAG = /<video\b[^>]*>(?:[\s\S]*?<\/video>)?/gi
+export const HTML_AUDIO_TAG = /<audio\b[^>]*>(?:[\s\S]*?<\/audio>)?/gi
 export const VIDEO_LINK_LINE = /^ {0,3}\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^()\s]+))(?:\s+"[^"\n]*")?\s*\)[ \t]*$/
 
-/** Collapse multi-line `<video>...</video>` blocks outside fenced code onto a single line so line splitters see them. */
+/** Collapse multi-line `<video>...</video>` and `<audio>...</audio>` blocks outside fenced code onto a single
+ *  line so line splitters see them. */
 export function collapseVideoTagLines(source: string): string {
-  if (!/<video\b/i.test(source)) return source
+  if (!/<(?:video|audio)\b/i.test(source)) return source
   const rawLines = source.split("\n")
   const out: string[] = []
   let activeFence = ""
@@ -153,9 +166,10 @@ export function collapseVideoTagLines(source: string): string {
       continue
     }
     if (marker) { activeFence = marker[1]!; out.push(line); continue }
-    if (/<video\b/i.test(line) && !/<\/video>/i.test(line) && !/\/>/.test(line)) {
+    const tag = /<(video|audio)\b/i.exec(line)?.[1]?.toLowerCase()
+    if (tag && !new RegExp(`</${tag}>`, "i").test(line) && !/\/>/.test(line)) {
       let combined = line
-      while (i + 1 < rawLines.length && !/<\/video>/i.test(combined)) {
+      while (i + 1 < rawLines.length && !new RegExp(`</${tag}>`, "i").test(combined)) {
         combined += " " + rawLines[++i]!.trim()
       }
       line = combined
@@ -177,6 +191,18 @@ export function extractHtmlVideo(block: string): { source: string; alt: string; 
   const poster = htmlAttr(openTag, "poster")
   const alt = htmlAttr(openTag, "aria-label") || htmlAttr(openTag, "title") || "Video"
   return { source, alt, ...(poster ? { poster } : {}) }
+}
+
+/** Extract `src` and label from an HTML `<audio ...>` (with optional inner `<source>`). */
+export function extractHtmlAudio(block: string): { source: string; alt: string } | null {
+  const openTag = /^<audio\b[^>]*>/i.exec(block)?.[0] ?? block
+  let source = htmlAttr(openTag, "src")
+  if (!source) {
+    const sourceTag = /<source\b[^>]*>/i.exec(block)?.[0]
+    source = sourceTag ? htmlAttr(sourceTag, "src") : undefined
+  }
+  if (!source) return null
+  return { source, alt: htmlAttr(openTag, "aria-label") || htmlAttr(openTag, "title") || "Audio" }
 }
 
 /** Only supported raster-image file links enter the image preview route. */

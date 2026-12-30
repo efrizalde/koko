@@ -474,6 +474,8 @@ fn plan_app_tools_are_an_explicit_read_only_allowlist() {
         "koko_request_secret",
         "koko_run_in_terminal",
         "koko_schedule_propose",
+        "koko_schedule_pause",
+        "koko_schedule_delete",
         "koko_task_claim",
         "koko_task_create",
         "koko_task_update",

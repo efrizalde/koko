@@ -103,6 +103,6 @@ export function runSummary(blocks: readonly Block[], liveThinkingId: string | nu
     label,
     live: live === null ? null : label ? lower(live) : upper(live),
     failed: failed === 0 ? null : label || live ? `${failed} failed` : `${failed} ${failed === 1 ? 'call' : 'calls'} failed`,
-    unknown: unknown === 0 ? null : `${unknown} result unknown`,
+    unknown: unknown === 0 ? null : `${unknown} result${unknown === 1 ? '' : 's'} unknown`,
   }
 }

@@ -20,14 +20,16 @@ export const NEW_CHAT_FAILED = "The chat could not start. Retry, or edit the mes
 /** The first daemon that takes the client's `thread_id` and `message_id` and answers a repeat idempotently. */
 export const CLIENT_THREAD_IDS_MIN_VERSION = "0.15.0";
 
-/** True when `version` ("0.15.0", "0.15.0-dev", "v0.16.2") is at least `minimum`. */
+/** True when `version` ("0.15.0", "0.15.0-dev", "v0.16.2") is at least `minimum`. A missing part reads as 0, so "0.15" is 0.15.0. */
 export function versionAtLeast(version: string | null | undefined, minimum: string): boolean {
   if (!version) return false;
   const parse = (value: string) => value.replace(/^v/, "").split(/[.-]/).slice(0, 3).map((part) => Number.parseInt(part, 10) || 0);
   const a = parse(version);
   const b = parse(minimum);
   for (let index = 0; index < 3; index++) {
-    if (a[index] !== b[index]) return a[index]! > b[index]!;
+    const left = a[index] ?? 0;
+    const right = b[index] ?? 0;
+    if (left !== right) return left > right;
   }
   return true;
 }

@@ -46,7 +46,25 @@ export interface MentionReminder {
  * address like `mail@you.example` is not one either.
  */
 export function mentionPreview(text: string): string | null {
-  const prose = text.replace(/```[\s\S]*?(?:```|$)/g, " ").replace(/`[^`\n]*`/g, " ");
+  // Fences open with three or more backticks or tildes and close with at
+  // least as many of the same marker alone on a line; an unclosed fence
+  // runs to the end. Inline spans close with the run that opened them, so
+  // a double-backtick span may hold single backticks.
+  const kept: string[] = [];
+  let fence: { marker: string; length: number } | null = null;
+  for (const line of text.split("\n")) {
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (match && match[1]![0] === fence.marker && match[1]!.length >= fence.length && !match[2]!.trim()) fence = null;
+      continue;
+    }
+    if (match && !(match[1]![0] === "`" && match[2]!.includes("`"))) {
+      fence = { marker: match[1]![0]!, length: match[1]!.length };
+      continue;
+    }
+    kept.push(line);
+  }
+  const prose = kept.join("\n").replace(/(`+)((?:(?!\1)[^\n])+?)\1(?!`)/g, " ");
   for (const line of prose.split("\n")) {
     if (!/(?:^|[^\w@])@you(?![\w-])/i.test(line)) continue;
     const collapsed = line.replace(/[#>*_[\]]/g, "").replace(/\s+/g, " ").trim();

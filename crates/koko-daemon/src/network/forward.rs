@@ -377,6 +377,8 @@ mod tests {
             "koko_runtime_tasks",
             "koko_schedule_list",
             "koko_schedule_propose",
+            "koko_schedule_pause",
+            "koko_schedule_delete",
             "koko_pending_questions",
             "koko_answer_question",
             "koko_agent_capabilities",

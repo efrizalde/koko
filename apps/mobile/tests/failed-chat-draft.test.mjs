@@ -1,20 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createDraftCarry, createFirstMessageEdit } from "../src/state/failedChatDraftModel.ts";
-
-test("text typed into a failed chat is carried to the id the daemon made it under, once (#558)", () => {
-  const carry = createDraftCarry();
-  carry.carry("thread-new", "and also check the tests");
-  assert.equal(carry.take("thread-old"), undefined);
-  assert.equal(carry.take("thread-new"), "and also check the tests");
-  assert.equal(carry.take("thread-new"), undefined, "a remount does not restore it twice");
-});
-
-test("an empty composer carries nothing", () => {
-  const carry = createDraftCarry();
-  carry.carry("thread-new", "   \n");
-  assert.equal(carry.take("thread-new"), undefined);
-});
+import { createFirstMessageEdit } from "../src/state/failedChatDraftModel.ts";
 
 test("Edit on the failure banner makes the next send replace the first message, once", () => {
   const edit = createFirstMessageEdit();

@@ -35,6 +35,11 @@ export const GENERATED_FILE_NAMES: ReadonlySet<string> = new Set([
   "pixi.lock",
   "verification-metadata.xml",
   "lint-baseline.xml",
+  "Podfile.lock",
+  "gradle.lockfile",
+  "packages.lock.json",
+  "Chart.lock",
+  "conan.lock",
 ]);
 
 /**

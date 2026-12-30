@@ -2,10 +2,10 @@ import '../native/local-build.ts'
 import { render } from '@gpuix/react'
 import { useState } from 'react'
 import { ThemeProvider, useTheme } from '../ui.tsx'
-import { UpdatesSection } from './Updates.tsx'
+import { UpdatesSection, UpdateAllConfirm } from './Updates.tsx'
 import { beginUpdate, reconcileUpdates, updateRunSummary } from '../../../../packages/koko-client/src/updateRun.ts'
 import type { MachineCard } from '../../../../packages/koko-client/src/types.ts'
-const names = ['SatyaMas', 'instabox-anjay', 'Treshnandas-Macbook', 'kdi-vps']
+const names = ['Desk', 'VPS', 'Laptop', 'Mini']
 const machines = names.map((name, i) => ({ machine_id: String(i), name, version: '0.22.1', status: 'online', features: ['update.progress.v1'] })) as MachineCard[]
 function Fixture() {
  const t = useTheme()
@@ -15,6 +15,7 @@ function Fixture() {
  const run = reconcileUpdates(beginUpdate(machines), cards)
  return <div testId="fixture-ready" style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', backgroundColor: t.surface, paddingTop: 24 }}>
   <UpdatesSection rows={Object.values(run)} summary={updateRunSummary(run)} busy={false} following={true} followBusy={false} onUpdate={() => setDone(false)} onRetry={() => {}} onFollow={() => setDone(true)} />
+  <UpdateAllConfirm open={process.env.UPDATE_SHOT === 'confirm'} members={cards.map((c, i) => i === 2 ? { ...c, status: 'offline' as const } : i === 3 ? { ...c, status: 'paused' as const } : c)} onOpenChange={() => {}} onConfirm={() => {}} />
  </div>
 }
 render(<ThemeProvider><Fixture /></ThemeProvider>, { title: 'Machine updates', width: 820, height: 570, focus: false })

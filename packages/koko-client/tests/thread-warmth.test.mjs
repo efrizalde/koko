@@ -181,3 +181,43 @@ test("invalidating a prefetch in flight fetches it again instead of marking it d
   assert.deepEqual(started, ["a", "a", "b", "b"]);
   queue.dispose();
 });
+
+test("a stale prefetch wanted again is fetched once more even when the stale fetch fails", async () => {
+  let calls = 0;
+  let rejectFirst;
+  const queue = createPrefetchQueue({
+    run: () => {
+      calls += 1;
+      if (calls === 1) return new Promise((_resolve, reject) => { rejectFirst = reject; });
+      return Promise.resolve();
+    },
+  });
+  queue.want(["a"]);
+  assert.equal(calls, 1);
+  // The data changed mid-fetch and the thread is wanted again, so one more
+  // fetch is owed when the stale one lands, however it lands.
+  queue.invalidate("a");
+  queue.want(["a"]);
+  rejectFirst(new Error("offline"));
+  await tick();
+  assert.equal(calls, 2);
+  assert.equal(queue.done.has("a"), true);
+});
+
+test("a plain failed prefetch waits for a later want instead of retrying itself", async () => {
+  let calls = 0;
+  const queue = createPrefetchQueue({
+    run: () => {
+      calls += 1;
+      return calls === 1 ? Promise.reject(new Error("offline")) : Promise.resolve();
+    },
+  });
+  queue.want(["a"]);
+  await tick();
+  assert.equal(calls, 1);
+  assert.equal(queue.done.has("a"), false);
+  queue.want(["a"]);
+  await tick();
+  assert.equal(calls, 2);
+  assert.equal(queue.done.has("a"), true);
+});

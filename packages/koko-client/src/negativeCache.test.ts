@@ -128,6 +128,19 @@ test("a deleted working folder is served from the cache for the window, then ask
   expect(calls).toBe(4);
 });
 
+test("a group with no live included member is served from the cache with its member rows (#479)", async () => {
+  const now = { at: 1_000 };
+  const misses = new GitStatusMisses(cache(now));
+  const key = gitStatusMissKey("local", "group-1");
+  let calls = 0;
+  const answer = { is_git: false, missing: true, repos: [{ repo: "api", status: "missing", missing: true }] };
+  const fetch = async () => { calls += 1; return answer; };
+  expect(await misses.read("acct", key, fetch)).toEqual(answer);
+  now.at += 30_000;
+  expect(await misses.read("acct", key, fetch)).toEqual(answer);
+  expect(calls).toBe(1);
+});
+
 test("a plain folder, a failure and another account are never served from the deleted-folder cache", async () => {
   const now = { at: 1_000 };
   const misses = new GitStatusMisses(cache(now));

@@ -1363,6 +1363,8 @@ function phonePairingProblem(e: unknown): string {
       return "Your computer rejected this phone. Ask for a new invitation if that was a mistake.";
     case "lapsed":
       return "Your computer did not approve this phone in time. Create a new invitation and approve it there.";
+    case "not_sent":
+      return "Pairing stopped before the code was sent. The same invitation still works.";
     case "aborted":
       return "Stopped waiting for approval. Create a new invitation to try again.";
     default:

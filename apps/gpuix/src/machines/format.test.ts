@@ -5,6 +5,8 @@ const now = Date.parse('2026-10-29T12:00:00Z')
 test('the footer counts machines, the ones that are away, and queued work', () => {
   expect(footerText([{ offline: false }, { offline: true }, { offline: false }, { offline: false }])).toBe('4 machines · 1 offline')
   expect(footerText([{ offline: false }, { offline: false }])).toBe('2 machines')
+  expect(footerText([{ offline: false }])).toBe('1 machine')
+  expect(footerText([])).toBe('0 machines')
   expect(footerText([{ offline: true }, { offline: false }], 2)).toBe('2 machines · 1 offline · 2 waiting')
   // Paused on purpose is not "offline".
   expect(footerText([{ offline: false }, { offline: true, paused: true }, { offline: false }, { offline: true }])).toBe('4 machines · 1 offline · 1 paused')
