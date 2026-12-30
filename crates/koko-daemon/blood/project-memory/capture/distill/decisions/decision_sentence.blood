@@ -1,0 +1,78 @@
+namespace koko.capture
+
+// precision first, any doubt that the user settled it stores nothing
+fn read_decision(sentence: str) -> Option<str> {
+    let lowered = std.text.lower(sentence)
+    if lowered.contains("?") || has_doubt(lowered) || is_one_off(sentence) || is_explanation_request(lowered) { return .None }
+
+    let .Some(found) = find_decision_marker(lowered) else { return .None }
+    let preamble: str = lowered[0..found.start].clone()
+    if !is_stated_by_user(preamble) { return .None }
+    if !found.evidence.is_empty() && !contains_any(lowered, found.evidence) { return .None }
+
+    // lowering keeps every length in English and Spanish, so the user's casing survives
+    let source = if lowered.len() == sentence.len() { sentence.clone() } else { lowered.clone() }
+    let clause: str = source[found.end..source.len()].clone()
+
+    state_decision(found.verb, clause)
+}
+
+// asking to have a decision explained is a question without a question mark
+fn is_explanation_request(lowered: str) -> bool {
+    let request: str = lowered.trim().clone()
+    let openings: Vec<str> = ["please ", "can you ", "could you ", "por favor ", "ok ", "ok, ", "oke ", "tolong ", "coba "]
+    for opening in openings {
+        if request.starts_with(opening) { request = request[opening.len()..request.len()].clone() }
+    }
+
+    let requests: Vec<str> = ["explain", "tell me", "remind me", "explica", "explicá", "explíca", "contame", "cuéntame", "cuentame", "recordame", "recordáme", "recuérdame", "dime", "decime"]
+    for opening in requests {
+        if request.starts_with(opening) { return true }
+    }
+    for opening in indonesian_explanations() {
+        if request.starts_with(opening) { return true }
+    }
+
+    false
+}
+
+fn has_doubt(lowered: str) -> bool {
+    let doubts: Vec<str> = ["maybe", "perhaps", "not sure", "no sé", "quizás", "quizas", "tal vez", "haven't decided", "não sei", "talvez"]
+
+    contains_any(lowered, doubts) || contains_any(lowered, indonesian_doubts()) || asks_in_indonesian(lowered)
+}
+
+// hypotheticals, proposals and reported speech come before the marker
+fn is_stated_by_user(preamble: str) -> bool {
+    let padded: str = " $preamble"
+    let others: Vec<str> = [" if ", "should ", "what if", "could ", "might ", "whether", "suggest", " you ", " says", " said", " si ", "capaz", "deberíamos", "deberiamos", "podríamos", "podriamos", "qué tal", "que tal", " dice", " dijo", " diz ", " disse", "don't think", " why ", " how ", "por qué", "cómo"]
+
+    !contains_any(padded, others) && !contains_any(padded, indonesian_preambles()) && !introduces_someone_else(preamble) && padded.split("\"").len() % 2 == 1
+}
+
+// "ok:" introduces the user, "our competitor announced:" introduces someone else
+fn introduces_someone_else(preamble: str) -> bool {
+    let trimmed: str = preamble.trim().clone()
+
+    trimmed.ends_with(":") && trimmed.split(" ").len() > 2
+}
+
+fn contains_any(text: str, phrases: Vec<str>) -> bool {
+    for phrase in phrases {
+        if text.contains(phrase) { return true }
+    }
+
+    false
+}
+
+// "Error: connection refused" is output the user pasted
+fn is_log_line(lowered: str) -> bool {
+    let levels: Vec<str> = ["error", "warn", "info", "debug", "fatal", "["]
+    let line: str = lowered.trim().clone()
+
+    for level in levels {
+        if line.starts_with("$level:") || line.starts_with("$level ") || (level == "[" && line.starts_with(level)) { return true }
+    }
+
+    false
+}

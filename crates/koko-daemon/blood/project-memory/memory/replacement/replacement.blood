@@ -1,0 +1,93 @@
+namespace koko.memory
+
+fn change_markers() -> Vec<str> {
+    ["replaces", "replaced", "replacing", "instead of", "no longer", "moved to", "moved from", "migrated", "switched", "switch to", "changed", "removed", "dropped", "deprecated", "(was ", "ya no", "en vez de", "en lugar de", "cambiamos", "migramos", "reemplaza", "daripada", "alih-alih", "bukan lagi", "tidak lagi", "gak lagi", "ga lagi", "nggak lagi", "pindah ke", "pindah dari", "ganti ke", "diganti", "menggantikan"]
+}
+
+pub fn is_replaced_by(old: Draft, new: Draft) -> bool {
+    if old.kind != new.kind || (old.title == new.title && old.body == new.body) { return false }
+
+    match old.kind {
+        .Goal => false
+        .Fix => is_same_fix(old, new)
+        .Preference | .Decision => is_same_fact(old, new) || is_changed_subject(old, new)
+    }
+}
+
+fn is_same_fix(old: Draft, new: Draft) -> bool {
+    let old_files = fixed_files(old.body)
+    if old_files.is_empty() || old_files != fixed_files(new.body) { return false }
+
+    has_overlapping_subject(subject_terms(old.title), subject_terms(new.title))
+}
+
+fn fixed_files(body: str) -> Vec<str> {
+    let files: Vec<str> = []
+
+    for line in body.lines() {
+        if !line.starts_with("files: ") { continue }
+        let listed: str = line[7..line.len()].clone()
+        for file in listed.split(", ") {
+            files.push(file.trim().clone())
+        }
+    }
+
+    files.sort()
+    files
+}
+
+fn is_changed_subject(old: Draft, new: Draft) -> bool {
+    let old_terms = subject_terms(old.title)
+    let new_terms = subject_terms(new.title)
+    let changes_a_number = differs_only_in_numbers(old_terms, new_terms) || states_new_value(old.title, new.title)
+    if changes_a_number && !names_other_items(old.title, new.title) { return true }
+    if serves_other_purpose(old, new) { return false }
+
+    if announces_change(new) && (has_overlapping_subject(old_terms, new_terms) || drops_what_it_used(old, new)) { return true }
+
+    abandons_old_value(old, new)
+}
+
+fn has_overlapping_subject(old_terms: Vec<str>, new_terms: Vec<str>) -> bool {
+    let shared = count_shared_terms(old_terms, new_terms)
+
+    shared >= 2 && shared * 2 >= old_terms.len()
+}
+
+fn count_shared_terms(old_terms: Vec<str>, new_terms: Vec<str>) -> u64 {
+    let shared: u64 = 0
+
+    for term in old_terms {
+        if new_terms.contains(term) { shared += 1 }
+    }
+
+    shared
+}
+
+fn differs_only_in_numbers(old_terms: Vec<str>, new_terms: Vec<str>) -> bool {
+    let old_words = without_numbers(old_terms)
+
+    old_words.len() >= 2 && old_words == without_numbers(new_terms)
+}
+
+fn without_numbers(terms: Vec<str>) -> Vec<str> {
+    let words: Vec<str> = []
+
+    for term in terms {
+        if !is_number(term) { words.push(term.clone()) }
+    }
+
+    words.sort()
+    words
+}
+
+// a body often tells of changes that are not about the old memory, so only the title counts
+fn announces_change(draft: Draft) -> bool {
+    let text = std.text.lower(draft.title)
+
+    for marker in change_markers() {
+        if text.contains(marker) { return true }
+    }
+
+    read_move(draft.title).is_some()
+}

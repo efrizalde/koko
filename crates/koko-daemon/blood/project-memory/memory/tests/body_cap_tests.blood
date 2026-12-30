@@ -1,0 +1,17 @@
+namespace koko.memory
+
+test "a body within the limit is kept whole" {
+    assert cap_body("short body") == "short body"
+}
+
+test "a body over the limit is cut and ends with the cut mark" {
+    let body = ""
+    for _ in 0..2000 {
+        body.push("word ")
+    }
+
+    let capped = cap_body(body)
+
+    assert capped.len() <= BODY_LIMIT_IN_BYTES
+    assert capped.ends_with(CUT_MARK)
+}

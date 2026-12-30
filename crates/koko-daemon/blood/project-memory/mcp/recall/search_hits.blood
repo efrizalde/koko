@@ -1,0 +1,129 @@
+namespace koko.mcp
+
+// a ceiling of about 600 tokens, short memories stay short
+pub const REPLY_BUDGET_IN_BYTES: u64 = 2400
+
+const LONGEST_HIT_TITLE_IN_BYTES: u64 = 120
+
+struct CompactHit {
+    head: str
+    fallback: str
+    fragments: Vec<str>
+}
+
+// hits come best first, each one gets twice the room of an even share of what is left
+pub fn describe_hits(memories: Vec<koko.memory.Memory>, replaced: Vec<koko.memory.Memory>, revisions: Vec<koko.search.Revision>, query: str, closeness: Map<str, f64>, budget_in_bytes: u64) -> str {
+    if memories.is_empty() { return "no memories found" }
+
+    let query_terms = koko.search.distinct_terms(query)
+    let text = ""
+    let printed: Set<str> = Set.new()
+    for position in 0..memories.len() {
+        let hit = compact_hit(memories[position], replaced, find_newer_hit(memories, revisions, memories[position].id))
+        let room_in_bytes = std.num.max(budget_in_bytes, text.len()) - text.len()
+        if position > 0 && hit.head.len() + 1 > room_in_bytes { break }
+
+        let share_in_bytes = room_in_bytes * 2 / (memories.len() - position + 1)
+        let is_trimmed = position > 0 && !query_terms.is_empty()
+        add_hit(mut text, mut printed, hit, query_terms, closeness, is_trimmed, share_in_bytes)
+    }
+
+    text
+}
+
+fn add_hit(mut text: str, mut printed: Set<str>, hit: CompactHit, query_terms: Vec<str>, closeness: Map<str, f64>, is_trimmed: bool, share_in_bytes: u64) {
+    let room_in_bytes = std.num.max(share_in_bytes, hit.head.len() + 1) - hit.head.len() - 1
+    let excerpt = pick_excerpt(hit.fragments, printed, query_terms, closeness, is_trimmed, room_in_bytes)
+    note_printed(mut printed, hit.fragments, excerpt)
+
+    if !text.is_empty() { text.push("\n") }
+    text.push(hit.head)
+    if excerpt.is_empty() {
+        text.push(hit.fallback)
+        if has_more_to_read(hit) { mark_cut(mut text) }
+        return
+    }
+
+    text.push(if hit.head.ends_with(" ") { "" } else { "\n" })
+    text.push(excerpt)
+}
+
+fn note_printed(mut printed: Set<str>, fragments: Vec<str>, excerpt: str) {
+    for fragment in fragments {
+        if excerpt.contains(fragment) { let _ = printed.insert(without_label(fragment)) }
+    }
+}
+
+// a title the body opens with says all there is when the body holds nothing else
+fn has_more_to_read(hit: CompactHit) -> bool {
+    !hit.fragments.is_empty() && std.text.join(hit.fragments, " ") != hit.fallback
+}
+
+fn compact_hit(memory: koko.memory.Memory, replaced: Vec<koko.memory.Memory>, newer: Option<i64>) -> CompactHit {
+    let head = "#${memory.id} ${koko.memory.kind_name(memory.draft.kind)} ${describe_origin(memory)}"
+    if find_replaced_by(replaced, memory.id) is .Some(older) { head.push(" (replaces #${older})") }
+    if newer is .Some(newer_id) { head.push(" (older than #${newer_id})") }
+    head.push(" ")
+
+    let title = plain_title(shown_title(memory), memory.draft.kind)
+    let said = koko.memory.drop_unverified_prefix(title)
+    // a distilled body often opens with its own title, which is then not printed twice
+    if opens_with(memory.draft.body, said) {
+        if said != title { head.push("unverified ") }
+        return CompactHit { head: head, fallback: koko.memory.cut_at_word(said, LONGEST_HIT_TITLE_IN_BYTES), fragments: split_shown_fragments(memory) }
+    }
+
+    head.push(koko.memory.cut_at_word(title, LONGEST_HIT_TITLE_IN_BYTES))
+    CompactHit { head: head, fallback: "", fragments: drop_repeated(split_shown_fragments(memory), title) }
+}
+
+fn describe_origin(memory: koko.memory.Memory) -> str {
+    describe_provenance(memory.created_at_in_seconds, koko.memory.is_automatic(memory.draft.session_id))
+}
+
+// a cut title still opens its body up to the mark
+fn opens_with(body: str, title: str) -> bool {
+    let kept: str = title.split(koko.memory.CUT_MARK).get_cloned(0).unwrap_or("")
+
+    std.text.lower(body).starts_with(std.text.lower(kept))
+}
+
+fn drop_repeated(fragments: Vec<str>, title: str) -> Vec<str> {
+    let lowered_title = std.text.lower(title)
+    let kept: Vec<str> = []
+
+    for fragment in fragments {
+        let said = std.text.lower(fragment.replace("command: ", ""))
+        if !lowered_title.contains(said) { kept.push(fragment.clone()) }
+    }
+
+    kept
+}
+
+fn find_replaced_by(replaced: Vec<koko.memory.Memory>, id: i64) -> Option<i64> {
+    for memory in replaced {
+        if memory.superseded_by == .Some(id) { return .Some(memory.id) }
+    }
+
+    .None
+}
+
+// revisions come oldest first, so the last one found is the newest the reply holds
+fn find_newer_hit(memories: Vec<koko.memory.Memory>, revisions: Vec<koko.search.Revision>, id: i64) -> Option<i64> {
+    let newer: Option<i64> = .None
+
+    for revision in revisions {
+        if revision.older_id != id { continue }
+        if holds_memory(memories, revision.newer_id) { newer = .Some(revision.newer_id) }
+    }
+
+    newer
+}
+
+fn holds_memory(memories: Vec<koko.memory.Memory>, id: i64) -> bool {
+    for memory in memories {
+        if memory.id == id { return true }
+    }
+
+    false
+}

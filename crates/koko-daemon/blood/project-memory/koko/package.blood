@@ -1,0 +1,11 @@
+Package {
+    name: "koko.rules"
+    caps: []
+    ffi: Ffi { symbols: ["koko_memory_rules"] }
+    deps: [
+        Dep { name: "koko.memory", caps: [] }
+        Dep { name: "koko.capture", caps: [] }
+        Dep { name: "koko.search", caps: [] }
+        Dep { name: "koko.mcp", caps: [] }
+    ]
+}

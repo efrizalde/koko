@@ -1,0 +1,29 @@
+namespace koko.search
+
+fn sample_words(id: i64, relevance: f64, coverage: f64) -> WordScore {
+    WordScore { id: id, relevance: relevance, coverage: coverage }
+}
+
+fn sample_meaning(id: i64, similarity: f64) -> MeaningScore {
+    MeaningScore { id: id, similarity: similarity }
+}
+
+test "nothing comes back when neither words nor meaning are close" {
+    assert pick_ids(rank_by_words_and_meaning([sample_words(1, 1.0, 0.1)], [sample_meaning(1, 0.2), sample_meaning(2, 0.1)]), [], 5).is_empty()
+}
+
+test "a close meaning finds a memory that no word found" {
+    assert pick_ids(rank_by_words_and_meaning([], [sample_meaning(1, 0.5), sample_meaning(2, 0.1)]), [], 5) == [1]
+}
+
+test "matching words lift a memory over an equally close one" {
+    assert pick_ids(rank_by_words_and_meaning([sample_words(2, 6.0, 0.5)], [sample_meaning(1, 0.4), sample_meaning(2, 0.4)]), [], 5) == [2, 1]
+}
+
+test "matching words find a memory with no vector" {
+    assert pick_ids(rank_by_words_and_meaning([sample_words(3, 6.0, 0.8)], []), [], 5) == [3]
+}
+
+test "a memory far behind the best one is left out" {
+    assert pick_ids(rank_by_words_and_meaning([], [sample_meaning(1, 0.8), sample_meaning(2, 0.3)]), [], 5) == [1]
+}

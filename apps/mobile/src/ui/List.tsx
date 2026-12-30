@@ -30,6 +30,7 @@ import Animated, {
 import { scheduleOnRN } from "react-native-worklets";
 import { COMMIT, CSS_EASE_OUT, DURATION } from "../components/liquid/motion";
 import { ContextMenu, MenuButton } from "./ActionMenu";
+import { Badge } from "./Badge";
 import { haptics } from "./haptics";
 import type { MenuItem } from "./menuModel";
 import { Icon, T, Tap, type IconName } from "./primitives";
@@ -145,6 +146,7 @@ export function SectionHeader({
   title,
   leading,
   count,
+  badge,
   action,
   accessory,
   open,
@@ -156,6 +158,8 @@ export function SectionHeader({
   /** A 16 pt glyph before the label (a task status). */
   leading?: ReactNode;
   count?: number;
+  /** A short label after the title ("Experimental"). */
+  badge?: string;
   accessory?: ReactNode;
   action?: { title: string; onPress: () => void; label?: string };
   open?: boolean;
@@ -177,6 +181,7 @@ export function SectionHeader({
           {count}
         </T>
       ) : null}
+      {badge ? <Badge>{badge}</Badge> : null}
       {onToggle ? (
         <Animated.View style={[{ alignSelf: "center" }, chevronTurn(open)]}>
           <Icon name="chevron.right" size={11} color={colors.muted} />
@@ -438,6 +443,8 @@ export type ListRowProps = {
   /** "middle" for paths: ~/projects/…/mobile. */
   subtitleEllipsize?: "tail" | "middle";
   titleLines?: number;
+  /** A short label right after the title ("Experimental"). */
+  badge?: string;
   /** Machine text (a command, a path): the title in MONO. */
   mono?: boolean;
   /** An icon (20 pt, `secondary`) or any 28 pt node: a status glyph, provider mark, project dot. */
@@ -492,6 +499,7 @@ export function ListRow(props: ListRowProps) {
     preview,
     chips,
     titleLines = 1,
+    badge,
     mono,
     leading,
     meta,
@@ -574,7 +582,7 @@ export function ListRow(props: ListRowProps) {
             variant={compact ? "callout" : "body"}
             tone={destructive ? "negative" : selected ? "accent" : "ink"}
             numberOfLines={titleLines}
-            style={[{ flex: 1 }, selected ? { fontWeight: "600" } : null, mono ? MONO_TITLE : null]}
+            style={[badge ? { flexShrink: 1 } : { flex: 1 }, selected ? { fontWeight: "600" } : null, mono ? MONO_TITLE : null]}
           >
             {titleRanges?.length
               ? searchSegments(title, titleRanges).map((segment, index) =>
@@ -588,6 +596,7 @@ export function ListRow(props: ListRowProps) {
                 )
               : title}
           </T>
+          {badge ? <Badge>{badge}</Badge> : null}
           {meta ? (
             <T variant={compact ? "footnote" : "subhead"} tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
               {meta}
@@ -623,7 +632,7 @@ export function ListRow(props: ListRowProps) {
       }}
     />
   ) : null;
-  const a11y = label ?? [title, subtitle, value, meta, checked ? "selected" : ""].filter(Boolean).join(", ");
+  const a11y = label ?? [title, badge, subtitle, value, meta, checked ? "selected" : ""].filter(Boolean).join(", ");
   let row: ReactNode;
   if (valueMenu) {
     row = (

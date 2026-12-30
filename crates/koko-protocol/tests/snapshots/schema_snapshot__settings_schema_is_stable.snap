@@ -165,6 +165,13 @@ expression: schema_for!(Settings)
         "enabled": false
       }
     },
+    "project_memory": {
+      "description": "An experiment: what agents learn in a project, shared with every agent there. Per machine.",
+      "$ref": "#/$defs/ProjectMemorySettings",
+      "default": {
+        "enabled": false
+      }
+    },
     "antigravity": {
       "description": "Antigravity's link to Koko's tools. Per machine: it is one entry in this machine's `agy` MCP servers.",
       "$ref": "#/$defs/AntigravitySettings",
@@ -773,6 +780,17 @@ expression: schema_for!(Settings)
           "items": {
             "type": "string"
           }
+        }
+      }
+    },
+    "ProjectMemorySettings": {
+      "description": "Project memory (`koko-daemon/src/project_memory/`). The memories stay on this machine.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Learn from finished turns, and give new agent sessions what the project already knows.",
+          "type": "boolean",
+          "default": false
         }
       }
     },

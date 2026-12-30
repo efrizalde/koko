@@ -1,0 +1,50 @@
+namespace koko.capture
+
+fn read_tool_response(move cursor: std.json.Cursor, mut outcome: ToolOutcome) fails { std.json.Bad } {
+    if cursor.kind()? != .Object {
+        outcome.stdout = read_json_text(cursor)
+        return
+    }
+
+    read_outcome_fields(cursor, mut outcome)?
+}
+
+// cursor sends the tool output as JSON encoded inside a string
+fn read_encoded_outcome(cursor: std.json.Cursor, mut outcome: ToolOutcome) {
+    let encoded = read_json_text(cursor)
+    let bytes = std.bytes.of_str(encoded)
+
+    read_tool_response(std.json.Cursor.new(bytes), mut outcome) catch { std.json.Bad { .. } => { outcome.stdout = encoded.clone() } }
+}
+
+fn read_outcome_fields(move cursor: std.json.Cursor, mut outcome: ToolOutcome) fails { std.json.Bad } {
+    while cursor.next_field()? is .Some(field) {
+        if field.key_eq("stdout") { outcome.stdout = read_json_text(field.value) }
+        if field.key_eq("stderr") { outcome.stderr = read_json_text(field.value) }
+        if field.key_eq("is_error") { outcome.is_error = field.value.as_bool() ?? false }
+        if field.key_eq("exit_code") || field.key_eq("exitCode") { outcome.exit_code = field.value.as_i64() ?? 0 }
+        if field.key_eq("llmContent") { read_gemini_content(field.value, mut outcome) }
+        if field.key_eq("error") { outcome.is_error = field.value.kind()? != .Null }
+        if field.key_eq("content") { read_content_parts(field.value, mut outcome)? }
+        if field.key_eq("output") && field.value.kind()? == .Object { read_outcome_fields(field.value, mut outcome)? }
+    }
+}
+
+fn read_content_parts(move cursor: std.json.Cursor, mut outcome: ToolOutcome) fails { std.json.Bad } {
+    if cursor.kind()? != .Array {
+        outcome.stdout = read_json_text(cursor)
+        return
+    }
+
+    while cursor.next_elem()? is .Some(part) {
+        read_content_part(part, mut outcome)?
+    }
+}
+
+fn read_content_part(move cursor: std.json.Cursor, mut outcome: ToolOutcome) fails { std.json.Bad } {
+    if cursor.kind()? != .Object { return }
+
+    while cursor.next_field()? is .Some(field) {
+        if field.key_eq("text") { outcome.stdout.push(read_json_text(field.value)) }
+    }
+}

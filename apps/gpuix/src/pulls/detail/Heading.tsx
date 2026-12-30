@@ -28,8 +28,8 @@ export function StatePill({ pr }: { pr: PrDetailResult['pull_request'] }) {
   const pops = useCountPop(label)
   const pop = pops ? popTransform() : undefined
   const paint = pop ? { ...pop, generation: pops } : { initial: false as const, animate: { scale: 1, opacity: 1 }, transition: { duration: 0 }, generation: 0 }
-  const color = open ? t.green : pr.state === 'MERGED' ? t.link : t.textSecondary
-  return <div testId="pr-state-pill" paintTransform={paint} style={{ ...row, gap: 4, height: 20, borderRadius: 6, paddingLeft: 5, paddingRight: 7, backgroundColor: open ? alpha(t.green, 0.12) : pr.state === 'MERGED' ? alpha(t.link, 0.12) : ink(t, 0.07) }}><Icon source={N.pullRequest} size={13} color={color} /><SwapOnChange active={label} style={{ justifyContent: 'flex-start' }}><Label color={color} size={12} lineHeight={16} weight={500}>{label}</Label></SwapOnChange></div>
+  const color = open ? t.green : pr.state === 'MERGED' ? t.prMerged : t.textSecondary
+  return <div testId="pr-state-pill" paintTransform={paint} style={{ ...row, gap: 4, height: 20, borderRadius: 6, paddingLeft: 5, paddingRight: 7, backgroundColor: open ? alpha(t.green, 0.12) : pr.state === 'MERGED' ? alpha(t.prMerged, 0.12) : ink(t, 0.07) }}><Icon source={N.pullRequest} size={13} color={color} /><SwapOnChange active={label} style={{ justifyContent: 'flex-start' }}><Label color={color} size={12} lineHeight={16} weight={500}>{label}</Label></SwapOnChange></div>
 }
 
 function Branch({ name }: { name: string }) {

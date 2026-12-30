@@ -150,6 +150,7 @@ fn scope_label(scope: MemoryScope) -> &'static str {
     match scope {
         MemoryScope::User => "user",
         MemoryScope::Pal { .. } => "pal",
+        MemoryScope::Project { .. } => "project",
     }
 }
 

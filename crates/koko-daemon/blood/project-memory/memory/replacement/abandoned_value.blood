@@ -1,0 +1,104 @@
+namespace koko.memory
+
+// "sessions move to Redis, Postgres was too slow" names the subject and the value it leaves
+fn abandons_old_value(old: Draft, new: Draft) -> bool {
+    let body = std.text.lower(new.body)
+    if !contains_any_phrase(body, change_announcements()) { return false }
+
+    let old_terms = subject_terms(old.title)
+    let abandoned = list_abandoned_terms(body)
+    if !has_common_term(old_terms, abandoned) { return false }
+
+    names_same_subject(old_terms, subject_terms(new.title), abandoned)
+}
+
+fn change_announcements() -> Vec<str> {
+    ["change of plan", "cambio de planes", "actually", "drop ", "instead", "en vez de", "en lugar de", "no longer", "ya no", "switched", "moved", "changed", "cambiamos", "migramos", "mejor ", "daripada ", "bukan ", "tidak lagi", "gak lagi", "ga lagi", "nggak lagi", "pindah", "ganti", "jangan "]
+}
+
+// most of what the old title is about has to be in the new title, one shared word is not enough
+fn names_same_subject(old_terms: Vec<str>, new_terms: Vec<str>, abandoned: Vec<str>) -> bool {
+    let generic = generic_terms()
+    let subjects: u64 = 0
+    let shared: u64 = 0
+
+    for term in old_terms {
+        if generic.contains(term) || abandoned.contains(term) || is_number(term) { continue }
+        subjects += 1
+        if new_terms.contains(term) { shared += 1 }
+    }
+
+    shared * 2 > subjects
+}
+
+fn generic_terms() -> Vec<str> {
+    [
+        "store", "stored", "keep", "kept", "live", "run", "put", "go", "goe", "will", "move", "moved", "save", "saved", "do", "make", "let", "have", "has", "get", "work", "last", "expire", "expiry", "day", "hour", "minute",
+        "api", "app", "service", "data", "project", "server", "client", "code", "database", "db", "page",
+        "guardar", "guarda", "guardan", "guardamo", "vivir", "vive", "van", "estar", "está", "tener", "vamo", "hacer", "dura", "dia", "día", "hora", "minuto", "base", "dato",
+        "simpan", "taruh", "jalan", "jalankan", "buat", "bikin", "hari", "jam", "menit",
+    ]
+}
+
+fn list_abandoned_terms(body: str) -> Vec<str> {
+    let abandoned: Vec<str> = []
+
+    for clause in split_clauses(body) {
+        collect_terms_after_cues(clause, mut abandoned)
+        collect_terms_before_cues(clause, mut abandoned)
+    }
+
+    abandoned
+}
+
+fn split_clauses(body: str) -> Vec<str> {
+    let marked = body.replace(". ", ",").replace(";", ",").replace(" and ", ",").replace(" but ", ",").replace(" y ", ",").replace(" pero ", ",").replace(" dan ", ",").replace(" tapi ", ",")
+    let clauses: Vec<str> = []
+
+    for clause in marked.split(",") {
+        clauses.push(" ${clause.trim()} ")
+    }
+
+    clauses
+}
+
+// "not S3", "drop Redis", "en vez de Jest"
+fn collect_terms_after_cues(clause: str, mut abandoned: Vec<str>) {
+    let cues: Vec<str> = [" instead of ", " rather than ", " not ", " drop ", " no longer use ", " moved from ", " switched from ", " away from ", " en vez de ", " en lugar de ", " no ", " sacamos ", " ya no usamos ", " daripada ", " ketimbang ", " bukan ", " pindah dari ", " jangan pakai ", " jangan pake ", " tidak lagi pakai ", " gak lagi pake "]
+
+    for cue in cues {
+        let parts = clause.split(cue)
+        if parts.len() < 2 { continue }
+        let terms = subject_terms(parts[1])
+        for position in 0..std.num.min(2, terms.len()) {
+            abandoned.push(terms[position].clone())
+        }
+    }
+}
+
+// "Postgres was too slow", "Redis is out"
+fn collect_terms_before_cues(clause: str, mut abandoned: Vec<str>) {
+    let cues: Vec<str> = [" was too ", " is too ", " was slow ", " is out ", " is gone ", " era muy ", " era demasiado ", " es muy ", " queda afuera ", " terlalu ", " kelamaan ", " lemot ", " lambat "]
+
+    for cue in cues {
+        let parts = clause.split(cue)
+        if parts.len() < 2 { continue }
+        let terms = subject_terms(parts[0])
+        let first: u64 = if terms.len() > 2 { terms.len() - 2 } else { 0 }
+        for position in first..terms.len() {
+            abandoned.push(terms[position].clone())
+        }
+    }
+}
+
+fn contains_any_phrase(text: str, phrases: Vec<str>) -> bool {
+    for phrase in phrases {
+        if text.contains(phrase) { return true }
+    }
+
+    false
+}
+
+fn has_common_term(old_terms: Vec<str>, others: Vec<str>) -> bool {
+    count_shared_terms(old_terms, others) > 0
+}

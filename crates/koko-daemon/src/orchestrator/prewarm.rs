@@ -370,6 +370,7 @@ impl Orchestrator {
             compaction.auto_compact_tokens,
             compaction.decline_resume_prompt,
             instructions,
+            self.has_project_memory(thread),
             (thread.provider.kind == ProviderKind::Antigravity).then_some(settings.antigravity.koko_tools),
         ))?;
         let bytes = Sha256::digest(input);

@@ -1,0 +1,50 @@
+namespace koko.memory
+
+@derive(Copy, Eq)
+pub enum EventKind {
+    SessionStart
+    Prompt
+    Command
+    FailedCommand
+    FileChange
+    Tool
+    Answer
+    SessionEnd
+}
+
+@derive(Eq)
+pub struct Event {
+    pub session_id: str
+    pub project: str
+    pub agent: Agent
+    pub kind: EventKind
+    pub tool_name: str
+    pub body: str
+    pub created_at_in_seconds: i64
+}
+
+pub fn event_kind_name(kind: EventKind) -> str {
+    match kind {
+        .SessionStart => "session-start"
+        .Prompt => "prompt"
+        .Command => "command"
+        .FailedCommand => "failed-command"
+        .FileChange => "file-change"
+        .Tool => "tool"
+        .Answer => "answer"
+        .SessionEnd => "session-end"
+    }
+}
+
+pub fn parse_event_kind(name: str) -> Option<EventKind> {
+    if name == "session-start" { return .Some(.SessionStart) }
+    if name == "prompt" { return .Some(.Prompt) }
+    if name == "command" { return .Some(.Command) }
+    if name == "failed-command" { return .Some(.FailedCommand) }
+    if name == "file-change" { return .Some(.FileChange) }
+    if name == "tool" { return .Some(.Tool) }
+    if name == "answer" { return .Some(.Answer) }
+    if name == "session-end" { return .Some(.SessionEnd) }
+
+    .None
+}

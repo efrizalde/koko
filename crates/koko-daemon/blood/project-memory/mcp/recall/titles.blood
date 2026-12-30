@@ -1,0 +1,10 @@
+namespace koko.mcp
+
+// distilled titles start with their kind, which every listing already prints
+pub fn plain_title(title: str, kind: koko.memory.Kind) -> str {
+    let prefix = "${koko.memory.kind_name(kind)}: "
+    let flat = title.replace("\n", " ")
+    if !flat.starts_with(prefix) { return flat }
+
+    flat[prefix.len()..flat.len()].clone()
+}

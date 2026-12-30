@@ -22,6 +22,7 @@ import { BrowserUseSettingsPage } from "./BrowserUse";
 import { ComputerUseSettingsPage } from "./ComputerUse";
 import { DelegationSettings } from "./Delegation";
 import { GeneralSettings } from "./General";
+import { MemorySettingsPage } from "./Memory";
 import { IntegrationsSettings } from "./Integrations";
 import { SystemSettings } from "./System";
 import { UsageSettings } from "./Usage";
@@ -44,10 +45,11 @@ export type CategoryId =
   | "integrations"
   | "computer"
   | "browser"
+  | "memory"
   | "system"
   | "access";
 
-export type Category = { id: CategoryId; title: string; icon: IconName; subtitle: string };
+export type Category = { id: CategoryId; title: string; icon: IconName; subtitle: string; badge?: string };
 
 export const TITLES: Record<CategoryId, string> = {
   replies: "Suggested replies",
@@ -63,6 +65,7 @@ export const TITLES: Record<CategoryId, string> = {
   integrations: "Connectors and plugins",
   computer: "Computer use",
   browser: "Browser use",
+  memory: "Memory",
   system: "Background & updates",
   access: "Access",
 };
@@ -134,6 +137,13 @@ export function useCategories(): { phone: Category[]; computer: Category[]; comp
       icon: "macwindow",
       subtitle: browserUse ? `Let agents open and use web pages · ${browserUse}` : "Let agents open and use web pages",
     },
+    {
+      id: "memory",
+      title: TITLES.memory,
+      badge: "Experimental",
+      icon: "brain",
+      subtitle: live && settings?.project_memory ? `What agents learn in a project · ${settings.project_memory.enabled ? "On" : "Off"}` : "What agents learn in a project",
+    },
     { id: "system", title: TITLES.system, icon: "power", subtitle: "Power, idle limits, and versions" },
     { id: "access", title: TITLES.access, icon: "iphone.and.arrow.forward", subtitle: "Paired devices and Tailscale" },
   ];
@@ -169,6 +179,8 @@ export function SettingsBody({ category }: { category: CategoryId }): ReactNode 
       return <ComputerUseSettingsPage />;
     case "browser":
       return <BrowserUseSettingsPage />;
+    case "memory":
+      return <MemorySettingsPage />;
     case "system":
       return <SystemSettings />;
     case "access":

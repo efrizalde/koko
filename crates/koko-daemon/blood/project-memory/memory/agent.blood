@@ -1,0 +1,45 @@
+namespace koko.memory
+
+@derive(Copy, Eq)
+pub enum Agent {
+    ClaudeCode
+    Codex
+    Cursor
+    Gemini
+    Opencode
+    Copilot
+    Windsurf
+    Zed
+    Amp
+    Unknown
+}
+
+pub fn agent_name(agent: Agent) -> str {
+    match agent {
+        .ClaudeCode => "claude-code"
+        .Codex => "codex"
+        .Cursor => "cursor"
+        .Gemini => "gemini"
+        .Opencode => "opencode"
+        .Copilot => "copilot"
+        .Windsurf => "windsurf"
+        .Zed => "zed"
+        .Amp => "amp"
+        .Unknown => "unknown"
+    }
+}
+
+pub fn parse_agent(name: str) -> Option<Agent> {
+    if name == "claude-code" { return .Some(.ClaudeCode) }
+    if name == "codex" { return .Some(.Codex) }
+    if name == "cursor" { return .Some(.Cursor) }
+    if name == "gemini" { return .Some(.Gemini) }
+    if name == "opencode" { return .Some(.Opencode) }
+    if name == "copilot" { return .Some(.Copilot) }
+    if name == "windsurf" { return .Some(.Windsurf) }
+    if name == "zed" { return .Some(.Zed) }
+    if name == "amp" { return .Some(.Amp) }
+    if name == "unknown" { return .Some(.Unknown) }
+
+    .None
+}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Pal, PalPreset } from "./types.ts";
+import type { Pal, PalPreset, ProjectMemoryKind } from "./types.ts";
 import {
   EMPTY_PAL_DRAFT,
   applyPalPreset,
@@ -9,6 +9,7 @@ import {
   groupMemoryEntries,
   isPalMemoryTool,
   memoryPreview,
+  memoryScopeKey,
   palCreateParams,
   palDraftProblems,
   palForThread,
@@ -23,6 +24,7 @@ import {
   palUpdateParams,
   readMemoriesLabel,
   rebasePalForm,
+  sameMemoryScope,
 } from "./pals.ts";
 
 function pal(id: string, patch: Partial<Pal> = {}, profile: Partial<Pal["profile"]> = {}): Pal {
@@ -157,11 +159,20 @@ test("memories group About you, Preferences, Projects, References, newest first"
   assert.equal(memoryPreview({ description: "", body: "\n\n First line\nsecond" }), "First line");
 });
 
+test("a project's memories group by what they hold", () => {
+  const entry = (name: string, kind: ProjectMemoryKind, type: string) => ({ name, type, updated_at: "2026-12-01", project: { kind, automatic: true, replaces: 0 } });
+  const groups = groupMemoryEntries([entry("1", "goal", "project"), entry("2", "fix", "reference"), entry("3", "decision", "project"), entry("4", "preference", "feedback")]);
+  assert.deepEqual(groups.map((g) => [g.label, g.entries.map((e) => e.name)]), [["Preferences", ["4"]], ["Decisions", ["3"]], ["Fixes", ["2"]], ["Finished work", ["1"]]]);
+  assert.equal(memoryScopeKey({ kind: "project", project_id: "p1" }), "project:p1");
+  assert.equal(sameMemoryScope({ kind: "project", project_id: "p1" }, { kind: "project", project_id: "p2" }), false);
+});
+
 test("memory tool names match under any harness spelling", () => {
   assert.equal(isPalMemoryTool("koko_memory"), true);
   assert.equal(isPalMemoryTool("mcp__koko__koko_memory"), true);
   assert.equal(isPalMemoryTool("koko_memory_extra"), false);
   assert.equal(isPalMemoryTool("notkoko_memory"), false);
+  assert.equal(isPalMemoryTool("mcp__koko__koko_project_memory"), false);
 });
 
 test("receipts: writes say Remembered once per entry, reads collapse to a count", () => {

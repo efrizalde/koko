@@ -1,0 +1,10 @@
+namespace koko.memory
+
+// marks a goal whose last command failed
+pub const UNVERIFIED_PREFIX: str = "unverified: "
+
+pub fn drop_unverified_prefix(title: str) -> str {
+    if !title.starts_with(UNVERIFIED_PREFIX) { return title.clone() }
+
+    title[UNVERIFIED_PREFIX.len()..title.len()].clone()
+}

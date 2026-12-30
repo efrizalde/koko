@@ -1,0 +1,48 @@
+namespace koko.capture
+
+fn read_top_fields(move cursor: std.json.Cursor, mut parsed: HookPayload) fails { std.json.Bad } {
+    while cursor.next_field()? is .Some(field) {
+        if field.key_eq("session_id") { parsed.session_id = read_json_text(field.value) }
+        if field.key_eq("conversation_id") && parsed.session_id.is_empty() { parsed.session_id = read_json_text(field.value) }
+        if field.key_eq("cwd") { parsed.working_directory = read_json_text(field.value) }
+        if field.key_eq("workspace_roots") { parsed.workspace_root = read_first_text(field.value)? }
+        if field.key_eq("prompt") { parsed.prompt = read_json_text(field.value) }
+        if field.key_eq("last_assistant_message") || field.key_eq("prompt_response") || field.key_eq("text") { parsed.final_answer = read_json_text(field.value) }
+        if field.key_eq("error") || field.key_eq("error_message") { parsed.error = read_error_text(field.value)? }
+        if field.key_eq("tool_name") { parsed.tool_name = read_json_text(field.value) }
+        if field.key_eq("file_path") { parsed.file_path = read_json_text(field.value) }
+        if field.key_eq("tool_input") { read_tool_input(field.value, mut parsed.input)? }
+        if field.key_eq("tool_response") { read_tool_response(field.value, mut parsed.outcome)? }
+        if field.key_eq("tool_output") { read_encoded_outcome(field.value, mut parsed.outcome) }
+    }
+}
+
+fn read_tool_input(move cursor: std.json.Cursor, mut input: ToolInput) fails { std.json.Bad } {
+    if cursor.kind()? != .Object { return }
+
+    while cursor.next_field()? is .Some(field) {
+        if field.key_eq("command") || field.key_eq("patchText") { input.command = read_json_text(field.value) }
+        if field.key_eq("file_path") || field.key_eq("notebook_path") || field.key_eq("path") { input.file_path = read_json_text(field.value) }
+    }
+}
+
+fn read_first_text(move cursor: std.json.Cursor) -> str fails { std.json.Bad } {
+    if cursor.kind()? != .Array { return "" }
+    if cursor.next_elem()? is .Some(first) { return read_json_text(first) }
+
+    ""
+}
+
+fn read_error_text(move cursor: std.json.Cursor) -> str fails { std.json.Bad } {
+    if cursor.kind()? != .Object { return read_json_text(cursor) }
+
+    while cursor.next_field()? is .Some(field) {
+        if field.key_eq("message") { return read_json_text(field.value) }
+    }
+
+    ""
+}
+
+fn read_json_text(cursor: std.json.Cursor) -> str {
+    cursor.as_str() ?? ""
+}

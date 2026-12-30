@@ -1,0 +1,22 @@
+namespace koko.memory
+
+fn change_cues() -> Vec<str> {
+    [
+        "now", "from here on", "no longer", "instead", "replace", "replaces", "replaced", "replacing", "moved", "switched", "migrated", "changed", "upgrade", "upgraded", "raised", "lowered", "drop", "dropped", "deprecated", "actually",
+        "ahora", "ya no", "en vez", "en lugar", "cambiamos", "pasamos", "migramos", "reemplaza",
+        "agora", "já não", "em vez", "em lugar", "trocamos", "passamos", "mudamos",
+        "sekarang", "daripada", "ganti", "diganti", "pindah", "bukan lagi", "tidak lagi", "gak lagi", "ga lagi",
+    ]
+}
+
+// whole words only, "know" announces nothing
+fn mentions_a_change(draft: Draft) -> bool {
+    let words = split_words(std.text.lower("${draft.title} ${draft.body}"))
+    let padded: str = " ${std.text.join(words.slice(0, words.len()), " ")} "
+
+    for cue in change_cues() {
+        if padded.contains(" $cue ") { return true }
+    }
+
+    false
+}

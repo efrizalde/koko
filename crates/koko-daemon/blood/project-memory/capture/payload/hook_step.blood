@@ -1,0 +1,21 @@
+namespace koko.capture
+
+@derive(Copy, Eq)
+enum HookStep {
+    SessionStart
+    SessionEnd
+    Prompt
+    Answer
+    ToolUse
+    ToolFailure
+    FileEdit
+    Unknown
+}
+
+@derive(Copy, Eq)
+enum ToolClass {
+    Shell
+    FileChange
+    Patch
+    Other
+}

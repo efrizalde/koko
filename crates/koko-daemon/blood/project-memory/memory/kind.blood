@@ -1,0 +1,27 @@
+namespace koko.memory
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Goal
+    Fix
+    Preference
+    Decision
+}
+
+pub fn kind_name(kind: Kind) -> str {
+    match kind {
+        .Goal => "goal"
+        .Fix => "fix"
+        .Preference => "preference"
+        .Decision => "decision"
+    }
+}
+
+pub fn parse_kind(name: str) -> Option<Kind> {
+    if name == "goal" { return .Some(.Goal) }
+    if name == "fix" { return .Some(.Fix) }
+    if name == "preference" { return .Some(.Preference) }
+    if name == "decision" { return .Some(.Decision) }
+
+    .None
+}

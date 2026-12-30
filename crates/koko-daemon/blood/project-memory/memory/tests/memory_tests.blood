@@ -1,0 +1,42 @@
+namespace koko.memory
+
+fn sample_draft() -> Draft {
+    Draft { kind: .Decision, title: "use vitest", body: "jest was too slow", session_id: "s1", agent: .Codex }
+}
+
+test "every memory kind survives a round trip through its name" {
+    let kinds: Vec<Kind> = [.Goal, .Fix, .Preference, .Decision]
+
+    for kind in kinds {
+        assert parse_kind(kind_name(kind)) == .Some(kind)
+    }
+}
+
+test "every agent survives a round trip through its name" {
+    let agents: Vec<Agent> = [.ClaudeCode, .Codex, .Cursor, .Gemini, .Opencode]
+
+    for agent in agents {
+        assert parse_agent(agent_name(agent)) == .Some(agent)
+    }
+}
+
+test "every event kind survives a round trip through its name" {
+    let kinds: Vec<EventKind> = [.SessionStart, .Prompt, .Command, .FailedCommand, .FileChange, .Tool, .Answer, .SessionEnd]
+
+    for kind in kinds {
+        assert parse_event_kind(event_kind_name(kind)) == .Some(kind)
+    }
+}
+
+test "an unknown name is not a kind or an agent" {
+    assert parse_kind("rumor").is_none()
+    assert parse_agent("vim").is_none()
+}
+
+test "a stored draft starts unused and current" {
+    let memory = store_draft(7, "/code/shop", sample_draft(), 1700000000)
+
+    assert memory.id == 7
+    assert memory.use_count == 0
+    assert !is_superseded(memory)
+}

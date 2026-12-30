@@ -1,0 +1,56 @@
+namespace koko.capture
+
+pub fn distill_session_events(events: Vec<koko.memory.Event>) -> Vec<koko.memory.Draft> {
+    let drafts: Vec<koko.memory.Draft> = []
+
+    collect_goals(events, mut drafts)
+    collect_fixes(events, mut drafts)
+    collect_preferences(events, mut drafts)
+    collect_decisions(events, mut drafts)
+
+    drafts
+}
+
+fn push_draft(mut drafts: Vec<koko.memory.Draft>, move draft: koko.memory.Draft) {
+    for existing in drafts {
+        if existing.title == draft.title { return }
+    }
+
+    drafts.push(draft)
+}
+
+fn build_draft(kind: koko.memory.Kind, title: str, body: str, source: koko.memory.Event) -> koko.memory.Draft {
+    koko.memory.Draft { kind: kind, title: title.clone(), body: body.clone(), session_id: source.session_id.clone(), agent: source.agent }
+}
+
+fn add_unique(mut texts: Vec<str>, text: str) {
+    if text.is_empty() || texts.contains(text) { return }
+
+    texts.push(text.clone())
+}
+
+fn relative_path(event: koko.memory.Event) -> str {
+    let root = event.project.clone()
+    root.push("/")
+    if !event.body.starts_with(root) { return event.body.clone() }
+
+    event.body[root.len()..event.body.len()].clone()
+}
+
+fn files_line(files: Vec<str>) -> str {
+    let line: str = "files: "
+    line.push(std.text.join(files, ", "))
+
+    line
+}
+
+const TITLE_LIMIT_IN_BYTES: u64 = 90
+
+fn summarize_title(prefix: str, text: str) -> str {
+    let title = prefix.clone()
+    let lines = text.trim().split("\n")
+    let first_line = lines.get_cloned(0).unwrap_or("")
+    title.push(koko.memory.cut_at_word(first_line, TITLE_LIMIT_IN_BYTES))
+
+    title
+}

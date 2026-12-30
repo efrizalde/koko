@@ -1,0 +1,52 @@
+namespace koko.capture
+
+struct HookPayload {
+    session_id: str
+    working_directory: str
+    workspace_root: str
+    prompt: str
+    final_answer: str
+    error: str
+    tool_name: str
+    file_path: str
+    input: ToolInput
+    outcome: ToolOutcome
+}
+
+struct ToolInput {
+    command: str
+    file_path: str
+}
+
+struct ToolOutcome {
+    stdout: str
+    stderr: str
+    is_error: bool
+    exit_code: i64
+}
+
+pub fn read_working_directory(payload: str) -> str {
+    pick_working_directory(read_hook_payload(payload))
+}
+
+fn pick_working_directory(parsed: HookPayload) -> str {
+    if parsed.working_directory.is_empty() { return parsed.workspace_root.clone() }
+
+    parsed.working_directory.clone()
+}
+
+fn empty_hook_payload() -> HookPayload {
+    let input = ToolInput { command: "", file_path: "" }
+    let outcome = ToolOutcome { stdout: "", stderr: "", is_error: false, exit_code: 0 }
+
+    HookPayload { session_id: "", working_directory: "", workspace_root: "", prompt: "", final_answer: "", error: "", tool_name: "", file_path: "", input: input, outcome: outcome }
+}
+
+fn read_hook_payload(payload: str) -> HookPayload {
+    let parsed = empty_hook_payload()
+    let bytes = std.bytes.of_str(payload)
+
+    read_top_fields(std.json.Cursor.new(bytes), mut parsed) catch { std.json.Bad { .. } => { return parsed } }
+
+    parsed
+}

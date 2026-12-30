@@ -1,0 +1,35 @@
+namespace koko.capture
+
+fn parse_codex(event_name: str, payload: str) -> koko.memory.Event {
+    parse_hook(.Codex, event_name, payload, "/code/shop", 1700000000)
+}
+
+fn codex_patch_payload() -> str {
+    r#"{"session_id":"thr_123","cwd":"/code/shop","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\n*** Update File: src/cart.ts\n@@\n-a\n+b\n*** Add File: src/total.ts\n+c\n*** End Patch"},"tool_response":"Success"}"#
+}
+
+test "a codex shell output with an error is a failed command" {
+    let payload = r#"{"session_id":"thr_123","tool_name":"Bash","tool_input":{"command":"pnpm migrate"},"tool_response":"migrating\nError: connect ECONNREFUSED 127.0.0.1:5432"}"#
+    let event = parse_codex("PostToolUse", payload)
+
+    assert event.kind == .FailedCommand
+    assert event.body == "pnpm migrate\nError: connect ECONNREFUSED 127.0.0.1:5432"
+    assert event.agent == .Codex
+}
+
+test "a codex patch keeps the files it changed" {
+    let event = parse_codex("PostToolUse", codex_patch_payload())
+
+    assert event.kind == .FileChange
+    assert event.body == "src/cart.ts, src/total.ts"
+}
+
+test "a codex prompt and answer keep their text" {
+    let prompt = parse_codex("UserPromptSubmit", r#"{"session_id":"thr_123","cwd":"/code/shop","prompt":"Add a cart"}"#)
+    let answer = parse_codex("Stop", r#"{"session_id":"thr_123","last_assistant_message":"Done."}"#)
+
+    assert prompt.kind == .Prompt
+    assert prompt.body == "Add a cart"
+    assert answer.kind == .Answer
+    assert answer.body == "Done."
+}

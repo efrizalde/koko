@@ -81,6 +81,7 @@ test("native tool families render their result instead of transport status or ar
     agent_capabilities: [{ harnesses: [{ provider: "codex", models: [{ id: "example" }] }] }, "example"],
     tasks_list: [{ tasks: [{ id: "t", title: "Work", key: "KK-1" }] }, "KK-1"],
     notes_search: [{ notes: [{ id: "n", title: "Notes", snippet: "Found" }] }, "Found"],
+    project_memory: ["Saved as #3.", "Saved as #3."],
     schedule_propose: [{ name: "Daily", status: "waiting_for_approval" }, "waiting for approval"],
     machines: [{ machines: [{ name: "Mac", online: false }] }, "Offline"],
     git: [{ commits: [{ hash: "abcd", subject: "Change" }] }, "Change"],

@@ -1,0 +1,35 @@
+namespace koko.memory
+
+// a longer title may have been cut, so what differs could be out of sight
+const LONGEST_COMPARABLE_TITLE_IN_BYTES: u64 = 80
+
+// only words that never change a meaning may differ, so order, numbers and negations count
+pub fn is_same_fact(old: Draft, new: Draft) -> bool {
+    if !is_rule(old.kind) || !is_rule(new.kind) { return false }
+    if old.title.len() > LONGEST_COMPARABLE_TITLE_IN_BYTES || new.title.len() > LONGEST_COMPARABLE_TITLE_IN_BYTES { return false }
+
+    let words = list_meaningful_words(old.title)
+
+    words.len() >= 2 && words == list_meaningful_words(new.title)
+}
+
+fn list_meaningful_words(title: str) -> Vec<str> {
+    let empty_words: Vec<str> = ["preference", "decision", "a", "an", "the", "we", "our", "will", "ll", "please", "el", "la", "los", "las", "un", "una", "os", "kita", "yang", "aja", "saja", "tolong", "ya"]
+    let words: Vec<str> = []
+
+    for word in split_words(std.text.lower(title)) {
+        if !empty_words.contains(word) { words.push(share_verb_form(singular_form(word.clone()))) }
+    }
+
+    words
+}
+
+fn share_verb_form(move word: str) -> str {
+    let english: Vec<str> = ["use", "using"]
+    let spanish: Vec<str> = ["usa", "usan", "usamo", "usar"]
+    if english.contains(word) { return "use" }
+    if word == "pake" || word == "gunakan" || word == "menggunakan" { return "pakai" }
+    if spanish.contains(word) { return "usar" }
+
+    word
+}

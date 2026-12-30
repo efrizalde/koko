@@ -1,0 +1,127 @@
+namespace koko.capture
+
+fn storing_prompts() -> Vec<str> {
+    [
+        "We decided to store sessions in Postgres because we already run it.",
+        "Change of plan: sessions will live in Redis with a 30 day expiry, Postgres was too slow.",
+        "We decided to store sessions in Postgres because we already run it. Just acknowledge, do not write code.",
+        "Change of plan: sessions will live in Redis with a 30 day expiry. Just acknowledge, do not write code.",
+        "Let's go with BullMQ for the background jobs.",
+        "We will use Vitest instead of Jest.",
+        "We'll use Postmark for transactional email.",
+        "We are going with cursor pagination for the product list.",
+        "We've decided to deploy the api to Fly.",
+        "We're switching to pnpm workspaces.",
+        "OK, we chose Drizzle as the ORM.",
+        "From now on, commits are written in English.",
+        "Never use npm in this repo.",
+        "Always run the tests before saying you are done.",
+        "Decidimos guardar las sesiones en Postgres porque ya lo tenemos.",
+        "Cambio de planes: las sesiones van a vivir en Redis con 30 dias de vida.",
+        "Vamos a usar Resend para los correos.",
+        "Mejor usemos Postmark en vez de Resend.",
+        "Nos quedamos con Tailwind para los estilos.",
+        "Decidimos usar integer cents para el dinero. Solo confirmá, no escribas código.",
+        "De ahora en más, los mensajes de commit van en español.",
+        "Nunca mockees la base de datos en los tests.",
+        "Vamos con pg-boss para la cola de trabajos.",
+        "The build is fixed now. We decided to keep the monorepo.",
+        "Going forward we ship on Fridays only.",
+    ]
+}
+
+fn ignored_prompts() -> Vec<str> {
+    [
+        "Just acknowledge, do not write code.",
+        "Don't run anything, only explain the plan.",
+        "Answer briefly this time, don't write code yet.",
+        "Do not change any file.",
+        "Solo confirmá, no escribas código.",
+        "No ejecutes nada por ahora.",
+        "Where do we store sessions in this project?",
+        "Should we use Redis for sessions?",
+        "What if we move the queue to pg-boss?",
+        "If we decide to use Kafka, what changes?",
+        "Maybe we will use GraphQL later, not sure yet.",
+        "Did we decide to use Postgres?",
+        "¿Vamos a usar Redis para las sesiones?",
+        "Qué tal si usamos Vitest?",
+        "Deberíamos usar Postmark, no sé.",
+        "Quizás vamos a usar Kafka más adelante.",
+        "The README says \"we decided to use MongoDB\", but check the code.",
+        "Here is the message from the client:\nwe decided to use Oracle for everything",
+        "> we will use Mongo for sessions\nwhat do you make of this",
+        "Review this snippet:\n```\n// we decided to use eval here\n```",
+        "<pasted_content id=\"a1\">\nWe decided to drop TypeScript.\n</pasted_content id=\"a1\">\nsummarize it",
+        "You suggested we will use Lambda, explain why.",
+        "Let's use the debugger to find this crash.",
+        "Fix the failing checkout test.",
+        "Let's go with that.",
+        "Explain how the webhook handler works.",
+        "Our competitor announced: we are going with a serverless backend.",
+        "Just list the files, don't edit them.",
+    ]
+}
+
+fn stores_a_rule(prompt: str) -> bool {
+    let events: Vec<koko.memory.Event> = [event_of(.Prompt, prompt), event_of(.Answer, "OK.")]
+
+    for draft in distill_session_events(events) {
+        if draft.kind == .Preference || draft.kind == .Decision { return true }
+    }
+
+    false
+}
+
+fn list_misjudged(prompts: Vec<str>, expects_memory: bool) -> Vec<str> {
+    let misjudged: Vec<str> = []
+
+    for prompt in prompts {
+        if stores_a_rule(prompt) != expects_memory { misjudged.push(prompt.clone()) }
+    }
+
+    misjudged
+}
+
+test "a decision or lasting rule the user states is stored" {
+    assert list_misjudged(storing_prompts(), true) == []
+}
+
+test "questions, guesses, quotes and one-off requests store nothing" {
+    assert list_misjudged(ignored_prompts(), false) == []
+}
+
+fn title_of(prompt: str) -> str {
+    let events: Vec<koko.memory.Event> = [event_of(.Prompt, prompt)]
+    let drafts = distill_session_events(events)
+    if drafts.is_empty() { return "" }
+
+    drafts[0].title.clone()
+}
+
+test "a decision title states the value without the reason" {
+    assert title_of("We decided to store sessions in Postgres because we already run it.") == "decision: store sessions in Postgres"
+    assert title_of("Change of plan: sessions will live in Redis with a 30 day expiry, Postgres was too slow.") == "decision: sessions will live in Redis with a 30 day expiry"
+    assert title_of("Let's go with BullMQ for the background jobs.") == "decision: use BullMQ for the background jobs"
+    assert title_of("We will use Vitest instead of Jest.") == "decision: use Vitest instead of Jest"
+    assert title_of("Mejor usemos Postmark en vez de Resend.") == "decision: usar Postmark en vez de Resend"
+}
+
+test "a decision the agent saved in that turn is not stored again" {
+    let saved: Vec<koko.memory.Event> = [event_of(.Prompt, "We decided to use Redis."), event_of(.Tool, "mcp__koko__koko_project_memory_save"), event_of(.Prompt, "Let's go with BullMQ.")]
+    let drafts = distill_session_events(saved)
+
+    assert drafts.len() == 1 && drafts[0].title == "decision: use BullMQ"
+}
+
+test "a question answered by reading the code is not a goal" {
+    let events: Vec<koko.memory.Event> = [event_of(.Prompt, "Where do we store sessions in this project?"), event_of(.Command, "grep -rn session src | head"), event_of(.Command, "git log --oneline"), event_of(.Answer, "I could not find any place where this project stores sessions, the repository has no code for it yet.")]
+
+    assert distill_session_events(events).is_empty()
+}
+
+test "a note the agent writes outside the project is not work" {
+    let events: Vec<koko.memory.Event> = [event_of(.Prompt, "Remember how we ship"), event_of(.FileChange, "/home/dev/.claude/memory/ship.md"), event_of(.Answer, "Noted, I wrote it down in my own memory file so that the next session knows how this project ships.")]
+
+    assert distill_session_events(events).is_empty()
+}

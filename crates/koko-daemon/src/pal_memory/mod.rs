@@ -146,6 +146,7 @@ pub(crate) fn scope_key(scope: MemoryScope) -> String {
     match scope {
         MemoryScope::User => "user".to_string(),
         MemoryScope::Pal { pal_id } => format!("pal:{pal_id}"),
+        MemoryScope::Project { project_id } => format!("project:{project_id}"),
     }
 }
 
@@ -166,6 +167,9 @@ impl MemoryEngine {
         match scope {
             MemoryScope::User => self.inner.data_dir.join("memory").join("user"),
             MemoryScope::Pal { pal_id } => self.inner.data_dir.join("pals").join(pal_id.to_string()).join("memories"),
+            // A project's memory lives in `project_memory`, and the RPC layer sends it there. This
+            // folder is never written, so a call that reached here anyway finds an empty scope.
+            MemoryScope::Project { project_id } => self.inner.data_dir.join("memory").join("projects").join(project_id.to_string()),
         }
     }
 

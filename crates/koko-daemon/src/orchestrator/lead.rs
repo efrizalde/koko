@@ -367,7 +367,8 @@ impl Orchestrator {
             (note, folders) => note.or(folders),
         };
         if !(lead || project.brief_in_all_threads || self.rooted_at_lead(thread)?) {
-            return Ok(note.map(|text| SessionInstructions { text, brief_revision: 0, lead_settings: None }));
+            let text = self.with_project_memory(thread, note);
+            return Ok(text.map(|text| SessionInstructions { text, brief_revision: 0, lead_settings: None }));
         }
         let mut notes = self.inner.store.project_notes(project.id)?;
         // Flags from the last check (warmed off-thread before a spawn): no git here.
@@ -396,6 +397,7 @@ impl Orchestrator {
             text.push_str("\n\n");
             text.push_str(&header);
         }
+        let text = self.with_project_memory(thread, Some(text)).unwrap_or_default();
         Ok(Some(SessionInstructions { text, brief_revision: brief.map_or(0, |note| note.summary.revision), lead_settings }))
     }
 

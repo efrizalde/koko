@@ -1,0 +1,24 @@
+namespace koko.memory
+
+fn decide(title: str) -> Draft {
+    Draft { kind: .Decision, title: title.clone(), body: title.clone(), session_id: "s1", agent: .ClaudeCode }
+}
+
+test "a tool dropped for one purpose stays in use for another" {
+    assert !is_replaced_by(decide("usar Postgres para los usuarios"), decide("usar S3 para los archivos en vez de Postgres"))
+    assert !is_replaced_by(decide("use Postgres for the users table"), decide("use S3 for the files table instead of Postgres"))
+    assert !is_replaced_by(decide("use Jest for the unit tests"), decide("use Playwright for the browser tests instead of Jest"))
+    assert !is_replaced_by(decide("use Heroku for hosting"), decide("move image uploads from Heroku to S3"))
+}
+
+test "a tool dropped for the same purpose replaces the old rule" {
+    assert is_replaced_by(decide("use Heroku for hosting"), decide("move hosting from Heroku to Fly"))
+    assert is_replaced_by(decide("usar Stripe para los pagos"), decide("usar MercadoPago para los pagos en vez de Stripe"))
+    assert is_replaced_by(decide("usar Heroku para el hosting"), decide("migrar el hosting de Heroku a Fly"))
+}
+
+test "a tool dropped with no purpose stated replaces the old rule" {
+    assert is_replaced_by(decide("use Heroku for hosting"), decide("switch from Heroku to Fly"))
+    assert is_replaced_by(decide("use Heroku for hosting"), decide("use Fly instead of Heroku"))
+    assert is_replaced_by(decide("always use jest"), decide("use vitest for tests instead of jest"))
+}

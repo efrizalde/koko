@@ -1,0 +1,31 @@
+namespace koko.capture
+
+test "known key prefixes are redacted" {
+    assert redact_secrets("use sk-proj-abcdefgh12345678 now") == "use [redacted] now"
+    assert redact_secrets("ghp_abcdefghij1234567890") == "[redacted]"
+    assert redact_secrets("xoxb-1234567890-abcdefghij") == "[redacted]"
+    assert redact_secrets("id AKIAIOSFODNN7EXAMPLE") == "id [redacted]"
+}
+
+test "long random strings are redacted" {
+    assert redact_secrets("auth q8ZrT2mKd9LpXw4VbN7cJh1FsG6yQa3E") == "auth [redacted]"
+}
+
+test "secret assignments lose their value" {
+    assert redact_secrets("DB_PASSWORD=correct horse\nPORT=5433") == "DB_PASSWORD=[redacted]\nPORT=5433"
+    assert redact_secrets("run API_TOKEN=abc123 pnpm dev") == "run API_TOKEN=[redacted] pnpm dev"
+    assert redact_secrets("client_secret=\"abc\"") == "client_secret=\"[redacted]\""
+}
+
+test "private blocks disappear" {
+    assert redact_secrets("a <private>b</private> c") == "a  c"
+    assert redact_secrets("a <private>b") == "a "
+}
+
+test "ordinary text survives" {
+    let harmless: Vec<str> = ["pnpm --filter @shoplane/db db:migrate", "commit 85801c7b1f3e4d2a9c0b8e7f6a5d4c3b2a190807", "id 9e4b1c22-7a51-4f0e-b3c8-1d2e3f4a5b6c", "apps/api/src/services/webhook.service.ts", "/home/dev/Projects2/shoplane/apps/web/components/CartDrawerItem2.tsx", "la contraseña está en español", "TOKEN=$$OTHER_TOKEN"]
+
+    for text in harmless {
+        assert redact_secrets(text) == text
+    }
+}

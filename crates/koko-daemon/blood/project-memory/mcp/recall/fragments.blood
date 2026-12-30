@@ -1,0 +1,32 @@
+namespace koko.mcp
+
+// the pieces an excerpt is built from: sentences and lines
+pub fn split_fragments(text: str) -> Vec<str> {
+    let fragments: Vec<str> = []
+    let start: u64 = 0
+
+    for position in 0..text.len() {
+        if !ends_fragment(text, position) { continue }
+        add_fragment(mut fragments, text, start, position + 1)
+        start = position + 1
+    }
+
+    add_fragment(mut fragments, text, start, text.len())
+    fragments
+}
+
+// a period inside a name like Math.round is not followed by a space
+fn ends_fragment(text: str, position: u64) -> bool {
+    let byte = text.byte(position)
+    if byte == '\n' { return true }
+    if byte != '.' && byte != '!' && byte != '?' { return false }
+
+    position + 1 < text.len() && text.byte(position + 1) == ' '
+}
+
+fn add_fragment(mut fragments: Vec<str>, text: str, start: u64, end: u64) {
+    let whole: str = text[start..end].clone()
+    let fragment: str = whole.trim().clone()
+
+    if !fragment.is_empty() { fragments.push(move fragment) }
+}

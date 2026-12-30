@@ -1,0 +1,24 @@
+namespace koko.mcp
+
+const SECONDS_PER_MINUTE: i64 = 60
+const SECONDS_PER_HOUR: i64 = 3_600
+const SECONDS_PER_DAY: i64 = 86_400
+
+pub fn describe_age(age_in_seconds: i64) -> str {
+    if age_in_seconds < SECONDS_PER_MINUTE { return "now" }
+    if age_in_seconds < SECONDS_PER_HOUR { return "${age_in_seconds / SECONDS_PER_MINUTE}m ago" }
+    if age_in_seconds < SECONDS_PER_DAY { return "${age_in_seconds / SECONDS_PER_HOUR}h ago" }
+
+    "${age_in_seconds / SECONDS_PER_DAY}d ago"
+}
+
+// a served memory says how old it is and whether a rule wrote it
+pub fn describe_provenance(time_in_seconds: i64, is_automatic: bool) -> str {
+    if !is_automatic { return describe_day(time_in_seconds) }
+
+    "${describe_day(time_in_seconds)} auto"
+}
+
+fn describe_day(time_in_seconds: i64) -> str {
+    std.time.format_date(std.time.civil_from_days(time_in_seconds / SECONDS_PER_DAY))
+}

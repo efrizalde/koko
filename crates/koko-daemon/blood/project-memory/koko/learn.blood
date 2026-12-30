@@ -1,0 +1,46 @@
+namespace koko.rules
+
+fn observe(request: ObserveRequest) -> Lines {
+    let lines: Vec<Line> = []
+
+    for step in request.steps {
+        let (kind, body) = koko.capture.observe_step(step.kind, step.text, step.output, step.failed)
+        lines.push(Line { kind: koko.memory.event_kind_name(kind), body: body })
+    }
+
+    Lines { lines: lines }
+}
+
+fn distill(request: DistillRequest) -> Drafts {
+    let events: Vec<koko.memory.Event> = []
+    for line in request.lines {
+        let .Some(kind) = koko.memory.parse_event_kind(line.kind) else { continue }
+        events.push(koko.memory.Event { session_id: RULE_SESSION.clone(), project: request.root.clone(), agent: .Unknown, kind: kind, tool_name: "", body: line.body.clone(), created_at_in_seconds: 0 })
+    }
+
+    let drafts: Vec<DraftText> = []
+    for draft in koko.capture.distill_session_events(events) {
+        drafts.push(DraftText { kind: koko.memory.kind_name(draft.kind), title: draft.title.clone(), body: draft.body.clone() })
+    }
+
+    Drafts { drafts: drafts }
+}
+
+// what a new memory does to the current ones, the daemon writes the outcome
+fn settle(request: SettleRequest) -> Settled {
+    let draft = to_draft(request.draft.kind, request.draft.title, request.draft.body, false)
+    let settled = Settled { restates: false, replaced: [], related: [] }
+
+    for stored in request.current {
+        let old = to_memory(stored).draft
+        if old.title == draft.title && old.body == draft.body { continue }
+        if old.title != draft.title && koko.memory.is_same_fact(old, draft) { settled.restates = true }
+        if koko.memory.is_replaced_by(old, draft) {
+            settled.replaced.push(stored.id)
+            continue
+        }
+        if koko.memory.is_similar_subject(old, draft) { settled.related.push(stored.id) }
+    }
+
+    settled
+}

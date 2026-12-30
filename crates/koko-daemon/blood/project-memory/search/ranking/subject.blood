@@ -1,0 +1,54 @@
+namespace koko.search
+
+// tuned on tools/meaning/dev, never on the benchmark questions
+const FEWEST_SHARED_TITLE_TERMS: u64 = 2
+const FEWEST_SHARED_TERMS: u64 = 3
+const SHARED_TERMS_PART: u64 = 5
+const NEAR_MEANING: f64 = 0.4
+
+// the words of one memory, split once since every memory is compared with the others
+pub struct Subject {
+    title_terms: Vec<str>
+    terms: Vec<str>
+}
+
+pub fn describe_subject(title: str, body: str) -> Subject {
+    Subject { title_terms: distinct_terms(title), terms: distinct_terms("$title $body") }
+}
+
+// similarity is how close the two memories are in meaning, none without a model
+pub fn is_same_subject(older: Subject, newer: Subject, similarity: Option<f64>) -> bool {
+    let shared_in_title = count_common_terms(older.title_terms, newer.title_terms)
+
+    if shared_in_title >= FEWEST_SHARED_TITLE_TERMS && shared_in_title * 2 >= std.num.min(older.title_terms.len(), newer.title_terms.len()) { return true }
+    // memories of one project are all alike, so meaning alone never makes a pair
+    if shared_in_title == 0 { return false }
+    if similarity is .Some(closeness) { return closeness >= NEAR_MEANING }
+
+    share_most_words(older, newer)
+}
+
+// the share of the shorter memory's words that the other one holds
+pub fn measure_overlap(older: Subject, newer: Subject) -> f64 {
+    let fewest = std.num.min(older.terms.len(), newer.terms.len())
+    if fewest == 0 { return 0.0 }
+
+    count_common_terms(older.terms, newer.terms).to_f64() / fewest.to_f64()
+}
+
+// a long body shares a few words with any other, so they must be a real part of the shorter one
+fn share_most_words(older: Subject, newer: Subject) -> bool {
+    let common = count_common_terms(older.terms, newer.terms)
+
+    common >= FEWEST_SHARED_TERMS && common * SHARED_TERMS_PART >= std.num.min(older.terms.len(), newer.terms.len())
+}
+
+fn count_common_terms(left: Vec<str>, right: Vec<str>) -> u64 {
+    let common: u64 = 0
+
+    for term in left {
+        if right.contains(term) { common += 1 }
+    }
+
+    common
+}

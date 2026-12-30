@@ -15,12 +15,15 @@ import { useTheme } from "../../ui/theme";
 /** A titled group of rows. `first` drops the top padding of the page's first group. */
 export function Section({
   title,
+  badge,
   footer,
   first,
   action,
   children,
 }: PropsWithChildren<{
   title?: string;
+  /** A short label after the title ("Experimental"). */
+  badge?: string;
   footer?: string | null;
   first?: boolean;
   action?: { title: string; onPress: () => void; label?: string };
@@ -28,7 +31,7 @@ export function Section({
   const rows = Children.toArray(children).filter(Boolean);
   return (
     <View style={!title && !first ? { marginTop: 32 } : undefined}>
-      {title ? <SectionHeader title={title} inset first={first} action={action} /> : null}
+      {title ? <SectionHeader title={title} badge={badge} inset first={first} action={action} /> : null}
       {rows.length ? <InsetGroup>{rows}</InsetGroup> : null}
       {footer ? <SectionFooter inset>{footer}</SectionFooter> : null}
     </View>
@@ -55,6 +58,7 @@ export function ToggleRow({
   return (
     <ListRow
       title={title}
+      titleLines={2}
       subtitle={subtitle}
       subtitleLines={3}
       leading={leading}

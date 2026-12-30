@@ -30,13 +30,14 @@ pub const APP_TOOL_TITLE_PREFIX: &str = "koko_app_tool_request:";
 pub const ALLOW_ONCE: &str = "Allow once";
 pub const ALLOW_ALWAYS: &str = "Always allow this exact call";
 pub const DENY: &str = "Deny";
-pub const APP_TOOL_NAMES: [&str; 56] = [
+pub const APP_TOOL_NAMES: [&str; 57] = [
     "koko_thread_context",
     "koko_workspace_diff",
     "koko_read_file",
     "koko_list_files",
     "koko_runtime_tasks",
     "koko_project_map",
+    "koko_project_memory",
     "koko_list_terminals",
     "koko_read_terminal",
     "koko_html_preview",

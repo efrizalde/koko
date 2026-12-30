@@ -1,0 +1,42 @@
+namespace koko.capture
+
+fn parse_gemini(event_name: str, payload: str) -> koko.memory.Event {
+    parse_hook(.Gemini, event_name, payload, "/code/shop", 1700000000)
+}
+
+test "a gemini command with an exit code is a failed command" {
+    let payload = r#"{"session_id":"g1","tool_name":"run_shell_command","tool_input":{"command":"make"},"tool_response":{"llmContent":"Output: nothing to build\nExit Code: 2","returnDisplay":"nothing to build"}}"#
+    let event = parse_gemini("AfterTool", payload)
+
+    assert event.kind == .FailedCommand
+    assert event.body == "make\nOutput: nothing to build\nExit Code: 2"
+}
+
+test "a gemini command without an exit code passes" {
+    let payload = r#"{"tool_name":"run_shell_command","tool_input":{"command":"make"},"tool_response":{"llmContent":"Output: ok"}}"#
+
+    assert parse_gemini("AfterTool", payload).kind == .Command
+}
+
+test "a gemini replace keeps the file path" {
+    let event = parse_gemini("AfterTool", r#"{"tool_name":"replace","tool_input":{"file_path":"src/cart.ts"},"tool_response":{"llmContent":"ok"}}"#)
+
+    assert event.kind == .FileChange
+    assert event.body == "src/cart.ts"
+}
+
+test "a gemini prompt and answer keep their text" {
+    let prompt = parse_gemini("BeforeAgent", r#"{"session_id":"g1","prompt":"Add a cart"}"#)
+    let answer = parse_gemini("AfterAgent", r#"{"session_id":"g1","prompt":"Add a cart","prompt_response":"Done."}"#)
+
+    assert prompt.kind == .Prompt
+    assert prompt.body == "Add a cart"
+    assert answer.kind == .Answer
+    assert answer.body == "Done."
+}
+
+test "the session context gemini puts in a prompt is not stored" {
+    let event = parse_gemini("BeforeAgent", r#"{"prompt":"<hook_context>Memory of this project:\n#2 preference: never use npm\n</hook_context>\n\nAdd a cart"}"#)
+
+    assert event.body == "Add a cart"
+}

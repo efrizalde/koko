@@ -2184,6 +2184,12 @@ const nativeActions: Record<string, [string, string]> = {
   computer_act: ["Using computer", "Used computer"],
 }
 
+const projectMemoryActions: Record<string, [string, string]> = {
+  search: ["Searching project memory", "Searched project memory"],
+  read: ["Reading project memory", "Read project memory"],
+  save: ["Saving to project memory", "Saved to project memory"],
+}
+
 /** Provider-agnostic, tense-aware activity for a tool call. */
 export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
   const name = call.name
@@ -2202,6 +2208,11 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
   const native = nativeName(name)
   if (native === "read_file") return readLine(inputString(input, ["path"]) ?? "", complete)
   if (native === "list_files") return line("list", inputString(input, ["path"]) || ".", complete)
+  if (native === "project_memory") {
+    const action = inputString(input, ["action"]) ?? ""
+    const [active, past] = Object.hasOwn(projectMemoryActions, action) ? projectMemoryActions[action]! : projectMemoryActions.read!
+    return line("other", inputString(input, ["query", "title"]) || "", complete, false, complete ? past : active)
+  }
   if (native && Object.hasOwn(nativeActions, native)) {
     const detail = inputString(input, ["title", "path", "section", "query", "app"]) || ""
     return line("other", detail, complete, false, nativeActions[native]![complete ? 1 : 0])
