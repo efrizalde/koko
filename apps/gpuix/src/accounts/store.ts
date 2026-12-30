@@ -15,7 +15,7 @@ import { machineHub, useMachines, type MachineRow } from '../machines/index.ts'
 import { useNav } from '../nav/store.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { getClient, useApp } from '../state.ts'
-import { askAccountLimits, mergeAccountLimits, refreshAccounts, useAccountLimitEntries, useAccounts, useAccountsFeed, useAccountsLegacy, useAccountsLoaded, useUnfollowedDefaults } from '../usage/accounts.ts'
+import { applyLocalDefaults, askAccountLimits, mergeAccountLimits, refreshAccounts, useAccountLimitEntries, useAccounts, useAccountsFeed, useAccountsLegacy, useAccountsLoaded, useUnfollowedDefaults, withDefaultAccounts } from '../usage/accounts.ts'
 import { featuresOf, fetchDaemonOffers, mergeOfferInputs, readShared, supportsShared, type LenderOption, type OfferInputs, type Sharing } from './adapter.ts'
 import { applyAnswers, computeOffers, LOGIN_SHARING_FEATURE, type Offer } from './offers.ts'
 import { keyOf, unifyAccounts, type HarnessGroup, type MachineAccounts } from './unified.ts'
@@ -62,7 +62,25 @@ const subscribe = (listener: () => void) => { listeners.add(listener); return ()
 const select = <T,>(pick: (s: State) => T) => useSyncExternalStore(subscribe, () => pick(state))
 /** This computer's preferences changed: read them again. */
 export const prefsChanged = () => emit({ prefs: state.prefs + 1 })
-export const adoptSettings = (settings: Settings) => emit({ settings })
+export const adoptSettings = (settings: Settings) => {
+  emit({ settings })
+  applyLocalDefaults(settings)
+}
+
+const remoteDefaults = new Map<MachineId, { epoch: number; providers: Settings['providers'] }>()
+
+/** Apply saved `default_account` values to a remote machine's cached accounts without re-probing. */
+export function applyRemoteDefaults(machineId: MachineId, settings: Pick<Settings, 'providers'> | null | undefined) {
+  if (!settings?.providers) return
+  const prev = remoteDefaults.get(machineId)
+  remoteDefaults.set(machineId, { epoch: (prev?.epoch ?? 0) + 1, providers: settings.providers })
+  const snap = state.remote[machineId]
+  if (!snap) return
+  const next = withDefaultAccounts(snap.accounts, settings.providers)
+  if (next === snap.accounts) return
+  patchRemote(machineId, { accounts: next })
+  refreshRemoteComposerAccounts(machineId, next)
+}
 
 const watched = new Set<MachineId>()
 const reading = new Map<MachineId, Promise<void>>()
@@ -110,13 +128,16 @@ export function readMachine(machineId: MachineId, { probe = false, refresh = fal
       if (!settings) throw new Error('Provider tracking settings are unavailable')
       return client.call('usage.limits', { untracked_providers: settings.usage?.untracked_providers, cached: true, all_accounts: true, ...(refresh ? { refresh: true } : {}) })
     }
+    const atDefaults = remoteDefaults.get(machineId)?.epoch ?? 0
     const [accounts, providers, limits] = await Promise.allSettled([
       client.call('providers.accounts.list', probe ? { refresh: true } : {}),
       client.call('providers.list', {}),
       readLimits(),
     ])
     if (accounts.status === 'rejected') { patchRemote(machineId, { state: isMethodNotFound(accounts.reason) ? 'legacy' : 'unreachable', features, scopes }); return }
-    const list = accounts.value.accounts ?? []
+    const raw = accounts.value.accounts ?? []
+    const newer = remoteDefaults.get(machineId)
+    const list = newer && newer.epoch !== atDefaults ? withDefaultAccounts(raw, newer.providers) : raw
     if (probe) refreshRemoteComposerAccounts(machineId, list)
     const legacy = features.length > 0 && !supportsShared(features) && !list.some((account) => !!keyOf(account))
     patchRemote(machineId, {
@@ -203,7 +224,10 @@ function watchPrimary(client: KokoClient) {
       const moved = defaultsOf(settings) !== defaultsOf(state.settings)
       emit({ settings })
       // Which shared defaults this machine follows comes with its account list.
-      if (moved) void refreshAccounts()
+      if (moved) {
+        applyLocalDefaults(settings)
+        void refreshAccounts()
+      }
     }
     void refreshOfferInputs()
   })
