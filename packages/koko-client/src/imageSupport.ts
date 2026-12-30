@@ -83,7 +83,7 @@ export function withModalitySupport(
   modelId: string,
   reported: boolean | null,
   value: boolean,
-  resolvedId?: string | null,
+  resolvedId: string | null,
 ): Record<string, boolean> {
   const next = { ...(current ?? {}) };
   const ids = resolvedId && resolvedId !== modelId ? [modelId, resolvedId] : [modelId];
