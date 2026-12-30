@@ -1,0 +1,53 @@
+namespace koko.capture
+
+fn collect_preferences(events: Vec<koko.memory.Event>, mut drafts: Vec<koko.memory.Draft>) {
+    let did_work = has_done_work(events)
+
+    for index in 0..events.len() {
+        let event = events[index].clone()
+        if event.kind != .Prompt || was_saved_by_agent(events, index) { continue }
+        // "do not change anything" next to a lone question is not a lasting rule
+        if !did_work && event.body.contains("?") { continue }
+        let rules = join_corrections(remove_pasted_text(event.body))
+        if rules.is_empty() { continue }
+
+        let title: str = "preference: $rules"
+        push_draft(mut drafts, build_draft(.Preference, title, rules, event))
+    }
+}
+
+fn join_corrections(prompt: str) -> str {
+    let rules: Vec<str> = []
+
+    for sentence in split_sentences(prompt) {
+        if is_log_line(std.text.lower(sentence)) { break }
+        if is_lasting_rule(sentence) { rules.push(sentence.clone()) }
+    }
+
+    std.text.join(rules, " ")
+}
+
+// a stated decision is stored on its own, a one-off request or a complaint is not stored
+fn is_lasting_rule(sentence: str) -> bool {
+    let lowered = std.text.lower(sentence)
+    if !is_correction(sentence) || lowered.contains("?") || has_doubt(lowered) || quotes_someone(lowered) { return false }
+
+    !is_one_off(sentence) && !is_explanation_request(lowered) && read_decision(sentence).is_none()
+}
+
+fn quotes_someone(lowered: str) -> bool {
+    contains_any(lowered, [" says", " said", " dice", " dijo", " say ", " diz ", " disse"]) || contains_any(" $lowered", indonesian_quotes())
+}
+
+// the goal leaves out the rules that are already stored as preferences
+fn drop_corrections(prompt: str) -> str {
+    let sentences = split_sentences(prompt)
+    let kept: Vec<str> = []
+
+    for sentence in sentences {
+        if !is_correction(sentence) { kept.push(sentence.clone()) }
+    }
+    if kept.len() == sentences.len() { return prompt.clone() }
+
+    std.text.join(kept, " ")
+}

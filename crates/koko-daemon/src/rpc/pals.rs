@@ -14,6 +14,13 @@ pub(super) async fn dispatch_part_pals(
         return Ok(Value::Null);
     }
     let params = slot.take().unwrap_or_default();
+    // A project's memory asks for that project, not for free chat, where Pals live.
+    if let Some(project_id) = super::project_memory::project_of(method, &params) {
+        return super::project_memory::dispatch(state, ctx, method, project_id, params).await;
+    }
+    if method == MemoryScopes::NAME && !ctx.principal.allows_project(free_chat_project_id()) {
+        return ok(MemoryScopesResult { scopes: super::project_memory::scopes(state, ctx).await? });
+    }
     if ctx.principal.allowed_projects.is_some() {
         require_project(&ctx.principal, free_chat_project_id())?;
     }
@@ -97,7 +104,11 @@ pub(super) async fn dispatch_part_pals(
             let p: PalGroupIdParams = parse(params)?;
             ok(state.orchestrator.pal_group_stop(p.group_id).await.map_err(pal_anyhow)?)
         }
-        MemoryScopes::NAME => ok(MemoryScopesResult { scopes: pals.memory_scopes().map_err(pal_err)? }),
+        MemoryScopes::NAME => {
+            let mut scopes = pals.memory_scopes().map_err(pal_err)?;
+            scopes.extend(super::project_memory::scopes(state, ctx).await?);
+            ok(MemoryScopesResult { scopes })
+        }
         MemoryList::NAME => {
             let p: MemoryListParams = parse(params)?;
             ok(MemoryListResult { entries: pals.memory().list(p.scope).map_err(memory_err)? })
@@ -161,7 +172,7 @@ pub(super) fn pal_anyhow(error: anyhow::Error) -> RpcError {
     }
 }
 
-fn memory_err(error: MemoryError) -> RpcError {
+pub(super) fn memory_err(error: MemoryError) -> RpcError {
     let code = match error {
         MemoryError::NotFound(_) => codes::NOT_FOUND,
         MemoryError::Conflict(_) | MemoryError::AlreadyExists(_) => codes::CONFLICT,

@@ -10,6 +10,7 @@ import { Icon, ICONS } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
+import { Spinner } from '../kit/Spinner.tsx'
 import { Tabs } from '../kit/Tabs.tsx'
 import { actionParts } from '../live/action.ts'
 import { A } from '../motion/actionGlyphs.ts'
@@ -116,6 +117,7 @@ function Status({ view, working }: { view: BrowserView; working: boolean }) {
   const line = browserStatusLine(view, working)
   const agent = view.driver === 'agent' && !view.stopped && !view.hand_over
   return <div testId="agent-browser-status" role="status" aria-live="polite" aria-label={line} style={{ display: 'flex', alignItems: 'center', gap: 5, minHeight: 30, flexShrink: 0, paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6, borderTopWidth: 1, borderBottomWidth: 1, borderColor: t.surfaceDivider }}>
+    {(activeTab(view)?.loading || (agent && view.busy)) && <Spinner size={14} testId="agent-browser-loading" />}
     {agent
       ? <>{actionParts(line).map((part, index) => working && view.busy && index === 0 && !part.subject
           ? <Shimmer key={index} text={part.text} color={t.textSecondary} size={12} lineHeight={16} />

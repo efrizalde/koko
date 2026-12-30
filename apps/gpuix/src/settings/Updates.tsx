@@ -1,5 +1,7 @@
 import { SwapOnChange } from '../motion/kit.tsx'
-import { isUpdating, type UpdateRow } from '../../../../packages/koko-client/src/updateRun.ts'
+import { isUpdating, updateAllConfirmation, type UpdateRow } from '../../../../packages/koko-client/src/updateRun.ts'
+import type { MachineCard } from '../../../../packages/koko-client/src/types.ts'
+import { AlertDialog, AlertDialogClose, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../kit/AlertDialog.tsx'
 import { Label, ink, useTheme } from '../ui.tsx'
 import { StatusDot } from '../sidebar/MachineFilter.tsx'
 import { SuccessCheck } from '../motion/SuccessCheck.tsx'
@@ -32,4 +34,25 @@ export function UpdatesSection({ rows, summary, busy, following, followBusy, onU
     <Row title="Keep all machines on the same version" description="A machine updates itself, once it is idle, when another one runs a newer version. A deb or rpm install shows the command to run instead."><Switch aria-label="Keep all machines on the same version" testId="machines-follow-updates" checked={!!following} disabled={following === undefined || followBusy} onCheckedChange={onFollow} /></Row>
     </Section>
   </>
+}
+
+/** The same confirmation the phone shows before Update all starts (#563): the version change, busy
+ * machines waiting for their work, and offline or paused machines whose version is not verified. */
+export function UpdateAllConfirm({ open, members, onOpenChange, onConfirm }: {
+  open: boolean; members: readonly MachineCard[]; onOpenChange: (open: boolean) => void; onConfirm: () => void
+}) {
+  const t = useTheme()
+  const confirmation = updateAllConfirmation(members)
+  return <AlertDialog open={open} onOpenChange={onOpenChange} width={448} testId="machines-update-all-confirm">
+    <AlertDialogHeader>
+      <AlertDialogTitle>{confirmation.title}</AlertDialogTitle>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        {confirmation.message.split('\n').map((line, i) => <Label key={i} color={t.textSecondary} size={14} lineHeight={19.25}>{line}</Label>)}
+      </div>
+    </AlertDialogHeader>
+    <AlertDialogFooter>
+      <AlertDialogClose variant="outline" testId="machines-update-all-cancel">Cancel</AlertDialogClose>
+      <AlertDialogClose variant="primary" testId="machines-update-all-go" onClick={onConfirm}>{confirmation.confirm}</AlertDialogClose>
+    </AlertDialogFooter>
+  </AlertDialog>
 }

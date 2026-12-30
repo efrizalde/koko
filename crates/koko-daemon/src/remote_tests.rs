@@ -4127,6 +4127,36 @@ async fn project_scoped_token_isolates_rpc_http_and_wildcard_ws_broadcasts() {
     assert!(denied_read.contains("project access restricted"), "{denied_read}");
     assert!(client.call_raw(ProjectsRemove::NAME, json!({ "project_id": proj_b.id })).await.is_err());
 
+    // Project memory: only the allowed project's is listed, read, changed or announced.
+    let memory = host.state.orchestrator.project_memory();
+    for project in [&proj_a, &proj_b] {
+        let save = json!({ "action": "save", "kind": "decision", "title": format!("Use Redis in {}", project.name) });
+        memory.execute_tool(project.id, thread_a.id, true, save).unwrap();
+    }
+    let (ours, theirs) = (json!({ "kind": "project", "project_id": proj_a.id }), json!({ "kind": "project", "project_id": proj_b.id }));
+    let scopes = client.call_raw("memory.scopes", json!({})).await.unwrap();
+    assert_eq!(scopes["scopes"].as_array().unwrap().iter().map(|info| &info["scope"]).collect::<Vec<_>>(), [&ours]);
+    let entries = client.call_raw("memory.list", json!({ "scope": ours })).await.unwrap();
+    let name = entries["entries"][0]["name"].clone();
+    for (method, extra) in [
+        ("memory.list", json!({})),
+        ("memory.read", json!({ "name": name })),
+        ("memory.search", json!({ "query": "redis" })),
+        ("memory.update", json!({ "name": name, "title": "x", "body": "" })),
+        ("memory.delete", json!({ "name": name })),
+        ("memory.clear", json!({ "confirm": true })),
+    ] {
+        let mut params = extra.as_object().unwrap().clone();
+        params.insert("scope".into(), theirs.clone());
+        let denied = client.call_raw(method, params.clone().into()).await.unwrap_err().to_string();
+        assert!(denied.contains("project access restricted"), "{method}: {denied}");
+        params.insert("scope".into(), json!({ "kind": "user" }));
+        assert!(client.call_raw(method, params.into()).await.is_err(), "{method} reached a memory outside its projects");
+    }
+    assert_eq!(memory.list(proj_b.id).unwrap().len(), 1);
+    client.call_raw("memory.delete", json!({ "scope": ours, "name": name })).await.unwrap();
+    assert!(memory.list(proj_a.id).unwrap().is_empty());
+
     // HTTP routes isolate to proj_a only.
     let http = reqwest::Client::new();
     assert_eq!(

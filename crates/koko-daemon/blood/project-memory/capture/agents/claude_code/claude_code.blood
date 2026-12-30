@@ -1,0 +1,19 @@
+namespace koko.capture
+
+fn classify_claude_code_step(event_name: str) -> HookStep {
+    if event_name == "SessionStart" { return .SessionStart }
+    if event_name == "SessionEnd" { return .SessionEnd }
+    if event_name == "UserPromptSubmit" { return .Prompt }
+    if event_name == "Stop" { return .Answer }
+    if event_name == "PostToolUse" { return .ToolUse }
+    if event_name == "PostToolUseFailure" { return .ToolFailure }
+
+    .Unknown
+}
+
+fn classify_claude_code_tool(tool_name: str) -> ToolClass {
+    if tool_name == "Bash" { return .Shell }
+    if tool_name == "Edit" || tool_name == "Write" || tool_name == "MultiEdit" || tool_name == "NotebookEdit" { return .FileChange }
+
+    .Other
+}

@@ -4522,6 +4522,8 @@ export interface Settings {
   computer_use: ComputerUseSettings;
   /** Absent from daemons without browser use. */
   browser_use?: BrowserUseSettings;
+  /** An experiment: what agents learn in a project, shared with every agent there. Absent from daemons without it. */
+  project_memory?: ProjectMemorySettings;
   /** Antigravity's link to Koko's tools. Absent from older daemons (off). */
   antigravity?: AntigravitySettings;
   /** Limits on agents delegating work to other agents. */
@@ -4688,6 +4690,10 @@ export interface BrowserUseSettings {
   allowed_sites?: string[];
   /** Sites, with their subdomains, no page may open or load from. */
   blocked_sites?: string[];
+}
+
+export interface ProjectMemorySettings {
+  enabled: boolean;
 }
 
 export type BrowserInstall = "unsupported" | "missing" | "installing" | "installed" | "failed";
@@ -6492,7 +6498,7 @@ export interface ThreadVideoParams {
 export interface ThreadVideoResult {
   name: string;
   size: number;
-  /** `video/mp4`, `video/webm` or `video/quicktime`. */
+  /** `video/mp4`, `video/webm`, `video/quicktime`, `audio/mpeg`, `audio/wav`, `audio/mp4`, `audio/ogg` or `audio/flac`. */
   mime: string;
   /** With `play`: `/video/{ticket}` is the player, `/video/{ticket}/media` the file by range. */
   ticket?: string;
@@ -8088,9 +8094,21 @@ export interface ThreadsPalRetryResult {
   consultation_id: string;
 }
 
-export type MemoryScope = { kind: "user" } | { kind: "pal"; pal_id: PalId };
+/** `project` is the project memory experiment: only from a daemon that has it. */
+export type MemoryScope = { kind: "user" } | { kind: "pal"; pal_id: PalId } | { kind: "project"; project_id: ProjectId };
 export type MemoryType = "user" | "feedback" | "project" | "reference";
-export interface MemoryEntrySummary { name: string; type: MemoryType; title: string; description: string; updated_at: string }
+/** A rule the user gave, a decision, a command that failed and how it was fixed, or finished work. */
+export type ProjectMemoryKind = "preference" | "decision" | "fix" | "goal";
+export interface ProjectMemoryDetails {
+  kind: ProjectMemoryKind;
+  /** Koko's rules wrote it from a chat; otherwise an agent or the user did. */
+  automatic: boolean;
+  /** The chat it came from, which may be gone. */
+  thread_id?: ThreadId;
+  /** How many older versions it replaced. */
+  replaces: number;
+}
+export interface MemoryEntrySummary { name: string; type: MemoryType; title: string; description: string; updated_at: string; /** Only on an entry of a project's memory. */ project?: ProjectMemoryDetails }
 export interface MemoryEntry extends MemoryEntrySummary { body: string }
 export interface MemoryScopeInfo { scope: MemoryScope; label: string; entries: number; index_bytes: number; enabled: boolean }
 export interface MemoryScopesResult { scopes: MemoryScopeInfo[] }

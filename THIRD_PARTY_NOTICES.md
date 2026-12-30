@@ -4,12 +4,38 @@ Koko distributes the assets and libraries described here under their applicable 
 
 ## Code and design work from other projects
 
-**[Blood 0.0.23](https://github.com/anomalyco/blood/tree/v0.0.23).** The desktop app includes the Blood runtime compiled into WebAssembly.
+**[Blood 0.0.23](https://github.com/anomalyco/blood/tree/v0.0.23).** The desktop app and the daemon include the Blood runtime compiled into WebAssembly.
 
 ```text
 MIT License
 
 Copyright (c) 2026 Anomaly
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+**[Etch](https://github.com/francogalfre/etch/tree/f18d0d142cb5719209d2cd169184c1463d70466c).** The daemon's project memory experiment uses its memory, capture and search rules, with changes, compiled into WebAssembly. The source is in `crates/koko-daemon/blood/project-memory`.
+
+```text
+MIT License
+
+Copyright (c) 2026 Franco Galfré
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

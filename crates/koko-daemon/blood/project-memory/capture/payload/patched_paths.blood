@@ -1,0 +1,21 @@
+namespace koko.capture
+
+fn list_patched_paths(patch: str) -> Vec<str> {
+    let paths: Vec<str> = []
+
+    for line in patch.split("\n") {
+        if find_patched_path(line) is .Some(path) { add_unique(mut paths, path) }
+    }
+
+    paths
+}
+
+fn find_patched_path(line: str) -> Option<str> {
+    let markers: Vec<str> = ["*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: "]
+
+    for marker in markers {
+        if line.starts_with(marker) { return .Some(line[marker.len()..line.len()].trim()) }
+    }
+
+    .None
+}

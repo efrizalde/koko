@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { fuzzyScore, hashAtCaret, mentionAtCaret, parseMentionQuery, rankMentionModels, rankMentionProjects, rankPullRequests, type MentionModel } from './composerMentions.ts'
+import { advanceMentionContinuation, fuzzyScore, hashAtCaret, mentionAtCaret, parseMentionQuery, rankMentionModels, rankMentionProjects, rankPullRequests, type MentionContinuation, type MentionModel } from './composerMentions.ts'
 import type { PullRequest } from '../../../../../packages/koko-client/src/types.ts'
 
 const pr = (number: number, title: string, extra: Partial<PullRequest> = {}): PullRequest => ({
@@ -50,6 +50,44 @@ describe('mentionAtCaret with spaces', () => {
     // An email never opens, continuation or not.
     expect(mentionAtCaret('mail@company.com', 16, 4)).toBeNull()
     expect(mentionAtCaret('mail me at a@b.co please', 24, 11)).toBeNull()
+  })
+})
+
+describe('advanceMentionContinuation', () => {
+  test('carries multi-word edits inside the query and ends when caret or edit leaves it', () => {
+    const start: MentionContinuation = { start: 4, end: 8, text: 'see @Rel' }
+    const typed = advanceMentionContinuation(start, 'see @Release', 12)
+    expect(typed).toEqual({ start: 4, end: 12, text: 'see @Release' })
+    const spaced = advanceMentionContinuation(typed, 'see @Release ', 13)
+    expect(spaced).toEqual({ start: 4, end: 13, text: 'see @Release ' })
+    const multi = advanceMentionContinuation(spaced, 'see @Release notes', 18)
+    expect(multi).toEqual({ start: 4, end: 18, text: 'see @Release notes' })
+
+    // Editing inside the query (inserting a word in the middle) keeps it alive.
+    const mid = advanceMentionContinuation(multi, 'see @Release draft notes', 18)
+    expect(mid).toEqual({ start: 4, end: 24, text: 'see @Release draft notes' })
+
+    // Backspacing inside the query shrinks the range.
+    const back = advanceMentionContinuation(spaced, 'see @Release', 12)
+    expect(back).toEqual({ start: 4, end: 12, text: 'see @Release' })
+
+    // Caret jumping past the active query into existing prose closes continuation.
+    const sentence: MentionContinuation = { start: 0, end: 4, text: '@foo what can you learn' }
+    expect(advanceMentionContinuation(sentence, sentence.text, 4)).toEqual(sentence)
+    expect(advanceMentionContinuation(sentence, sentence.text, 5)).toBeNull()
+    expect(advanceMentionContinuation(sentence, sentence.text, sentence.text.length)).toBeNull()
+
+    // Caret moving onto or before `@` closes continuation.
+    expect(advanceMentionContinuation(multi, multi!.text, 4)).toBeNull()
+    expect(advanceMentionContinuation(multi, multi!.text, 2)).toBeNull()
+
+    // Editing before `@`, after `end`, or deleting `@` closes continuation.
+    expect(advanceMentionContinuation(sentence, 'hey @foo what can you learn', 8)).toBeNull()
+    expect(advanceMentionContinuation(sentence, '@foo what can you learn!', 4)).toBeNull()
+    expect(advanceMentionContinuation(start, 'see Rel', 7)).toBeNull()
+
+    // Caret beyond `text.length` is clamped instead of falsely dropping.
+    expect(advanceMentionContinuation(spaced, 'see @Release', 13)).toEqual({ start: 4, end: 12, text: 'see @Release' })
   })
 })
 

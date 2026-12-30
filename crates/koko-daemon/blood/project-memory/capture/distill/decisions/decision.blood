@@ -1,0 +1,27 @@
+namespace koko.capture
+
+// longer prompts are mostly pasted documents, whose decisions are not the user's
+const LONGEST_DECIDING_PROMPT_IN_BYTES: u64 = 1500
+
+// the safety net for a decision the agent did not save
+fn collect_decisions(events: Vec<koko.memory.Event>, mut drafts: Vec<koko.memory.Draft>) {
+    for index in 0..events.len() {
+        if events[index].kind != .Prompt || was_saved_by_agent(events, index) { continue }
+        if events[index].body.len() > LONGEST_DECIDING_PROMPT_IN_BYTES { continue }
+
+        for sentence in split_sentences(remove_pasted_text(events[index].body)) {
+            if is_log_line(std.text.lower(sentence)) { break }
+            let .Some(decision) = read_decision(sentence) else { continue }
+            push_draft(mut drafts, build_draft(.Decision, summarize_title("decision: ", decision), sentence, events[index]))
+        }
+    }
+}
+
+fn was_saved_by_agent(events: Vec<koko.memory.Event>, prompt_index: u64) -> bool {
+    for index in prompt_index + 1..events.len() {
+        if events[index].kind == .Prompt { break }
+        if events[index].kind == .Tool && events[index].body.contains("koko_project_memory_save") { return true }
+    }
+
+    false
+}

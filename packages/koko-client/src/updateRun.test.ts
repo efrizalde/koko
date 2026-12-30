@@ -16,6 +16,7 @@ test('the update confirmation names the version change, busy work, and unverifie
     member({ machine_id: 'b', name: 'VPS', version: '0.5.3', update: update({ status: 'waiting', busy_thread: 'Fix the build' }) }),
     member({ machine_id: 'c', name: 'Laptop', status: 'offline', version: '0.5.4', update: update({ status: 'current', current_version: '0.5.4' }) }),
     member({ machine_id: 'd', name: 'Mini', version: '0.5.4', update: update({ status: 'current', current_version: '0.5.4' }) }),
+    member({ machine_id: 'e', name: 'Shelf', status: 'paused', version: '0.5.4', update: update({ status: 'current', current_version: '0.5.4' }) }),
   ])
   expect(confirmation.title).toBe('Update all machines?')
   expect(confirmation.confirm).toBe('Update all')
@@ -24,6 +25,8 @@ test('the update confirmation names the version change, busy work, and unverifie
   expect(confirmation.message).toContain('Laptop is offline, so its version is not verified.')
   expect(confirmation.message).not.toContain('Laptop is already')
   expect(confirmation.message).toContain('Mini is already on 0.5.4.')
+  expect(confirmation.message).toContain('Shelf is paused, so its version is not verified.')
+  expect(confirmation.message).not.toContain('Shelf is already')
   expect(confirmation.message).toContain('then restarts to finish updating.')
 })
 

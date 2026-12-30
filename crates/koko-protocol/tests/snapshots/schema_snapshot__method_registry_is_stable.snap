@@ -400,6 +400,7 @@ expression: names
 - schedules.move
 - peer.schedules.adopt
 - peer.schedules.list
+- peer.schedules.act
 - peer.schedules.sessions
 - schedules.approve
 - schedules.share

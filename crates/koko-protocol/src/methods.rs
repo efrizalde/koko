@@ -7921,8 +7921,10 @@ pub struct ThreadFileOutsideResult {
 }
 method!(ThreadFileOutside, "threads.files.outside", Some(Scope::OrchestrationRead), ThreadFileOutsideParams, ThreadFileOutsideResult);
 
-/// A video an agent's reply shows (`![demo](out/demo.mp4)`): an MP4, WebM or QuickTime file on this machine, named the
-/// way an image reference is (relative to the thread's folder, absolute, `~/…` or `file://…`).
+/// A video or audio file an agent's reply shows (`![demo](out/demo.mp4)`, `[voice](out/voice.mp3)`): an MP4, WebM
+/// or QuickTime video, or an MP3, WAV, M4A, OGG, OPUS or FLAC audio file on this machine, named the way an image
+/// reference is (relative to the thread's folder, absolute, `~/…` or `file://…`). Audio shares this method and its
+/// ticket routes; the result's `mime` says which player the client draws.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadVideoParams {
     pub thread_id: ThreadId,
@@ -7936,7 +7938,7 @@ pub struct ThreadVideoResult {
     /// The file's name.
     pub name: String,
     pub size: u64,
-    /// `video/mp4`, `video/webm` or `video/quicktime`.
+    /// `video/mp4`, `video/webm`, `video/quicktime`, `audio/mpeg`, `audio/wav`, `audio/mp4`, `audio/ogg` or `audio/flac`.
     pub mime: String,
     /// With `play`: the ticket for `/video/{ticket}` (the player) and `/video/{ticket}/media` (the bytes, by range).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -9081,6 +9083,8 @@ method!(SchedulesMove, "schedules.move", Some(Scope::OrchestrationOperate), Sche
 method!(PeerSchedulesAdopt, "peer.schedules.adopt", Some(Scope::MachineDelegate), PeerSchedulesAdoptParams, Schedule);
 // Another member reads the schedules this machine keeps (`schedules.list.v1`), for its agent's list.
 method!(PeerSchedulesList, "peer.schedules.list", Some(Scope::MachineTools), PeerSchedulesListParams, PeerSchedulesListResult);
+// Another member's agent pauses or deletes a schedule this machine keeps (`schedules.pause_delete.v1`).
+method!(PeerSchedulesAct, "peer.schedules.act", Some(Scope::MachineTools), PeerSchedulesActParams, PeerSchedulesActResult);
 // The home machine asks the machine a run started on to stop, archive or delete that run's thread (#301;
 // `schedules.sessions.v1`).
 method!(
@@ -10216,6 +10220,7 @@ registry!(
     SchedulesMove,
     PeerSchedulesAdopt,
     PeerSchedulesList,
+    PeerSchedulesAct,
     PeerSchedulesSessions,
     SchedulesApprove,
     SchedulesShare,

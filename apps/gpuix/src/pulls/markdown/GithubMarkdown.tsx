@@ -5,7 +5,7 @@
 // pull request the images belong to.
 import { createContext, memo, useContext, useMemo, type ReactNode } from 'react'
 import type { MarkdownProps } from '@gpuix/react'
-import { collectReferenceDefinitions, FencedMarkdown, referenceDefinitionText } from '../../transcript/markdown.tsx'
+import { collectReferenceDefinitions, FencedMarkdown, TableImageProvider, referenceDefinitionText } from '../../transcript/markdown.tsx'
 import { ResponseImage } from '../../transcript/images.tsx'
 import { ImageCard } from '../../transcript/ThreadImage.tsx'
 import { ThreadVideo } from '../../transcript/ThreadVideo.tsx'
@@ -39,6 +39,7 @@ export function GithubImage({
   height,
   widthPercent,
   align,
+  compact,
   maxHeight = IMAGE_HEIGHT,
   room = 0,
 }: {
@@ -49,6 +50,7 @@ export function GithubImage({
   height?: number
   widthPercent?: number
   align?: 'left' | 'center' | 'right'
+  compact?: boolean
   maxHeight?: number
   room?: number
 }) {
@@ -60,7 +62,7 @@ export function GithubImage({
   const cappedH = Math.min(maxHeight, height ?? maxHeight)
   let inner: ReactNode
   if (!loadable(source)) inner = <ImageCard testId="github-image" label={label} reason="This image source cannot be shown." />
-  else if (image.image) inner = <ResponseImage source={image.image.source} label={label} maxWidth={cappedW} maxHeight={cappedH} />
+  else if (image.image) inner = <ResponseImage compact={compact} source={image.image.source} label={label} maxWidth={cappedW} maxHeight={cappedH} />
   else if (!image.failure) inner = <ImageCard testId="github-image" label={label} loading />
   else {
     const retryable = image.failure.status !== 413 && image.failure.status !== 415 && image.failure.status !== -1
@@ -108,7 +110,9 @@ export const GithubMarkdown = memo(function GithubMarkdown({
   const first = segments.findIndex(segment => segment.kind === 'text')
   const text = (key: string | number, value: string, index: number) => {
     const own = index === first && ref ? { ref } : {}
-    return <FencedMarkdown key={key} document={document} {...props} {...own} source={value} definitions={definitions} />
+    return <TableImageProvider key={key} value={GithubImage}>
+      <FencedMarkdown document={document} {...props} {...own} source={value} definitions={definitions} />
+    </TableImageProvider>
   }
   const [box, room] = useBoxWidth()
   if (segments.length === 1 && segments[0]!.kind === 'text') return text('text', segments[0]!.text, 0)

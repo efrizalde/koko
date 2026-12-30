@@ -89,6 +89,7 @@ export function desktopPairingProblem(e: unknown): unknown {
     case 'incomplete': return Error('The pairing response was incomplete. Create a new invitation.')
     case 'rejected': return Error('The other machine rejected this device. Ask for a new invitation if that was a mistake.')
     case 'lapsed': return Error('The other machine did not approve this device in time. Create a new invitation and approve it there.')
+    case 'not_sent': return Error('Pairing stopped before the code was sent. The code still works; try again when ready.')
     case 'aborted': return Error('Stopped waiting for approval. The code is used up; create a new invitation to try again.')
     default: return Error(`Pairing failed (${e.status ?? 'error'}). Create a new invitation on that machine.`)
   }

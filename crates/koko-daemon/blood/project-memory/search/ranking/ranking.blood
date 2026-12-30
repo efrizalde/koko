@@ -1,0 +1,126 @@
+namespace koko.search
+
+const TERM_SATURATION: f64 = 1.2
+const LENGTH_PENALTY: f64 = 0.75
+const BOOST_PER_USE: f64 = 0.02
+const MOST_BOOSTED_USES: u64 = 10
+
+struct Corpus {
+    rarities: Vec<f64>
+    average_term_count: f64
+}
+
+@derive(Copy)
+pub struct WordScore {
+    pub id: i64
+    pub relevance: f64
+    pub coverage: f64
+}
+
+pub fn rank_by_words(query: str, candidates: Vec<Candidate>) -> Ranking {
+    let entries: Vec<Ranked> = []
+
+    for score in score_candidates(query, candidates) {
+        entries.push(Ranked { id: score.id, score: score.relevance })
+    }
+
+    Ranking { scale: .Words, entries: entries }
+}
+
+// best first, coverage is the share of the query's rarity that the memory holds
+pub fn score_candidates(query: str, candidates: Vec<Candidate>) -> Vec<WordScore> {
+    if candidates.is_empty() { return [] }
+
+    let query_terms = distinct_terms(query)
+    let profiles = profile_candidates(candidates, query_terms)
+    let corpus = measure_corpus(profiles, query_terms.len())
+
+    let scores = score_profiles(profiles, corpus)
+    scores.sort_by { left, right => compare_scores(left, right) }
+
+    scores
+}
+
+fn profile_candidates(candidates: Vec<Candidate>, query_terms: Vec<str>) -> Vec<Profile> {
+    let profiles: Vec<Profile> = []
+
+    for candidate in candidates {
+        profiles.push(profile_candidate(candidate, query_terms))
+    }
+
+    profiles
+}
+
+fn measure_corpus(profiles: Vec<Profile>, query_term_count: u64) -> Corpus {
+    let rarities: Vec<f64> = []
+    for position in 0..query_term_count {
+        rarities.push(measure_rarity(profiles, position))
+    }
+
+    let total_term_count: u64 = 0
+    for profile in profiles {
+        total_term_count += profile.term_count
+    }
+
+    Corpus { rarities: rarities, average_term_count: total_term_count.to_f64() / profiles.len().to_f64() }
+}
+
+fn measure_rarity(profiles: Vec<Profile>, position: u64) -> f64 {
+    let containing: u64 = 0
+
+    for profile in profiles {
+        if profile.frequencies[position] > 0.0 { containing += 1 }
+    }
+
+    let missing = profiles.len() - containing
+    (1.0 + (missing.to_f64() + 0.5) / (containing.to_f64() + 0.5)).ln()
+}
+
+fn score_profiles(profiles: Vec<Profile>, corpus: Corpus) -> Vec<WordScore> {
+    let scores: Vec<WordScore> = []
+
+    for profile in profiles {
+        let relevance = score_terms(profile, corpus) * boost_for_uses(profile.use_count)
+        scores.push(WordScore { id: profile.id, relevance: relevance, coverage: measure_coverage(profile, corpus) })
+    }
+
+    scores
+}
+
+fn score_terms(profile: Profile, corpus: Corpus) -> f64 {
+    let length_ratio = profile.term_count.to_f64() / corpus.average_term_count
+    let saturation = TERM_SATURATION * (1.0 - LENGTH_PENALTY + LENGTH_PENALTY * length_ratio)
+    let total = 0.0
+
+    for position in 0..profile.frequencies.len() {
+        let frequency = profile.frequencies[position]
+        if frequency > 0.0 { total += corpus.rarities[position] * frequency * (TERM_SATURATION + 1.0) / (frequency + saturation) }
+    }
+
+    total
+}
+
+fn measure_coverage(profile: Profile, corpus: Corpus) -> f64 {
+    let held = 0.0
+    let asked = 0.0
+
+    for position in 0..profile.frequencies.len() {
+        asked += corpus.rarities[position]
+        if profile.frequencies[position] > 0.0 { held += corpus.rarities[position] }
+    }
+    if asked == 0.0 { return 0.0 }
+
+    held / asked
+}
+
+fn boost_for_uses(use_count: u64) -> f64 {
+    1.0 + BOOST_PER_USE * std.num.min(use_count, MOST_BOOSTED_USES).to_f64()
+}
+
+// ties go to the newer memory so the order never depends on the input
+fn compare_scores(left: WordScore, right: WordScore) -> Ordering {
+    if left.relevance > right.relevance { return .Less }
+    if left.relevance < right.relevance { return .Greater }
+
+    right.id.cmp(left.id)
+}

@@ -48,6 +48,8 @@ test("merging never clobbers or duplicates composer text", () => {
   assert.equal(mergeRestoreText("", [line]), line)
   assert.equal(mergeRestoreText("my draft", [line]), `my draft\n\n${line}`)
   assert.equal(mergeRestoreText(`my draft\n\n${line}`, [line]), `my draft\n\n${line}`, "already restored text is not duplicated")
+  assert.equal(mergeRestoreText("", [line, line]), line, "a line restored twice lands once")
+  assert.equal(mergeRestoreText("my draft", [line, line]), `my draft\n\n${line}`)
   assert.equal(mergeRestoreText("  spaced  \n", [line]), `  spaced\n\n${line}`)
   assert.equal(mergeRestoreText("keep", []), "keep")
 })

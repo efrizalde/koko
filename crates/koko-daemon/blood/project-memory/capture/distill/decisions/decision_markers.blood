@@ -1,0 +1,59 @@
+namespace koko.capture
+
+struct DecisionMarker {
+    phrase: str
+    verb: str
+    evidence: Vec<str>
+}
+
+struct MarkerMatch {
+    start: u64
+    end: u64
+    verb: str
+    evidence: Vec<str>
+}
+
+fn marker(phrase: str, verb: str) -> DecisionMarker {
+    DecisionMarker { phrase: phrase.clone(), verb: verb.clone(), evidence: [] }
+}
+
+// common words for a task too, so the sentence also has to say what stays or what goes
+fn weak_marker(phrase: str, verb: str, evidence: Vec<str>) -> DecisionMarker {
+    DecisionMarker { phrase: phrase.clone(), verb: verb.clone(), evidence: evidence.clone() }
+}
+
+// the verb rewrites the clause so the title states the value, such as "use Redis"
+fn decision_markers() -> Vec<DecisionMarker> {
+    [
+        marker("decided to go with ", "use "), marker("we decided to ", ""), marker("we've decided to ", ""), marker("we have decided to ", ""),
+        marker("we decided on ", "use "), marker("we decided that ", ""), marker("we are going with ", "use "), marker("we're going with ", "use "),
+        marker("we will go with ", "use "), marker("we'll go with ", "use "), marker("let's go with ", "use "), marker("lets go with ", "use "),
+        marker("we will use ", "use "), marker("we'll use ", "use "), marker("we are switching to ", "switch to "), marker("we're switching to ", "switch to "),
+        marker("we switched to ", "switch to "), marker("we chose ", "use "), marker("we picked ", "use "), marker("change of plan", ""),
+        marker("decidimos ", ""), marker("hemos decidido ", ""), marker("vamos a usar ", "usar "), marker("mejor usemos ", "usar "),
+        marker("vamos con ", "usar "), marker("nos quedamos con ", "usar "), marker("optamos por ", "usar "), marker("elegimos ", "usar "),
+        marker("cambio de planes", ""), marker("definimos que ", ""), marker("let's standardize on ", "use "), marker("lets standardize on ", "use "),
+        marker("we went with ", "use "), marker("we agreed to ", ""), marker("decided: ", ""), marker("settled: ", ""), marker("quedamos en que ", ""), marker("acordamos que ", ""),
+        marker("ficou decidido que ", ""), marker("vamos usar ", "usar "), marker("escolhemos ", "usar "), marker("vamos com ", "usar "), marker("resolvimos ", ""), marker("settled on ", "use "), marker("we are moving to ", "switch to "), marker("we're moving to ", "switch to "),
+        weak_marker("actually make ", "make ", [", not ", " instead"]),
+        weak_marker("let's drop ", "drop ", [" keep the ", " keep it ", " use "]),
+    ]
+}
+
+fn find_decision_marker(lowered: str) -> Option<MarkerMatch> {
+    let found: Option<MarkerMatch> = .None
+    let earliest_start = lowered.len()
+
+    let candidates = decision_markers()
+    for candidate in move indonesian_decision_markers() {
+        candidates.push(move candidate)
+    }
+    for candidate in candidates {
+        let parts = lowered.split(candidate.phrase)
+        if parts.len() < 2 || parts[0].len() >= earliest_start { continue }
+        earliest_start = parts[0].len()
+        found = .Some(MarkerMatch { start: earliest_start, end: earliest_start + candidate.phrase.len(), verb: candidate.verb.clone(), evidence: candidate.evidence.clone() })
+    }
+
+    found
+}

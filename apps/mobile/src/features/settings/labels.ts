@@ -78,6 +78,9 @@ export function connectionRoute(url: string): Route {
   host = host.replace(/^\[|\]$/g, "");
   if (host === "localhost" || host === "::1") return "This computer";
   if (host.endsWith(".ts.net")) return "Tailscale";
+  // Tailscale IPv6 addresses live in fd7a:115c:a1e0::/48, inside the
+  // unique local range below, so they read as Tailscale before it.
+  if (host.startsWith("fd7a:115c:a1e0:")) return "Tailscale";
   const parts = host.split(".").map(Number);
   if (parts.length === 4 && parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
     const [a, b] = parts as [number, number, number, number];

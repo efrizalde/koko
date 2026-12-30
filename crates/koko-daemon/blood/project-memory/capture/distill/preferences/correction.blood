@@ -1,0 +1,58 @@
+namespace koko.capture
+
+fn is_correction(prompt: str) -> bool {
+    let words = normalize_words(prompt)
+
+    states_wish(words) || applies_always(words) || forbids_something(words) || scopes_to_project(words)
+}
+
+// each one names a habit to keep, wherever it is in the sentence
+fn states_wish(words: str) -> bool {
+    let markers: Vec<str> = [
+        " from now on ", " going forward ", " instead of ", " i prefer ", " i'd rather ", " i want all ", " i want every ", " i don't want ", " stop using ", " stop doing ", " the convention ",
+        " de ahora en ", " a partir de ahora ", " en vez de ", " en lugar de ", " prefiero ", " dejá de ", " deja de ", " no quiero que ", " nada de ",
+        " de agora em diante ", " a partir de agora ", " em vez de ", " prefiro ",
+    ]
+
+    contains_any(words, markers) || contains_any(words, indonesian_wishes()) || states_obligation(words)
+}
+
+// "our error codes must be kebab-case" is a rule, "that must be the cache" is a guess
+fn states_obligation(words: str) -> bool {
+    let openings: Vec<str> = [" our ", " all ", " every ", " each ", " los ", " las ", " semua ", " setiap ", " tiap "]
+    let duties: Vec<str> = [" must ", " needs a ", " needs an ", " tienen que ", " harus ", " wajib ", " kudu "]
+
+    for opening in openings {
+        if words.starts_with(opening) && contains_any(words, duties) { return true }
+    }
+
+    false
+}
+
+fn scopes_to_project(words: str) -> bool {
+    let scopes: Vec<str> = [" in this project ", " in this repo ", " in this codebase ", " for this codebase ", " en este proyecto ", " en este repo ", " neste projeto "]
+    let habits: Vec<str> = [" use ", " usa ", " usá ", " we ", " se ", " no se "]
+    for scope in indonesian_scopes() {
+        scopes.push(scope.clone())
+    }
+    for habit in indonesian_habits() {
+        habits.push(habit.clone())
+    }
+    if !contains_any(words, scopes) { return false }
+
+    for habit in habits {
+        if words.starts_with(habit) { return true }
+        for scope in scopes {
+            if words.starts_with("${scope.trim_end()}${habit}") || words.starts_with("${scope.trim_end()} ,${habit}") { return true }
+        }
+    }
+
+    false
+}
+
+fn normalize_words(prompt: str) -> str {
+    let spaced = std.text.lower(prompt).replace("\n", " ").replace(".", " ").replace("!", " ").replace("?", " ").replace(",", " , ").replace(":", " , ")
+    let words: str = " $spaced "
+
+    words.replace("  ", " ")
+}

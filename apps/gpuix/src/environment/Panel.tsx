@@ -13,7 +13,7 @@ import { Menu, MenuItem, MenuLabel, MenuSeparator, Tip, navDialogOpen, navMenuOp
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
 import { Button } from '../kit/Button.tsx'
 import { Checkbox } from '../kit/Checkbox.tsx'
-import { aheadLabel, beginGitWrite, commitSummary, defaultIncludeUnstaged, draftIsStale, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, pushCancelledNotice, pushRemote, stageablePaths, stagedFiles, stagingBlocker, stashAgeLabel, subscribeGitWrites, unstageablePaths, type GeneratedDraft } from './commitActions.ts'
+import { aheadLabel, beginGitWrite, commitSummary, defaultIncludeUnstaged, draftIsStale, fileCountLabel, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, pushCancelledNotice, pushRemote, stageablePaths, stagedFiles, stagingBlocker, stashAgeLabel, subscribeGitWrites, unstageablePaths, type GeneratedDraft } from './commitActions.ts'
 import { TextArea } from '../kit/TextArea.tsx'
 import { surfaceShadow } from '../composer/Menu.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
@@ -97,7 +97,7 @@ export function EnvironmentOverlay() {
     style={{ position: 'absolute', left: dock.x + dock.width - width - 12, top: dock.y + 12, pointerEvents: leaving ? 'none' : 'auto' }}>
     <div testId="environment-panel"
       backdrop={frostBackdrop(g, 'menus', 16)}
-      style={{ display: 'flex', flexDirection: 'column', width, maxHeight: height, padding: 6, borderRadius: 12, borderWidth: 1, borderColor: g.on ? g.frostRim : t.borderLight, backgroundColor: frostFill(g, 'menus', t.popover, 'frostMenu'), ...(g.on ? {} : { boxShadow: surfaceShadow(t) }), pointerEvents: leaving ? 'none' : 'auto' }}>
+      style={{ display: 'flex', flexDirection: 'column', width, maxHeight: height, padding: 6, borderRadius: 12, borderWidth: 1, borderColor: g.on ? g.frostRim : t.borderLight, backgroundColor: frostFill(g, 'menus', t.popover, 'frostStacked'), ...(g.on ? {} : { boxShadow: surfaceShadow(t) }), pointerEvents: leaving ? 'none' : 'auto' }}>
       <EnvironmentPanel key={scope} threadId={threadId} scope={scope} height={height} autoFocus={!panel.restored} />
     </div>
   </motion.div>
@@ -459,8 +459,8 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
           {!group && <>
             <MenuItem id="interactive" icon={N.file} label="Choose files and commit…" description="Opens Git in the terminal" disabled={!canWrite || !dirty.files || !!blocker} onSelect={() => runGit(['commit', '--interactive'])} />
             <MenuSeparator />
-            <MenuItem id="stage-all" label="Stage all" description={writeHold ?? stageBlock ?? (stageablePaths(git.files).length ? `${stageablePaths(git.files).length} files` : 'Nothing unstaged')} disabled={!canWrite || !!writeHold || !!stageBlock || !stageablePaths(git.files).length} onSelect={() => void runGitAction(() => gitCall().call('git.stage', { thread_id: threadId, ...scoped, paths: stageablePaths(git.files) }), 'Staged all changes', 'stage all changes', 'Stage all')} />
-            <MenuItem id="unstage-all" label="Unstage all" description={writeHold ?? stageBlock ?? (unstageablePaths(git.files).length ? `${unstageablePaths(git.files).length} files` : 'Nothing staged')} disabled={!canWrite || !!writeHold || !!stageBlock || !unstageablePaths(git.files).length} onSelect={() => void runGitAction(() => gitCall().call('git.unstage', { thread_id: threadId, ...scoped, paths: unstageablePaths(git.files) }), 'Unstaged all changes', 'unstage all changes', 'Unstage all')} />
+            <MenuItem id="stage-all" label="Stage all" description={writeHold ?? stageBlock ?? (stageablePaths(git.files).length ? fileCountLabel(stageablePaths(git.files).length) : 'Nothing unstaged')} disabled={!canWrite || !!writeHold || !!stageBlock || !stageablePaths(git.files).length} onSelect={() => void runGitAction(() => gitCall().call('git.stage', { thread_id: threadId, ...scoped, paths: stageablePaths(git.files) }), 'Staged all changes', 'stage all changes', 'Stage all')} />
+            <MenuItem id="unstage-all" label="Unstage all" description={writeHold ?? stageBlock ?? (unstageablePaths(git.files).length ? fileCountLabel(unstageablePaths(git.files).length) : 'Nothing staged')} disabled={!canWrite || !!writeHold || !!stageBlock || !unstageablePaths(git.files).length} onSelect={() => void runGitAction(() => gitCall().call('git.unstage', { thread_id: threadId, ...scoped, paths: unstageablePaths(git.files) }), 'Unstaged all changes', 'unstage all changes', 'Unstage all')} />
             {folderGitActions && <><MenuItem id="stash" label="Stash changes…" description={writeHold ?? stashBlock ?? (dirty.files ? undefined : 'Nothing to stash')} disabled={!canWrite || !!writeHold || !!stashBlock || !dirty.files} onSelect={() => { setStashing(true); setShowingStashes(false); setCommitting(false) }} />
             <MenuItem id="stashes" label={`Stashes${stashes.length ? ` (${stashes.length})` : ''}`} description={stashes.length ? undefined : 'No stashes'} disabled={!stashes.length} onSelect={() => { setShowingStashes(true); setStashing(false); setCommitting(false) }} /></>}
             <MenuItem id="pull" icon={A.pullFastForward} label="Pull (fast-forward only)" disabled={!canWrite || !git.upstream} onSelect={() => void run('terminal', ['git', 'pull', '--ff-only'])} />
@@ -486,7 +486,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <Checkbox testId="commit-include-unstaged" aria-label="Include unstaged" checked={staged === 0 ? true : includeUnstaged} disabled={staged === 0} onCheckedChange={pickIncludeUnstaged} />
             <Label size={12} color={t.text}>Include unstaged</Label>
-            <Label size={12} color={t.textSecondary}>{staged === 0 ? 'Nothing staged' : includeUnstaged ? `${dirty.files} files` : `${staged} staged`}</Label>
+            <Label size={12} color={t.textSecondary}>{staged === 0 ? 'Nothing staged' : includeUnstaged ? fileCountLabel(dirty.files) : `${staged} staged`}</Label>
           </div>
           {summary && <Label size={12} color={t.textSecondary}>{summary}</Label>}
           {(blocker ?? writeHold) && <Label size={12} color={t.textSecondary}>{blocker ?? writeHold}</Label>}

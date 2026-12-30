@@ -1,0 +1,126 @@
+namespace koko.rules
+
+// recent work keeps this part of the budget, the standing rules take the rest first
+const WORK_SHARE_IN_PERCENT: u64 = 25
+const MOST_WORK_LINES: u64 = 5
+
+const INDEX_HEADER: str = "Memory of this project, shared by every agent. Check it against the code (auto: saved by a rule). koko_project_memory reads one by id, or searches for more.\n"
+const PREFERENCES_HEADING: str = "Preferences:\n"
+const DECISIONS_HEADING: str = "Decisions:\n"
+const WORK_HEADING: str = "Recent work:\n"
+
+struct SessionIndex {
+    budget_in_bytes: u64
+    listed_ids: Set<i64>
+    listed_titles: Vec<ListedTitle>
+    preferences: str
+    decisions: str
+    work: str
+    work_count: u64
+}
+
+// newest and most used take turns, so neither crowds the other out of the budget
+fn format_session_index(request: PackRequest) -> str {
+    let budget_in_bytes = request.budget_in_bytes
+    let rules = to_entries(request.rules)
+    let work = to_entries(request.work)
+    let most_used = to_entries(request.most_used)
+    let index = SessionIndex { budget_in_bytes: 0, listed_ids: Set.new(), listed_titles: [], preferences: "", decisions: "", work: "", work_count: 0 }
+    let newest_time = find_newest_time(rules, work)
+    let ranked_rules = rank_by_age(drop_archived_entries(rules, newest_time))
+    let ranked_work = rank_by_age(drop_archived_entries(work, newest_time))
+    let used_rules = keep_kinds(most_used, true)
+    let used_work = keep_kinds(most_used, false)
+
+    let reserved_in_bytes = if ranked_work.is_empty() { 0 } else { budget_in_bytes * WORK_SHARE_IN_PERCENT / 100 }
+    index.budget_in_bytes = budget_in_bytes - reserved_in_bytes
+    add_taking_turns(mut index, ranked_rules, used_rules)
+    index.budget_in_bytes = budget_in_bytes
+    add_taking_turns(mut index, ranked_work, used_work)
+    add_taking_turns(mut index, ranked_rules, used_rules)
+
+    render_session_index(index)
+}
+
+fn keep_kinds(entries: Vec<IndexEntry>, want_rules: bool) -> Vec<IndexEntry> {
+    let kept: Vec<IndexEntry> = []
+
+    for position in 0..entries.len() {
+        if is_standing_rule(entries[position].kind) == want_rules { kept.push(entries[position].clone()) }
+    }
+
+    kept
+}
+
+fn is_standing_rule(kind: koko.memory.Kind) -> bool {
+    kind == .Preference || kind == .Decision
+}
+
+fn add_taking_turns(mut index: SessionIndex, newest: Vec<IndexEntry>, most_used: Vec<IndexEntry>) {
+    for position in 0..std.num.max(newest.len(), most_used.len()) {
+        if position < newest.len() { add_entry(mut index, newest[position]) }
+        if position < most_used.len() { add_entry(mut index, most_used[position]) }
+    }
+}
+
+fn add_entry(mut index: SessionIndex, entry: IndexEntry) {
+    let is_work = !is_standing_rule(entry.kind)
+    if index.listed_ids.contains(entry.id) || (is_work && index.work_count == MOST_WORK_LINES) { return }
+
+    let title = koko.mcp.plain_title(entry.title, entry.kind)
+    let listing = describe_listed_title(title)
+    if is_already_said(index.listed_titles, listing, entry.kind) { return }
+
+    let line = format_section_line(entry, title)
+    if measure_index(index) + heading_cost(index, entry.kind) + line.len() > index.budget_in_bytes { return }
+
+    let _ = index.listed_ids.insert(entry.id)
+    index.listed_titles.push(move listing)
+    push_line(mut index, entry.kind, line)
+}
+
+fn push_line(mut index: SessionIndex, kind: koko.memory.Kind, line: str) {
+    match kind {
+        .Preference => index.preferences.push(line)
+        .Decision => index.decisions.push(line)
+        .Fix | .Goal => {
+            index.work.push(line)
+            index.work_count += 1
+        }
+    }
+}
+
+fn measure_index(index: SessionIndex) -> u64 {
+    INDEX_HEADER.len() + measure_section(PREFERENCES_HEADING, index.preferences) + measure_section(DECISIONS_HEADING, index.decisions) + measure_section(WORK_HEADING, index.work)
+}
+
+fn measure_section(heading: str, lines: str) -> u64 {
+    if lines.is_empty() { return 0 }
+
+    heading.len() + lines.len()
+}
+
+fn heading_cost(index: SessionIndex, kind: koko.memory.Kind) -> u64 {
+    match kind {
+        .Preference => if index.preferences.is_empty() { PREFERENCES_HEADING.len() } else { 0 }
+        .Decision => if index.decisions.is_empty() { DECISIONS_HEADING.len() } else { 0 }
+        .Fix | .Goal => if index.work.is_empty() { WORK_HEADING.len() } else { 0 }
+    }
+}
+
+fn render_session_index(index: SessionIndex) -> str {
+    let text = ""
+    add_section(mut text, PREFERENCES_HEADING, index.preferences)
+    add_section(mut text, DECISIONS_HEADING, index.decisions)
+    add_section(mut text, WORK_HEADING, index.work)
+    if text.is_empty() { return "" }
+
+    "$INDEX_HEADER$text"
+}
+
+fn add_section(mut text: str, heading: str, lines: str) {
+    if lines.is_empty() { return }
+
+    text.push(heading)
+    text.push(lines)
+}

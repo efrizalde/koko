@@ -79,6 +79,8 @@ test("every pack manifest entry is complete and pinned", () => {
   assert.equal(formatPackSize(512), "512 B");
   assert.equal(formatPackSize(2048), "2 KB");
   assert.equal(formatPackSize(2534237), "2.4 MB");
+  assert.equal(formatPackSize(1023 * 1024), "1023 KB");
+  assert.equal(formatPackSize(1024 * 1024 - 1), "1.0 MB");
 });
 
 test("bundled SVG artwork hashes match the manifest", () => {

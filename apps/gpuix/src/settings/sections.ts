@@ -57,6 +57,7 @@ export const SETTINGS_SECTIONS = [
   section('keyboard-shortcuts', 'keyboard', 'Shortcuts', 'keyboard shortcuts keybindings hotkeys record rebind unassign reset chord quote selection save selection side chat toggle read unread unassigned next tab previous tab rename next area previous area focus'),
   section('keyboard-builtins', 'keyboard', 'Built-in shortcuts', 'keyboard shortcuts reference cheatsheet built-in fixed chords'),
   // Memory
+  section('memory-project', 'memory', 'Project memory', 'experimental beta learn agents project rules decisions fixes shared remember'),
   section('memory-scope', 'memory', 'Whose memories', 'pals about you saved memories remember forget scope pal memory'),
   section('memory-entries', 'memory', 'Saved memories', 'search edit delete memory entries preferences projects references feedback'),
   // Agent providers
@@ -219,6 +220,7 @@ export const SETTINGS_CONTROLS: readonly SettingsControlEntry[] = [
   control('setup-again', 'about', 'about-app', 'Setup Again', 'onboarding welcome walkthrough restart setup first run'),
   control('clean-on-settle', 'projects', 'project-settle', 'Clean build output when it settles', 'clean build output settle settled target node_modules folders disk space'),
   control('prewarm-new-chats', 'background', 'background', 'Prewarm new chats', 'prewarm first turn draft warm start session composing faster send'),
+  control('project-memory-enabled', 'memory', 'memory-project', 'Remember what agents learn', 'experimental beta project memory shared agents rules decisions fixes'),
   control('browser-enabled', 'browser', 'browser-access', 'Let agents use a browser', 'web browsing open pages click type'),
   control('browser-install', 'browser', 'browser-access', 'Browser', 'chrome for testing headless download install version'),
   control('browser-asks', 'browser', 'browser-access', 'When agents ask first', 'browser permission approve sign in payment'),

@@ -1,0 +1,44 @@
+namespace koko.capture
+
+fn parse_cursor(event_name: str, payload: str) -> koko.memory.Event {
+    parse_hook(.Cursor, event_name, payload, "/code/shop", 1700000000)
+}
+
+test "a cursor shell result is read from its encoded output" {
+    let payload = r#"{"conversation_id":"c1","tool_name":"Shell","tool_input":{"command":"npm test"},"tool_output":"{\"exitCode\":1,\"stdout\":\"2 tests failed\"}","cwd":"/code/shop"}"#
+    let event = parse_cursor("postToolUse", payload)
+
+    assert event.kind == .FailedCommand
+    assert event.body == "npm test\n2 tests failed"
+    assert event.session_id == "c1"
+}
+
+test "a cursor tool failure keeps its error message" {
+    let payload = r#"{"tool_name":"Shell","tool_input":{"command":"npm test"},"error_message":"Command timed out after 30s","failure_type":"timeout"}"#
+    let event = parse_cursor("postToolUseFailure", payload)
+
+    assert event.kind == .FailedCommand
+    assert event.body == "npm test\nCommand timed out after 30s"
+}
+
+test "a cursor file edit keeps only the path" {
+    let event = parse_cursor("afterFileEdit", r#"{"file_path":"/code/shop/src/cart.ts","edits":[{"old_string":"a","new_string":"b"}]}"#)
+
+    assert event.kind == .FileChange
+    assert event.body == "/code/shop/src/cart.ts"
+}
+
+test "a cursor prompt and answer keep their text" {
+    let prompt = parse_cursor("beforeSubmitPrompt", r#"{"prompt":"Add a cart","attachments":[]}"#)
+    let answer = parse_cursor("afterAgentResponse", r#"{"text":"Done."}"#)
+
+    assert prompt.kind == .Prompt
+    assert prompt.body == "Add a cart"
+    assert answer.kind == .Answer
+    assert answer.body == "Done."
+}
+
+test "the cursor workspace root stands in for a missing working directory" {
+    assert read_working_directory(r#"{"workspace_roots":["/code/shop"]}"#) == "/code/shop"
+    assert read_working_directory(r#"{"cwd":"/code/shop/api","workspace_roots":["/code/shop"]}"#) == "/code/shop/api"
+}

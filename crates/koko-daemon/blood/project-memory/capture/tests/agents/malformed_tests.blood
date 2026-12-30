@@ -1,0 +1,26 @@
+namespace koko.capture
+
+fn malformed_payloads() -> Vec<str> {
+    ["", "not json", "[1,2]", "{\"prompt\":", "{\"workspace_roots\":[", "{\"tool_output\":\"{broken\"}", "{\"tool_response\":{\"content\":[7,{\"text\":", "{\"tool_input\":7,\"error\":[1],\"tool_response\":{\"llmContent\":9}}"]
+}
+
+test "a malformed payload never fails for any agent" {
+    let agents: Vec<koko.memory.Agent> = [.ClaudeCode, .Codex, .Cursor, .Gemini, .Opencode]
+    let event_names: Vec<str> = ["UserPromptSubmit", "PostToolUse", "postToolUse", "AfterTool", "execute.after"]
+
+    for agent in agents {
+        for event_name in event_names {
+            for payload in malformed_payloads() {
+                assert parse_hook(agent, event_name, payload, "/code/shop", 1700000000).session_id == ""
+            }
+        }
+    }
+}
+
+test "a secret in any agent payload is redacted" {
+    let value = "abcdef123456"
+    let payload = "{\"tool_name\":\"Shell\",\"tool_input\":{\"command\":\"export API_KEY=$value\"}}"
+    let event = parse_hook(.Cursor, "postToolUse", payload, "/code/shop", 1700000000)
+
+    assert event.body == "export API_KEY=[redacted]"
+}

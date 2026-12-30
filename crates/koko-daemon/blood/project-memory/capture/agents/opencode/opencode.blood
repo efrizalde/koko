@@ -1,0 +1,18 @@
+namespace koko.capture
+
+fn classify_opencode_step(event_name: str) -> HookStep {
+    if event_name == "session.created" { return .SessionStart }
+    if event_name == "prompt" { return .Prompt }
+    if event_name == "session.execution.succeeded" { return .Answer }
+    if event_name == "execute.after" { return .ToolUse }
+
+    .Unknown
+}
+
+fn classify_opencode_tool(tool_name: str) -> ToolClass {
+    if tool_name == "shell" { return .Shell }
+    if tool_name == "edit" || tool_name == "write" { return .FileChange }
+    if tool_name == "patch" { return .Patch }
+
+    .Other
+}

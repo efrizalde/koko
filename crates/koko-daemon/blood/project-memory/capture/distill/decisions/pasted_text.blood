@@ -1,0 +1,32 @@
+namespace koko.capture
+
+// quotes, code blocks and pasted material are not the user speaking
+fn remove_pasted_text(prompt: str) -> str {
+    let kept: Vec<str> = []
+    let is_in_block = false
+
+    for line in prompt.split("\n") {
+        let trimmed: str = line.trim().clone()
+        if trimmed.starts_with("</pasted_content") {
+            is_in_block = false
+            continue
+        }
+        if trimmed.starts_with("<pasted_content") { is_in_block = true }
+        if trimmed.starts_with("```") {
+            is_in_block = !is_in_block
+            continue
+        }
+        if is_in_block || trimmed.starts_with(">") { continue }
+        kept.push(trimmed.clone())
+        if introduces_quotation(trimmed) { break }
+    }
+
+    std.text.join(kept, "\n")
+}
+
+fn introduces_quotation(line: str) -> bool {
+    let lowered = std.text.lower(line)
+    let sources: Vec<str> = ["message", "email", "said", "says", "wrote", "readme", "log", "mensaje", "correo", "dice", "dijo", "pesan", "katanya", "bilang"]
+
+    lowered.ends_with(":") && contains_any(lowered, sources)
+}

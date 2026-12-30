@@ -1,0 +1,52 @@
+namespace koko.memory
+
+// "vitest instead of jest" outdates the rule that says to use jest
+fn drops_what_it_used(old: Draft, new: Draft) -> bool {
+    let old_words = split_words(std.text.lower(old.title))
+
+    for name in list_dropped_names(std.text.lower("${new.title}\n${new.body}")) {
+        if asks_to_use(old_words, name) { return true }
+    }
+
+    false
+}
+
+// not proof enough to hide the old rule, enough to ask about it
+fn drops_a_word_of(old: Draft, new: Draft) -> bool {
+    let old_words = split_words(std.text.lower(old.title))
+
+    for name in list_dropped_names(std.text.lower("${new.title}\n${new.body}")) {
+        if old_words.contains(name) { return true }
+    }
+
+    false
+}
+
+fn list_dropped_names(text: str) -> Vec<str> {
+    let markers: Vec<str> = ["instead of ", "moved from ", "switched from ", "en vez de ", "en lugar de ", "daripada ", "ketimbang ", "pindah dari "]
+    let names: Vec<str> = []
+
+    for marker in markers {
+        let parts = text.split(marker)
+        for index in 1..parts.len() {
+            let name = split_words(parts[index]).get_cloned(0).unwrap_or("")
+            if name.len() >= 2 && !filler_words().contains(name) { names.push(move name) }
+        }
+    }
+
+    if read_move(text) is .Some(found) { names.push(found.origin.clone()) }
+
+    names
+}
+
+fn asks_to_use(words: Vec<str>, name: str) -> bool {
+    let verbs: Vec<str> = ["use", "uses", "using", "usa", "usar", "pakai", "pake", "gunakan"]
+    let negations: Vec<str> = ["never", "not", "no", "nunca", "jangan", "bukan"]
+
+    for position in 1..words.len() {
+        if words[position] != name || !verbs.contains(words[position - 1]) { continue }
+        if position < 2 || !negations.contains(words[position - 2]) { return true }
+    }
+
+    false
+}

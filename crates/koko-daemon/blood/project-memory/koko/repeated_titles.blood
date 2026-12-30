@@ -1,0 +1,58 @@
+namespace koko.rules
+
+// shorter titles that only share their opening may still say opposite things
+const SHORTEST_SHARED_OPENING_IN_BYTES: u64 = 40
+const FEWEST_TELLING_TERMS_IN_A_GOAL: u64 = 2
+
+// words of a request that only mean something inside its own session
+const FILLER_WORDS: str = "yes ok okay sure go ahead continue please now next again same thing other one it fix do done make run try also too let keep great thanks all sí dale ahora seguí sigue continuá hacé hacelo mismo otro bien listo hecho gracias entendido oke lanjut lanjutkan gas sip mantap kerjain kerjakan lakukan sekarang semua coba tolong beres betul"
+
+struct ListedTitle {
+    terms: Vec<str>
+    wording: str
+}
+
+fn describe_listed_title(title: str) -> ListedTitle {
+    let terms = koko.search.split_terms(koko.memory.drop_unverified_prefix(title))
+    let wording = std.text.join(terms, " ")
+
+    ListedTitle { terms: terms, wording: wording }
+}
+
+fn is_already_said(listed: Vec<ListedTitle>, title: ListedTitle, kind: koko.memory.Kind) -> bool {
+    if kind == .Goal && !tells_something(title) { return true }
+
+    for position in 0..listed.len() {
+        if is_near_identical(listed[position].wording, title.wording) { return true }
+        if kind == .Goal && has_every_term(listed[position].terms, title.terms) { return true }
+    }
+
+    false
+}
+
+// word order is kept, "use A instead of B" must not hide "use B instead of A"
+fn is_near_identical(left: str, right: str) -> bool {
+    if left == right { return true }
+    if std.num.min(left.len(), right.len()) < SHORTEST_SHARED_OPENING_IN_BYTES { return false }
+
+    left.starts_with("$right ") || right.starts_with("$left ")
+}
+
+fn tells_something(title: ListedTitle) -> bool {
+    let filler = koko.search.split_terms(FILLER_WORDS)
+    let telling: u64 = 0
+
+    for term in title.terms {
+        if !filler.contains(term) { telling += 1 }
+    }
+
+    telling >= FEWEST_TELLING_TERMS_IN_A_GOAL
+}
+
+fn has_every_term(terms: Vec<str>, wanted: Vec<str>) -> bool {
+    for term in wanted {
+        if !terms.contains(term) { return false }
+    }
+
+    true
+}

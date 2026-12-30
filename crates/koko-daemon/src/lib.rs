@@ -68,6 +68,7 @@ mod previews;
 mod problem;
 mod project_icon;
 mod project_map;
+mod project_memory;
 mod provider_accounts;
 mod provider_assets;
 mod quota_forecast;

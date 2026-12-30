@@ -34,9 +34,14 @@ export function accountMenuRows(
       // Same identity under two instances: one row, keeping the thread's
       // instance when it is one of them.
       const at = seen.get(key)!;
-      if (instance === currentInstance && rows[at].instance !== currentInstance) {
-        rows[at] = rowFor(instance, account, ran);
-      }
+      const candidate = rowFor(instance, account, ran);
+      // A signed-in copy beats a signed-out one, so the identity stays
+      // choosable; between copies alike in that, the thread's instance wins.
+      const replace =
+        candidate.disabled !== rows[at].disabled
+          ? !candidate.disabled
+          : instance === currentInstance && rows[at].instance !== currentInstance;
+      if (replace) rows[at] = candidate;
       continue;
     }
     if (key) seen.set(key, rows.length);

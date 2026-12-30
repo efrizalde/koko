@@ -1,0 +1,68 @@
+namespace koko.capture
+
+const FIX_ANSWER_LIMIT_IN_BYTES: u64 = 2000
+
+fn collect_fixes(events: Vec<koko.memory.Event>, mut drafts: Vec<koko.memory.Draft>) {
+    let seen_commands: Vec<str> = []
+
+    for index in 0..events.len() {
+        if events[index].kind != .FailedCommand { continue }
+
+        let .Some(command) = find_culprit(events[index].body) else { continue }
+        if seen_commands.contains(command) { continue }
+        let .Some(passed_at) = find_passing_run(events, index + 1, command) else { continue }
+        let files = list_files_changed(events, index, passed_at)
+        if files.is_empty() { continue }
+
+        seen_commands.push(command.clone())
+        add_fix(events, index, passed_at, command, files, mut drafts)
+    }
+}
+
+// the exit status of a chain comes from the last command that did real work
+fn find_culprit(body: str) -> Option<str> {
+    let segments = list_command_segments(body.split("\n").get_cloned(0).unwrap_or(""))
+    if segments.is_empty() { return .None }
+
+    segments.get_cloned(segments.len() - 1)
+}
+
+fn find_passing_run(events: Vec<koko.memory.Event>, start: u64, command: str) -> Option<u64> {
+    for index in start..events.len() {
+        if events[index].kind == .Command && list_command_segments(events[index].body).contains(command) { return .Some(index) }
+    }
+
+    .None
+}
+
+fn add_fix(events: Vec<koko.memory.Event>, failed_at: u64, passed_at: u64, command: str, files: Vec<str>, mut drafts: Vec<koko.memory.Draft>) {
+    let error_lines = pick_error_lines(events[failed_at].body)
+    let subject: str = "$command: ${error_lines.get_cloned(0).unwrap_or("")}"
+    let answer = find_next_answer(events, passed_at)
+    let parts: Vec<str> = ["command: $command"]
+    for line in error_lines {
+        parts.push(line.clone())
+    }
+    parts.push("done: ${cut_to_bytes(answer, FIX_ANSWER_LIMIT_IN_BYTES)}")
+    parts.push(files_line(files))
+
+    push_draft(mut drafts, build_draft(.Fix, summarize_title("fix: ", subject), std.text.join(parts, "\n"), events[failed_at]))
+}
+
+fn list_files_changed(events: Vec<koko.memory.Event>, start: u64, end: u64) -> Vec<str> {
+    let files: Vec<str> = []
+
+    for index in start..end {
+        if events[index].kind == .FileChange { add_unique(mut files, relative_path(events[index])) }
+    }
+
+    files
+}
+
+fn find_next_answer(events: Vec<koko.memory.Event>, start: u64) -> str {
+    for index in start..events.len() {
+        if events[index].kind == .Answer { return events[index].body.clone() }
+    }
+
+    ""
+}

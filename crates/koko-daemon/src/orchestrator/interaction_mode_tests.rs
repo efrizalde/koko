@@ -445,6 +445,9 @@ fn plan_app_tools_are_an_explicit_read_only_allowlist() {
     ] {
         assert!(plan_app_tool_allowed(tool, &plain), "{tool} is read-only inspection or a question");
     }
+    for (action, allowed) in [("search", true), ("read", true), ("save", false)] {
+        assert_eq!(plan_app_tool_allowed("koko_project_memory", &serde_json::json!({ "action": action })), allowed);
+    }
     for op in ["status", "log", "diff", "branches"] {
         assert!(plan_app_tool_allowed("koko_git", &serde_json::json!({ "op": op })), "koko_git {op} only reads");
     }
@@ -474,6 +477,8 @@ fn plan_app_tools_are_an_explicit_read_only_allowlist() {
         "koko_request_secret",
         "koko_run_in_terminal",
         "koko_schedule_propose",
+        "koko_schedule_pause",
+        "koko_schedule_delete",
         "koko_task_claim",
         "koko_task_create",
         "koko_task_update",

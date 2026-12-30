@@ -69,6 +69,10 @@ time = { version = "=0.3.55", default-features = false, features = ["std"] }
 flate2 = "=1.1.10"
 # Buffers for permessage-deflate on the client socket (`ws_deflate.rs`); already in the tree through tokio and hyper.
 bytes = "=1.12.1"
+# Runs the memory rules of `project_memory` (WebAssembly, `blood/project-memory/`): a small interpreter with no JIT, so
+# one checked-in file works on every platform Koko ships. `portable-dispatch` is the loop that never grows the native
+# stack; the faster default leans on the compiler turning calls into jumps, and a miss would abort the daemon.
+wasmi = { version = "=2.0.6", default-features = false, features = ["std", "validate", "portable-dispatch"] }
 # Schedules (#297): IANA time zones and DST-aware wall-clock math, reading the system tz database (bundled on
 # Windows). Already in the lock through serde_with; the 5-field cron parser on top of it is in `schedules/cron.rs`.
 jiff = "=0.2.35"

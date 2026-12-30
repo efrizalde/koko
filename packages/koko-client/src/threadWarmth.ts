@@ -73,7 +73,13 @@ export function createPrefetchQueue(options: PrefetchQueueOptions): PrefetchQueu
             if (!stale.has(id)) done.add(id);
             else if (again.has(id)) queue = [id, ...queue.filter((queued) => queued !== id)].slice(0, limit);
           },
-          () => {},
+          () => {
+            // A failed stale fetch still owes the one more fetch a want
+            // during it asked for; the finally below clears the marks, so
+            // that retry cannot loop. A plain failure waits for a later want.
+            if (!disposed && stale.has(id) && again.has(id))
+              queue = [id, ...queue.filter((queued) => queued !== id)].slice(0, limit);
+          },
         )
         .finally(() => {
           inFlight.delete(id);

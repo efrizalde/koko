@@ -28,6 +28,7 @@ mod pal_group_conversations;
 mod pal_learning;
 mod pal_transfer;
 mod pals;
+mod project_memory;
 mod screen;
 mod thread_history;
 

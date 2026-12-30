@@ -1,0 +1,41 @@
+namespace koko.search
+
+test "words are lowercased and split on punctuation" {
+    assert split_terms("Port, exposed: 5433!") == ["port", "expos", "5433"]
+}
+
+test "english and spanish stop words are dropped" {
+    assert split_terms("why did we pick the port") == ["pick", "port"]
+    assert split_terms("¿Por qué no usamos el puerto?") == ["no", "usamo", "puerto"]
+}
+
+test "a file path is kept whole and split into its parts" {
+    assert split_terms("see packages/db/schema.ts.") == ["see", "packages/db/schema.ts", "packag", "db", "schema", "ts"]
+}
+
+test "an identifier is kept whole and split into its parts" {
+    assert split_terms("cart_items useCount") == ["cart_items", "cart", "item", "usecount", "use", "count"]
+}
+
+test "only safe plural endings are removed" {
+    assert split_terms("cents class status analysis bus") == ["cent", "class", "status", "analysis", "bus"]
+}
+
+test "forms of the same word share a stem" {
+    assert split_terms("migrate migration migrations") == ["migrat", "migrat", "migrat"]
+    assert split_terms("sends sending seed") == ["send", "send", "seed"]
+}
+
+test "accents and emoji never split a character" {
+    assert split_terms("Migración 🚀 rápida ÑANDÚ") == ["migración", "rápida", "ñandú"]
+    assert split_terms("🚀🚀 -- ..") == []
+}
+
+test "a match expression quotes distinct terms as prefixes" {
+    assert build_match_expression("Which port? PORT db schema.ts") == "\"port\"* OR \"db\" OR \"schema.ts\"* OR \"schema\"* OR \"ts\""
+}
+
+test "a query of only stop words and symbols has no match expression" {
+    assert build_match_expression("why is it \"that\" * ()") == ""
+    assert build_match_expression("") == ""
+}

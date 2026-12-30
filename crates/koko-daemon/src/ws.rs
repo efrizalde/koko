@@ -1165,6 +1165,7 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal, route:
     let pals_allowed = ctx.principal.has(Scope::OrchestrationRead) && ctx.principal.allows_project(koko_protocol::FREE_CHAT_PROJECT_ID);
     let mut pals_changed = pals_allowed.then(|| state.orchestrator.pals().subscribe());
     let mut memory_changed = pals_allowed.then(|| state.orchestrator.pals().memory().subscribe());
+    let mut project_memory_changed = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.project_memory().subscribe());
     let mut pal_groups_changed = pals_allowed.then(|| state.orchestrator.pals().groups().subscribe());
     let mut pal_channels_changed = pals_allowed.then(|| state.orchestrator.pals().channels().subscribe());
     let mut usage = ctx.principal.has(Scope::OrchestrationRead).then(|| state.orchestrator.usage().subscribe());
@@ -1462,6 +1463,25 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal, route:
                         tracing::warn!(conn = %ctx.id, lagged = n, "client missed memory changes");
                     }
                     Err(_) => memory_changed = None,
+                }
+            }
+            changed = async {
+                match project_memory_changed.as_mut() {
+                    Some(memory) => memory.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match changed {
+                    Ok(changed) => {
+                        let allowed = matches!(changed.scope, koko_protocol::MemoryScope::Project { project_id } if ctx.principal.allows_project(project_id));
+                        if allowed {
+                            let _ = ctx.out.notify(koko_protocol::MEMORY_CHANGED_NOTIFICATION, changed).await;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        tracing::warn!(conn = %ctx.id, lagged = n, "client missed project memory changes");
+                    }
+                    Err(_) => project_memory_changed = None,
                 }
             }
             schedule = async {

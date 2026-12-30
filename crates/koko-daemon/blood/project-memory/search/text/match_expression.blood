@@ -1,0 +1,33 @@
+namespace koko.search
+
+// prefix queries let a term without its plural "s" still match the stored word
+const SHORTEST_PREFIX_IN_BYTES: u64 = 3
+
+pub fn build_match_expression(query: str) -> str {
+    let expression = ""
+
+    for term in distinct_terms(query) {
+        if !expression.is_empty() { expression.push(" OR ") }
+        expression.push(quote_term(term))
+    }
+
+    expression
+}
+
+pub fn distinct_terms(text: str) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let terms: Vec<str> = []
+
+    for term in split_terms(text) {
+        if seen.insert(term.clone()) { terms.push(term.clone()) }
+    }
+
+    terms
+}
+
+// terms hold only letters, digits and connectors, so they never contain a quote
+fn quote_term(term: str) -> str {
+    if term.len() < SHORTEST_PREFIX_IN_BYTES { return "\"$term\"" }
+
+    "\"$term\"*"
+}

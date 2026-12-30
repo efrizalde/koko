@@ -39,7 +39,7 @@ function VerdictGlyph({ a }: { a: PrAssessment }) {
   if (a.tone === 'conflict') return <Icon source={G.conflict} size={16} color={color} />
   if (a.tone === 'blocked') return <Icon source={a.severity === 'danger' ? G.xCircle : G.alert} size={16} color={color} />
   if (a.tone === 'draft') return <Icon source={G.draft} size={16} color={color} />
-  if (a.tone === 'merged') return <Icon source={G.merge} size={16} color={t.link} />
+  if (a.tone === 'merged') return <Icon source={G.merge} size={16} color={t.prMerged} />
   if (a.tone === 'closed') return <Icon source={G.xCircle} size={16} color={color} />
   if (a.tone === 'waiting' && a.severity === 'info') return <Icon source={G.auto} size={16} color={color} />
   if (a.tone === 'waiting') return <WorkingGlyph size={16} color={color} />

@@ -64,7 +64,7 @@ const stateGlyph = (state: string) => state === 'MERGED' ? ICONS.merge : N.pullR
 function LinkedPull({ pull, project, repo, issue }: { pull: IssueLinkedPull; project: Project; repo?: string; issue: Issue }) {
   const t = useTheme()
   const ours = githubPull(pull.url)?.remote === githubRepo(issue.url)
-  const color = pull.state === 'MERGED' ? t.link : pull.state === 'OPEN' ? t.green : t.textSecondary
+  const color = pull.state === 'MERGED' ? t.prMerged : pull.state === 'OPEN' ? t.green : t.textSecondary
   const open = () => { if (ours) openPullTab({ projectId: project.id, number: pull.number, title: pull.title, ...(repo ? { repo } : {}) }); else openUrl(pull.url) }
   return <div testId={`issue-pull-${pull.number}`} role="link" tabIndex={0} aria-label={`Pull request #${pull.number} ${pull.title}, ${pull.state.toLowerCase()}`} onClick={open} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') open() }}
     style={{ ...row, gap: 6, minWidth: 0, minHeight: 26, marginLeft: -6, marginRight: -6, paddingLeft: 6, paddingRight: 6, borderRadius: 7, cursor: 'pointer', hover: { backgroundColor: t.hover } }}>

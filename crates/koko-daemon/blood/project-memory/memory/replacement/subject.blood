@@ -1,0 +1,53 @@
+namespace koko.memory
+
+fn filler_words() -> Vec<str> {
+    ["preference", "decision", "fix", "goal", "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in", "is", "it", "of", "on", "or", "our", "that", "the", "to", "we", "with", "use", "used", "uses", "using", "always", "never", "not", "no", "now", "was", "de", "del", "el", "en", "la", "las", "los", "que", "un", "una", "y", "al", "con", "es", "para", "se", "son", "usa", "usan", "usamos", "usar", "va", "pakai", "pake", "gunakan", "yang", "dan", "di", "ke", "dari", "untuk", "buat", "ini", "itu", "dengan", "aja", "saja", "kita", "selalu", "jangan", "bukan", "tetap", "akan"]
+}
+
+fn subject_terms(title: str) -> Vec<str> {
+    let filler = filler_words()
+    let terms: Vec<str> = []
+
+    for word in split_words(std.text.lower(title)) {
+        let term = singular_form(move word.clone())
+        if term.len() < 2 || filler.contains(term) || terms.contains(term) { continue }
+        terms.push(move term)
+    }
+
+    terms
+}
+
+fn split_words(text: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let start: u64 = 0
+
+    for position in 0..=text.len() {
+        if position < text.len() && is_word_byte(text.byte(position)) { continue }
+        if position > start {
+            let word: str = text[start..position].clone()
+            words.push(word)
+        }
+        start = position + 1
+    }
+
+    words
+}
+
+fn is_word_byte(byte: u8) -> bool {
+    std.text.is_ascii_lower(byte) || (byte >= '0' && byte <= '9') || byte >= 0x80
+}
+
+fn singular_form(move word: str) -> str {
+    if word.len() <= 3 || !word.ends_with("s") || word.ends_with("ss") { return word }
+
+    word[0..word.len() - 1].clone()
+}
+
+fn is_number(term: str) -> bool {
+    for position in 0..term.len() {
+        let byte = term.byte(position)
+        if byte < '0' || byte > '9' { return false }
+    }
+
+    true
+}

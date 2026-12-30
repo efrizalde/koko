@@ -3172,7 +3172,10 @@ export function ComposerView(input: ComposerViewProps) {
                     editor.current = el
                   }}
                   interceptKeys={COMPOSER_KEYS}
-                  onKeyUp={previewSteer && process.platform === 'linux' ? e => setSteerHeld(isPrimaryNotAltGr(e.modifiers)) : undefined}
+                  onKeyUp={(e) => {
+                    if (previewSteer && process.platform === 'linux') setSteerHeld(isPrimaryNotAltGr(e.modifiers))
+                    if (e.key && (e.key.length > 1 || e.modifiers?.cmd || e.modifiers?.ctrl || e.modifiers?.alt)) readSelection()
+                  }}
                   testId="composer"
                   autoFocus={!pane.frozen && getFocusedPaneId() === pane.id}
                   onFocus={() => { if (!pane.frozen) focusPane(pane.id) }}
@@ -3237,7 +3240,7 @@ export function ComposerView(input: ComposerViewProps) {
                       pastePending.current = true
                     }
                     // Native navigation is applied after the key notification.
-                    if (['left', 'right', 'up', 'down', 'home', 'end'].includes(e.key ?? '')) setTimeout(readSelection, 32)
+                    if (['left', 'right', 'up', 'down', 'home', 'end', 'pageup', 'pagedown'].includes(e.key ?? '')) setTimeout(readSelection, 32)
                     // Marked IME input bypasses native interception. Do not turn
                     // its ordinary key notification into a completion or send.
                     if (['up', 'down', 'enter', 'tab', 'escape'].includes(e.key ?? '') && (e as typeof e & { requestId?: number }).requestId == null) return

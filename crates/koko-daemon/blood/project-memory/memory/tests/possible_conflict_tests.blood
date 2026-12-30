@@ -1,0 +1,38 @@
+namespace koko.memory
+
+fn rule(title: str, body: str) -> Draft {
+    Draft { kind: .Decision, title: title.clone(), body: body.clone(), session_id: "s1", agent: .ClaudeCode }
+}
+
+test "a close subject with no shared word is offered for a second look" {
+    let old = rule("SendGrid sends transactional email", "Email goes through SendGrid.")
+    let new = rule("Order emails go out through Resend", "Resend delivers them.")
+
+    assert may_be_outdated(old, new, 0.4)
+    assert !may_be_outdated(old, new, 0.3)
+}
+
+test "a text that announces a change is offered at a lower similarity" {
+    let old = rule("CI runs on CircleCI", "Pipelines live there.")
+    let new = rule("Actions builds every push", "We moved the pipelines.")
+
+    assert may_be_outdated(old, new, 0.2)
+    assert !may_be_outdated(old, new, 0.19)
+    assert !may_be_outdated(old, rule("Actions builds every push", "Know the pipelines."), 0.3)
+}
+
+test "shared words count only when the meaning is near as well" {
+    let old = rule("use Redis for the cache", "it is fast")
+    let new = rule("Redis keeps the cache warm", "it is quick")
+
+    assert may_be_outdated(old, new, 0.25)
+    assert !may_be_outdated(old, new, 0.24)
+}
+
+test "another purpose, another item or another kind is never offered" {
+    assert !may_be_outdated(rule("use Redis for the cache", ""), rule("use Redis for the rate limiter", ""), 0.34)
+    assert !may_be_outdated(rule("phase 1 is done", ""), rule("phase 2 has started", ""), 0.9)
+
+    let fix = Draft { kind: .Fix, title: "cache broke", body: "", session_id: "s1", agent: .ClaudeCode }
+    assert !may_be_outdated(fix, rule("cache broke", ""), 0.9)
+}

@@ -224,6 +224,7 @@ function build(variant: ThemeVariant, scope: WindowScope = 'none', contrast = fa
     popover,
     link: v('--color-text-accent'),
     accentBlue: v('--color-accent-blue'),
+    prMerged: variant === 'dark' ? '#C099FF' : '#7137BC',
     green: v('--color-accent-green'),
     red: v('--color-accent-red'),
     warning: v('--warning'),

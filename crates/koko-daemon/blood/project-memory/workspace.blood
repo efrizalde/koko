@@ -1,0 +1,4 @@
+Workspace {
+    members: ["memory", "capture", "search", "mcp", "koko"]
+    toolchain: "0.0.23"
+}

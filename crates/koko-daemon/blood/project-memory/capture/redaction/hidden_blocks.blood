@@ -1,0 +1,51 @@
+namespace koko.capture
+
+fn remove_hidden_blocks(text: str) -> str {
+    remove_private_keys(remove_private_blocks(text))
+}
+
+fn remove_private_blocks(text: str) -> str {
+    if !text.contains("<private>") { return text.clone() }
+
+    let parts = text.split("<private>")
+    let visible: str = ""
+    for index in 0..parts.len() {
+        if index == 0 { visible.push(parts[index]) }
+        if index > 0 { visible.push(text_after(parts[index], "</private>")) }
+    }
+
+    visible
+}
+
+fn remove_private_keys(text: str) -> str {
+    if !text.contains("PRIVATE KEY") { return text.clone() }
+
+    let parts = text.split("-----BEGIN ")
+    let visible: str = ""
+    for index in 0..parts.len() {
+        if index == 0 { visible.push(parts[index]) }
+        if index > 0 { visible.push(hide_private_key(parts[index])) }
+    }
+
+    visible
+}
+
+fn hide_private_key(part: str) -> str {
+    let header = part.split("-----").get_cloned(0).unwrap_or("")
+    if !header.contains("PRIVATE KEY") {
+        let kept: str = "-----BEGIN $part"
+        return kept
+    }
+
+    let after_end = text_after(part, "-----END ")
+    let remainder = text_after(after_end, "-----")
+    let hidden: str = "$REDACTED$remainder"
+
+    hidden
+}
+
+fn text_after(text: str, marker: str) -> str {
+    let found = text.find(marker) catch { NotFound { .. } => { return "" } }
+
+    text[found + marker.len()..text.len()].clone()
+}

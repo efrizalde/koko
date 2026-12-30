@@ -1,0 +1,11 @@
+namespace koko.memory
+
+// two months covers a holiday or a paused feature, a memory wanted later is still searched
+pub const DAYS_AN_UNUSED_AUTOMATIC_MEMORY_STAYS: i64 = 60
+const SECONDS_PER_DAY: i64 = 86400
+
+pub fn is_archived(is_automatic: bool, use_count: u64, created_at_in_seconds: i64, newest_time: i64) -> bool {
+    let oldest_kept = newest_time - DAYS_AN_UNUSED_AUTOMATIC_MEMORY_STAYS * SECONDS_PER_DAY
+
+    is_automatic && use_count == 0 && created_at_in_seconds < oldest_kept
+}

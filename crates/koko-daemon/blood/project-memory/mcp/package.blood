@@ -1,0 +1,6 @@
+Package {
+    name: "koko.mcp"
+    src: "."
+    caps: []
+    deps: [Dep { name: "koko.memory", caps: [] }, Dep { name: "koko.search", caps: [] }]
+}

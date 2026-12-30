@@ -15,6 +15,9 @@ test("token counts read as 142k, 1M and 1.5M", () => {
   assert.equal(formatTokens(200_000), "200k")
   assert.equal(formatTokens(1_000_000), "1M")
   assert.equal(formatTokens(1_500_000), "1.5M")
+  assert.equal(formatTokens(999_499), "999k")
+  assert.equal(formatTokens(999_500), "1M")
+  assert.equal(formatTokens(999_999), "1M")
   assert.equal(formatTokens(0), "0")
 })
 
@@ -55,6 +58,15 @@ test("a handoff splits at its headings, dropping the prompt's hints from the lab
   const loose = parseHandoff("Just prose.\n## Goals\nx")
   assert.equal(loose[0].label, "")
   assert.equal(loose[0].body, "Just prose.")
+})
+
+test("a heading inside a fenced code block stays code, not a section", () => {
+  const sections = parseHandoff("## Goals\nShip it.\n\n````md\n```\n## Not a section\n```\n````\n\n~~~text\n## Also code\n~~~\n\n## Next steps\n- Go\n")
+  assert.deepEqual(sections.map((s) => s.label), ["Goals", "Next steps"])
+  assert.equal(sections[0].body, "Ship it.\n\n````md\n```\n## Not a section\n```\n````\n\n~~~text\n## Also code\n~~~")
+  // An unclosed fence keeps the rest of the handoff in its section.
+  const unclosed = parseHandoff("## Goals\n```\n## Still code\n")
+  assert.deepEqual(unclosed.map((s) => s.label), ["Goals"])
 })
 
 test("saving needs a changed, non-blank handoff", () => {

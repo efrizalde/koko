@@ -3,6 +3,7 @@
 // What a Pal remembers (#248 §2): its own memory and About you (shared by every Pal), grouped as About you, Your
 // preferences, Projects and References, newest first. Search uses the daemon's memory search. A tap opens the entry to
 // read, edit or delete it. The list follows `memory.changed`, so a Pal's save shows up while it is open.
+// With `projectId` it lists what that project's agents learned instead (Settings, Memory).
 import { router, Stack, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshControl, ScrollView, View } from "react-native";
@@ -11,6 +12,7 @@ import { groupMemories, memoryChangeHits, memoryScope, plainSnippet, type Memory
 import type { MemoryEntrySummary, MemorySearchHit } from "../src/state/protocol";
 import { problemFor } from "../src/state/runtime";
 import type { ProblemModel } from "../src/state/problems";
+import { Badge } from "../src/ui/Badge";
 import { InsetGroup, ListRow, SectionHeader } from "../src/ui/List";
 import { Empty, ErrorBanner, T } from "../src/ui/primitives";
 import { SearchField } from "../src/ui/Search";
@@ -28,22 +30,23 @@ function dayLabel(at: string): string {
 }
 
 export default function PalMemory() {
-  const { palId } = useLocalSearchParams<{ palId?: string }>();
+  const { palId, projectId, name } = useLocalSearchParams<{ palId?: string; projectId?: string; name?: string }>();
   const pal = usePal(palId);
   const { colors } = useTheme();
-  const [key, setKey] = useState<MemoryScopeKey>("pal");
+  const [key, setKey] = useState<MemoryScopeKey>(projectId ? "project" : "pal");
   const [entries, setEntries] = useState<MemoryEntrySummary[] | null>(null);
   const [hits, setHits] = useState<MemorySearchHit[] | null>(null);
   const [query, setQuery] = useState("");
   const [error, setError] = useState<ProblemModel | "">("");
   const [refreshing, setRefreshing] = useState(false);
   const token = useRef(0);
-  const scopeId = `${key}:${palId ?? ""}`;
+  const ownerId = projectId ?? palId ?? "";
+  const scopeId = `${key}:${ownerId}`;
 
   const load = useCallback(async () => {
     const mine = ++token.current;
     try {
-      const list = await listMemory(memoryScope(key, palId ?? ""));
+      const list = await listMemory(memoryScope(key, ownerId));
       if (mine === token.current) {
         setEntries(list);
         setError("");
@@ -51,7 +54,7 @@ export default function PalMemory() {
     } catch (e) {
       if (mine === token.current) setError(problemFor(e, "load the memories"));
     }
-  }, [key, palId]);
+  }, [key, ownerId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -65,7 +68,7 @@ export default function PalMemory() {
   useEffect(
     () =>
       subscribeMemoryChanges((change) => {
-        if (memoryChangeHits(change, memoryScope(key, palId ?? ""))) void load();
+        if (memoryChangeHits(change, memoryScope(key, ownerId))) void load();
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [scopeId, load],
@@ -80,7 +83,7 @@ export default function PalMemory() {
     }
     let live = true;
     const handle = setTimeout(() => {
-      void searchMemory(memoryScope(key, palId ?? ""), text)
+      void searchMemory(memoryScope(key, ownerId), text)
         .then((found) => {
           if (live) setHits(found);
         })
@@ -93,16 +96,16 @@ export default function PalMemory() {
       clearTimeout(handle);
     };
     // `entries` re-runs the search after a change.
-  }, [query, key, palId, entries]);
+  }, [query, key, ownerId, entries]);
 
-  const open = (name: string) => router.push({ pathname: "/memory-entry", params: { scope: key, name, ...(palId ? { palId } : {}) } });
+  const open = (name: string) => router.push({ pathname: "/memory-entry", params: { scope: key, name, ...(palId ? { palId } : {}), ...(projectId ? { projectId } : {}) } });
   const memoryOff = key === "pal" && pal?.profile.capabilities?.memory === false;
   const groups = entries ? groupMemories(entries) : [];
   const palName = pal?.profile.name ?? "Pal";
 
   return (
     <>
-      <Stack.Screen options={{ title: "Memory", headerStyle: { backgroundColor: colors.grouped } }} />
+      <Stack.Screen options={{ title: projectId ? (name ?? "Project memory") : "Memory", headerStyle: { backgroundColor: colors.grouped } }} />
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
@@ -120,21 +123,26 @@ export default function PalMemory() {
           />
         }
       >
-        <Segmented
-          label="Whose memory"
-          options={[
-            { value: "pal", label: palName },
-            { value: "user", label: "About you" },
-          ]}
-          value={key}
-          onChange={(next) => {
-            setKey(next);
-            setQuery("");
-          }}
-        />
-        <T variant="footnote" tone="muted">
-          {key === "pal" ? `What ${palName} keeps for itself.` : "What every Pal knows about you."}
-        </T>
+        {projectId ? null : (
+          <Segmented
+            label="Whose memory"
+            options={[
+              { value: "pal", label: palName },
+              { value: "user", label: "About you" },
+            ]}
+            value={key}
+            onChange={(next) => {
+              setKey(next);
+              setQuery("");
+            }}
+          />
+        )}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          {key === "project" ? <Badge>Experimental</Badge> : null}
+          <T variant="footnote" tone="muted" style={{ flexShrink: 1 }}>
+            {key === "project" ? "Shared by every agent in this project." : key === "pal" ? `What ${palName} keeps for itself.` : "What every Pal knows about you."}
+          </T>
+        </View>
         {memoryOff ? (
           <T variant="footnote" tone="warning">
             Memory is off for this Pal. It keeps what is here but doesn't read or add to it.
@@ -185,7 +193,7 @@ export default function PalMemory() {
           <Empty
             icon="brain"
             title="Nothing remembered yet"
-            detail={key === "pal" ? `${palName} saves what matters as you talk. Say "remember that" to ask.` : "Pals save what they learn about you here."}
+            detail={key === "project" ? "Rules you give, decisions, fixes and finished work show up here as agents work." : key === "pal" ? `${palName} saves what matters as you talk. Say "remember that" to ask.` : "Pals save what they learn about you here."}
           />
         )}
       </ScrollView>

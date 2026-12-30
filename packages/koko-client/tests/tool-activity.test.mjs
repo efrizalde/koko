@@ -1035,3 +1035,11 @@ test("Antigravity swarm tools render clean verbs without raw fallback labels", (
     { verb: "Read", detail: "#backend", mono: false, kind: "read" },
   )
 })
+
+test("project memory calls say what they did", () => {
+  const memory = (input, complete = true) => toolLine(call("mcp__koko__koko_project_memory", input), complete)
+  assert.deepEqual(memory({ action: "search", query: "cart cache" }), { verb: "Searched project memory", detail: "cart cache", mono: false, kind: "other" })
+  assert.equal(memory({ action: "save", title: "Use Redis" }, false).verb, "Saving to project memory")
+  assert.equal(memory({ action: "read", id: 3 }).verb, "Read project memory")
+  assert.equal(memory({ action: "constructor" }).verb, "Read project memory")
+})

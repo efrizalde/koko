@@ -54,7 +54,9 @@ export function useMemoryEntries(scope: MemoryScope | null): MemoryListState & {
   return { ...(state.key === key ? state.value : EMPTY), reload: () => setNonce((n) => n + 1) }
 }
 
-/** The scopes Settings › Memory offers: About you first, then each Pal's. */
+const scopeOrder: Record<MemoryScope['kind'], number> = { user: 0, pal: 1, project: 2 }
+
+/** The scopes Settings › Memory offers: About you first, then each Pal's, then each project's. */
 export function useMemoryScopes(): { scopes: MemoryScopeInfo[]; loaded: boolean; unsupported: boolean } {
   const status = useApp((s) => s.status)
   const [state, setState] = useState<{ scopes: MemoryScopeInfo[]; loaded: boolean; unsupported: boolean }>({ scopes: [], loaded: false, unsupported: false })
@@ -68,7 +70,7 @@ export function useMemoryScopes(): { scopes: MemoryScopeInfo[]; loaded: boolean;
         (result) => {
           if (!alive) return
           const scopes = Array.isArray(result.scopes) ? [...result.scopes] : []
-          scopes.sort((a, b) => (a.scope.kind === 'user' ? -1 : b.scope.kind === 'user' ? 1 : a.label.localeCompare(b.label)))
+          scopes.sort((a, b) => scopeOrder[a.scope.kind] - scopeOrder[b.scope.kind] || a.label.localeCompare(b.label))
           setState({ scopes, loaded: true, unsupported: false })
         },
         (error) => { if (alive) setState((current) => ({ ...current, loaded: true, unsupported: isMethodNotFound(error) })) },
@@ -92,6 +94,11 @@ export const readMemory = (scope: MemoryScope, name: string): Promise<MemoryEntr
 /** Save an entry; `expectedUpdatedAt` is when the editor opened it, and a later change by a session is a conflict unless `force`. */
 export const updateMemory = (scope: MemoryScope, name: string, title: string, body: string, expectedUpdatedAt: string | null, force = false): Promise<MemoryEntry> =>
   requireClient().call('memory.update', { scope, name, title, body, expected_updated_at: expectedUpdatedAt, ...(force ? { force: true } : {}) })
+
+/** Delete everything one scope holds. */
+export const clearMemory = async (scope: MemoryScope): Promise<void> => {
+  await requireClient().call('memory.clear', { scope, confirm: true })
+}
 
 /** Delete an entry as the editor saw it; a change since then is a conflict unless `force`. */
 export const deleteMemory = async (scope: MemoryScope, name: string, expectedUpdatedAt: string | null, force = false): Promise<void> => {

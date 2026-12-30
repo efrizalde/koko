@@ -123,6 +123,12 @@ pub(crate) fn render(tools: &GuideTools) -> String {
             );
         }
     }
+    if tools.has("koko_project_memory") {
+        out.push_str(
+            "\n## Project memory\n\
+             `koko_project_memory` holds what earlier agents learned here: the user's rules, decisions, fixes and finished work. Search it before you redo work or ask what was settled. A one-line rule or decision goes there; notes are for longer documents.\n",
+        );
+    }
     let threads = tools.present(&THREAD_TOOLS);
     let inspect = tools.present(&INSPECT_TOOLS);
     if !threads.is_empty() || !inspect.is_empty() || tools.has("koko_project_map") {

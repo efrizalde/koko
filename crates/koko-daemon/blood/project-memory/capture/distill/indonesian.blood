@@ -1,0 +1,149 @@
+namespace koko.capture
+
+// Koko: the Indonesian side of the rules, formal and as people type it to an agent.
+// Each list answers the question the English and Spanish list beside its caller answers.
+
+fn indonesian_wishes() -> Vec<str> {
+    [
+        " mulai sekarang ", " mulai dari sekarang ", " mulai hari ini ", " ke depannya ", " kedepannya ", " seterusnya ", " daripada ", " ketimbang ", " alih-alih ", " lebih suka ", " lebih prefer ",
+        " stop pakai ", " stop pake ", " berhenti pakai ", " berhenti pake ", " berhenti menggunakan ", " biasakan ", " konvensinya ", " gue maunya ", " saya maunya ", " aku maunya ",
+    ]
+}
+
+fn indonesian_refusals() -> Vec<str> {
+    [
+        "jangan ", "jgn ", "tidak boleh ", "tidak usah ", "gak boleh ", "gak usah ", "ga boleh ", "ga usah ", "nggak boleh ", "nggak usah ", "ngga boleh ", "ngga usah ", "dilarang ", "hindari ",
+    ]
+}
+
+// "jangan jangan" wonders, "jangan lupa" reminds, "jangan berhenti" is about this turn
+fn indonesian_talk() -> Vec<str> {
+    [
+        "jangan jangan", "jangan-jangan", "jangan lupa", "jangan khawatir", "jangan kuatir", "jangan bingung", "jangan takut", "jangan berhenti", "jangan stop", "jangan tanya", "jangan nanya", "jangan sampai lupa",
+    ]
+}
+
+// "bukan npm, pakai pnpm"
+fn indonesian_alternatives() -> Vec<str> {
+    [" , pakai ", " , pake ", " , gunakan ", " , tapi pakai ", " , tapi pake ", " tapi pakai ", " tapi pake "]
+}
+
+fn indonesian_openers() -> Vec<str> {
+    ["tolong ", "mohon ", "oke ", "oke , ", "ok , ", "dan ", "tapi ", "terus ", "oh ya ", "oh iya ", "btw ", "pokoknya ", "intinya "]
+}
+
+fn indonesian_scopes() -> Vec<str> {
+    [" di project ini ", " di proyek ini ", " di projek ini ", " di repo ini ", " di codebase ini ", " untuk project ini ", " untuk proyek ini ", " untuk repo ini "]
+}
+
+fn indonesian_habits() -> Vec<str> {
+    [" pakai ", " pake ", " gunakan ", " kita "]
+}
+
+// "selalu gagal pas build" reports a problem, "selalu jalankan test" gives an order
+fn is_indonesian_report(word: str) -> bool {
+    let reports: Vec<str> = [
+        "aja", "gagal", "error", "muncul", "keluar", "crash", "begini", "begitu", "gini", "gitu", "sama", "ada", "kena", "stuck", "hang", "lambat", "lemot", "merah", "salah", "rusak", "kosong", "null", "balik", "kembali", "timeout",
+        // the same slip in English: "always fails on the first run"
+        "fails", "breaks", "crashes", "happens", "shows", "hangs",
+    ]
+
+    reports.contains(word)
+}
+
+fn indonesian_clause_openers() -> Vec<str> {
+    ["tolong", "oke", "dan", "tapi", "terus", "jadi", "pokoknya", "mohon", "pakai", "pake", "gunakan"]
+}
+
+fn indonesian_obligations() -> Vec<str> {
+    ["harus", "wajib", "kudu", "mesti", "kita"]
+}
+
+fn indonesian_moments() -> Vec<str> {
+    [" dulu ", " belum ", " sekarang ", " sampai ", " sampe ", " hingga ", " nanti ", " sebentar ", " sementara ", " kali ini ", " hari ini ", " malam ini ", " saat ini ", " di sini ", " disini "]
+}
+
+fn indonesian_lasting() -> Vec<str> {
+    ["selalu", "jangan pernah", "mulai sekarang", "mulai dari sekarang", "mulai hari ini", "ke depannya", "kedepannya", "seterusnya"]
+}
+
+fn indonesian_requests() -> Vec<str> {
+    [
+        "konfirmasi", "konfirmasi aja", "jawab aja", "jawab saja", "jawab singkat", "jangan nulis kode", "jangan tulis kode", "jangan ngoding", "jangan jalankan apa-apa", "jangan jalanin apa-apa", "jangan ubah apa-apa", "jangan ubah apapun", "jangan ubah apa pun",
+        "jangan ganti apa-apa", "jangan sentuh apa-apa", "jangan ngapa-ngapain", "jangan kerjain apa-apa", "jangan lakukan apa-apa", "gak usah ngoding", "ga usah ngoding",
+    ]
+}
+
+// "jangan ubah warnanya", "jangan yang itu"
+fn is_indonesian_spare(words: Vec<str>) -> bool {
+    let refusals: Vec<str> = ["jangan", "jgn"]
+    let edits: Vec<str> = ["ubah", "ganti", "sentuh", "hapus", "pindah", "pindahkan", "rename", "edit"]
+    let pointers: Vec<str> = ["yang", "itu", "ini"]
+    if !refusals.contains(words.get_cloned(0) ?? "") { return false }
+    let next = words.get_cloned(1) ?? ""
+    let object = words.get_cloned(2) ?? ""
+
+    pointers.contains(next) || edits.contains(next) && (object.ends_with("nya") || pointers.contains(object))
+}
+
+fn indonesian_doubts() -> Vec<str> {
+    ["mungkin", "kayaknya", "kayanya", "sepertinya", "kurang yakin", "tidak yakin", "gak yakin", "ga yakin", "nggak yakin", "belum yakin", "entah"]
+}
+
+// questions are often typed without a question mark
+fn asks_in_indonesian(lowered: str) -> bool {
+    let request: str = lowered.trim().clone()
+    let openings: Vec<str> = ["apa ", "apakah ", "kenapa ", "knp ", "mengapa ", "gimana ", "gmn ", "bagaimana ", "kok ", "emang ", "emangnya ", "bisa ga ", "bisa gak ", "bisa nggak ", "boleh ga ", "boleh gak "]
+
+    for opening in openings {
+        if request.starts_with(opening) { return true }
+    }
+
+    request.ends_with(" ga") || request.ends_with(" gak") || request.ends_with(" nggak") || request.ends_with(" kan")
+}
+
+// "kata" alone is "word" and "sebelum bilang selesai" quotes nobody
+fn indonesian_quotes() -> Vec<str> {
+    [" katanya", " kata dia", " kata klien", " kata client", " kata bos", " kata mereka", " kata tim", " kata temen", " kata teman", " dia bilang", " mereka bilang", " klien bilang", " client bilang", " bos bilang", " tim bilang", " bilang kalau", " bilang bahwa"]
+}
+
+fn indonesian_explanations() -> Vec<str> {
+    ["jelaskan", "jelasin", "kasih tau", "kasih tahu", "beritahu", "ceritakan", "ceritain", "ingatkan", "ingetin"]
+}
+
+fn indonesian_preambles() -> Vec<str> {
+    [" kalau ", " kalo ", " klo ", " jika ", " seandainya ", " misalnya ", " sebaiknya ", " bagaimana ", " gimana ", " kenapa ", " mengapa ", " apakah ", " apa ", " kata ", " katanya", " bilang ", " kamu ", " lu ", " lo "]
+}
+
+fn indonesian_decision_markers() -> Vec<DecisionMarker> {
+    [
+        marker("kita putuskan untuk ", ""), marker("kita putuskan ", ""), marker("sudah diputuskan ", ""), marker("udah diputuskan ", ""), marker("diputuskan: ", ""), marker("keputusannya: ", ""), marker("keputusannya ", ""),
+        marker("kita sepakat untuk ", ""), marker("kita sepakat pakai ", "pakai "), marker("kita sepakat ", ""), marker("sudah sepakat pakai ", "pakai "),
+        marker("kita akan pakai ", "pakai "), marker("kita akan menggunakan ", "pakai "), marker("kita bakal pakai ", "pakai "), marker("kita bakal pake ", "pakai "), marker("kita tetap pakai ", "tetap pakai "), marker("kita tetep pake ", "tetap pakai "),
+        marker("jadinya kita pakai ", "pakai "), marker("jadinya pakai ", "pakai "), marker("jadinya pake ", "pakai "), marker("akhirnya kita pakai ", "pakai "), marker("akhirnya pakai ", "pakai "), marker("fix pakai ", "pakai "), marker("fix pake ", "pakai "),
+        marker("kita pindah ke ", "pindah ke "), marker("kita ganti ke ", "ganti ke "), marker("kita pilih ", "pakai "), marker("ganti rencana", ""), marker("ubah rencana", ""), marker("perubahan rencana", ""),
+        weak_marker("kita pakai ", "pakai ", [" aja", " saja", " bukan ", " daripada ", " ketimbang "]),
+        weak_marker("kita pake ", "pakai ", [" aja", " saja", " bukan ", " daripada ", " ketimbang "]),
+    ]
+}
+
+fn indonesian_reasons() -> Vec<str> {
+    [" karena ", " karna ", " krn ", " soalnya ", " sebab ", " supaya ", " biar ", " agar "]
+}
+
+fn indonesian_complaints() -> Vec<str> {
+    [" terlalu ", " kelamaan", " lemot", " lambat", " ribet", " kemahalan"]
+}
+
+fn indonesian_leading_words() -> Vec<str> {
+    ["kita akan ", "kita bakal ", "kita ", "mending ", "lebih baik ", "untuk "]
+}
+
+// "pakai yang itu" says nothing on its own
+fn is_vague_in_indonesian(lowered: str) -> bool {
+    let pointers: Vec<str> = ["itu", "ini", "yang itu", "yang ini", "yang tadi", "tadi", "gitu", "begitu", "gini", "begini"]
+    let references: Vec<str> = ["opsi ", "pilihan ", "yang pertama", "yang kedua", "yang ketiga", "yang barusan"]
+    let object: str = lowered.replace("tetap ", "").replace("pakai ", "").replace(" aja", "").replace(" saja", "").trim().clone()
+
+    pointers.contains(object) || contains_any(lowered, references)
+}

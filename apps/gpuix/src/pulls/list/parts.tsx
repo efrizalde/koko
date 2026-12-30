@@ -76,9 +76,10 @@ export function RepoBadge({ name, projectId, repo, maxWidth = 120, testId }: { n
 /** A 12 px tone glyph and a short reason; the label truncates before the glyph does. */
 export function Reason({ reason, testId }: { reason: RowReason; testId?: string }) {
   const t = useTheme()
+  const merged = reason.label === 'Merged'
   return <div testId={testId} style={{ ...row, gap: 4, flexGrow: 1, flexShrink: 1 }}>
-    <Icon source={reasonGlyph(reason)} size={12} color={toneColor(t, reason.tone)} style={{ flexShrink: 0 }} />
-    <Label color={t.textSecondary} size={12} lineHeight={16} truncate>{reason.label}</Label>
+    <Icon source={reasonGlyph(reason)} size={12} color={merged ? t.prMerged : toneColor(t, reason.tone)} style={{ flexShrink: 0 }} />
+    <Label color={merged ? t.prMerged : t.textSecondary} size={12} lineHeight={16} truncate>{reason.label}</Label>
   </div>
 }
 

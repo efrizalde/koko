@@ -1,0 +1,79 @@
+namespace koko.capture
+
+// "never push to main" gives an order, "the tests never finish" reports a problem
+fn applies_always(words: str) -> bool {
+    let universals: Vec<str> = ["always", "never", "siempre", "nunca", "sempre", "selalu"]
+    let tokens = words.trim().split(" ")
+
+    for position in 0..tokens.len() {
+        if !universals.contains(tokens[position]) { continue }
+        if reports_an_event(tokens, position) { continue }
+        if opens_clause(tokens, position) || names_an_obligation(tokens, position) || states_a_manner(tokens, position) { return true }
+    }
+
+    false
+}
+
+fn reports_an_event(tokens: Vec<str>, position: u64) -> bool {
+    let next = tokens.get_cloned(position + 1) ?? ""
+    let subjects: Vec<str> = ["it", "this", "that", "i"]
+    // Koko: "never mind" calls something off
+    let irregular_pasts: Vec<str> = ["mind", "knew", "seen", "heard", "thought", "been", "got", "had", "saw", "was", "vi", "fue", "fui", "había", "tinha"]
+    let first = tokens.get_cloned(0) ?? ""
+
+    next == "me" || is_indonesian_report(next) || describes_a_state(tokens, position) || irregular_pasts.contains(next) || is_past_verb(next) || subjects.contains(first)
+}
+
+// Koko: "never works" and "always the same error" report, an order has a bare verb there
+fn describes_a_state(tokens: Vec<str>, position: u64) -> bool {
+    if tokens[position] != "always" && tokens[position] != "never" { return false }
+    let next = tokens.get_cloned(position + 1) ?? ""
+    let state = if next == "the" { tokens.get_cloned(position + 2) ?? "" } else { next }
+    let states: Vec<str> = ["same", "wrong", "broken", "slow", "empty", "red", "late", "so", "too", "happy", "nice", "good", "bad", "there"]
+    if states.contains(state) || (next.len() > 5 && next.ends_with("ing")) { return true }
+    if next.len() < 4 || !next.ends_with("s") { return false }
+
+    !next.ends_with("ss") && !next.ends_with("us") && !next.ends_with("as")
+}
+
+fn is_past_verb(word: str) -> bool {
+    let endings: Vec<str> = ["ed", "ó", "í", "ou", "ei"]
+    if word.len() < 4 { return false }
+
+    for ending in endings {
+        if word.ends_with(ending) { return true }
+    }
+
+    false
+}
+
+// "commits always in conventional commits" has no verb to give away an order
+fn states_a_manner(tokens: Vec<str>, position: u64) -> bool {
+    let prepositions: Vec<str> = ["in", "en", "with", "con", "com", "as", "como"]
+
+    prepositions.contains(tokens.get_cloned(position + 1) ?? "")
+}
+
+// only courtesy words come between the start of the clause and the order
+fn opens_clause(tokens: Vec<str>, position: u64) -> bool {
+    let openers: Vec<str> = ["please", "ok", "okay", "and", "so", "also", "but", "y", "e", "por", "favor", "pero", "también", "tambien", "entonces", "então", "use", "usa", "usá"]
+
+    for back in 0..position {
+        let word = tokens[position - back - 1].clone()
+        if word == "," { return true }
+        if !openers.contains(word) && !indonesian_clause_openers().contains(word) { return false }
+    }
+
+    true
+}
+
+fn names_an_obligation(tokens: Vec<str>, position: u64) -> bool {
+    let obligations: Vec<str> = ["must", "should", "we", "our", "se", "debe", "deben", "deve", "devem", "hay"]
+
+    for index in 0..tokens.len() {
+        if index == position { continue }
+        if obligations.contains(tokens[index]) || indonesian_obligations().contains(tokens[index]) { return true }
+    }
+
+    false
+}

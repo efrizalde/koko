@@ -1,5 +1,5 @@
 // Words for a machine's state, shared by the sidebar filter, the footer and Settings → Machines. Pure.
-import { relativeTime } from '../shared/lib/format.ts'
+import { plural, relativeTime } from '../shared/lib/format.ts'
 
 export interface StatusInput {
   status: 'online' | 'relaying' | 'reconnecting' | 'offline' | 'paused' | 'needs-update' | 'unpaired'
@@ -64,7 +64,7 @@ export function shownStatus(connection: StatusInput['status'], daemon?: string |
 export function footerText(machines: readonly { offline: boolean; paused?: boolean; member?: boolean }[], waiting = 0): string {
   const paused = machines.filter((machine) => machine.paused).length
   const offline = machines.filter((machine) => machine.offline && !machine.paused && machine.member !== false).length
-  const parts = [`${machines.length} machines`]
+  const parts = [plural(machines.length, 'machine')]
   if (offline) parts.push(`${offline} offline`)
   if (paused) parts.push(`${paused} paused`)
   if (waiting) parts.push(`${waiting} waiting`)

@@ -57,7 +57,7 @@ export const TABS = [
   ['appearance', 'Appearance', 'Make Koko feel at home on your desktop.', N.sun, 'look feel', 'settingsAppearance'],
   ['notifications', 'Notifications', 'Choose when Koko gets your attention.', N.bell, '', 'settingsNotifications'],
   ['keyboard', 'Keyboard', 'Record, unassign, and reset keyboard shortcuts.', N.command, 'shortcuts keybindings hotkeys', 'settingsKeyboard'],
-  ['memory', 'Memory', 'What your Pals saved about you and your work. Edits apply to new conversations.', MEMORY_GLYPH, 'pals remember forget saved memories about you', 'notes'],
+  ['memory', 'Memory', 'What your Pals and agents saved about you and your work. Edits apply to new conversations.', MEMORY_GLYPH, 'pals remember forget saved memories about you', 'notes'],
   ['agents', 'Agent providers', 'Manage the coding agents on your connected machine.', S.terminal, 'providers', 'settingsAgents'],
   ['accounts', 'Accounts', '', N.users, 'login sign in out email plan default project color work personal machines limit switch automatically share', 'settingsAccounts'],
   ['integrations', 'Integrations', 'Plugins and connectors for your agents.', S.integrations, 'tools mcp skills authentication', 'settingsIntegrations'],

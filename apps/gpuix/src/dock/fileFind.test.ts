@@ -18,6 +18,12 @@ test('an invalid pattern says so, and zero-width matches terminate', () => {
   expect(findMatches('aaaa', 'aa', plain, 1).matches).toHaveLength(1)
 })
 
+test('zero-width matches step over astral characters whole', () => {
+  const regex: FindOptions = { ...plain, regex: true }
+  expect(findMatches('a😀b', 'x*', regex).matches.map((m) => m.start)).toEqual([0, 1, 3, 4])
+  expect(replaceAllText('a😀b', 'x*', '-', regex)).toEqual({ text: '-a-😀-b-', count: 4, error: null })
+})
+
 test('replace all expands capture references only in regex mode', () => {
   expect(replaceAllText('foo1 foo2', 'foo(\\d)', 'bar$1', { ...plain, regex: true })).toEqual({ text: 'bar1 bar2', count: 2, error: null })
   expect(replaceAllText('a a', 'a', '$1', plain).text).toBe('$1 $1')

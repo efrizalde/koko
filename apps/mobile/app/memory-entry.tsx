@@ -1,6 +1,6 @@
 // Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
-// One memory (#248 §2), opened from a Pal's memory list or from a receipt under its reply: read it, edit its title and
+// One memory (#248 §2), opened from a Pal's or a project's memory list or from a receipt under a reply: read it, edit its title and
 // text with an explicit Save, or delete it. Save and delete name the time the entry was opened at; when a Pal changed
 // it meanwhile, the page shows the latest copy and asks: Use latest, or Keep mine (saved over it).
 import { router, Stack, useLocalSearchParams, usePreventRemove } from "expo-router";
@@ -8,11 +8,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, ScrollView, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { deleteMemory, readMemory, subscribeMemoryChanges, updateMemory, usePal } from "../src/state/pals";
-import { isConflict, memoryChangeHits, memoryEditProblem, memoryScope, memoryTypeTitle } from "../src/state/palsModel";
+import { isConflict, memoryChangeHits, memoryEditProblem, memoryScope, memoryTypeTitle, projectMemorySource, type MemoryScopeKey } from "../src/state/palsModel";
 import { MEMORY_TITLE_MAX_CHARS, type MemoryEntry } from "../src/state/protocol";
 import { problemFor } from "../src/state/runtime";
 import { HeaderActions } from "../src/ui/ActionMenu";
 import { Alert } from "../src/ui/Alert";
+import { Badge } from "../src/ui/Badge";
 import { haptics } from "../src/ui/haptics";
 import { Button, Empty, ErrorBanner, Field, T } from "../src/ui/primitives";
 import { showToast } from "../src/ui/Toast";
@@ -27,12 +28,13 @@ const notFound = (e: unknown) => {
 };
 
 export default function MemoryEntryScreen() {
-  const params = useLocalSearchParams<{ palId?: string; scope?: string; name?: string }>();
-  const key = params.scope === "user" ? "user" : "pal";
+  const params = useLocalSearchParams<{ palId?: string; projectId?: string; scope?: string; name?: string }>();
+  const key: MemoryScopeKey = params.scope === "user" ? "user" : params.scope === "project" ? "project" : "pal";
+  const ownerId = (key === "project" ? params.projectId : params.palId) ?? "";
   const name = params.name ?? "";
   const pal = usePal(params.palId);
   const { colors } = useTheme();
-  const scope = memoryScope(key, params.palId ?? "");
+  const scope = memoryScope(key, ownerId);
   const [entry, setEntry] = useState<MemoryEntry | null>(null);
   const [missing, setMissing] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -48,12 +50,14 @@ export default function MemoryEntryScreen() {
   live.current = { editing, openedAt };
 
   const dirty = editing && !!entry && (draft.title !== entry.title || draft.body !== entry.body);
-  const problem = editing ? memoryEditProblem(draft) : null;
-  const scopeName = key === "user" ? "About you" : (pal?.profile.name ?? "Pal");
+  const problem = editing ? memoryEditProblem(draft, key === "project") : null;
+  const scopeName = key === "user" ? "About you" : key === "project" ? "Project memory" : (pal?.profile.name ?? "Pal");
+  /** Who may have changed it meanwhile. */
+  const editor = key === "user" ? "A Pal" : key === "project" ? "An agent" : scopeName;
 
   const load = useCallback(async () => {
     try {
-      const fresh = await readMemory(memoryScope(key, params.palId ?? ""), name);
+      const fresh = await readMemory(memoryScope(key, ownerId), name);
       setMissing(false);
       setLoadError("");
       if (!live.current.editing) setEntry(fresh);
@@ -63,7 +67,7 @@ export default function MemoryEntryScreen() {
       if (notFound(e)) setMissing(true);
       else setLoadError(problemFor(e, "open the memory").title);
     }
-  }, [key, params.palId, name]);
+  }, [key, ownerId, name]);
 
   useEffect(() => {
     void load();
@@ -71,9 +75,9 @@ export default function MemoryEntryScreen() {
   useEffect(
     () =>
       subscribeMemoryChanges((change) => {
-        if (memoryChangeHits(change, memoryScope(key, params.palId ?? ""), name)) void load();
+        if (memoryChangeHits(change, memoryScope(key, ownerId), name)) void load();
       }),
-    [key, params.palId, name, load],
+    [key, ownerId, name, load],
   );
 
   const disablePrevention = useRef<() => void>(() => {});
@@ -153,7 +157,7 @@ export default function MemoryEntryScreen() {
       router.back();
     } catch (e) {
       if (isConflict(e))
-        Alert.alert("This memory changed", `${scopeName === "About you" ? "A Pal" : scopeName} changed it since you opened it.`, [
+        Alert.alert("This memory changed", `${editor} changed it since you opened it.`, [
           { text: "Cancel", style: "cancel", onPress: () => void load() },
           { text: "Delete anyway", style: "destructive", onPress: () => void remove(true) },
         ]);
@@ -167,7 +171,7 @@ export default function MemoryEntryScreen() {
   };
   const confirmRemove = () => {
     if (!entry) return;
-    Alert.alert(`Delete “${entry.title}”?`, "The Pal won't remember it anymore. This can't be undone.", [
+    Alert.alert(`Delete “${entry.title}”?`, `${key === "project" ? "Agents in this project" : "The Pal"} won't remember it anymore. This can't be undone.`, [
       { text: "Cancel", style: "cancel" },
       { text: "Delete", style: "destructive", onPress: () => void remove() },
     ]);
@@ -211,13 +215,25 @@ export default function MemoryEntryScreen() {
               <T variant="title" selectable>
                 {entry.title}
               </T>
+              {key === "project" ? (
+                <View style={{ flexDirection: "row", paddingVertical: space["2xs"] }}>
+                  <Badge>Experimental</Badge>
+                </View>
+              ) : null}
               <T variant="footnote" tone="muted">
-                {[scopeName, memoryTypeTitle(entry.type), updated && !Number.isNaN(updated.getTime()) ? `Updated ${updated.toLocaleString()}` : ""].filter(Boolean).join(" · ")}
+                {[scopeName, memoryTypeTitle(entry), updated && !Number.isNaN(updated.getTime()) ? `Updated ${updated.toLocaleString()}` : ""].filter(Boolean).join(" · ")}
               </T>
             </View>
-            <T variant="prose" selectable>
-              {entry.body}
-            </T>
+            {entry.body ? (
+              <T variant="prose" selectable>
+                {entry.body}
+              </T>
+            ) : null}
+            {entry.project ? (
+              <T variant="footnote" tone="muted">
+                {projectMemorySource(entry.project)}
+              </T>
+            ) : null}
             <Button role="destructive" busy={busy} onPress={confirmRemove}>
               Delete
             </Button>
@@ -227,7 +243,7 @@ export default function MemoryEntryScreen() {
             {conflict && latest ? (
               <View accessibilityRole="alert" style={{ padding: space.md, borderRadius: radius.md, backgroundColor: colors.warningSoft, gap: space.sm }}>
                 <T variant="label" tone="warning">
-                  {`${key === "user" ? "A Pal" : scopeName} changed this memory`}
+                  {`${editor} changed this memory`}
                 </T>
                 <T variant="footnote" tone="warning">
                   Your text is below. This is the latest copy:
@@ -270,7 +286,7 @@ export default function MemoryEntryScreen() {
               style={{ minHeight: 220, textAlignVertical: "top" }}
             />
             <T variant="footnote" tone="muted">
-              The first sentence becomes its summary. Pals see the change from their next session.
+              {key === "project" ? "Agents see the change from their next session." : "The first sentence becomes its summary. Pals see the change from their next session."}
             </T>
             <ErrorBanner error={error} />
             {problem && dirty ? (

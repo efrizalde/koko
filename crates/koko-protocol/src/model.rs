@@ -4393,6 +4393,8 @@ pub struct Settings {
     pub computer_use: ComputerUseSettings,
     /// Web pages agents open in Koko's own browser. Per machine.
     pub browser_use: BrowserUseSettings,
+    /// An experiment: what agents learn in a project, shared with every agent there. Per machine.
+    pub project_memory: ProjectMemorySettings,
     /// Antigravity's link to Koko's tools. Per machine: it is one entry in this machine's `agy` MCP servers.
     pub antigravity: AntigravitySettings,
     /// Limits on agents delegating work to other agents.
@@ -5224,6 +5226,14 @@ pub struct BrowserUseSettings {
     pub blocked_sites: Vec<String>,
 }
 
+/// Project memory (`koko-daemon/src/project_memory/`). The memories stay on this machine.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct ProjectMemorySettings {
+    /// Learn from finished turns, and give new agent sessions what the project already knows.
+    pub enabled: bool,
+}
+
 /// A program that reads and drives apps for the computer tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -5312,6 +5322,7 @@ impl Default for Settings {
             access: AccessSettings::default(),
             computer_use: ComputerUseSettings::default(),
             browser_use: BrowserUseSettings::default(),
+            project_memory: ProjectMemorySettings::default(),
             antigravity: AntigravitySettings::default(),
             orchestration: OrchestrationSettings::default(),
             coordinator_mcp_servers: BTreeMap::new(),

@@ -1,0 +1,76 @@
+namespace koko.capture
+
+const SCAN_LIMIT_IN_BYTES: u64 = 16384
+
+fn cut_to_bytes(text: str, limit_in_bytes: u64) -> str {
+    if text.len() <= limit_in_bytes { return text.clone() }
+
+    text[0..text.floor_char_boundary(limit_in_bytes)].clone()
+}
+
+fn redact_and_cut(text: str, limit_in_bytes: u64) -> str {
+    redact_head(text, false, limit_in_bytes)
+}
+
+fn redact_command_and_cut(command: str, limit_in_bytes: u64) -> str {
+    redact_head(command, is_plain_command(command), limit_in_bytes)
+}
+
+fn is_plain_command(command: str) -> bool {
+    let marks: Vec<str> = ["\n", "\"", "'", "\\", "$$", "`", "<<"]
+
+    for mark in marks {
+        if command.contains(mark) { return false }
+    }
+
+    true
+}
+
+fn redact_head(text: str, is_plain: bool, limit_in_bytes: u64) -> str {
+    let visible = remove_hidden_blocks(text)
+
+    cut_to_bytes(redact_visible_text(take_whole_head(visible), is_plain), limit_in_bytes)
+}
+
+fn redact_tail(text: str, limit_in_bytes: u64) -> str {
+    let visible = remove_hidden_blocks(text)
+    let redacted = redact_visible_text(take_whole_tail(visible), false)
+    if redacted.len() <= limit_in_bytes { return redacted }
+
+    let start = redacted.floor_char_boundary(redacted.len() - limit_in_bytes)
+    redacted[start..redacted.len()].clone()
+}
+
+fn take_whole_head(text: str) -> str {
+    if text.len() <= SCAN_LIMIT_IN_BYTES { return text.clone() }
+
+    let bytes = std.bytes.of_str(text)
+    let line_end = find_last_byte(bytes[0..SCAN_LIMIT_IN_BYTES], '\n')
+    let end = line_end ?? find_last_byte(bytes[0..SCAN_LIMIT_IN_BYTES], ' ') ?? 0
+
+    text[0..end].clone()
+}
+
+fn take_whole_tail(text: str) -> str {
+    last_whole_lines(text, SCAN_LIMIT_IN_BYTES)
+}
+
+fn last_whole_lines(text: str, limit_in_bytes: u64) -> str {
+    if text.len() <= limit_in_bytes { return text.clone() }
+
+    for at in text.len() - limit_in_bytes..text.len() {
+        if text.byte(at) == '\n' { return text[at + 1..text.len()].clone() }
+    }
+
+    ""
+}
+
+fn find_last_byte(bytes: [u8], wanted: u8) -> Option<u64> {
+    let found: Option<u64> = .None
+
+    for at in 0..bytes.len() {
+        if bytes[at] == wanted { found = .Some(at) }
+    }
+
+    found
+}

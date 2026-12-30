@@ -8,9 +8,10 @@ import { actOnThreadFile } from './threadFiles.ts'
 // A cached tile is checked again whenever one mounts: an agent that saves a new screenshot over the same path gets the new
 // one in its tile, not only in the viewer that a click opens. The daemon answers an unchanged file with a 304 (its `ETag`).
 import { useEffect, useState } from 'react'
-import { imageSource, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
+import { audioReference, imageSource, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 import { useAssetSource } from './assetSource.ts'
 import { ThreadVideo } from './ThreadVideo.tsx'
+import { ThreadAudio } from './ThreadAudio.tsx'
 import { threadClient } from '../state.ts'
 import { useEnvironment } from '../shell/environment.ts'
 import { Label, useTheme } from '../ui.tsx'
@@ -149,19 +150,20 @@ export function useThreadImage(threadId: string | null, source: string) {
   return { ...current, retry: () => setState({ key, attempt: current.attempt + 1 }) }
 }
 
-export function ThreadImage({ threadId, source, alt, at, poster, isVideo }: { threadId: string | null; source: string; alt: string; at?: string; poster?: string; isVideo?: boolean }) {
+export function ThreadImage({ threadId, source, alt, at, poster, isVideo, isAudio, maxWidth }: { threadId: string | null; source: string; alt: string; at?: string; maxWidth?: number; poster?: string; isVideo?: boolean; isAudio?: boolean }) {
   // The same syntax names a video (`![Demo](out/demo.mp4)` or `<video>`): its own card / inline player.
   if (isVideo || videoReference(source)) return <ThreadVideo threadId={threadId} source={source} alt={alt} poster={poster} isVideo={isVideo} />
+  if (isAudio || audioReference(source)) return <ThreadAudio threadId={threadId} source={source} alt={alt} isAudio={isAudio} />
   const target = imageSource(reference(source))
   const label = alt || 'Agent image'
   if (!target) return <ImageCard label={label} reason="This image source cannot be shown." />
-  if (target.kind !== 'local') return <ResponseImage source={reference(source)} label={label} at={at} />
-  return <LocalThreadImage threadId={threadId} source={source} label={label} at={at} />
+  if (target.kind !== 'local') return <ResponseImage maxWidth={maxWidth} compact={maxWidth !== undefined} source={reference(source)} label={label} at={at} />
+  return <LocalThreadImage maxWidth={maxWidth} threadId={threadId} source={source} label={label} at={at} />
 }
 
-function LocalThreadImage({ threadId, source, label, at }: { threadId: string | null; source: string; label: string; at?: string }) {
+function LocalThreadImage({ threadId, source, label, at, maxWidth }: { maxWidth?: number; threadId: string | null; source: string; label: string; at?: string }) {
   const image = useThreadImage(threadId, source)
-  if (image.image) return <ResponseImage source={image.image.source} tabSource={source} label={label} at={at} loadFull={threadId ? () => loadFull(threadId, source) : undefined} />
+  if (image.image) return <ResponseImage maxWidth={maxWidth} compact={maxWidth !== undefined} source={image.image.source} tabSource={source} label={label} at={at} loadFull={threadId ? () => loadFull(threadId, source) : undefined} />
   if (!image.failure) return <ImageCard label={label} loading />
   // Retry helps only when the file may still appear or the connection failed.
   const retryable = image.failure.status === 404 || image.failure.status === 0 || image.failure.status >= 500
@@ -174,7 +176,7 @@ function LocalThreadImage({ threadId, source, label, at }: { threadId: string | 
 export function ImageCard({ label, reason, loading = false, onRetry, onReveal, testId = 'thread-image' }: { label: string; reason?: string; loading?: boolean; onRetry?: () => void; onReveal?: () => void; testId?: string }) {
   const t = useTheme()
   return <Rise kind="row" play={!loading}>
-    <div testId={loading ? `${testId}-loading` : `${testId}-failed`} style={{ display: 'flex', flexDirection: 'column', gap: 8, width: 280, marginTop: 12, marginBottom: 12, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.buttonSecondary }}>
+    <div testId={loading ? `${testId}-loading` : `${testId}-failed`} style={{ display: 'flex', flexDirection: 'column', gap: 8, width: 280, maxWidth: '100%', marginTop: 12, marginBottom: 12, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.buttonSecondary }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
         <Icon source={T.eye} size={14} color={muted(t)} />
         <Label color={t.text} size={13} weight={500} truncate style={{ flexShrink: 1 }}>{label}</Label>

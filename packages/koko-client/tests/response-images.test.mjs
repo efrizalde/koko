@@ -80,3 +80,15 @@ test("an HTML video keeps an unquoted source whole, slashes included", () => {
   assert.deepEqual(extractHtmlVideo("<video><source src=/clips/demo.webm></video>"), { source: "/clips/demo.webm", alt: "Video" })
   assert.deepEqual(extractHtmlVideo("<video src=demo.mp4/>"), { source: "demo.mp4", alt: "Video" }, "the self-closing slash is not part of the source")
 })
+
+test("an HTML video decodes attribute entities once, so escaped entities stay text", () => {
+  assert.deepEqual(
+    extractHtmlVideo('<video src="https://example.com/v/demo.mp4?a=1&amp;b=2" aria-label="Tom &amp; Jerry"></video>'),
+    { source: "https://example.com/v/demo.mp4?a=1&b=2", alt: "Tom & Jerry" },
+  )
+  assert.deepEqual(
+    extractHtmlVideo('<video src="/clips/a&amp;quot;b.mp4" aria-label="Write &amp;quot; and &amp;lt;tag&amp;gt;"></video>'),
+    { source: "/clips/a&quot;b.mp4", alt: "Write &quot; and &lt;tag&gt;" },
+    "an entity the author escaped names the entity, not the character it stands for",
+  )
+})

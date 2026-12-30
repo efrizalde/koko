@@ -293,6 +293,10 @@ pub mod features {
     /// `peer.schedules.list`: another member can read the schedules this machine keeps, for its agent's
     /// read-only list. A machine without it is named as unavailable in that list, never left out silently.
     pub const SCHEDULES_LIST_V1: &str = "schedules.list.v1";
+    /// `peer.schedules.act`: another member's agent can pause or delete a schedule this machine
+    /// keeps, under the rank guard this machine checks itself (#1713). A machine without it is
+    /// named in the refusal, never asked.
+    pub const SCHEDULES_PAUSE_DELETE_V1: &str = "schedules.pause_delete.v1";
 
     /// Every feature the network design names, in design order.
     pub const ALL: [&str; 42] = [

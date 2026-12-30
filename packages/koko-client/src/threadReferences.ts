@@ -36,7 +36,9 @@ export function threadAgeLabel(updatedAt: string, now: number = Date.now()): str
   const weeks = Math.floor(days / 7);
   if (weeks < 5) return `${weeks}w`;
   const months = Math.floor(days / 30);
-  if (months < 12) return `${months}mo`;
+  // Twelve 30-day months end before a 365-day year, so 360 to 364 days
+  // still reads in months instead of promoting to a year count of zero.
+  if (days < 365) return `${months}mo`;
   return `${Math.floor(days / 365)}y`;
 }
 

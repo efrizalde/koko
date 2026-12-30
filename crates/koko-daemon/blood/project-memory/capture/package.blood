@@ -1,0 +1,7 @@
+Package {
+    name: "koko.capture"
+    src: "."
+    caps: []
+    test_caps: [.Fs]
+    deps: [Dep { name: "koko.memory", caps: [] }]
+}

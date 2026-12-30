@@ -1,0 +1,55 @@
+namespace koko.rules
+
+// the order of a search by words alone
+fn search(request: SearchRequest) -> SearchReply {
+    let found = to_memories(request.found)
+    let ranking = koko.search.rank_by_words(request.query, to_candidates(found))
+    let contenders = pick_in_order(found, koko.search.list_contenders(ranking, std.num.max(request.limit * 2, 10)))
+    koko.search.lower_automatic(mut ranking, list_automatic_ids(contenders))
+    let revisions = find_revisions(contenders)
+    koko.search.raise_newer(mut ranking, revisions)
+
+    let memories = pick_in_order(contenders, koko.search.pick_ids(ranking, revisions, request.limit))
+    let ids: Vec<i64> = []
+    for memory in memories {
+        ids.push(memory.id)
+    }
+
+    SearchReply { text: koko.mcp.describe_hits(memories, to_memories(request.replaced), revisions, request.query, Map.new(), koko.mcp.REPLY_BUDGET_IN_BYTES), ids: ids }
+}
+
+fn read_one(request: ReadRequest) -> str {
+    koko.mcp.describe_history(to_memory(request.memory), to_memories(request.older))
+}
+
+fn to_candidates(memories: Vec<koko.memory.Memory>) -> Vec<koko.search.Candidate> {
+    let candidates: Vec<koko.search.Candidate> = []
+
+    for memory in memories {
+        candidates.push(koko.search.Candidate { id: memory.id, title: memory.draft.title.clone(), body: memory.draft.body.clone(), use_count: memory.use_count })
+    }
+
+    candidates
+}
+
+fn pick_in_order(memories: Vec<koko.memory.Memory>, ids: Vec<i64>) -> Vec<koko.memory.Memory> {
+    let picked: Vec<koko.memory.Memory> = []
+
+    for id in ids {
+        for memory in memories {
+            if memory.id == id { picked.push(memory.clone()) }
+        }
+    }
+
+    picked
+}
+
+fn list_automatic_ids(memories: Vec<koko.memory.Memory>) -> Vec<i64> {
+    let ids: Vec<i64> = []
+
+    for memory in memories {
+        if koko.memory.is_automatic(memory.draft.session_id) { ids.push(memory.id) }
+    }
+
+    ids
+}

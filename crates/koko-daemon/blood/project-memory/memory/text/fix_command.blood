@@ -1,0 +1,13 @@
+namespace koko.memory
+
+const COMMAND_LABEL: str = "command: "
+
+// the title of a distilled fix holds error output, its first body line only the command
+pub fn find_fix_command(kind: Kind, session_id: str, body: str) -> Option<str> {
+    if kind != .Fix || !is_automatic(session_id) || !body.starts_with(COMMAND_LABEL) { return .None }
+
+    let first_line: str = body.split("\n").get_cloned(0).unwrap_or("")
+    let command: str = first_line[COMMAND_LABEL.len()..first_line.len()].clone()
+
+    .Some(command)
+}

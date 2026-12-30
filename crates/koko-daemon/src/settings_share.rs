@@ -88,6 +88,8 @@ classify!(SETTINGS_FIELDS, every_settings_field_is_classified, Settings, {
     access => PerMachine,
     computer_use => PerMachine,
     browser_use => PerMachine,
+    // An experiment, and the memories it makes stay on the machine that made them.
+    project_memory => PerMachine,
     antigravity => PerMachine,
     coordinator_mcp_servers => PerMachine,
     orchestration => Shared,
@@ -667,6 +669,7 @@ mod tests {
             "access",
             "computer_use",
             "browser_use",
+            "project_memory",
             "antigravity",
             "coordinator_mcp_servers",
             "preview_allowed_folders",
