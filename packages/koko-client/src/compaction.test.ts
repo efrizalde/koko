@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canCompactThread, harnessCompaction, harnessCompactionDetail, tokenSize } from "./compaction";
+import { canCompactThread, compactionSaving, harnessCompaction, harnessCompactionDetail, tokenSize } from "./compaction";
 
 const command = (name: string) => ({ name, description: "" });
 
@@ -39,6 +39,20 @@ describe("harnessCompaction trigger", () => {
     const plain = harnessCompaction("context compacted", null);
     expect(plain?.trigger).toBeNull();
     expect(harnessCompactionDetail(plain!, null)).toBe("Compacted");
+  });
+});
+
+describe("compactionSaving", () => {
+  test("a shrink that rounds to nothing shows no saving, never 0 percent", () => {
+    expect(compactionSaving(100_000, 99_600)).toBeNull();
+    expect(compactionSaving(100_000, 99_500)).toBe(1);
+    expect(compactionSaving(312_000, 38_000)).toBe(88);
+  });
+
+  test("tokens left cap the saving at 99, never 100 percent", () => {
+    expect(compactionSaving(100_000, 400)).toBe(99);
+    expect(compactionSaving(100_000, 10)).toBe(99);
+    expect(compactionSaving(100_000, 0)).toBe(100);
   });
 });
 
