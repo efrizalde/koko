@@ -77,7 +77,7 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
         const blocked = busyId != null && busyId !== artifact.id
         const rowError = error?.id === artifact.id ? error.message : null
         return <div key={artifact.id} style={column}>
-          <div testId={`pr-report-${artifact.id}`} aria-label={reportArtifactLabel(artifact.name, artifact.size_bytes, artifact.expired)} aria-busy={busyId === artifact.id}
+          <div testId={`pr-report-${artifact.id}`} aria-label={reportArtifactLabel(artifact.name, artifact.size_bytes, artifact.expired === true)} aria-busy={busyId === artifact.id}
             {...(artifact.expired ? {} : { role: 'button' as const, tabIndex: blocked ? -1 : 0, 'aria-expanded': open, 'aria-disabled': blocked, onKeyDown: press(() => toggle(artifact)) })}
             onClick={() => toggle(artifact)}
             style={{ ...row, gap: 8, minHeight: 36, paddingLeft: 6, paddingRight: 6, marginLeft: -6, marginRight: -6, borderRadius: 7, opacity: blocked ? 0.55 : 1, cursor: artifact.expired || blocked ? 'default' : 'pointer', ...(artifact.expired || blocked ? {} : { hover: { backgroundColor: t.hover }, focusVisible: { boxShadow: highlightRing(t) } }) }}>
@@ -101,7 +101,7 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
             {shown?.map(file => {
               const fileOpen = openPath === file.path
               return <div key={file.path} style={column}>
-                <div testId="pr-report-file" role="button" tabIndex={0} aria-expanded={fileOpen} aria-label={reportFileLabel(file.path, file.kind, file.too_large)}
+                <div testId="pr-report-file" role="button" tabIndex={0} aria-expanded={fileOpen} aria-label={reportFileLabel(file.path, file.kind, file.too_large === true)}
                   onClick={() => setOpenPath(fileOpen ? null : file.path)} onKeyDown={press(() => setOpenPath(fileOpen ? null : file.path))}
                   style={{ ...row, gap: 8, minHeight: 32, paddingLeft: 6, paddingRight: 6, marginLeft: -6, marginRight: -6, borderRadius: 7, cursor: 'pointer', hover: { backgroundColor: t.hover }, focusVisible: { boxShadow: highlightRing(t) } }}>
                   <Icon source={fileOpen ? N.chevronDown : N.chevronRight} size={12} color={t.textTertiary} />
