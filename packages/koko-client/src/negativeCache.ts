@@ -89,11 +89,19 @@ export class NegativeCache {
   private account: string | null = null;
   private generation = 0;
 
+  private readonly ttlMs: number;
+  private readonly maxEntries: number;
+  private readonly now: () => number;
+
   constructor(
-    private readonly ttlMs: number = NEGATIVE_CACHE_TTL_MS,
-    private readonly maxEntries: number = NEGATIVE_CACHE_MAX_ENTRIES,
-    private readonly now: () => number = Date.now,
-  ) {}
+    ttlMs: number = NEGATIVE_CACHE_TTL_MS,
+    maxEntries: number = NEGATIVE_CACHE_MAX_ENTRIES,
+    now: () => number = Date.now,
+  ) {
+    this.ttlMs = ttlMs;
+    this.maxEntries = maxEntries;
+    this.now = now;
+  }
 
   /** The current account, clearing everything when it changes. Returns the generation a probe must record under. */
   private scope(account: string): number {
@@ -180,7 +188,11 @@ export const gitStatusMissKey = (device: string, threadId: string, rootId?: stri
 export class GitStatusMisses {
   private readonly last = new Map<string, { status: { missing?: boolean } } | { error: unknown }>();
 
-  constructor(private readonly cache: NegativeCache = sharedNegativeCache) {}
+  private readonly cache: NegativeCache;
+
+  constructor(cache: NegativeCache = sharedNegativeCache) {
+    this.cache = cache;
+  }
 
   async read<T extends { missing?: boolean }>(account: string, key: string, fetch: () => Promise<T>, explicit = false): Promise<T> {
     const remembered = this.cache.lookup(account, key, explicit) ? this.last.get(key) : undefined;
