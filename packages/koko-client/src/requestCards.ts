@@ -2,6 +2,7 @@
 // clients read them: the card's input, its copy, the countdown and the one line a settled card leaves in the transcript.
 // Contract: the doc comments on `LOGIN_REQUEST_TOOL`, `PROMPT_REQUEST_TOOL`, `PERMISSION_REQUEST_TOOL`, `QuestionDeadline` and
 // `RequestProgress` in `types.ts`. A secret never passes through here; records show the command, never a value.
+import { isSecretElicitationField } from "./elicitationSecrets.ts"
 import { DAEMON_RESTARTED, questionsFor } from "./userInput.ts"
 import { approvalEndKind } from "./approvalOutcome.ts"
 import { describeProblem, LOGIN_REQUEST_SUBJECT, type ProblemView } from "./problems.ts"
@@ -383,12 +384,62 @@ export function expiredQuestion(approval: Pick<ApprovalRequest, "tool_name" | "i
   return decision?.decision === "deny" && decision.reason === DAEMON_RESTARTED && questionsFor(approval).length > 0
 }
 
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value.flatMap(strings) : typeof value === "string" ? [value] : [])
+
+// Claude keeps an option's note alongside attachment paths and exact-label metadata.
+function claudeAnswer(value: unknown, annotation: unknown): string[] {
+  const note = text(record(annotation)?.notes).split("\n")
+    .filter((line) => !line.startsWith("Attached ") && !line.startsWith("Selected options, exactly:")).join("\n").trim()
+  return [...strings(value), ...(note ? [note] : [])]
+}
+
+/** Match each submitted reply to its original prompt. Only OpenCode answers by position. */
+export function submittedAnswers(approval: ApprovalRequest, decision: ApprovalDecision): { question: string; answer: string }[] {
+  if (decision.decision !== "submit") return []
+  const response = record(decision.response)
+  const tool = approval.tool_name
+  if (tool === "mcp_elicitation") {
+    const input = record(approval.input)
+    const schema = record(input?.requestedSchema ?? input?.requested_schema)
+    const content = record(response?.content)
+    return Object.entries(record(schema?.properties) ?? {}).flatMap(([key, spec]) => {
+      const value = content?.[key]
+      if (isSecretElicitationField(key, spec) || !["string", "boolean", "number"].includes(typeof value)) return []
+      return [{ question: text(record(spec)?.title) || key, answer: String(value) }]
+    })
+  }
+  if (tool.startsWith("ui_")) {
+    const answer = typeof response?.confirmed === "boolean" ? (response.confirmed ? "Confirm" : "Do not confirm") : text(response?.value)
+    return answer && approval.summary ? [{ question: approval.summary, answer }] : []
+  }
+  const answers = response?.answers
+  const keyed = record(answers)
+  const list = Array.isArray(answers) ? answers : []
+  return questionsFor(approval).flatMap((q, index) => {
+    if (q.secret || !q.title) return []
+    let values: string[]
+    if (tool === "AskUserQuestion") {
+      const key = approval.questions?.length && keyed && Object.hasOwn(keyed, q.id) ? q.id : q.title
+      values = claudeAnswer(keyed?.[key], record(response?.annotations)?.[key])
+    } else if (tool === CURSOR_QUESTION_TOOL) {
+      const reply = list.find((item) => record(item)?.questionId === q.id)
+      const options = approval.questions?.[index]?.options
+      values = strings(record(reply)?.selectedOptionIds).map((id) => options?.find((o) => (o.value ?? o.label) === id)?.label ?? id)
+    } else if (tool === "opencode_question") {
+      values = strings(list[index])
+    } else {
+      values = strings(record(keyed?.[q.id])?.answers)
+    }
+    const answer = values.filter((line) => !/^Attached (file|image|window capture): /.test(line)).join("\n")
+    return answer ? [{ question: q.title, answer }] : []
+  })
+}
+
 /** The labels or text a submitted question answer chose, for its record. Attachment lines are left out. */
 export function chosenAnswers(approval: Pick<ApprovalRequest, "tool_name" | "questions">, decision: ApprovalDecision | null): string[] {
   if (decision?.decision !== "submit") return []
   const response = record(decision.response)
   const answers = response?.answers
-  const strings = (value: unknown): string[] => (Array.isArray(value) ? value.flatMap(strings) : typeof value === "string" ? [value] : [])
   let out: string[]
   if (approval.tool_name === CURSOR_QUESTION_TOOL) {
     const options = (approval.questions ?? []).flatMap((q) => q.options)
@@ -400,16 +451,7 @@ export function chosenAnswers(approval: Pick<ApprovalRequest, "tool_name" | "que
   } else if (Array.isArray(answers)) {
     out = strings(answers)
   } else {
-    // A single choice's note rides in `annotations` beside its option; keep it
-    // after the option, without the attachment and exact-label lines.
-    const annotations = record(response?.annotations)
-    out = Object.entries(record(answers) ?? {}).flatMap(([title, value]) => {
-      const notes = record(annotations?.[title])?.notes
-      const note = typeof notes === "string"
-        ? notes.split("\n").filter((line) => !line.startsWith("Attached ") && !line.startsWith("Selected options, exactly:")).join("\n").trim()
-        : ""
-      return [...strings(value), ...(note ? [note] : [])]
-    })
+    out = Object.entries(record(answers) ?? {}).flatMap(([title, value]) => claudeAnswer(value, record(response?.annotations)?.[title]))
   }
   return out.filter((answer) => !answer.startsWith("Attached "))
 }

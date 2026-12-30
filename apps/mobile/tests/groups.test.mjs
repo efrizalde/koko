@@ -119,7 +119,20 @@ test("create plan skips unchanged repositories and ones without a remote", () =>
     new Set(["api", "web", "ops"]),
   );
   assert.deepEqual(plan, { create: ["api"], unchanged: ["infra"], noRemote: ["web"] });
-  // The daemon skips a remote off github.com, so the plan names it instead of promising a pull request.
-  const gitlab = prPlan([{ repo: "web", name: "web", included: true, remote_url: "git@gitlab.com:a/web.git" }], new Set(["web"]));
-  assert.deepEqual(gitlab, { create: [], unchanged: [], noRemote: ["web"] });
+});
+
+test("create plan counts the hosts the daemon can open pull requests on", () => {
+  const repos = [
+    { repo: "api", name: "api", included: true, remote_url: "git@gitlab.com:a/api.git" },
+    { repo: "web", name: "web", included: true, remote_url: "https://bitbucket.org/a/web.git" },
+    { repo: "docs", name: "docs", included: true, remote_url: "ssh://git@ssh.github.com/a/docs.git" },
+    { repo: "ops", name: "ops", included: true, remote_url: "https://GITHUB.COM/a/ops.git" },
+    // Lookalike hosts are not the public hosts, so the plan names them as skipped.
+    { repo: "fake", name: "fake", included: true, remote_url: "git@notgithub.com:a/fake.git" },
+    { repo: "mirror", name: "mirror", included: true, remote_url: "https://github.com.evil.example/a/mirror.git" },
+    { repo: "trick", name: "trick", included: true, remote_url: "https://github.com@evil.example/a/trick.git" },
+    { repo: "alias", name: "alias", included: true, remote_url: "alice@gitlab.com:a/alias.git" },
+  ];
+  const plan = prPlan(repos, new Set(repos.map((repo) => repo.repo)));
+  assert.deepEqual(plan, { create: ["api", "web", "docs", "ops"], unchanged: [], noRemote: ["fake", "mirror", "trick", "alias"] });
 });

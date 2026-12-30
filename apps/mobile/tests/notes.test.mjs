@@ -431,6 +431,18 @@ test("pinned card preview does not repeat an untitled note's first line", () => 
     "and eggs for the week",
   );
   assert.equal(model.notePreviewText({ title: "", preview: "Buy milk" }), "");
+  for (const [preview, rest] of [
+    ["- [ ] Buy milk\nand eggs", "and eggs"],
+    ["## Plan for Q4\nship it", "ship it"],
+    ["> Quoted start\nmore", "more"],
+    ["1. First step\nthen this", "then this"],
+    ["Buy  milk\nand eggs", "and eggs"],
+  ])
+    assert.equal(
+      model.notePreviewText({ title: "", preview }),
+      rest,
+      `the borrowed title line is not repeated: ${JSON.stringify(preview)}`,
+    );
   assert.equal(
     model.notePreviewText({ title: "", preview: "Buy milk" }, "…milk…"),
     "…milk…",

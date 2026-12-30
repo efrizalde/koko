@@ -24,6 +24,14 @@ export function count(n: number, singular: string, pluralForm = `${singular}s`) 
   return plural(n, { one: `{n} ${singular}`, other: `{n} ${pluralForm}` });
 }
 
+/**
+ * The edited-files card's spoken label: "Show edited files. 1 file edited,
+ * 1 line added, 1 removed". A discarded card says its changes were reverted.
+ */
+export function editedFilesLabel(open: boolean, discarded: boolean, files: number, adds: number, dels: number) {
+  return `${open ? "Hide" : "Show"} ${discarded ? "discarded" : "edited"} files. ${count(files, "file")} edited, ${count(adds, "line")} added, ${dels} removed${discarded ? ". These changes were reverted and are not in the workspace" : ""}`;
+}
+
 /** A turn's reported cost: "$70.08", "<$0.01"; nothing for a missing, zero or nonsensical value. */
 export function formatUsd(value: number | null | undefined): string | null {
   if (value == null || !Number.isFinite(value) || value <= 0) return null;

@@ -5,7 +5,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  adoptedDraftOperation,
   carryMovedDraft,
+  draftSnapshotHasContent,
   hasMovedDraft,
   holdStaleMovedAttachments,
   mergeMovedDraft,
@@ -135,4 +137,41 @@ test("a staged upload detaches whole, staged copy kept for the receiving queue",
   assert.deepEqual(queue.entries().map((entry) => entry.id), ["b"]);
   assert.deepEqual(cleaned, []);
   assert.equal(queue.detach("missing"), undefined);
+});
+
+test("an adopted chat draft carries attachments, pastes and selected parts once (#558)", () => {
+  const snapshot = {
+    text: "and check this file",
+    attachments: [attachment("asset-adopted")],
+    foldedPastes: [paste("paste-adopted", 4)],
+    selectedParts: [{ type: "mention", name: "notes", path: "notes.md" }],
+  };
+  assert.equal(draftSnapshotHasContent(snapshot), true);
+  assert.equal(
+    draftSnapshotHasContent({ text: "  ", attachments: [], foldedPastes: [], selectedParts: [] }),
+    false,
+  );
+  const operation = adoptedDraftOperation("thread-old", "thread-adopted");
+  assert.equal(
+    carryMovedDraft("thread-adopted", operation, {
+      fromThreadId: "thread-old",
+      ...snapshot,
+      staleAttachments: [],
+    }),
+    true,
+  );
+  assert.equal(
+    carryMovedDraft("thread-adopted", operation, {
+      fromThreadId: "thread-old",
+      ...snapshot,
+      staleAttachments: [],
+    }),
+    false,
+    "a remounted page cannot carry the adopted draft twice",
+  );
+  const held = takeMovedDraft("thread-adopted");
+  assert.equal(held?.text, "and check this file");
+  assert.deepEqual(held?.attachments.map((entry) => entry.part.asset_id), ["asset-adopted"]);
+  assert.deepEqual(held?.foldedPastes.map((entry) => entry.id), ["paste-adopted"]);
+  assert.deepEqual(held?.selectedParts.map((part) => part.name), ["notes"]);
 });

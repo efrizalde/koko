@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { codeMoreLabel, collectReferenceDefinitions, lineChunks, linkedVideos, markdownParts, referenceDefinitionText, resolveCrossBlockFootnotes, splitImages, textChunks, visibleCodeChunks, withReferenceDefinitions } from './markdown.tsx'
-import { videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
+import { codeMoreLabel, collectReferenceDefinitions, lineChunks, linkedMedia, linkedVideos, markdownParts, referenceDefinitionText, resolveCrossBlockFootnotes, splitImages, textChunks, visibleCodeChunks, withReferenceDefinitions } from './markdown.tsx'
+import { audioReference, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 import { createStreamingSplitter, splitSpecialBlocks, splitStreamingSettledTail } from '../../../../packages/koko-client/src/specialFences.ts'
 import { releaseMermaid, renderMermaid } from './mermaid.ts'
 import { renderMermaidSvg } from './mermaidWorker.ts'
@@ -266,6 +266,37 @@ describe('bounded transcript Markdown', () => {
       { kind: 'image', source: 'https://example.com/clip.mp4', alt: 'clip', isVideo: true },
     ])
     expect(markdownParts('Done:\n\n[clip.mp4](out/clip.mp4)')[1]).toMatchObject({ kind: 'image', isVideo: true, link: '[clip.mp4](out/clip.mp4)' })
+  })
+  // #174: audio references get the same player treatment as video, in every syntax a reply uses.
+  test('audio references split out and linked audio is found in prose', () => {
+    expect(audioReference('out/voice.mp3')).toEqual({ kind: 'local', value: 'out/voice.mp3' })
+    expect(audioReference('https://example.com/v/note.FLAC?x=1')).toEqual({ kind: 'remote', value: 'https://example.com/v/note.FLAC?x=1' })
+    expect(audioReference('out/demo.mp4')).toBeNull()
+    expect(audioReference('out/voice.aac')).toBeNull()
+    expect(splitImages('[voice.mp3](out/voice.mp3)')).toEqual([
+      { kind: 'image', source: 'out/voice.mp3', alt: 'voice.mp3', isAudio: true, link: '[voice.mp3](out/voice.mp3)' },
+    ])
+    expect(splitImages('![Voice note](out/voice.wav)')).toEqual([
+      { kind: 'image', source: 'out/voice.wav', alt: 'Voice note', isAudio: true },
+    ])
+    expect(splitImages('Listen ![Voice](out/voice.m4a) here.')).toEqual([
+      { kind: 'text', text: 'Listen ' },
+      { kind: 'image', source: 'out/voice.m4a', alt: 'Voice', isAudio: true },
+      { kind: 'text', text: ' here.' },
+    ])
+    expect(splitImages('<audio src="out/voice.ogg" title="Standup"></audio>')).toEqual([
+      { kind: 'image', source: 'out/voice.ogg', alt: 'Standup', isAudio: true },
+    ])
+    expect(markdownParts('Done:\n\n[voice](out/voice.opus)')[1]).toMatchObject({ kind: 'image', isAudio: true, link: '[voice](out/voice.opus)' })
+    const text = 'Hear [the note](out/note.mp3) and [the demo](out/demo.mp4), not [online](https://example.com/x.mp3) or `[span](out/span.mp3)`.'
+    expect(linkedMedia(text)).toEqual([
+      { source: 'out/note.mp3', alt: 'the note', isAudio: true },
+      { source: 'out/demo.mp4', alt: 'the demo' },
+    ])
+    expect(linkedVideos(text)).toEqual([{ source: 'out/demo.mp4', alt: 'the demo' }])
+    const fenced = '```md\n[voice](out/voice.mp3)\n```'
+    expect(splitImages(fenced)).toEqual([{ kind: 'text', text: fenced }])
+    expect(linkedMedia(fenced)).toEqual([])
   })
   test('external, embedded, fenced, code-span, and unsupported video links stay as they are', () => {
     const text = [

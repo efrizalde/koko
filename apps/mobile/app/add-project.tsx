@@ -16,7 +16,7 @@ import { CloneProjectForm } from "../src/features/CloneProjectForm";
 import { FolderBrowser } from "../src/features/FolderBrowser";
 import { looksLikeRepositoryAddress, supportsProjectClone } from "../../../packages/koko-client/src/projectClone";
 import { setDraft } from "../src/state/draft";
-import { folderName, newProjectPickLabel, restFolders, toggleFolder } from "../src/state/folderSelection";
+import { additionalFoldersCap, folderName, newProjectPickLabel, restFolders, toggleFolder } from "../src/state/folderSelection";
 import { candidateDetail, toggleCandidate } from "../src/state/groups";
 import type { ProjectsBrowseResult, ProjectsScanReposResult } from "../src/state/protocol";
 import { errorText, machineHub, refresh, rpc, supportsGroupProjects } from "../src/state/runtime";
@@ -273,7 +273,11 @@ function SingleForm({ header, target, where }: { header: React.ReactNode; target
               }
             />
             {bulk ? (
-              <SectionFooter inset>{"Tick folders to add several at once. Tap a folder to look inside it."}</SectionFooter>
+              <SectionFooter inset>
+                {selected.length > PROJECT_ROOTS_MAX
+                  ? additionalFoldersCap(PROJECT_ROOTS_MAX)
+                  : "Tick folders to add several at once. Tap a folder to look inside it."}
+              </SectionFooter>
             ) : null}
           </View>
         )}

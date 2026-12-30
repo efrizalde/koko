@@ -71,7 +71,7 @@ export function retryNoticeText(block: RetryNoticeBlock, nowMs: number, live: bo
   const wait =
     remaining <= 0
       ? "now"
-      : remaining < 60_000
+      : remaining <= 59_000
         ? `in ${Math.ceil(remaining / 1000)} s`
         : `in ${Math.ceil(remaining / 60_000)} min`;
   const stated = /\b[Rr]etrying (?:now|in under a second|in \d+ (?:s|min))\b/;

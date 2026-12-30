@@ -194,6 +194,29 @@ test("dismissed waiting threads do not raise the pill", () => {
   expect(belowFoldAttention(rows, { attentionDismissals: { w: 10 } })).toBeNull();
 });
 
+test("a snoozed unread thread below the fold does not raise the pill until it wakes", () => {
+  const now = FAILED_AT;
+  const rows = [
+    { thread: thread({ id: "seen", status: "idle" }), visible: true },
+    { thread: thread({ id: "snoozed", status: "idle", snoozed_until: new Date(now + 60_000).toISOString() }), visible: false },
+    { thread: thread({ id: "indefinite", status: "idle", snoozed_indefinitely: true }), visible: false },
+  ];
+  const signals: AttentionSignals = { now, unread: { snoozed: true, indefinite: true } };
+  expect(belowFoldAttention(rows, signals)).toBeNull();
+  // Once the deadline passes the same mark raises the pill, and a blocked
+  // snoozed thread still counts as waiting.
+  const woke = [
+    rows[0]!,
+    { thread: thread({ id: "snoozed", status: "idle", title: "Woke", snoozed_until: new Date(now - 60_000).toISOString() }), visible: false },
+  ];
+  expect(belowFoldAttention(woke, signals)).toEqual({ kind: "unread", count: 1, threadId: "snoozed", title: "Woke" });
+  const blocked = [
+    rows[0]!,
+    { thread: thread({ id: "b", status: "awaiting-approval", title: "Blocked", snoozed_indefinitely: true }), visible: false },
+  ];
+  expect(belowFoldAttention(blocked, { now, unread: { b: true } })).toEqual({ kind: "waiting", count: 1, threadId: "b", title: "Blocked" });
+});
+
 test("a mark-all-as-read sweep takes awake unread threads in scope only", () => {
   const now = FAILED_AT;
   const threads = [

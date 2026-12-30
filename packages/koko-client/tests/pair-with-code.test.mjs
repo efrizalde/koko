@@ -82,7 +82,12 @@ test("rejection, a lapsed request and stopping the wait each end with their own 
   await assert.rejects(run(held([json(401, {})])), (e) => e.reason === "lapsed");
   const controller = new AbortController();
   controller.abort();
-  await assert.rejects(run(held([]), { signal: controller.signal }), (e) => e.reason === "aborted");
+  const stopped = held([]);
+  await assert.rejects(
+    run(stopped, { signal: controller.signal }),
+    (e) => e.reason === "not_sent" && /before the code was sent/.test(e.message),
+  );
+  assert.equal(stopped.requests.length, 0, "a stopped wait never sends the pairing code");
   // The host never answers 200: the wait ends a little after the request's own deadline.
   let clock = Date.now();
   const stuck = held(Array.from({ length: 50 }, () => json(202, { environment_id: "env", expires_at: later(10) })));
@@ -112,4 +117,38 @@ test("a held answer without a readable expiry is incomplete, never a wait with n
     assert.equal(told, false, "the app is not told to wait");
     assert.equal(requests.length, 1, "the claim is never polled");
   }
+});
+
+test("stopping interrupts a claim request and the wait between polls", async () => {
+  // The claim request hangs until its signal aborts, as a real fetch does.
+  const hanging = new AbortController();
+  let claimSignal = null;
+  const fetch = async (url, init) => {
+    if (url.endsWith("/pair")) return json(202, { claim: "c", environment_id: "env", expires_at: later(10) });
+    claimSignal = init.signal;
+    return new Promise((_, reject) => {
+      init.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+    });
+  };
+  const waiting = pairWithCode({ base: BASE, code: "123456", deviceName: "Phone", fetch, sleep: noSleep, signal: hanging.signal });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(claimSignal, "the claim request started");
+  hanging.abort();
+  await assert.rejects(waiting, (e) => e instanceof PairingError && e.reason === "aborted");
+
+  // The pause between polls ends at once when the wait is stopped.
+  const sleeping = new AbortController();
+  const held = host({ "/pair": [json(202, { claim: "c", environment_id: "env", expires_at: later(10) })], "/pair/claim": [] });
+  const paused = pairWithCode({
+    base: BASE,
+    code: "123456",
+    deviceName: "Phone",
+    fetch: held.fetch,
+    sleep: () => new Promise(() => {}),
+    signal: sleeping.signal,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  sleeping.abort();
+  await assert.rejects(paused, (e) => e instanceof PairingError && e.reason === "aborted");
+  assert.equal(held.requests.length, 1, "the claim is never polled after stopping");
 });

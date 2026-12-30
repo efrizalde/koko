@@ -14,14 +14,14 @@ function SupportSection({ modality }: { modality: 'image' | 'audio' }) {
   if (!s) return null
   const rows = modality === 'image' ? imageSupportRows(providers, s.providers) : audioSupportRows(providers, s.providers)
   if (rows.length === 0) return null
-  const declare = (kind: (typeof rows)[number]['kind'], modelId: string, reported: boolean | null, value: boolean) => {
+  const declare = (kind: (typeof rows)[number]['kind'], modelId: string, resolvedId: string | null, reported: boolean | null, value: boolean) => {
     const settings = latestSettings()
     if (!settings) return
     const provider = settings.providers[kind] ?? { env: {} }
     const next =
       modality === 'image'
-        ? { model_image_input: withImageSupport(provider.model_image_input, modelId, reported, value) }
-        : { model_audio_input: withAudioSupport(provider.model_audio_input, modelId, reported, value) }
+        ? { model_image_input: withImageSupport(provider.model_image_input, modelId, reported, value, resolvedId) }
+        : { model_audio_input: withAudioSupport(provider.model_audio_input, modelId, reported, value, resolvedId) }
     void updateSettings({ providers: { ...settings.providers, [kind]: { ...provider, ...next } } })
   }
   const words =
@@ -35,7 +35,7 @@ function SupportSection({ modality }: { modality: 'image' | 'audio' }) {
         <Row key={`${row.kind}:${row.modelId}`} title={row.modelName}
           description={`${row.providerName} · ${row.override === null ? words.reported : row.effective ? words.able : words.unable}`}>
           <Switch aria-label={`${row.modelName} ${words.aria}`} testId={`settings-${modality}-support-${row.kind}-${row.modelId}`}
-            checked={row.effective} onCheckedChange={(value) => declare(row.kind, row.modelId, row.reported, value)} />
+            checked={row.effective} onCheckedChange={(value) => declare(row.kind, row.modelId, row.resolvedId, row.reported, value)} />
         </Row>
       ))}
     </Section>

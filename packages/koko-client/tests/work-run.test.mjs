@@ -134,4 +134,6 @@ test("settled counts are unchanged and a sole search names its pattern", () => {
 test("calls that never returned count as result unknown, not failed", () => {
   const blocks = [tool("Read", { file_path: "a" }), tool("Bash", { command: "x" }, { isError: true, resultUnknown: true })];
   assert.deepEqual(runSummary(blocks), { label: "Read a", live: null, failed: null, unknown: "1 result unknown" });
+  const two = [tool("Bash", { command: "x" }, { resultUnknown: true }), tool("Bash", { command: "y" }, { resultUnknown: true })];
+  assert.equal(runSummary(two).unknown, "2 results unknown");
 });

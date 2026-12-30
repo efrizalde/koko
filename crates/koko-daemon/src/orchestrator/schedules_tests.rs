@@ -2664,4 +2664,219 @@ mod schedule_tests {
         assert_eq!(asked[0]["repo"]["root_commit"], "abc");
         assert_eq!(asked[0]["all_projects"], serde_json::Value::Null);
     }
+
+    #[tokio::test]
+    async fn an_agent_pauses_and_deletes_only_no_wider_than_its_thread() {
+        let t = Scheduled::new();
+        let thread = t.fixture.thread(ThreadStatus::Idle);
+        let daily = ScheduleTiming::Daily { time: "09:00".into() };
+        let mine = t
+            .fixture
+            .orchestrator
+            .schedule_create(ScheduleDraft { name: "Morning check".into(), ..t.draft(daily.clone(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce) })
+            .unwrap();
+        assert!(mine.enabled && mine.next_run_at.is_some());
+        // A run first, so delete has history to remove and a thread to keep.
+        let run = t.fixture.orchestrator.schedule_run_now(mine.id).await.unwrap();
+        let run_thread = run.thread_id.unwrap();
+
+        let paused = t.fixture.orchestrator.execute_schedule_pause(&thread, json!({ "schedule_id": mine.id })).await.unwrap();
+        assert_eq!(paused["status"], "paused", "{paused}");
+        assert_eq!(paused["state"], "off");
+        assert_eq!(paused["next_run_at"], serde_json::Value::Null);
+        assert!(paused["message"].as_str().unwrap().contains("next timer run will not happen"), "{paused}");
+        let stored = t.fixture.store.schedule_get(mine.id).unwrap().unwrap();
+        assert!(!stored.enabled && stored.next_run_at.is_none(), "paused everywhere, no approval step");
+
+        // Pausing again says it was already paused and changes nothing else.
+        let again = t.fixture.orchestrator.execute_schedule_pause(&thread, json!({ "schedule_id": mine.id })).await.unwrap();
+        assert!(again["message"].as_str().unwrap().contains("already paused"), "{again}");
+
+        // No edit, resume or run-now field rides along: unknown fields are refused.
+        for args in [
+            json!({ "schedule_id": mine.id, "enabled": true }),
+            json!({ "schedule_id": mine.id, "prompt": "changed" }),
+            json!({ "schedule_id": mine.id, "permission_mode": "full-access" }),
+        ] {
+            let refused = t.fixture.orchestrator.execute_schedule_pause(&thread, args).await.unwrap_err().to_string();
+            assert!(refused.contains("unknown field"), "{refused}");
+        }
+        assert_eq!(t.fixture.store.schedule_get(mine.id).unwrap().unwrap().prompt, stored.prompt);
+
+        // A wider schedule is refused for both tools and left exactly as it was.
+        let wider = t
+            .fixture
+            .orchestrator
+            .schedule_create(ScheduleDraft {
+                name: "Full access check".into(),
+                permission_mode: Some(PermissionMode::FullAccess),
+                ..t.draft(daily.clone(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)
+            })
+            .unwrap();
+        let before = serde_json::to_value(t.fixture.store.schedule_get(wider.id).unwrap().unwrap()).unwrap();
+        for refused in [
+            t.fixture.orchestrator.execute_schedule_pause(&thread, json!({ "schedule_id": wider.id })).await.unwrap_err().to_string(),
+            t.fixture.orchestrator.execute_schedule_delete(&thread, json!({ "schedule_id": wider.id })).await.unwrap_err().to_string(),
+        ] {
+            assert!(refused.contains("wider than this thread"), "{refused}");
+            assert!(refused.contains("left as it is"), "{refused}");
+        }
+        assert_eq!(serde_json::to_value(t.fixture.store.schedule_get(wider.id).unwrap().unwrap()).unwrap(), before, "a refused change changes nothing");
+
+        // A thread in Full access may pause it.
+        let mut full = thread.clone();
+        full.permission_mode = PermissionMode::FullAccess;
+        t.fixture.orchestrator.execute_schedule_pause(&full, json!({ "schedule_id": wider.id })).await.unwrap();
+        assert!(!t.fixture.store.schedule_get(wider.id).unwrap().unwrap().enabled);
+
+        // Another project's schedule is out of scope for this thread.
+        let mut other_project = t.fixture.project.clone();
+        other_project.id = Uuid::now_v7();
+        other_project.name = "Elsewhere".into();
+        other_project.path = t.fixture.root.join("elsewhere").to_string_lossy().into_owned();
+        t.fixture.store.project_insert(&other_project).unwrap();
+        let foreign = t
+            .fixture
+            .orchestrator
+            .schedule_create(ScheduleDraft { name: "Foreign check".into(), project_id: other_project.id, ..t.draft(daily, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce) })
+            .unwrap();
+        let refused = t.fixture.orchestrator.execute_schedule_delete(&thread, json!({ "schedule_id": foreign.id })).await.unwrap_err().to_string();
+        assert!(refused.contains("No schedule"), "{refused}");
+        assert!(t.fixture.store.schedule_get(foreign.id).unwrap().is_some());
+
+        // Delete removes the schedule and its history; the run's thread stays.
+        let deleted = t.fixture.orchestrator.execute_schedule_delete(&thread, json!({ "schedule_id": mine.id })).await.unwrap();
+        assert_eq!(deleted["status"], "deleted", "{deleted}");
+        assert!(deleted["message"].as_str().unwrap().contains("Threads its past runs started stay"), "{deleted}");
+        assert!(t.fixture.store.schedule_get(mine.id).unwrap().is_none());
+        assert!(t.runs(mine.id).is_empty(), "run history is gone");
+        assert!(t.fixture.store.thread_get(run_thread).unwrap().is_some(), "the past run's thread stays");
+
+        // A thread another machine started may not pause or delete here.
+        let mut inbound = thread.clone();
+        inbound.inbound = Some(Box::new(InboundInfo { machine_id: "b".into(), thread_id: Uuid::now_v7(), title: "Elsewhere".into() }));
+        let refused = t.fixture.orchestrator.execute_schedule_pause(&inbound, json!({ "schedule_id": wider.id })).await.unwrap_err().to_string();
+        assert!(refused.contains("another machine"), "{refused}");
+    }
+
+    /// Three other members: `b` can pause and delete, `c` is offline, `d` is too old.
+    struct ActMembers {
+        asked: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl RemoteHub for ActMembers {
+        fn self_id(&self) -> String {
+            "a".into()
+        }
+        fn self_name(&self) -> String {
+            "Mac".into()
+        }
+        fn resolve(&self, query: &str) -> Result<RemoteTarget, String> {
+            self.target(query).ok_or_else(|| "none".into())
+        }
+        fn target(&self, id: &str) -> Option<RemoteTarget> {
+            ["b", "c", "d"].contains(&id).then(|| RemoteTarget {
+                id: id.into(),
+                name: format!("Box {}", id.to_uppercase()),
+                online: id != "c",
+                paused: false,
+                features: Some(
+                    if id == "d" { vec![features::SCHEDULES_LIST_V1] } else { vec![features::SCHEDULES_PAUSE_DELETE_V1] }
+                        .iter()
+                        .map(|f| f.to_string())
+                        .collect(),
+                ),
+                time_zone: None,
+            })
+        }
+        fn targets(&self) -> Vec<RemoteTarget> {
+            ["b", "c", "d"].iter().filter_map(|id| self.target(id)).collect()
+        }
+        async fn call(&self, target: &str, method: &str, params: serde_json::Value) -> Result<serde_json::Value, CallFailure> {
+            assert_eq!(method, methods::PeerSchedulesAct::NAME);
+            assert_eq!(target, "b", "only the reachable keeper is asked");
+            self.asked.lock().unwrap().push((target.into(), params.clone()));
+            Ok(json!({ "name": "Kept on Box B", "was_enabled": true }))
+        }
+        fn changes(&self) -> tokio::sync::broadcast::Receiver<()> {
+            tokio::sync::broadcast::channel(1).1
+        }
+        fn kick(&self) {}
+        async fn kicked(&self) {}
+        fn shutdown(&self) -> CancellationToken {
+            CancellationToken::new()
+        }
+    }
+
+    #[tokio::test]
+    async fn pausing_on_another_computer_asks_its_keeper_and_names_one_it_cannot_reach() {
+        let hub = Arc::new(ActMembers { asked: Default::default() });
+        let t = Scheduled::with_hub(Some(hub.clone()));
+        let mut project = t.fixture.project.clone();
+        project.repo = Some(RepoIdentity { root_commit: Some("abc".into()), ..Default::default() });
+        t.fixture.store.project_update(&project).unwrap();
+        let identity = ProjectRepoIdentity { repo: project.repo.clone(), ..Default::default() };
+        t.fixture.store.project_set_repo_identity(project.id, Some(&identity)).unwrap();
+        let thread = t.fixture.thread(ThreadStatus::Idle);
+        let id = Uuid::now_v7();
+
+        let paused = t
+            .fixture
+            .orchestrator
+            .execute_schedule_pause(&thread, json!({ "schedule_id": id, "machine_id": "b" }))
+            .await
+            .unwrap();
+        assert_eq!(paused["status"], "paused", "{paused}");
+        assert_eq!(paused["kept_on"]["machine_name"], "Box B");
+        assert_eq!(paused["kept_on"]["this_computer"], false);
+        {
+            let asked = hub.asked.lock().unwrap();
+            assert_eq!(asked.len(), 1);
+            assert_eq!(asked[0].1["action"], "pause");
+            assert_eq!(asked[0].1["caller_permission_mode"], "supervised");
+            assert_eq!(asked[0].1["repo"]["root_commit"], "abc", "the project is named as the list names it");
+        }
+
+        // An offline keeper and a too-old keeper are named, and neither is asked.
+        let offline = t
+            .fixture
+            .orchestrator
+            .execute_schedule_delete(&thread, json!({ "schedule_id": id, "machine_id": "c" }))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(offline.contains("Box C") && offline.contains("offline") && offline.contains("Nothing changed"), "{offline}");
+        let old = t
+            .fixture
+            .orchestrator
+            .execute_schedule_pause(&thread, json!({ "schedule_id": id, "machine_id": "d" }))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(old.contains("Box D") && old.contains("newer Koko"), "{old}");
+        assert_eq!(hub.asked.lock().unwrap().len(), 1, "neither keeper was asked");
+    }
+
+    #[tokio::test]
+    async fn the_keeper_checks_the_rank_guard_itself() {
+        let t = Scheduled::new();
+        let daily = ScheduleTiming::Daily { time: "09:00".into() };
+        let wider = t
+            .fixture
+            .orchestrator
+            .schedule_create(ScheduleDraft {
+                name: "Full access check".into(),
+                permission_mode: Some(PermissionMode::FullAccess),
+                ..t.draft(daily, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)
+            })
+            .unwrap();
+        let ask = |mode: &str| json!({ "all_projects": true, "schedule_id": wider.id, "action": "delete", "caller_permission_mode": mode });
+        let refused = t.fixture.orchestrator.peer_dispatch("b", methods::PeerSchedulesAct::NAME, ask("supervised")).await.unwrap_err();
+        assert!(refused.message.contains("wider than this thread"), "{}", refused.message);
+        assert!(t.fixture.store.schedule_get(wider.id).unwrap().unwrap().enabled, "the keeper changed nothing");
+        let deleted = t.fixture.orchestrator.peer_dispatch("b", methods::PeerSchedulesAct::NAME, ask("full-access")).await.unwrap();
+        assert_eq!(deleted["name"], "Full access check");
+        assert!(t.fixture.store.schedule_get(wider.id).unwrap().is_none());
+    }
 }
