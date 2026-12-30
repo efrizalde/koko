@@ -10119,6 +10119,7 @@ registry!(
     ActionsRuns,
     ActionsRun,
     ActionsLog,
+    ActionsArtifacts,
     ActionsWorkflows,
     ActionsWorkflow,
     ActionsAction,
