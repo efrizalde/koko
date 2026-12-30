@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { count, editedFilesLabel, formatUsd, nameList, turnFooterText } from "../src/state/format.ts";
 import { workDuration } from "../src/state/turnRows.ts";
@@ -46,6 +47,17 @@ test("name lists stay short and whole", () => {
   assert.equal(nameList(["Ann", "Bo"]), "Ann and Bo");
   assert.equal(nameList(["Ann", "Bo", "Ann", "Cy"]), "Ann, Bo and Cy");
   assert.equal(nameList(["Ann", "Bo", "Cy", "Di"]), "Ann, Bo and 2 others");
+});
+
+test("sidebar thread counts say 1 thread, not 1 threads", () => {
+  assert.equal(count(1, "thread"), "1 thread");
+  assert.equal(count(2, "thread"), "2 threads");
+  assert.equal(count(1, "more thread"), "1 more thread");
+  assert.equal(count(4, "more thread"), "4 more threads");
+  const sidebar = readFileSync(new URL("../src/features/Sidebar.tsx", import.meta.url), "utf8");
+  assert.match(sidebar, /countLabel\(count, "thread"\)/);
+  assert.match(sidebar, /countLabel\(hidden, "more thread"\)/);
+  assert.doesNotMatch(sidebar, /\$\{(?:count|hidden)\} (?:more )?threads/);
 });
 
 test("count phrases say 1 token and group larger counts", () => {
