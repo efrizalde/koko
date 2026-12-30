@@ -444,7 +444,13 @@ fn a_change_is_announced_and_the_index_follows() {
 #[test]
 fn a_resumed_chat_keeps_the_index_it_started_with_until_the_user_changes_a_memory() {
     let fixture = Fixture::new();
-    let pack = |resumed| fixture.memory.pack_for(fixture.project, fixture.thread, resumed).unwrap();
+    // As a start does: build the index, then read the ready one.
+    let pack = |resumed| {
+        fixture.memory.pack_ready_for(fixture.project, fixture.thread, resumed).unwrap_or_else(|| {
+            fixture.memory.pack(fixture.project).unwrap();
+            fixture.memory.pack_ready_for(fixture.project, fixture.thread, resumed).unwrap()
+        })
+    };
     fixture.say("never round before tax");
     let first = pack(false);
     fixture.say("always use tabs in this repo");
