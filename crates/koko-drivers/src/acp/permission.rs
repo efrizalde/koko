@@ -709,7 +709,8 @@ fn find_ok(args: &[String], cwd: &Path) -> bool {
 }
 
 /// `grep` over explicitly named non-secret files, or over a pipe. Recursive search is not
-/// allowed: sweeping a folder would read secret files inside it without naming them.
+/// allowed, in a pipe or on named files: sweeping a folder would read secret files inside it
+/// without naming them, and a recursive search with no file operand ignores its pipe input.
 fn grep_ok(args: &[String], stdin: bool, cwd: &Path) -> bool {
     let Some(parsed) = parse_args(
         args,
@@ -720,7 +721,7 @@ fn grep_ok(args: &[String], stdin: bool, cwd: &Path) -> bool {
     };
     if !flags_allowed(
         &parsed,
-        "acEFGhHiIlLnoqrsvwxR",
+        "acEFGhHiIlLnoqsvwx",
         &[
             "--basic-regexp",
             "--byte-offset",
@@ -738,8 +739,6 @@ fn grep_ok(args: &[String], stdin: bool, cwd: &Path) -> bool {
             "--no-messages",
             "--only-matching",
             "--quiet",
-            "--recursive",
-            "--dereference-recursive",
             "--silent",
             "--text",
             "--with-filename",
@@ -905,6 +904,19 @@ fn curl_ok(args: &[String]) -> bool {
     if labels.iter().any(|label| {
         label.is_empty() || label.starts_with('-') || label.ends_with('-') || !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
     }) {
+        return false;
+    }
+    // A numeric label in octal or hex form can name a private address the decimal check below
+    // would read as public, and a short all-numeric host is still an address. Only plain
+    // dotted decimal may pass as a numeric host.
+    let ambiguous = |label: &str| {
+        (label.len() > 1 && label.starts_with('0') && numeric(label))
+            || label.strip_prefix("0x").is_some_and(|hex| !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()))
+    };
+    if labels.iter().any(|label| ambiguous(label)) {
+        return false;
+    }
+    if labels.len() != 4 && labels.iter().all(|label| numeric(label)) {
         return false;
     }
     // An IPv4 literal must be a public address.
@@ -1250,9 +1262,13 @@ fn git_ok(args: &[String], cwd: &Path) -> bool {
                 && revisions_ok(&parsed.positionals)
         }),
         "reflog" => {
+            // Bare or `show` only: any other first word is an action such as `expire` or
+            // `delete`, which mutates the reflog, not a revision to read.
             let tail: &[String] = match rest.split_first() {
+                None => rest,
                 Some((action, tail)) if action == "show" => tail,
-                _ => rest,
+                Some((first, _)) if first.starts_with('-') => rest,
+                Some(_) => return false,
             };
             parse_args(tail, "n", &["--date", "--format", "--max-count", "--pretty"]).is_some_and(|parsed| {
                 flags_allowed(&parsed, "0123456789", &["--all", "--oneline"], &["-n", "--date", "--format", "--max-count", "--pretty"])
