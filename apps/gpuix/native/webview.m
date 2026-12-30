@@ -372,17 +372,21 @@ void koko_web_command(const char *json) {
       if (!wheelMonitor) wheelMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel handler:^NSEvent *(NSEvent *event) { return routeWheel(event); }];
       // Swipe back and forward over a preview (#309): the gesture is reported, never handed to the web view's own
       // history, which would walk wrapper pages and desync the chrome. JS maps it onto the app history. A file
-      // page is interactive, so a swipe across it stays with the page and only an edge swipe is reported.
+      // page is interactive, so a swipe across it stays with the page and only a swipe from the edge it
+      // heads away from is reported (left edge back, right edge forward, like the chrome arrows).
       if (!swipeMonitor) swipeMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskSwipe handler:^NSEvent *(NSEvent *event) {
         if (event.deltaX == 0 || !event.window) return event;
         NSView *frame = event.window.contentView.superview ?: event.window.contentView;
         NSView *hit = [frame hitTest:[frame convertPoint:event.locationInWindow fromView:nil]];
         for (KokoWebHost *h in hosts.allValues) {
           if (![h.category isEqual:@"preview"] || !h.placed || h.web.window != event.window || !hit || ![hit isDescendantOf:h.web]) continue;
-          NSPoint local = [h.web convertPoint:event.locationInWindow fromView:nil];
-          BOOL edge = local.x <= 24 || local.x >= h.web.bounds.size.width - 24;
+          // The edge is measured on the visible clip, not the web view: in device mode the page is wider
+          // than its clip, so the web view's own right edge sits off screen and would never count.
+          NSPoint local = [h.clip convertPoint:event.locationInWindow fromView:nil];
+          NSInteger direction = event.deltaX > 0 ? -1 : 1;
+          BOOL edge = direction < 0 ? local.x <= 24 : local.x >= h.clip.bounds.size.width - 24;
           if (!edge && [h.kind isEqual:@"file"]) return event;
-          emit(@{@"id":h.identifier,@"generation":h.generation,@"type":@"swipe",@"data":@{@"direction":event.deltaX > 0 ? @-1 : @1,@"origin":edge ? @"edge" : @"page"}});
+          emit(@{@"id":h.identifier,@"generation":h.generation,@"type":@"swipe",@"data":@{@"direction":@(direction),@"origin":edge ? @"edge" : @"page"}});
           return nil;
         }
         return event;
