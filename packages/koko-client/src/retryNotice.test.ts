@@ -96,3 +96,8 @@ test("clipping the reason never splits a character at the cut", () => {
   };
   expect(retryNoticeText(accented, start, true)).toBe(`${"a".repeat(178)}e\u0301\u2026`);
 });
+
+test("a wait just under a minute reads in minutes, not 60 seconds", () => {
+  expect(retryNoticeText(claude(59_500), start, true)).toContain("Retrying in 1 min (attempt 3 of 10).");
+  expect(retryNoticeText(claude(59_000), start, true)).toContain("Retrying in 59 s (attempt 3 of 10).");
+});
