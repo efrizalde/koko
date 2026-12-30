@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { formatUsd, nameList, turnFooterText } from "../src/state/format.ts";
+import { count, formatUsd, nameList, turnFooterText } from "../src/state/format.ts";
 import { workDuration } from "../src/state/turnRows.ts";
 
 const clock = (date) => `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")}`;
@@ -37,4 +37,10 @@ test("name lists stay short and whole", () => {
   assert.equal(nameList(["Ann", "Bo"]), "Ann and Bo");
   assert.equal(nameList(["Ann", "Bo", "Ann", "Cy"]), "Ann, Bo and Cy");
   assert.equal(nameList(["Ann", "Bo", "Cy", "Di"]), "Ann, Bo and 2 others");
+});
+
+test("count phrases say 1 token and group larger counts", () => {
+  assert.equal(count(1, "token"), "1 token");
+  assert.equal(count(0, "token"), "0 tokens");
+  assert.equal(count(1234, "token"), "1,234 tokens");
 });
