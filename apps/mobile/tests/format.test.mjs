@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { formatUsd, nameList, turnFooterText } from "../src/state/format.ts";
+import { count, formatUsd, nameList, turnFooterText } from "../src/state/format.ts";
 import { workDuration } from "../src/state/turnRows.ts";
 
 const clock = (date) => `${String(date.getUTCHours()).padStart(2, "0")}:${String(date.getUTCMinutes()).padStart(2, "0")}`;
@@ -37,4 +38,12 @@ test("name lists stay short and whole", () => {
   assert.equal(nameList(["Ann", "Bo"]), "Ann and Bo");
   assert.equal(nameList(["Ann", "Bo", "Ann", "Cy"]), "Ann, Bo and Cy");
   assert.equal(nameList(["Ann", "Bo", "Cy", "Di"]), "Ann, Bo and 2 others");
+});
+
+test("library show-more label says 1 more thread, not 1 more threads", () => {
+  assert.equal(count(1, "more thread"), "1 more thread");
+  assert.equal(count(4, "more thread"), "4 more threads");
+  const library = readFileSync(new URL("../app/library.tsx", import.meta.url), "utf8");
+  assert.match(library, /countLabel\(next, "more thread"\)/);
+  assert.doesNotMatch(library, /\$\{next\} more threads/);
 });
