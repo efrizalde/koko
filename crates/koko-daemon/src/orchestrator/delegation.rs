@@ -138,8 +138,8 @@ pub(super) fn is_limit_signal(text: &str, problem: Option<&koko_protocol::rpc::P
 
 /// The retry or reset time a limit signal names, if it names one. Reads the
 /// shapes providers already send: an RFC 3339 reset stamp, a Go-style delay
-/// field, an epoch `resets_at`, and plain waits like "retry after 60
-/// seconds" or "resets in 2 hours".
+/// field, an epoch `resets_at`, a pipe epoch after a limit message, and
+/// plain waits like "retry after 60 seconds" or "resets in 2 hours".
 pub(super) fn limit_retry_at(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let lower = text.to_ascii_lowercase();
     // RFC 3339 stamp after a reset or retry marker.
@@ -172,6 +172,18 @@ pub(super) fn limit_retry_at(text: &str, now: DateTime<Utc>) -> Option<DateTime<
             }
         }
     }
+    // A pipe epoch after a limit message, such as
+    // "Claude AI usage limit reached|1767225600".
+    if lower.contains("limit") {
+        for part in lower.split('|').skip(1) {
+            let token: String = part.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(epoch) = token.parse::<i64>()
+                && epoch > 1_000_000_000
+            {
+                return DateTime::from_timestamp(epoch, 0);
+            }
+        }
+    }
     // Plain waits: "retry after 60 seconds", "retrying in 13 s",
     // "try again in 5 minutes", "resets in 2 hours", "wait 30 seconds".
     for marker in ["retry after ", "retrying in ", "retry in ", "try again in ", "resets in ", "reset in ", "wait "] {
@@ -185,6 +197,24 @@ pub(super) fn limit_retry_at(text: &str, now: DateTime<Utc>) -> Option<DateTime<
         }
     }
     None
+}
+
+/// Name the reset time in a limit problem's hint, so a turn that gives up
+/// says when the limit lifts instead of only telling the user to wait. A
+/// hint that already names a reset (the quota fields some harnesses send)
+/// stays as it is, and other problems are untouched.
+pub(super) fn name_limit_reset(problem: &mut koko_protocol::rpc::Problem, until: DateTime<Utc>) {
+    if problem.subject.as_deref() != Some("rate_limit") {
+        return;
+    }
+    if problem.hint.as_deref().is_some_and(|hint| hint.contains("resets at")) {
+        return;
+    }
+    let fmt = if until.timestamp().rem_euclid(60) == 0 { "%Y-%m-%d %H:%M UTC" } else { "%Y-%m-%d %H:%M:%S UTC" };
+    problem.hint = Some(format!(
+        "Your limit resets at {}. Switch to another account or model, or send your message again then.",
+        until.format(fmt)
+    ));
 }
 
 /// `42s`, `1h30m`, `500ms` as whole seconds, rounded up.
@@ -229,7 +259,9 @@ fn parse_plain_wait(rest: &str) -> Option<i64> {
         return None;
     }
     let unit = rest[digits..].trim_start();
-    let scale = if unit.starts_with("hour") || unit.starts_with("hr") || unit.starts_with('h') && !unit.starts_with("http") {
+    let scale = if unit.starts_with("day") || unit == "d" || unit.starts_with("d ") || unit.starts_with("d.") {
+        86_400
+    } else if unit.starts_with("hour") || unit.starts_with("hr") || unit.starts_with('h') && !unit.starts_with("http") {
         3600
     } else if unit.starts_with("minute") || unit.starts_with("min") || unit == "m" || unit.starts_with("m ") || unit.starts_with("m.") {
         60
@@ -701,16 +733,26 @@ impl Orchestrator {
     /// launches for the same account and model pause until the retry or
     /// reset time it names, or a short default when it names none. The
     /// reporting turn itself, and every foreground turn, keep running.
-    pub(super) fn note_limit_signal(&self, thread: &Thread, text: &str, problem: Option<&koko_protocol::rpc::Problem>) {
+    /// Returns the reset time the signal itself named, when it named one,
+    /// so the reporting thread can show the same time the launch queue
+    /// waits for. A signal naming no time returns `None`: the short
+    /// default pause is Koko's guess, not a provider reset to display.
+    pub(super) fn note_limit_signal(
+        &self,
+        thread: &Thread,
+        text: &str,
+        problem: Option<&koko_protocol::rpc::Problem>,
+    ) -> Option<DateTime<Utc>> {
         if !is_limit_signal(text, problem) {
-            return;
+            return None;
         }
         let now = Utc::now();
-        let until = limit_retry_at(text, now)
-            .filter(|at| *at > now)
+        let named = limit_retry_at(text, now).filter(|at| *at > now);
+        let until = named
             .unwrap_or(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_DEFAULT_SECONDS))
             .min(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_MAX_SECONDS));
         self.pause_delegate_launches(&thread.provider, thread.model.as_deref(), until);
+        named
     }
 
     /// Record a full usage window with a known reset, from a usage update.
