@@ -236,11 +236,8 @@ impl ProjectMemory {
 
     /// The index a chat's session starts with, or the one it already started with when it is `resumed`.
     pub fn pack_for(&self, project_id: ProjectId, thread_id: ThreadId, resumed: bool) -> Result<String> {
-        if resumed
-            && let Some((project, pack)) = lock(&self.inner.packs).given.get(&thread_id)
-            && *project == project_id
-        {
-            return Ok(pack.clone());
+        if let Some(pack) = self.pack_ready_for(project_id, thread_id, resumed) {
+            return Ok(pack);
         }
         let pack = self.pack(project_id)?;
         let mut packs = lock(&self.inner.packs);
@@ -249,6 +246,26 @@ impl ProjectMemory {
         }
         packs.given.insert(thread_id, (project_id, pack.clone()));
         Ok(pack)
+    }
+
+    /// The index only if it is already built, for a session start that must not wait on the
+    /// database or the rules. `None` while it is still being built: the session starts without
+    /// the index and the tool can still search. A built index is recorded as given, as in
+    /// `pack_for`, so a resume keeps the one it started with.
+    pub fn pack_ready_for(&self, project_id: ProjectId, thread_id: ThreadId, resumed: bool) -> Option<String> {
+        let mut packs = lock(&self.inner.packs);
+        if resumed
+            && let Some((project, pack)) = packs.given.get(&thread_id)
+            && *project == project_id
+        {
+            return Some(pack.clone());
+        }
+        let pack = packs.ready.get(&project_id)?.clone();
+        if packs.given.len() >= GIVEN_MAX {
+            packs.given.clear();
+        }
+        packs.given.insert(thread_id, (project_id, pack.clone()));
+        Some(pack)
     }
 
     /// The current index of a project; empty when nothing is saved.

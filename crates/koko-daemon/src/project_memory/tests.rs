@@ -458,6 +458,19 @@ fn a_resumed_chat_keeps_the_index_it_started_with_until_the_user_changes_a_memor
 }
 
 #[test]
+fn an_unbuilt_index_is_not_built_on_the_start_path() {
+    let fixture = Fixture::new();
+    fixture.say("never round before tax");
+    // Nothing has built the index yet, so a start reads none instead of waiting.
+    assert_eq!(fixture.memory.pack_ready_for(fixture.project, fixture.thread, false), None);
+    assert!(fixture.memory.pack(fixture.project).unwrap().contains("round"));
+    let ready = fixture.memory.pack_ready_for(fixture.project, fixture.thread, false).unwrap();
+    assert!(ready.contains("round"), "{ready}");
+    // The ready read recorded it as given, so a resume keeps the same index.
+    assert_eq!(fixture.memory.pack_ready_for(fixture.project, fixture.thread, true), Some(ready));
+}
+
+#[test]
 fn a_project_stays_within_its_limit_and_rules_outlive_work() {
     let fixture = Fixture::new();
     fixture.say("never round before tax");
