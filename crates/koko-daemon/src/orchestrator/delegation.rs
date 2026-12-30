@@ -211,10 +211,8 @@ pub(super) fn name_limit_reset(problem: &mut koko_protocol::rpc::Problem, until:
         return;
     }
     let fmt = if until.timestamp().rem_euclid(60) == 0 { "%Y-%m-%d %H:%M UTC" } else { "%Y-%m-%d %H:%M:%S UTC" };
-    problem.hint = Some(format!(
-        "Your limit resets at {}. Switch to another account or model, or send your message again then.",
-        until.format(fmt)
-    ));
+    problem.hint =
+        Some(format!("Your limit resets at {}. Switch to another account or model, or send your message again then.", until.format(fmt)));
 }
 
 /// `42s`, `1h30m`, `500ms` as whole seconds, rounded up.

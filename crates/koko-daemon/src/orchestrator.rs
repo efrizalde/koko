@@ -18018,11 +18018,7 @@ mod tests {
         let notice = |level, text: &str| DriverEvent::Notice { level, text: text.into(), data: None };
         fixture
             .orchestrator
-            .handle_driver_event(
-                thread.id,
-                &live,
-                notice(NoticeLevel::Error, "API Error: 429 rate_limit_error, retry after 3600 seconds"),
-            )
+            .handle_driver_event(thread.id, &live, notice(NoticeLevel::Error, "API Error: 429 rate_limit_error, retry after 3600 seconds"))
             .await
             .unwrap();
         fixture
