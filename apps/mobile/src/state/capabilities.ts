@@ -97,6 +97,63 @@ const CLOSING_AFTER = new RegExp(`^[${COMPOSER_TRIGGER_AFTER}]`);
 const SPACED_MENTION_QUERY = new RegExp(
   String.raw`^[^\s$@#${FULLWIDTH_PUNCTUATION}]+(?: [^\s$@#${FULLWIDTH_PUNCTUATION}]+)* ?$`,
 );
+export interface MentionContinuation {
+  /** Index of the `@` that opened the picker. */
+  start: number;
+  /** End offset of the active mention query in `text`. */
+  end: number;
+  /** Snapshot of `text` when `start` and `end` were recorded. */
+  text: string;
+}
+
+const MENTION_TOKEN_AFTER = new RegExp(
+  String.raw`^[\s,.;:!?${COMPOSER_TRIGGER_AFTER}"'”’]`,
+);
+
+/**
+ * Carry an open `@` picker's continuation forward across a single edit inside
+ * its query or caret movement within `[start + 1, end]`. Clamping `caret` to
+ * `text.length` keeps React Native's lagged selection change from dropping an
+ * active continuation during `onChangeText`.
+ */
+export function advanceMentionContinuation(
+  prev: MentionContinuation | null,
+  text: string,
+  caret: number,
+): MentionContinuation | null {
+  if (!prev) return null;
+  const at = Math.max(0, Math.min(caret, text.length));
+  if (text === prev.text) return at > prev.start && at <= prev.end ? prev : null;
+  const minLen = Math.min(prev.text.length, text.length);
+  let editStart = 0;
+  while (editStart < minLen && prev.text[editStart] === text[editStart]) editStart++;
+  let suffix = 0;
+  const maxSuffix = minLen - editStart;
+  while (suffix < maxSuffix && prev.text[prev.text.length - 1 - suffix] === text[text.length - 1 - suffix]) suffix++;
+  const oldEnd = prev.text.length - suffix;
+  if (editStart <= prev.start || oldEnd > prev.end) return null;
+  const end = prev.end + (text.length - prev.text.length);
+  if (at <= prev.start || at > end) return null;
+  return { start: prev.start, end, text };
+}
+
+/** True when an already-selected `@` token covers `[start, end]` at or before `caret` and ends at a boundary. */
+export function isCompletedMentionAt(
+  text: string,
+  caret: number,
+  start: number,
+  tokens: readonly string[],
+): boolean {
+  for (const token of tokens) {
+    if (!token.startsWith("@") || !text.startsWith(token, start)) continue;
+    const end = start + token.length;
+    if (end <= caret && (end === text.length || MENTION_TOKEN_AFTER.test(text.slice(end)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Match the token at the caret, never email addresses or a selected range.
  * Spaces stay in an `@` query only when `continuationStart` names that same

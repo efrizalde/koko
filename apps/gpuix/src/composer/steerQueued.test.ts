@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'bun:test'
+import { afterAll, expect, mock, test } from 'bun:test'
 
 // "Steer now" on a queued follow-up: it leaves the queue before it is sent, so the turn's end cannot deliver it a second time.
 const calls: string[] = []
@@ -12,8 +12,9 @@ const client = {
     return Promise.resolve({})
   },
 }
-const real = await import('../state.ts')
+const real = { ...(await import('../state.ts')) }
 mock.module('../state.ts', () => ({ ...real, getClient: () => client, localClient: () => client, threadClient: () => client, projectClient: () => client }))
+afterAll(() => { mock.module('../state.ts', () => real) })
 const { steerQueued } = await import('./store.ts')
 const item = (id: string) => ({ id, thread_id: 'thread-s', message: { parts: [{ type: 'text' as const, text: 'also check the tests' }] } })
 const tick = () => new Promise(resolve => setTimeout(resolve, 10))
