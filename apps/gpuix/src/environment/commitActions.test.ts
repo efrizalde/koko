@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { GitStatus } from '../../../../packages/koko-client/src/types.ts'
-import { aheadLabel, beginGitWrite, commitSummary, defaultIncludeUnstaged, discardBatchWarning, draftIsStale, discardWarning, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, batchVerbLabel, nextFileSelection, pruneFileSelection, selectedBatchPaths, selectionBlockerLine, pushCancelledNotice, stageablePaths, stagedFiles, stagingBlocker, stashAgeLabel, unstageablePaths } from './commitActions.ts'
+import { aheadLabel, beginGitWrite, commitSummary, defaultIncludeUnstaged, discardBatchWarning, draftIsStale, discardWarning, fileCountLabel, gitWriteBlocker, gitWriteHold, gitWriteKey, hasRemote, batchVerbLabel, nextFileSelection, pruneFileSelection, selectedBatchPaths, selectionBlockerLine, pushCancelledNotice, stageablePaths, stagedFiles, stagingBlocker, stashAgeLabel, unstageablePaths } from './commitActions.ts'
 
 const git = (over: Partial<GitStatus> = {}): GitStatus => ({ is_git: true, branch: 'feat', dirty_files: 1, ahead: 0, behind: 0, ...over })
 
@@ -132,6 +132,11 @@ describe('file selection', () => {
     expect(discardBatchWarning([{ path: 'a.txt', unstaged: true }, { path: 'b.txt', staged: true }])).toContain('Discard 2 files?')
     expect(discardBatchWarning([{ path: 'a.txt', unstaged: true }, { path: 'b.txt', untracked: true }])).toContain('1 untracked file will be deleted')
     expect(discardBatchWarning([{ path: 'a.txt', untracked: true }, { path: 'b.txt', untracked: true }])).toContain('Delete 2 untracked files?')
+    expect(fileCountLabel(1)).toBe('1 file')
+    expect(fileCountLabel(0)).toBe('0 files')
+    expect(fileCountLabel(3)).toBe('3 files')
+    expect(discardBatchWarning([{ path: 'a.txt', unstaged: true }])).toBe('Discard 1 file? Its changes are lost and the file returns to HEAD.')
+    expect(discardBatchWarning([{ path: 'a.txt', untracked: true }])).toContain('Delete 1 untracked file?')
   })
 })
 

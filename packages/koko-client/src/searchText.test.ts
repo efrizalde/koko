@@ -45,6 +45,21 @@ test("a typed Greek final sigma matches a capital sigma", () => {
   expect(foldSearchText("ΟΔΟΣ")).toBe(foldSearchText("οδος"));
 });
 
+test("a phrase matches across collapsed whitespace and highlights the whole gap", () => {
+  for (const text of ["the quick  brown fox", "the quick\tbrown fox", "the quick\nbrown fox", "the quick\u00a0brown fox"]) {
+    const match = searchTextMatch(text, "quick brown");
+    expect(match!.exact).toBe(true);
+    expect(match!.ranges).toHaveLength(1);
+    expect(text.slice(match!.ranges[0]!.start, match!.ranges[0]!.end)).toBe(text.slice(4, -4));
+  }
+  // Extra spaces typed in the query collapse the same way.
+  expect(searchTextMatch("the quick brown fox", "quick   brown")!.ranges).toEqual([{ start: 4, end: 15 }]);
+  // A paragraph break is kept by the renderer, so no phrase crosses it:
+  // the words still match separately, never as one highlighted phrase.
+  const across = searchTextMatch("quick\n\nbrown", "quick brown");
+  expect(across!.ranges).toEqual([{ start: 0, end: 5 }, { start: 7, end: 12 }]);
+});
+
 test("a pre-folded candidate matches separate words in any order", () => {
   const match = (name: string, query: string) =>
     matchFoldedSearchText(foldSearchText(name), name.normalize("NFC").toLowerCase(), prepareSearchQuery(query));
@@ -56,4 +71,5 @@ test("a pre-folded candidate matches separate words in any order", () => {
   expect(match("cafe-fix", "café fix")).toBe(false);
   expect(match("café-fix", "café fix")).toBe(true);
   expect(match("fix-login", "  ")).toBeNull();
+  expect(match("quick  brown", "quick brown")).toBe(true);
 });

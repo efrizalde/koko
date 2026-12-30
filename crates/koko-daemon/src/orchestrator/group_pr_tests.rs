@@ -72,6 +72,25 @@ async fn group_status_lists_every_member_and_ignores_nested_members_in_the_folde
     assert_eq!(status.repos[3].git.branch.as_deref(), Some("main"));
     assert!(status.repos.iter().all(|r| r.git.repos.is_empty()));
     assert!(!status.repos[4].git.is_git);
+    // The deleted member says missing (#479), apart from a plain folder, and
+    // the live members keep the top answer live and uncached.
+    assert!(status.repos[4].git.missing);
+    assert_eq!(status.repos[4].git.issue.as_deref(), Some("This folder no longer exists."));
+    assert!(!status.missing);
+}
+
+#[tokio::test]
+async fn group_status_with_no_live_included_member_reports_missing() {
+    let fixture = Fixture::new();
+    let (folder, mut thread) = group_with_folder_repo(&fixture);
+    // The only included member folder is deleted after the thread started.
+    std::fs::remove_dir_all(folder.join("api")).unwrap();
+    thread.members.retain(|member| member.path == "api" || member.path == "docs");
+    let status = fixture.orchestrator.group_git_status(&thread).await.unwrap();
+    assert!(!status.is_git);
+    assert!(status.missing, "clients remember this miss instead of re-probing the group");
+    assert_eq!(status.issue.as_deref(), Some("This folder no longer exists."));
+    assert!(status.repos.iter().all(|row| row.git.missing));
 }
 
 #[tokio::test]

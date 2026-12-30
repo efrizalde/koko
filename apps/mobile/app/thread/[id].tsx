@@ -5,7 +5,9 @@ import { canSteer, isSteerTurnEnded, runningTurnId } from "../../../../packages/
 import { requestStopPending, stopPendingActive, STOP_PENDING_TIMEOUT_MS, type StopPending } from "../../../../packages/koko-client/src/stopPending";
 import { isChildThread, isSubagentThread, subagentThreadPhase } from "../../../../packages/koko-client/src/subagents";
 import { ChatFileContext } from "../../src/state/chatFileContext";
-import { createFirstMessageEdit, draftCarry } from "../../src/state/failedChatDraftModel";
+import { createFirstMessageEdit } from "../../src/state/failedChatDraftModel";
+import { carryAdoptedDraft } from "../../src/state/movedDraft";
+import type { DraftSnapshot } from "../../src/state/movedDraftModel";
 import { randomUUID } from "expo-crypto";
 import {
   LegendList,
@@ -786,20 +788,17 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
   // the first prompt. Any other send is a follow-up and must keep the first prompt ahead of it.
   const firstEdit = useMemo(() => createFirstMessageEdit(), [id]);
   // What the composer holds now: carried into the chat this one becomes if the daemon makes it under another id.
-  const composerText = useRef("");
+  const composerDraft = useRef<DraftSnapshot>({ text: "", attachments: [], foldedPastes: [], selectedParts: [] });
   const [restoreLines, setRestoreLines] = useState<string[] | undefined>(undefined);
   const [editAttachments, setEditAttachments] = useState<ContentPart[] | undefined>(undefined);
   // The daemon made this chat under its own id (an older daemon ignores ours): follow it.
   useEffect(() => {
     if (!chat?.adoptedId) return;
-    // Text typed while the failure showed goes with the chat, never dropped with the old id (#558).
-    draftCarry.carry(chat.adoptedId, composerText.current);
+    // The whole draft typed while the failure showed goes with the chat,
+    // attachments and quote chips included, never dropped with the old id (#558).
+    carryAdoptedDraft(id, chat.adoptedId, composerDraft.current);
     router.replace({ pathname: "/thread/[id]", params: { id: chat.adoptedId } });
   }, [chat?.adoptedId]);
-  useEffect(() => {
-    const carried = draftCarry.take(id);
-    if (carried) setRestoreLines([carried]);
-  }, [id]);
   // A declined question's typed answer comes back as an unsent composer draft.
   const pendingRestore = usePendingQuestionRestore(id);
   useEffect(() => {
@@ -1551,7 +1550,7 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
                 onPromptConsumed={() => { setEditPrompt(""); setEditAttachments(undefined); }}
                 restoreLines={restoreLines}
                 onRestoreConsumed={() => setRestoreLines(undefined)}
-                onTextChange={(text) => { composerText.current = text; }}
+                onDraftChange={(draft) => { composerDraft.current = draft; }}
                 onTyped={(text) => firstEdit.typed(text)}
               />
             )}

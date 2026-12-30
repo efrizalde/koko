@@ -35,6 +35,12 @@ test('amounts and rates read plainly', () => {
   expect(amount(31_000_000, 31_000_000)).toBe('31 MB')
   expect(amount(400)).toBe('1 KB')
   expect(rate(86_000)).toBe('86 KB/s')
+  expect(amount(999_400)).toBe('999 KB')
+  expect(amount(999_600)).toBe('1.0 MB')
+  expect(amount(9_960_000)).toBe('10 MB')
+  expect(amount(9_960_000, 31_000_000)).toBe('10 of 31 MB')
+  expect(rate(999_400)).toBe('999 KB/s')
+  expect(rate(999_600)).toBe('1.0 MB/s')
 })
 
 test('the page finds its forward and the member it goes through', () => {

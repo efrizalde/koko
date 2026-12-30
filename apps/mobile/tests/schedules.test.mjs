@@ -130,6 +130,15 @@ test("#770: an agent proposal waiting for approval is marked and cannot run or p
   const hashless = scheduleRow(schedule({ proposal: { ...proposal, content_hash: "" } }), "fedora", "Asia/Jakarta");
   assert.equal(hashless.line.text, "Needs your approval");
   assert.deepEqual([hashless.canPause, hashless.canResume, hashless.canRun], [false, false, false]);
+  // Offline, from the last known copy: still marked as waiting, never a normal
+  // offline row, and still no run actions. The menu still names the review card.
+  const offline = scheduleRow(schedule({ proposal, unavailable: true }), "fedora", "Asia/Jakarta");
+  assert.deepEqual(offline.line, { text: "Needs your approval · fedora is offline", tone: "danger" });
+  assert.deepEqual([offline.canPause, offline.canResume, offline.canRun], [false, false, false]);
+  assert.match(offline.blocked, /fedora is offline/);
+  assert.doesNotMatch(offline.detail, /Next run/);
+  const list = readFileSync(new URL("../app/schedules.tsx", import.meta.url), "utf8");
+  assert.match(list, /waitingProposal\(schedule\) \? "Review proposal" : schedule\.unavailable \? "View"/);
   // Approved for exactly this content: a normal row again.
   const approved = scheduleRow(schedule({ proposal: { ...proposal, approved_hash: "c" } }), "fedora", "Asia/Jakarta", new Date("2026-12-15T10:00:00Z"));
   assert.equal(approved.line.text, `Weekdays at ${at9}`);

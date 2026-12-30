@@ -29,7 +29,12 @@ test("a personal mention is found in prose, not in code or an address", () => {
   expect(mentionPreview("done\n@you the api repo needs a call")).toBe("@you the api repo needs a call");
   expect(mentionPreview("ping @You when ready")).toBe("ping @You when ready");
   expect(mentionPreview("run `@you` to test")).toBeNull();
+  expect(mentionPreview("run ``@you`` to test")).toBeNull();
+  expect(mentionPreview("run ``code ` @you`` to test")).toBeNull();
   expect(mentionPreview("```\n@you\n```")).toBeNull();
+  expect(mentionPreview("~~~\n@you\n~~~")).toBeNull();
+  expect(mentionPreview("````\n```\n@you\n````")).toBeNull();
+  expect(mentionPreview("~~~\n@you\n~~~\n@you the api repo needs a call")).toBe("@you the api repo needs a call");
   expect(mentionPreview("mail@you.example replied")).toBeNull();
   expect(mentionPreview("@your call")).toBeNull();
   expect(mentionPreview("nothing here")).toBeNull();

@@ -162,6 +162,23 @@ describe('bare absolute paths in prose', () => {
     expect(linkifyBareAbsolutePaths(text, confirm)).toBe(text)
   })
 
+  test('an inner fence with a language tag stays inside the outer fence', () => {
+    const text = [
+      '```md',
+      'example:',
+      '```ts',
+      'import x from `src/inside/fence.ts` and /a/inside.ts',
+      '```',
+      'after `src/after.ts` and /a/after.ts',
+    ].join('\n')
+    expect(fileRefCandidates(text)).toEqual(['src/after.ts'])
+    expect(bareAbsolutePathCandidates(text)).toEqual(['/a/after.ts'])
+    expect(linkifyFileRefs(text, path => path)).toContain('import x from `src/inside/fence.ts`')
+    expect(linkifyFileRefs(text, path => path)).toContain('after [`src/after.ts`](<src/after.ts>)')
+    // A backtick in the info string makes the line prose, so what follows is not fenced code.
+    expect(fileRefCandidates('```see `src/inline.ts` here\nthen `src/after.ts`')).toEqual(['src/after.ts'])
+  })
+
   test('windows drive paths and line suffixes link like other file links', () => {
     const text = 'Win C:\\Users\\me\\app.ts:42 and C:/Users/me/b.ts#L7.'
     expect(bareAbsolutePathCandidates(text)).toEqual(['C:\\Users\\me\\app.ts', 'C:/Users/me/b.ts'])

@@ -59,7 +59,7 @@ import { SvgBlock } from './SvgBlock.tsx'
 import { useMathEnabled } from './mathSetting.ts'
 import { DocumentMarkdown } from '../native/markdownDocument.tsx'
 import { ThreadImage, ThreadImagePreview } from './ThreadImage.tsx'
-import { collapseVideoTagLines, extractHtmlVideo, HTML_VIDEO_TAG, imageSource, localImageLink, VIDEO_LINK_LINE, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
+import { audioReference, collapseVideoTagLines, extractHtmlAudio, extractHtmlVideo, HTML_AUDIO_TAG, HTML_VIDEO_TAG, imageSource, localImageLink, VIDEO_LINK_LINE, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 import { observeElementBounds, type ElementBoundsEvent } from '../native/layout.ts'
 import { MARKDOWN_STREAM, PATCHED_NATIVE } from '../native/local-build.ts'
 import { openTarget } from '../platform/os.ts'
@@ -71,7 +71,7 @@ import { toast } from '../shell/toasts.tsx'
 /** `image`: a Markdown image split out of the prose (`text` is its source as written, `alt` its caption).
  *  `closed` on a code part: the closing fence was seen, so `text` is the whole fence body; an unclosed
  *  fence (a reply cut off mid-block) is partial and must not be treated as a complete command. */
-export type MarkdownPart = { kind: 'prose' | 'code' | 'image'; text: string; language?: string; alt?: string; closed?: boolean; key: string; isVideo?: boolean; poster?: string; link?: string }
+export type MarkdownPart = { kind: 'prose' | 'code' | 'image'; text: string; language?: string; alt?: string; closed?: boolean; key: string; isVideo?: boolean; isAudio?: boolean; poster?: string; link?: string }
 
 // Bare destinations may hold spaces: agents write `![x](/path/Booking form.png)` without the `<…>` CommonMark wants.
 const IMAGE = /!\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^()\s](?:[^()\n]*?(?:\([^()\n]*\))?)*?))(?:\s+"[^"\n]*")?\s*\)/g
@@ -267,8 +267,10 @@ export function withReferenceDefinitions(piece: string, definitions: string): st
   if (!definitions || !piece.trim() || piece.startsWith(definitions)) return piece
   return `${definitions}\n\n${piece}`
 }
-export type TextSegment = { kind: 'text'; text: string } | { kind: 'image'; source: string; alt: string; isVideo?: boolean; poster?: string; link?: string }
+export type TextSegment = { kind: 'text'; text: string } | { kind: 'image'; source: string; alt: string; isVideo?: boolean; isAudio?: boolean; poster?: string; link?: string }
 const VIDEO_EXT_HINT = /\.(?:mp4|webm|mov|m4v)\b/i
+const AUDIO_EXT_HINT = /\.(?:mp3|wav|m4a|ogg|opus|flac)\b/i
+const MEDIA_EXT_HINT = /\.(?:mp4|webm|mov|m4v|mp3|wav|m4a|ogg|opus|flac)\b/i
 /** The line with its inline code spans blanked (same length, so match positions hold): an image written inside
  *  backticks is an example, not an image. An unmatched backtick run blanks to the end of the line, since the span
  *  may close on a later line of the paragraph. */
@@ -308,7 +310,7 @@ function inlineImages(line: string, nextLine: string, definitions: Map<string, R
   if (line.includes('|') && TABLE_DELIMITER_LINE.test(nextLine)) return null // a table header row
   if (/^ {0,3}(?:=+|-+)[ \t]*$/.test(nextLine)) return null // a setext heading
   const masked = maskCodeSpans(line)
-  const accepted: { start: number; end: number; alt: string; source: string }[] = []
+  const accepted: { start: number; end: number; alt: string; source: string; isAudio?: boolean }[] = []
   for (const m of masked.matchAll(IMAGE_TOKEN)) {
     const start = m.index!, before = masked.slice(0, start)
     // Escaped, or wrapped in a link (`[![alt](img)](url)`): the link is the point, so it stays whole.
@@ -328,16 +330,17 @@ function inlineImages(line: string, nextLine: string, definitions: Map<string, R
       alt = alt.trim(); source = definition.destination
     }
     // Only sources the existing loader shows split out; anything else (a refused scheme, a video embed, whose
-    // inline form keeps today's rendering) stays in the prose exactly as written.
+    // inline form keeps today's rendering) stays in the prose exactly as written. An audio embed splits: its
+    // card is compact and reads in place between the prose around it.
     if (!imageSource(source) || videoReference(source)) continue
-    accepted.push({ start, end: start + m[0].length, alt, source })
+    accepted.push({ start, end: start + m[0].length, alt, source, ...(audioReference(source) ? { isAudio: true } : {}) })
   }
   if (!accepted.length) return null
   const segments: TextSegment[] = []
   let last = 0
   for (const image of accepted) {
     if (image.start > last) segments.push({ kind: 'text', text: line.slice(last, image.start) })
-    segments.push({ kind: 'image', alt: image.alt, source: image.source })
+    segments.push({ kind: 'image', alt: image.alt, source: image.source, ...(image.isAudio ? { isAudio: true } : {}) })
     last = image.end
   }
   if (last < line.length) segments.push({ kind: 'text', text: line.slice(last) })
@@ -357,8 +360,8 @@ function inlineImages(line: string, nextLine: string, definitions: Map<string, R
  *  (`![alt][label]`, `![alt][]`, `![label]`) resolve through the document's definitions (`definitions`, collected
  *  from `text` itself when not given); one whose label has no definition stays literal text, as Markdown renders it. */
 export function splitImages(text: string, definitions?: Map<string, ReferenceDefinition>): TextSegment[] {
-  if (!text.includes('![') && !/<video\b/i.test(text) && !VIDEO_EXT_HINT.test(text)) return [{ kind: 'text', text }]
-  if (!text.includes('![') && !/<video\b/i.test(text) && !(VIDEO_EXT_HINT.test(text) && MAY_BE_LINK_LINE.test(text))) return [{ kind: 'text', text }]
+  if (!text.includes('![') && !/<(?:video|audio)\b/i.test(text) && !MEDIA_EXT_HINT.test(text)) return [{ kind: 'text', text }]
+  if (!text.includes('![') && !/<(?:video|audio)\b/i.test(text) && !(MEDIA_EXT_HINT.test(text) && MAY_BE_LINK_LINE.test(text))) return [{ kind: 'text', text }]
   const defs = definitions ?? collectReferenceDefinitions(text)
   const out: TextSegment[] = []
   let lines: string[] = [], fence = '', spanOpen = 0, afterBlank = true, inTable = false
@@ -376,15 +379,16 @@ export function splitImages(text: string, definitions?: Map<string, ReferenceDef
     spanOpen = scanCodeSpans(line, spanOpen)
     afterBlank = false
     inTable = line.includes('|') && TABLE_DELIMITER_LINE.test(line) ? true : inTable && line.includes('|')
-    const linkVideo = VIDEO_LINK_LINE.exec(line)
-    if (linkVideo) {
-      const dest = (linkVideo[2] ?? linkVideo[3] ?? '').trim()
-      const reference = videoReference(dest)
+    const linkMedia = VIDEO_LINK_LINE.exec(line)
+    if (linkMedia) {
+      const dest = (linkMedia[2] ?? linkMedia[3] ?? '').trim()
+      const video = videoReference(dest), audio = video ? null : audioReference(dest)
+      const reference = video ?? audio
       if (reference) {
         flush()
         // A local clip linked (not embedded) keeps its link line: an assistant reply draws the clickable
         // filename and its file menu above the player (#417); other surfaces ignore `link` as before.
-        out.push({ kind: 'image', source: dest, alt: linkVideo[1]!.trim() || 'Video', isVideo: true, ...(reference.kind === 'local' ? { link: line.trim() } : {}) })
+        out.push({ kind: 'image', source: dest, alt: linkMedia[1]!.trim() || (audio ? 'Audio' : 'Video'), ...(audio ? { isAudio: true } : { isVideo: true }), ...(reference.kind === 'local' ? { link: line.trim() } : {}) })
         continue
       }
     }
@@ -407,6 +411,25 @@ export function splitImages(text: string, definitions?: Map<string, ReferenceDef
         continue
       }
     }
+    if (/<audio\b/i.test(line)) {
+      let last = 0
+      let matched = false
+      for (const m of line.matchAll(HTML_AUDIO_TAG)) {
+        const audio = extractHtmlAudio(m[0])
+        if (!audio) continue
+        matched = true
+        const before = line.slice(last, m.index).trimEnd()
+        if (before) lines.push(before)
+        flush()
+        out.push({ kind: 'image', source: audio.source, alt: audio.alt, isAudio: true })
+        last = m.index! + m[0].length
+      }
+      if (matched) {
+        const after = line.slice(last).trimStart()
+        if (after) lines.push(after)
+        continue
+      }
+    }
     const images = ownLineImages(line, defs)
     if (images) { flush(); out.push(...images); continue }
     const inline = inlineImages(line, nextLine, defs, guard)
@@ -421,8 +444,8 @@ export function splitImages(text: string, definitions?: Map<string, ReferenceDef
 }
 
 
-/** A local video an assistant reply links to, for the player drawn below the link (#417). */
-export type LinkedVideo = { source: string; alt: string }
+/** A local video or audio file an assistant reply links to, for the player drawn below the link (#417). */
+export type LinkedVideo = { source: string; alt: string; isAudio?: boolean }
 const LINK_TOKEN = /(?<!!)\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^()\s]+(?:\([^()\n]*\))?[^()\s]*))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g
 const REFERENCE_LINK_TOKEN = /(?<!!)\[([^\]\n]+)\]\[([^\]\n]*)\]/g
 const SHORTCUT_LINK_TOKEN = /(?<!!)\[([^\]\n]+)\](?![([:])/g
@@ -437,14 +460,15 @@ const linkLabel = (text: string) => text.replace(/[`*_~]/g, '').trim()
  * (`resolvedFile`). External URLs, embeds, code spans and fences, and unsupported files stay as they are; the
  * same clip linked twice in one piece gets one player. Playback itself is the existing card's, on click only.
  */
-export function linkedVideos(text: string, definitions?: Map<string, ReferenceDefinition>, resolvedFile?: (path: string) => string | null | undefined): LinkedVideo[] {
-  if (!VIDEO_EXT_HINT.test(text)) return []
+export function linkedMedia(text: string, definitions?: Map<string, ReferenceDefinition>, resolvedFile?: (path: string) => string | null | undefined): LinkedVideo[] {
+  if (!MEDIA_EXT_HINT.test(text)) return []
   const out: LinkedVideo[] = [], seen = new Set<string>()
   const add = (source: string, label: string) => {
-    const reference = videoReference(source)
+    const video = videoReference(source), audio = video ? null : audioReference(source)
+    const reference = video ?? audio
     if (reference?.kind !== 'local' || seen.has(reference.value) || out.length >= 8) return
     seen.add(reference.value)
-    out.push({ source, alt: linkLabel(label) || videoBaseName(reference.value) })
+    out.push({ source, alt: linkLabel(label) || videoBaseName(reference.value), ...(audio ? { isAudio: true } : {}) })
   }
   let fence = ''
   for (const rawLine of text.split('\n')) {
@@ -480,16 +504,21 @@ export function linkedVideos(text: string, definitions?: Map<string, ReferenceDe
   return out
 }
 
+/** The linked local videos only, for callers that draw no audio player. */
+export const linkedVideos = (text: string, definitions?: Map<string, ReferenceDefinition>, resolvedFile?: (path: string) => string | null | undefined): LinkedVideo[] =>
+  linkedMedia(text, definitions, resolvedFile).filter(item => !item.isAudio)
+
 /** The images of a line holding nothing else, or null when the line is prose (including an unresolved reference image). */
 function ownLineImages(line: string, definitions: Map<string, ReferenceDefinition>): TextSegment[] | null {
   if (!IMAGE_LINE.test(line)) return null
   const images: TextSegment[] = []
   for (const m of line.matchAll(IMAGE_TOKEN)) {
-    if (m[1] !== undefined) { images.push({ kind: 'image', alt: m[1].trim(), source: (m[2] ?? m[3])! }); continue }
+    const mark = (source: string) => audioReference(source) ? { isAudio: true } : videoReference(source) ? { isVideo: true } : {}
+    if (m[1] !== undefined) { const source = (m[2] ?? m[3])!; images.push({ kind: 'image', alt: m[1].trim(), source, ...mark(source) }); continue }
     const alt = (m[4] ?? m[6])!, label = m[4] !== undefined && m[5]!.trim() ? m[5]! : alt
     const definition = definitions.get(normalizeReferenceLabel(label))
     if (!definition) return null
-    images.push({ kind: 'image', alt: alt.trim(), source: definition.destination })
+    images.push({ kind: 'image', alt: alt.trim(), source: definition.destination, ...mark(definition.destination) })
   }
   return images.length ? images : null
 }
@@ -500,7 +529,7 @@ export function markdownParts(source: string): MarkdownPart[] {
   const hit = cache.get(source)
   if (hit) return hit
   // Fast path: plain prose with no fenced code blocks, Markdown images, or video media avoids line splits and regex passes.
-  if (!source.includes('```') && !source.includes('~~~') && !source.includes('![') && !/<video\b/i.test(source) && !VIDEO_EXT_HINT.test(source)) {
+  if (!source.includes('```') && !source.includes('~~~') && !source.includes('![') && !/<(?:video|audio)\b/i.test(source) && !MEDIA_EXT_HINT.test(source)) {
     const parts: MarkdownPart[] = source ? [{ kind: 'prose', text: source, language: undefined, key: '0' }] : []
     if (source.length <= 32_768) {
       if (cache.size >= MAX_MD_CACHE) cache.delete(cache.keys().next().value!)
@@ -511,8 +540,8 @@ export function markdownParts(source: string): MarkdownPart[] {
   const parts: MarkdownPart[] = []
   const lines = source.split('\n')
   let prose: string[] = [], code: string[] = [], fence = '', language = ''
-  const push = (kind: MarkdownPart['kind'], text: string, lang?: string, alt?: string, closed?: boolean, extra?: { isVideo?: boolean; poster?: string; link?: string }) => {
-    if (text) parts.push({ kind, text, language: lang, ...(alt !== undefined ? { alt } : {}), ...(closed !== undefined ? { closed } : {}), ...(extra?.isVideo ? { isVideo: true } : {}), ...(extra?.poster ? { poster: extra.poster } : {}), ...(extra?.link ? { link: extra.link } : {}), key: String(parts.length) })
+  const push = (kind: MarkdownPart['kind'], text: string, lang?: string, alt?: string, closed?: boolean, extra?: { isVideo?: boolean; isAudio?: boolean; poster?: string; link?: string }) => {
+    if (text) parts.push({ kind, text, language: lang, ...(alt !== undefined ? { alt } : {}), ...(closed !== undefined ? { closed } : {}), ...(extra?.isVideo ? { isVideo: true } : {}), ...(extra?.isAudio ? { isAudio: true } : {}), ...(extra?.poster ? { poster: extra.poster } : {}), ...(extra?.link ? { link: extra.link } : {}), key: String(parts.length) })
   }
   // Reference images resolve against the whole document's definitions, including ones after a fence.
   const definitions = collectReferenceDefinitions(source)
@@ -976,7 +1005,7 @@ export const Prose = memo(function Prose({ text, definitions, linkedVideos: show
   // A linked local clip plays below its link (#417); the link and its file menu stay as written. The
   // standalone-link row passes `linkedVideos={false}` because it draws the player beside this link itself.
   const players = useMemo(() => showLinkedVideos
-    ? linkedVideos(text, collectReferenceDefinitions(`${definitions ?? ''}\n${text}`), fileOf)
+    ? linkedMedia(text, collectReferenceDefinitions(`${definitions ?? ''}\n${text}`), fileOf)
     : [], [showLinkedVideos, text, definitions, fileOf])
   return <>
     <div onMouseDown={onMouseDown} style={{ display: 'flex', flexDirection: 'column' }}>
@@ -988,7 +1017,7 @@ export const Prose = memo(function Prose({ text, definitions, linkedVideos: show
       </div>
       : alertNode(text)}
     </div>
-    {players.map(video => <ThreadImage key={video.source} threadId={threadId} source={video.source} alt={video.alt} isVideo />)}
+    {players.map(item => <ThreadImage key={item.source} threadId={threadId} source={item.source} alt={item.alt} isVideo={!item.isAudio} isAudio={item.isAudio} />)}
     {overlays}
   </>
 })
@@ -1016,7 +1045,7 @@ const REPLY_CULL = PATCHED_NATIVE && process.env.KOKO_REPLY_CULL !== '0'
 /** Pieces stay mounted this far above and below the visible part of a reply, so a scroll finds them painted. */
 const OVERSCAN = Number(process.env.KOKO_REPLY_OVERSCAN ?? 600)
 
-type Piece = { kind: 'text'; text: string } | { kind: 'image'; source: string; alt: string; isVideo?: boolean; poster?: string; link?: string } | { kind: 'alert'; alert: import('./mdDialects.ts').AlertKind; body: string }
+type Piece = { kind: 'text'; text: string } | { kind: 'image'; source: string; alt: string; isVideo?: boolean; isAudio?: boolean; poster?: string; link?: string } | { kind: 'alert'; alert: import('./mdDialects.ts').AlertKind; body: string }
 type Measured = { piece: Piece; width: number; height: number }
 
 /**
@@ -1422,18 +1451,18 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
           </div>
         }
         const players = showLinkedVideos && piece.kind !== 'image'
-          ? linkedVideos(piece.kind === 'alert' ? piece.body : piece.text, definitions, fileOf)
+          ? linkedMedia(piece.kind === 'alert' ? piece.body : piece.text, definitions, fileOf)
           : []
         const withPlayers = (node: ReactNode) => players.length
-          ? <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>{node}{players.map(video => <ThreadImage key={video.source} threadId={threadId} source={video.source} alt={video.alt} at={at} isVideo />)}</div>
+          ? <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>{node}{players.map(item => <ThreadImage key={item.source} threadId={threadId} source={item.source} alt={item.alt} at={at} isVideo={!item.isAudio} isAudio={item.isAudio} />)}</div>
           : node
         const body = piece.kind === 'image'
           ? (showLinkedVideos && piece.link
             ? <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
                 <FencedMarkdown source={piece.link} definitions={definitionText} skipRepair skipAlerts threadId={threadId} theme={theme} {...linkHandlers} style={style} />
-                <ThreadImage threadId={threadId} source={piece.source} alt={piece.alt} at={at} poster={piece.poster} isVideo={piece.isVideo} />
+                <ThreadImage threadId={threadId} source={piece.source} alt={piece.alt} at={at} poster={piece.poster} isVideo={piece.isVideo} isAudio={piece.isAudio} />
               </div>
-            : <ThreadImage threadId={threadId} source={piece.source} alt={piece.alt} at={at} poster={piece.poster} isVideo={piece.isVideo} />)
+            : <ThreadImage threadId={threadId} source={piece.source} alt={piece.alt} at={at} poster={piece.poster} isVideo={piece.isVideo} isAudio={piece.isAudio} />)
           : piece.kind === 'alert'
           ? withPlayers(<AlertCallout kind={piece.alert}>{stream && last ? renderStreamingOrSettled(piece.body) : <FencedMarkdown source={piece.body} definitions={definitionText} skipRepair skipAlerts threadId={threadId} theme={last && !MARKDOWN_STREAM ? withStream(theme, stream) : theme} {...(last && MARKDOWN_STREAM && stream ? { stream } : {})} {...linkHandlers} style={style} />}</AlertCallout>)
           : withPlayers(stream && last ? renderStreamingOrSettled(piece.text) : <FencedMarkdown source={piece.text} definitions={definitionText} skipRepair skipAlerts threadId={threadId} theme={last && !MARKDOWN_STREAM ? withStream(theme, stream) : theme} {...(last && MARKDOWN_STREAM && stream ? { stream } : {})} {...linkHandlers} style={style} />)
@@ -1446,7 +1475,7 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
   </>
 })
 
-const samePiece = (a: Piece, b: Piece) => a.kind === 'text' ? b.kind === 'text' && a.text === b.text : a.kind === 'alert' ? b.kind === 'alert' && a.alert === b.alert && a.body === b.body : b.kind === 'image' && a.source === b.source && a.alt === b.alt && a.isVideo === b.isVideo && a.poster === b.poster && a.link === b.link
+const samePiece = (a: Piece, b: Piece) => a.kind === 'text' ? b.kind === 'text' && a.text === b.text : a.kind === 'alert' ? b.kind === 'alert' && a.alert === b.alert && a.body === b.body : b.kind === 'image' && a.source === b.source && a.alt === b.alt && a.isVideo === b.isVideo && a.isAudio === b.isAudio && a.poster === b.poster && a.link === b.link
 
 /** A mounted piece that reports its painted height whenever it changes (a first paint can still be short). */
 function MeasuredPiece({ index, piece, gap, flex, onMeasure, children }: { index: number; piece: Piece; gap: number; flex: { display: 'flex'; flexDirection?: 'column' }; onMeasure: (index: number, piece: Piece, width: number, height: number) => void; children: ReactNode }) {

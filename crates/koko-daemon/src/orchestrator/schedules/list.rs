@@ -145,7 +145,7 @@ impl Orchestrator {
     /// What to ask another computer for: this project, matched there by
     /// repository, or every project for a thread with none of its own.
     /// `None` when this project has no identity another computer can match.
-    async fn peer_list_params(&self, project: Option<&Project>, free_chat: bool) -> Option<PeerSchedulesListParams> {
+    pub(super) async fn peer_list_params(&self, project: Option<&Project>, free_chat: bool) -> Option<PeerSchedulesListParams> {
         if free_chat {
             return Some(PeerSchedulesListParams { repo: None, project_name: String::new(), group: None, all_projects: true });
         }
@@ -175,6 +175,14 @@ impl Orchestrator {
     /// keeps for its copy of the project it names. Read-only.
     pub(crate) async fn peer_schedules_list(&self, params: PeerSchedulesListParams) -> Result<PeerSchedulesListResult, RpcError> {
         let internal = super::super::remote_delegation::internal;
+        let project_id = self.matched_schedule_project(&params).await?;
+        let (schedules, truncated) = keeper_rows(self, project_id).map_err(internal)?;
+        Ok(PeerSchedulesListResult { schedules, truncated })
+    }
+
+    /// The project here that a peer ask names, as `peer.schedules.list` matches it. `None`:
+    /// every project, for a thread with none of its own.
+    pub(super) async fn matched_schedule_project(&self, params: &PeerSchedulesListParams) -> Result<Option<ProjectId>, RpcError> {
         let project_id = if params.all_projects {
             None
         } else {
@@ -196,8 +204,7 @@ impl Orchestrator {
             };
             Some(project.id)
         };
-        let (schedules, truncated) = keeper_rows(self, project_id).map_err(internal)?;
-        Ok(PeerSchedulesListResult { schedules, truncated })
+        Ok(project_id)
     }
 }
 
@@ -268,7 +275,7 @@ fn brief(text: &str) -> String {
 
 /// The timing in the words the Schedules page shows, with the stored clock
 /// time. The zone rides beside it in the row.
-fn timing_words(timing: &ScheduleTiming, time_zone: &str) -> String {
+pub(super) fn timing_words(timing: &ScheduleTiming, time_zone: &str) -> String {
     const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
     let weekly = |days: &[u8], time: &str| {
         let mut sorted: Vec<u8> = days.iter().copied().filter(|day| *day < 7).collect();

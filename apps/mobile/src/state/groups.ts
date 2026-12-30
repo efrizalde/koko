@@ -154,6 +154,31 @@ export function repoPullRows(repos: readonly Pick<RepoGitStatus, "repo" | "name"
 
 const capitalize = (value: string) => (value ? value.charAt(0).toUpperCase() + value.slice(1).toLowerCase() : value);
 
+/** Public hosts the daemon opens group pull requests on without extra setup. */
+const PULL_REQUEST_HOSTS = new Set(["github.com", "ssh.github.com", "gitlab.com", "bitbucket.org"]);
+
+/**
+ * Whether a remote names one of those hosts exactly. A substring check would
+ * promise a pull request for lookalikes such as notgithub.com or
+ * github.com.evil.example, and miss an uppercase host. Self-hosted instances
+ * need daemon config the phone cannot see, so they stay out of the plan.
+ */
+function hasPullRequestHost(remote: string | null | undefined): boolean {
+  const value = remote?.trim() ?? "";
+  // A local path with a github.com segment is the daemon's own fixture shape.
+  if (value.startsWith("/") && value.split("/").includes("github.com")) return true;
+  let host = /^git@([^/:\s]+):/.exec(value)?.[1];
+  if (!host) {
+    try {
+      const url = new URL(value);
+      if (!url.password && (url.protocol === "https:" || (url.protocol === "ssh:" && url.username === "git"))) host = url.hostname;
+    } catch {
+      host = undefined;
+    }
+  }
+  return !!host && PULL_REQUEST_HOSTS.has(host.toLowerCase().replace(/\.$/, ""));
+}
+
 /** Which included members get a pull request from "Create N pull requests", and which are named as skipped. */
 export function prPlan(
   repos: readonly Pick<RepoGitStatus, "repo" | "name" | "included" | "remote_url" | "pull_request">[],
@@ -165,8 +190,7 @@ export function prPlan(
   for (const repo of repos) {
     if (!repo.included || repo.pull_request) continue;
     if (!changed.has(repo.repo)) unchanged.push(repo.name);
-    // The daemon opens pull requests only for github.com remotes (`has_github_remote`).
-    else if (!repo.remote_url?.includes("github.com")) noRemote.push(repo.name);
+    else if (!hasPullRequestHost(repo.remote_url)) noRemote.push(repo.name);
     else create.push(repo.name);
   }
   return { create, unchanged, noRemote };

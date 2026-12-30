@@ -55,6 +55,19 @@ test("files", () => {
   assert.equal(kind("//evil.com/x"), "rejected");
 });
 
+test("windows file paths keep their root", () => {
+  const win = { projectRoot: "C:\\work\\ade-34", projectName: "ade-34" };
+  assert.deepEqual(classifyPreviewInput("C:\\work\\ade-34\\a.html", win), { kind: "file", path: "C:/work/ade-34/a.html", relative: "a.html" });
+  // A `..` past the drive or the share stays at that root. Dropping the
+  // root left a relative path, which then read as a file in the project.
+  assert.deepEqual(classifyPreviewInput("C:\\..\\x.html", win), { kind: "file", path: "C:/x.html" });
+  assert.deepEqual(classifyPreviewInput("C:\\dir\\..\\..\\x.html", win), { kind: "file", path: "C:/x.html" });
+  assert.deepEqual(classifyPreviewInput("\\\\server\\share\\..\\x.html", win), { kind: "file", path: "//server/share/x.html" });
+  assert.deepEqual(classifyPreviewInput("\\x.html", win), { kind: "file", path: "/x.html" });
+  const share = { projectRoot: "\\\\server\\share\\ade-34", projectName: "ade-34" };
+  assert.deepEqual(classifyPreviewInput("a.html", share), { kind: "file", path: "//server/share/ade-34/a.html", relative: "a.html" });
+});
+
 test("bare words, empty and rejected schemes", () => {
   assert.deepEqual(classifyPreviewInput("react docs"), { kind: "search", query: "react docs" });
   assert.equal(kind("react"), "search");

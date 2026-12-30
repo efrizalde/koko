@@ -1,4 +1,4 @@
-import { UpdatesSection } from './Updates.tsx'
+import { UpdatesSection, UpdateAllConfirm } from './Updates.tsx'
 import { useUpdateRun, retryMachineUpdate } from '../machines/network.ts'
 import { isUpdating, updateRunSummary } from '../../../../packages/koko-client/src/updateRun.ts'
 import { writeClipboardText } from '../platform/os.ts'
@@ -418,11 +418,13 @@ function Updates({ busy, following, machines }: { busy: boolean; following: bool
   const [now, setNow] = useState(Date.now)
   const slowAt = Math.min(...rows.filter(isUpdating).map(r => r.startedAt)) + 180_000
   useEffect(() => { if (!active) return; const timer = setTimeout(() => setNow(Date.now()), Math.max(0, slowAt - Date.now())); return () => clearTimeout(timer) }, [active, slowAt])
+  const [confirming, setConfirming] = useState(false)
+  const members = net.status?.members ?? []
   const run = async () => {
     setError('')
     try { await updateAllMachines() } catch (e) { setError(problemLine(e, { action: 'update your machines' })) }
   }
-  return <UpdatesSection rows={rows} summary={error || (hasRun ? updateRunSummary(Object.fromEntries(rows.map(r => [r.machineId, r])), now) : behind ? `${behind} machines can update` : 'Check for updates on your machines.')} busy={busy} following={following} followBusy={net.busy === 'follow'} onUpdate={() => void run()} onRetry={id => void retryMachineUpdate(id).catch(e => toastProblem(e, { action: 'retry the update' }))} onFollow={enabled => void setFollowUpdates(enabled).catch(e => toastProblem(e, { action: 'change the setting' }))} />
+  return <><UpdatesSection rows={rows} summary={error || (hasRun ? updateRunSummary(Object.fromEntries(rows.map(r => [r.machineId, r])), now) : behind ? `${behind} machines can update` : 'Check for updates on your machines.')} busy={busy} following={following} followBusy={net.busy === 'follow'} onUpdate={() => members.length ? setConfirming(true) : void run()} onRetry={id => void retryMachineUpdate(id).catch(e => toastProblem(e, { action: 'retry the update' }))} onFollow={enabled => void setFollowUpdates(enabled).catch(e => toastProblem(e, { action: 'change the setting' }))} /><UpdateAllConfirm open={confirming} members={members} onOpenChange={setConfirming} onConfirm={() => void run()} /></>
 }
 
 /** "Keep this machine reachable when Koko is closed" (ADE-119): the daemon starts at login while this machine is in a network. */

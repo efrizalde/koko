@@ -1411,6 +1411,7 @@ impl Orchestrator {
             methods::PeerSchedulesReport::NAME => to_value(self.peer_schedules_report(from, from_value(params)?)),
             methods::PeerSchedulesAdopt::NAME => to_value(Box::pin(self.peer_schedules_adopt(from, from_value(params)?)).await),
             methods::PeerSchedulesSessions::NAME => to_value(Box::pin(self.peer_schedules_sessions(from_value(params)?)).await),
+            methods::PeerSchedulesAct::NAME => to_value(Box::pin(self.peer_schedules_act(from, from_value(params)?)).await),
             methods::PeerSchedulesList::NAME => {
                 let mut listed = Box::pin(self.peer_schedules_list(from_value(params)?)).await;
                 if let Ok(listed) = &mut listed
@@ -1440,7 +1441,7 @@ impl Orchestrator {
     }
 
     /// Whether a member has said it reads the `muse` kind: one such row costs a machine that can't the whole answer.
-    fn reads_muse(&self, member: &str) -> bool {
+    pub(super) fn reads_muse(&self, member: &str) -> bool {
         let features = self.remote_hub().and_then(|hub| hub.target(member)).and_then(|target| target.features);
         features.is_some_and(|list| list.iter().any(|feature| feature == features::MUSE_V1))
     }
