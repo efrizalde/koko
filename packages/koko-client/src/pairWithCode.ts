@@ -62,14 +62,48 @@ export async function pairWithCode(input: PairWithCodeInput): Promise<PairRespon
   const doFetch = input.fetch ?? ((url: string, init?: RequestInit) => globalThis.fetch(url, init));
   const sleep = input.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const now = input.now ?? Date.now;
-  const post = (path: string, body: unknown) =>
-    doFetch(`${input.base}${path}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      redirect: "error",
-    });
+  const stopped = () => new PairingError("aborted", "Stopped waiting for approval.");
+  const post = async (path: string, body: unknown, stop?: AbortSignal): Promise<Response> => {
+    // One signal for the request timeout and, on a claim poll, stopping
+    // the wait. Built by hand so older runtimes without AbortSignal.any
+    // still stop at once.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const onStop = () => controller.abort();
+    if (stop?.aborted) controller.abort();
+    else stop?.addEventListener("abort", onStop, { once: true });
+    try {
+      return await doFetch(`${input.base}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        signal: controller.signal,
+        redirect: "error",
+      });
+    } finally {
+      clearTimeout(timer);
+      stop?.removeEventListener("abort", onStop);
+    }
+  };
+  // The pause between polls ends as soon as the wait is stopped, not when
+  // the pause would have run out.
+  const pause = async (ms: number): Promise<void> => {
+    const signal = input.signal;
+    if (!signal) return sleep(ms);
+    if (signal.aborted) throw stopped();
+    let onStop!: () => void;
+    try {
+      await Promise.race([
+        sleep(ms),
+        new Promise<never>((_, reject) => {
+          onStop = () => reject(stopped());
+          signal.addEventListener("abort", onStop, { once: true });
+        }),
+      ]);
+    } finally {
+      signal.removeEventListener("abort", onStop);
+    }
+  };
   const checkIdentity = (environmentId: unknown) => {
     if (typeof environmentId !== "string" || !environmentId)
       throw new PairingError("incomplete", "The pairing response was incomplete.");
@@ -83,6 +117,9 @@ export async function pairWithCode(input: PairWithCodeInput): Promise<PairRespon
     return result;
   };
 
+  // A wait stopped before it starts never sends the code, so the code
+  // stays usable for a fresh attempt.
+  if (input.signal?.aborted) throw stopped();
   const response = await post("/pair", { code: input.code.trim(), device_name: input.deviceName });
   if (response.status === 200) return paired(response);
   if (response.status !== 202) throw failure(response.status);
@@ -97,14 +134,15 @@ export async function pairWithCode(input: PairWithCodeInput): Promise<PairRespon
   // A little past the host's own deadline, so its final answer (401) is what ends the wait.
   let deadline = expires + 30000;
   for (;;) {
-    if (input.signal?.aborted) throw new PairingError("aborted", "Stopped waiting for approval.");
+    if (input.signal?.aborted) throw stopped();
     if (now() > deadline) throw new PairingError("lapsed", "The other machine did not approve this device in time.");
-    await sleep(input.pollMs ?? DEFAULT_POLL_MS);
-    if (input.signal?.aborted) throw new PairingError("aborted", "Stopped waiting for approval.");
+    await pause(input.pollMs ?? DEFAULT_POLL_MS);
+    if (input.signal?.aborted) throw stopped();
     let answer: Response;
     try {
-      answer = await post("/pair/claim", { claim });
+      answer = await post("/pair/claim", { claim }, input.signal);
     } catch {
+      if (input.signal?.aborted) throw stopped();
       continue; // A dropped request is retried until the deadline; the claim stays valid.
     }
     if (answer.status === 200) return paired(answer);
