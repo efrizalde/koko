@@ -44,6 +44,22 @@ export function fileRefCandidate(text: string): FileRefCandidate | null {
 }
 
 /**
+ * The fence in force after `line`, when the line is fenced code or a fence
+ * boundary, or null when it is prose. A closing fence carries no info string,
+ * so an inner example fence with a language tag stays code, and a backtick
+ * fence whose info string holds a backtick is prose, not an opening fence.
+ */
+function fenceAfter(line: string, fence: string | null): { fence: string | null } | null {
+  const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (fence) {
+    const closes = marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !marker[2]!.trim();
+    return { fence: closes ? null : fence };
+  }
+  if (!marker || (marker[1]![0] === "`" && marker[2]!.includes("`"))) return null;
+  return { fence: marker[1]! };
+}
+
+/**
  * Rewrite each line outside fenced code with `rewrite(span)` for every inline
  * code span that is not already inside a link's text. `rewrite` returns the
  * replacement Markdown or null to keep the span.
@@ -51,12 +67,8 @@ export function fileRefCandidate(text: string): FileRefCandidate | null {
 function eachCodeSpan(markdown: string, rewrite: (span: string, ticks: string) => string | null): string {
   let fence: string | null = null;
   return markdown.split("\n").map((line) => {
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (fence) {
-      if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = null;
-      return line;
-    }
-    if (marker) { fence = marker[1]!; return line; }
+    const boundary = fenceAfter(line, fence);
+    if (boundary) { fence = boundary.fence; return line; }
     if (!line.includes("`")) return line;
     let out = "", last = 0, depth = 0;
     for (const match of line.matchAll(CODE_SPAN)) {
@@ -226,12 +238,8 @@ function linkEnd(line: string, start: number): number {
 function eachProseStretch(markdown: string, rewrite: (stretch: string, before: string | undefined) => string): string {
   let fence: string | null = null;
   return markdown.split("\n").map((line) => {
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (fence) {
-      if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = null;
-      return line;
-    }
-    if (marker) { fence = marker[1]!; return line; }
+    const boundary = fenceAfter(line, fence);
+    if (boundary) { fence = boundary.fence; return line; }
     // A reference or footnote definition is not rendered; its destination is not prose.
     if (/^ {0,3}(?:> ?)*\[[^\]\n]+\]:/.test(line)) return line;
     let out = "", plain = 0, i = 0;
