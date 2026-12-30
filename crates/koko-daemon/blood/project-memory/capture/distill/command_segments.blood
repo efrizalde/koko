@@ -1,0 +1,82 @@
+namespace koko.capture
+
+fn list_command_segments(command: str) -> Vec<str> {
+    let segments: Vec<str> = []
+
+    for segment in split_chain(command) {
+        let cleaned = drop_runner(drop_redirects(segment))
+        if !is_noise_command(cleaned) { segments.push(move cleaned) }
+    }
+
+    segments
+}
+
+fn split_chain(command: str) -> Vec<str> {
+    let segments: Vec<str> = []
+    let quote: u8 = 0
+    let start: u64 = 0
+    let end: Option<u64> = .None
+
+    for position in 0..command.len() {
+        let byte = command.byte(position)
+        if quote != 0 {
+            if byte == quote { quote = 0 }
+            continue
+        }
+        if byte == '\'' || byte == '"' { quote = byte }
+        if byte == '|' && end.is_none() { end = .Some(position) }
+        if !is_chain_separator(command, position) { continue }
+
+        add_segment(mut segments, command, start, end ?? position)
+        start = position + 1
+        end = .None
+    }
+
+    add_segment(mut segments, command, start, end ?? command.len())
+    segments
+}
+
+fn is_chain_separator(command: str, position: u64) -> bool {
+    let byte = command.byte(position)
+    if byte == ';' { return true }
+    if byte != '&' && byte != '|' { return false }
+
+    position + 1 < command.len() && command.byte(position + 1) == byte
+}
+
+fn add_segment(mut segments: Vec<str>, command: str, start: u64, end: u64) {
+    if start >= end { return }
+
+    let segment: str = command[start..end].clone()
+    segments.push(segment)
+}
+
+fn drop_redirects(segment: str) -> str {
+    let cleaned = segment.replace("2>&1", "").replace("2>/dev/null", "").replace(">/dev/null", "")
+    let trimmed: str = cleaned.trim_bytes({ byte => byte == ' ' || byte == '&' || byte == '|' }).clone()
+
+    trimmed
+}
+
+// "timeout 300 cargo test" and "time cargo test" run the same command as "cargo test"
+fn drop_runner(segment: str) -> str {
+    let words = segment.split(" ")
+    let first_word = words.get_cloned(0) ?? ""
+    if first_word != "time" && first_word != "timeout" { return segment.clone() }
+
+    let skipped: u64 = if first_word == "time" { 1 } else { 2 }
+    let kept: Vec<str> = []
+    for position in skipped..words.len() {
+        kept.push(words.get_cloned(position) ?? "")
+    }
+    if kept.is_empty() || (kept.get_cloned(0) ?? "").starts_with("-") { return segment.clone() }
+
+    std.text.join(kept, " ")
+}
+
+fn is_noise_command(segment: str) -> bool {
+    let noise: Vec<str> = ["", "cd", "ls", "cat", "echo", "printf", "pwd", "done", "fi", "esac"]
+    let first_word = segment.split(" ").get_cloned(0).unwrap_or("")
+
+    noise.contains(first_word)
+}

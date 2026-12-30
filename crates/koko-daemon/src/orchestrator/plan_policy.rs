@@ -25,10 +25,14 @@ pub(super) const PLAN_READ_ONCE: &str = "koko_plan_read_once";
 /// delegation and messaging (another turn could mutate), publishing,
 /// terminal and computer action, secret, login, and permission requests,
 /// gateway tools, and any name this build does not know. `koko_git` is
-/// allowed only for its read operations, by exact `op`.
+/// allowed only for its read operations, by exact `op`, and
+/// `koko_project_memory` only to search and read.
 pub(super) fn plan_app_tool_allowed(name: &str, arguments: &serde_json::Value) -> bool {
     if name == "koko_git" {
         return matches!(arguments.get("op").and_then(serde_json::Value::as_str), Some("status" | "log" | "diff" | "branches"));
+    }
+    if name == "koko_project_memory" {
+        return matches!(arguments.get("action").and_then(serde_json::Value::as_str), Some("search" | "read"));
     }
     matches!(
         name,

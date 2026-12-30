@@ -1,0 +1,49 @@
+namespace koko.search
+
+fn sample_candidate(id: i64, title: str, body: str, use_count: u64) -> Candidate {
+    Candidate { id: id, title: title.clone(), body: body.clone(), use_count: use_count }
+}
+
+test "the candidate that holds the query terms comes first" {
+    let candidates: Vec<Candidate> = [sample_candidate(1, "email worker", "templates live in packages", 0), sample_candidate(2, "database port", "postgres listens on 5433", 0)]
+
+    assert pick_ids(rank_by_words("which port is postgres on?", candidates), [], 5) == [2, 1]
+}
+
+test "a title term counts more than a body term" {
+    let candidates: Vec<Candidate> = [sample_candidate(1, "notes", "stripe webhook", 0), sample_candidate(2, "stripe", "notes webhook", 0)]
+
+    assert pick_ids(rank_by_words("stripe", candidates), [], 1) == [2]
+}
+
+test "a rare term outweighs a common one" {
+    let candidates: Vec<Candidate> = [sample_candidate(1, "cart", "cart page", 0), sample_candidate(2, "cart", "redis queue", 0), sample_candidate(3, "cart", "cart total", 0)]
+
+    assert pick_ids(rank_by_words("cart redis", candidates), [], 1) == [2]
+}
+
+test "a longer word found by prefix scores below the exact word" {
+    let candidates: Vec<Candidate> = [sample_candidate(1, "notes", "config", 0), sample_candidate(2, "notes", "configuration", 0), sample_candidate(3, "notes", "redis", 0)]
+
+    assert pick_ids(rank_by_words("config", candidates), [], 3) == [1, 2, 3]
+}
+
+test "a memory used before gets a small boost" {
+    let candidates: Vec<Candidate> = [sample_candidate(1, "redis", "removed", 0), sample_candidate(2, "redis", "removed", 3)]
+
+    assert pick_ids(rank_by_words("redis", candidates), [], 2) == [2, 1]
+}
+
+test "equal scores put the newer memory first whatever the input order" {
+    let older: Vec<Candidate> = [sample_candidate(1, "redis", "removed", 0), sample_candidate(2, "redis", "removed", 0)]
+    let newer: Vec<Candidate> = [sample_candidate(2, "redis", "removed", 0), sample_candidate(1, "redis", "removed", 0)]
+
+    assert pick_ids(rank_by_words("redis", older), [], 2) == [2, 1]
+    assert pick_ids(rank_by_words("redis", newer), [], 2) == [2, 1]
+}
+
+test "ranking nothing, or with a limit of zero, returns nothing" {
+    assert pick_ids(rank_by_words("redis", []), [], 5) == []
+    assert pick_ids(rank_by_words("redis", [sample_candidate(1, "redis", "", 0)]), [], 0) == []
+    assert pick_ids(rank_by_words("", [sample_candidate(1, "", "", 0)]), [], 5) == [1]
+}

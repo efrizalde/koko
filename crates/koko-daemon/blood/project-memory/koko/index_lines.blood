@@ -1,0 +1,16 @@
+namespace koko.rules
+
+// a shortened preference can lose the rule itself, so it gets more room
+const LONGEST_PREFERENCE_IN_BYTES: u64 = 220
+const LONGEST_INDEX_TITLE_IN_BYTES: u64 = 90
+
+// the section already says the kind, except that fixes and goals share one
+fn format_section_line(entry: IndexEntry, title: str) -> str {
+    let origin = koko.mcp.describe_provenance(entry.created_at_in_seconds, entry.is_automatic)
+
+    match entry.kind {
+        .Preference => "#${entry.id} ${koko.memory.cut_at_word(title, LONGEST_PREFERENCE_IN_BYTES)} ($origin)\n"
+        .Decision | .Goal => "#${entry.id} ${koko.memory.cut_at_word(title, LONGEST_INDEX_TITLE_IN_BYTES)} ($origin)\n"
+        .Fix => "#${entry.id} fix: ${koko.memory.cut_at_word(title, LONGEST_INDEX_TITLE_IN_BYTES)} ($origin)\n"
+    }
+}

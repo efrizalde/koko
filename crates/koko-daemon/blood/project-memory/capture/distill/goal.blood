@@ -1,0 +1,98 @@
+namespace koko.capture
+
+const SHORTEST_REAL_PROMPT_IN_BYTES: u64 = 12
+const SHORTEST_USEFUL_TURN_IN_BYTES: u64 = 80
+
+struct Turn {
+    prompts: Vec<str>
+    changed_files: Vec<str>
+    answer: str
+    is_failing: bool
+}
+
+fn empty_turn() -> Turn {
+    Turn { prompts: [], changed_files: [], answer: "", is_failing: false }
+}
+
+fn collect_goals(events: Vec<koko.memory.Event>, mut drafts: Vec<koko.memory.Draft>) {
+    if !has_done_work(events) { return }
+
+    let turn = empty_turn()
+
+    for event in events {
+        if event.kind == .Prompt { add_unique(mut turn.prompts, event.body) }
+        if is_project_change(event) { add_unique(mut turn.changed_files, relative_path(event)) }
+        note_command_outcome(mut turn, event)
+        if event.kind == .Answer {
+            turn.answer = event.body.clone()
+            add_goal(turn, event, mut drafts)
+            turn = empty_turn()
+        }
+    }
+
+    if events.len() > 0 { add_goal(turn, events[events.len() - 1], mut drafts) }
+}
+
+// a failing run followed only by looking around is still failing
+fn note_command_outcome(mut turn: Turn, event: koko.memory.Event) {
+    if event.kind != .Command && event.kind != .FailedCommand { return }
+    if !does_real_work(event.body.split("\n").get_cloned(0).unwrap_or("")) { return }
+
+    turn.is_failing = event.kind == .FailedCommand
+}
+
+// a session that only asked questions would store its answers as facts
+fn has_done_work(events: Vec<koko.memory.Event>) -> bool {
+    for event in events {
+        if is_project_change(event) { return true }
+        let is_command = event.kind == .Command || event.kind == .FailedCommand
+        if is_command && does_real_work(event.body.split("\n").get_cloned(0).unwrap_or("")) { return true }
+    }
+
+    false
+}
+
+// agents write their own notes outside the project, which is not work on it
+fn is_project_change(event: koko.memory.Event) -> bool {
+    if event.kind != .FileChange { return false }
+
+    !event.body.starts_with("/") || event.body.starts_with("${event.project}/")
+}
+
+fn add_goal(turn: Turn, source: koko.memory.Event, mut drafts: Vec<koko.memory.Draft>) {
+    if !is_useful_turn(turn) { return }
+
+    let prefix: str = if turn.is_failing { koko.memory.UNVERIFIED_PREFIX.clone() } else { "" }
+    let title = summarize_title(prefix, pick_goal_subject(turn))
+    push_draft(mut drafts, build_draft(.Goal, title, koko.memory.cap_body(describe_turn(turn)), source))
+}
+
+fn is_useful_turn(turn: Turn) -> bool {
+    if !turn.changed_files.is_empty() { return true }
+    if turn.answer.is_empty() { return false }
+
+    describe_turn(turn).len() >= SHORTEST_USEFUL_TURN_IN_BYTES
+}
+
+fn pick_goal_subject(turn: Turn) -> str {
+    for prompt in turn.prompts {
+        // the rules have their own memory, so the goal is named after the request
+        let request = drop_corrections(prompt)
+        if is_real_prompt(request) { return request }
+    }
+    if !turn.answer.is_empty() { return turn.answer.clone() }
+
+    files_line(turn.changed_files)
+}
+
+fn is_real_prompt(prompt: str) -> bool {
+    prompt.len() >= SHORTEST_REAL_PROMPT_IN_BYTES && !prompt.starts_with("/") && !prompt.starts_with("<")
+}
+
+fn describe_turn(turn: Turn) -> str {
+    let parts = turn.prompts.clone()
+    if !turn.answer.is_empty() { parts.push(turn.answer.clone()) }
+    if !turn.changed_files.is_empty() { parts.push(files_line(turn.changed_files)) }
+
+    std.text.join(parts, "\n")
+}

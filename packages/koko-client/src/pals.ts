@@ -10,6 +10,8 @@
 import type {
   MemoryScope,
   MemoryType,
+  ProjectMemoryDetails,
+  ProjectMemoryKind,
   Pal,
   PalAttention,
   PalAvatar,
@@ -404,16 +406,28 @@ export const MEMORY_GROUPS: readonly { type: MemoryType; label: string }[] = [
   { type: "reference", label: "References" },
 ]
 
+/** A project's memory is grouped by what it holds instead. */
+export const PROJECT_MEMORY_GROUPS: readonly { type: ProjectMemoryKind; label: string }[] = [
+  { type: "preference", label: "Preferences" },
+  { type: "decision", label: "Decisions" },
+  { type: "fix", label: "Fixes" },
+  { type: "goal", label: "Finished work" },
+]
+
 export interface MemoryGroup<T> {
-  type: MemoryType
+  type: MemoryType | ProjectMemoryKind
   label: string
   entries: T[]
 }
 
-/** Entries grouped About you, Preferences, Projects, References, newest first in each; empty groups and unknown types are left out. */
-export function groupMemoryEntries<T extends { type: string; updated_at: string; name: string }>(entries: readonly T[]): MemoryGroup<T>[] {
-  return MEMORY_GROUPS.flatMap(({ type, label }) => {
-    const items = entries.filter((entry) => entry.type === type).sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.name.localeCompare(b.name))
+/**
+ * Entries grouped About you, Preferences, Projects, References, or a project's own by Preferences, Decisions, Fixes, Finished
+ * work, newest first in each; empty groups and unknown types are left out.
+ */
+export function groupMemoryEntries<T extends { type: string; updated_at: string; name: string; project?: ProjectMemoryDetails }>(entries: readonly T[]): MemoryGroup<T>[] {
+  const groups: readonly { type: MemoryType | ProjectMemoryKind; label: string }[] = entries.some((entry) => entry.project) ? PROJECT_MEMORY_GROUPS : MEMORY_GROUPS
+  return groups.flatMap(({ type, label }) => {
+    const items = entries.filter((entry) => (entry.project?.kind ?? entry.type) === type).sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.name.localeCompare(b.name))
     return items.length ? [{ type, label, entries: items }] : []
   })
 }
@@ -424,7 +438,8 @@ export function memoryPreview(entry: { description?: string; body?: string }): s
   return source.split("\n").map((line) => line.trim()).find(Boolean) ?? ""
 }
 
-export const memoryScopeKey = (scope: MemoryScope): string => (scope.kind === "user" ? "user" : `pal:${scope.pal_id}`)
+export const memoryScopeKey = (scope: MemoryScope): string =>
+  scope.kind === "user" ? "user" : scope.kind === "pal" ? `pal:${scope.pal_id}` : `project:${scope.project_id}`
 export const sameMemoryScope = (a: MemoryScope | null | undefined, b: MemoryScope | null | undefined): boolean =>
   !!a && !!b && memoryScopeKey(a) === memoryScopeKey(b)
 

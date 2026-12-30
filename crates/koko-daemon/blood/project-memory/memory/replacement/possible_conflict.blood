@@ -1,0 +1,16 @@
+namespace koko.memory
+
+// cosine similarities of the meaning model, chosen on tools/conflicts/dev_pairs.json
+const SAME_WORDS_SIMILARITY: f64 = 0.25
+const CHANGED_SUBJECT_SIMILARITY: f64 = 0.2
+const SAME_SUBJECT_SIMILARITY: f64 = 0.36
+
+// only asks the agent to look, closeness of meaning never hides a memory
+pub fn may_be_outdated(old: Draft, new: Draft, similarity: f64) -> bool {
+    if !is_rule(old.kind) || !is_rule(new.kind) || names_other_items(old.title, new.title) { return false }
+    if similarity >= SAME_WORDS_SIMILARITY && is_similar_subject(old, new) { return true }
+    if serves_other_purpose(old, new) { return false }
+    if similarity >= SAME_SUBJECT_SIMILARITY { return true }
+
+    similarity >= CHANGED_SUBJECT_SIMILARITY && mentions_a_change(new)
+}

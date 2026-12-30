@@ -96,6 +96,7 @@ use plan_policy::{PLAN_READ_ONCE, asks_user, plan_app_tool_allowed, plan_read_on
 mod prewarm;
 mod project_clone;
 mod project_map;
+mod project_memory;
 pub(crate) mod project_roots;
 pub(crate) mod provision;
 mod pull_links;
@@ -627,6 +628,9 @@ impl Orchestrator {
             if name == snooze::TOOL {
                 return self.execute_thread_snooze(thread, arguments);
             }
+            if name == koko_protocol::PROJECT_MEMORY_TOOL {
+                return self.execute_project_memory(thread, arguments).await;
+            }
             if name == koko_protocol::PAL_MEMORY_TOOL {
                 return self.inner.pals.memory_tool(thread_id, arguments).map_err(|error| anyhow!(error.to_string()));
             }
@@ -842,6 +846,8 @@ struct Inner {
     shutting_down: std::sync::atomic::AtomicBool,
     /// Koko Pals (#248): profiles, folders, memory and session prompts.
     pals: crate::pals::PalService,
+    /// The project memory experiment (`settings.project_memory`).
+    project_memory: crate::project_memory::ProjectMemory,
     /// Serializes creating a Pal's canonical conversation.
     pal_opens: Mutex<()>,
     /// Active consultations and per-`(parent_thread_id, pal_id)` queue locks for tagged Pals.
@@ -2121,6 +2127,7 @@ impl Orchestrator {
             HashSet::new()
         });
         let pals = crate::pals::PalService::new(store.clone(), &paths.root);
+        let project_memory = crate::project_memory::ProjectMemory::open(&paths.root);
         Self {
             inner: Arc::new(Inner {
                 commands: std::sync::Mutex::new(()),
@@ -2168,6 +2175,7 @@ impl Orchestrator {
                 queue_edit_locks: std::sync::Mutex::new(HashMap::new()),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 pals,
+                project_memory,
                 pal_opens: Mutex::new(()),
                 thread_pals: Default::default(),
                 notes_changed: tokio::sync::broadcast::channel(1024).0,
@@ -2806,6 +2814,7 @@ impl Orchestrator {
                 schedule_turn || self.inner.store.thread_get(thread_id).ok().flatten().is_some_and(|thread| thread.inbound.is_some());
             self.schedule_turn_recap(thread_id, turn_recap::TurnEnd { turn_id, stop_reason, duration_ms, at: ev.at, automation });
         }
+        self.project_memory_track(&ev);
         if matches!(ev.payload, EventPayload::ApprovalRequested { .. }) {
             // A timer-fired schedule run does not wait forever for permission (#460).
             self.schedule_permission_requested(&ev);
@@ -8767,6 +8776,7 @@ impl Orchestrator {
         if !is_free_chat_project(thread.project_id) {
             // The notes index states which notes may be outdated; check them off the runtime first.
             self.warm_stale_flags(thread.project_id).await;
+            self.warm_project_memory(thread).await;
         }
         let instructions = self.session_instructions(thread)?;
         let brief_revision = instructions.as_ref().map(|instructions| instructions.brief_revision);
@@ -8812,7 +8822,7 @@ impl Orchestrator {
                 server_name: "koko".into(),
                 endpoint: None,
                 authorization: None,
-                coordinator_instructions: coordinator_instructions.clone(),
+                coordinator_instructions: coordinator_instructions.clone().map(Self::without_project_memory_tool),
                 guide,
                 tools: Vec::new(),
                 restrictions: restrictions.clone(),
@@ -8840,6 +8850,9 @@ impl Orchestrator {
                     }
                     if self.inner.pals.link_of(thread.id).is_some_and(|(pal_id, _)| self.inner.pals.memory_enabled(pal_id)) {
                         tools.push(crate::pal_memory::tool_definition());
+                    }
+                    if self.has_project_memory(thread) {
+                        tools.push(crate::project_memory::tool_definition());
                     }
                     self.offer_machine_tools(thread, &mut tools);
                     let guide = self.agent_guide(thread, &tools, &restrictions);
@@ -19496,6 +19509,7 @@ for line in sys.stdin:
     include!("orchestrator/archive_cascade_tests.rs");
     include!("orchestrator/snooze_tests.rs");
     include!("orchestrator/pals_tests.rs");
+    include!("orchestrator/project_memory_tests.rs");
     include!("orchestrator/pal_groups_tests.rs");
     include!("orchestrator/thread_pals_tests.rs");
     include!("orchestrator/pal_learning_tests.rs");

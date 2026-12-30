@@ -1,0 +1,18 @@
+namespace koko.capture
+
+fn classify_gemini_step(event_name: str) -> HookStep {
+    if event_name == "SessionStart" { return .SessionStart }
+    if event_name == "SessionEnd" { return .SessionEnd }
+    if event_name == "BeforeAgent" { return .Prompt }
+    if event_name == "AfterAgent" { return .Answer }
+    if event_name == "AfterTool" { return .ToolUse }
+
+    .Unknown
+}
+
+fn classify_gemini_tool(tool_name: str) -> ToolClass {
+    if tool_name == "run_shell_command" { return .Shell }
+    if tool_name == "write_file" || tool_name == "replace" { return .FileChange }
+
+    .Other
+}

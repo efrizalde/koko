@@ -1,0 +1,70 @@
+namespace koko.rules
+
+struct Comparison {
+    subjects: Vec<koko.search.Subject>
+    closeness: Vec<f64>
+}
+
+// oldest first, each pair is two current rules about one subject
+fn find_revisions(memories: Vec<koko.memory.Memory>) -> Vec<koko.search.Revision> {
+    let rules = order_rules_by_age(memories)
+    let comparison = compare_all(memories, rules)
+    let revisions: Vec<koko.search.Revision> = []
+
+    for older in 0..rules.len() {
+        for newer in older + 1..rules.len() {
+            if !is_revision(comparison, older, newer) { continue }
+            revisions.push(koko.search.Revision { older_id: memories[rules[older]].id, newer_id: memories[rules[newer]].id })
+        }
+    }
+
+    revisions
+}
+
+// every pair once, in a square table read by row and column
+fn compare_all(memories: Vec<koko.memory.Memory>, positions: Vec<u64>) -> Comparison {
+    let subjects: Vec<koko.search.Subject> = []
+    for position in positions {
+        subjects.push(koko.search.describe_subject(memories[position].draft.title, memories[position].draft.body))
+    }
+
+    let closeness: Vec<f64> = []
+    for first in 0..positions.len() {
+        for second in 0..positions.len() {
+            closeness.push(koko.search.measure_overlap(subjects[first], subjects[second]))
+        }
+    }
+
+    Comparison { subjects: subjects, closeness: closeness }
+}
+
+// memories of one project are all alike, a revision is also the closest one of the other
+fn is_revision(comparison: Comparison, older: u64, newer: u64) -> bool {
+    let count = comparison.subjects.len()
+    let between = older * count + newer
+
+    for other in 0..count {
+        if other == older || other == newer { continue }
+        if comparison.closeness[older * count + other] > comparison.closeness[between] { return false }
+        if comparison.closeness[newer * count + other] > comparison.closeness[between] { return false }
+    }
+
+    koko.search.is_same_subject(comparison.subjects[older], comparison.subjects[newer], .None)
+}
+
+// only standing rules replace each other, a later log of work outranks nothing for being later
+fn order_rules_by_age(memories: Vec<koko.memory.Memory>) -> Vec<u64> {
+    let positions: Vec<u64> = []
+    for position in 0..memories.len() {
+        if is_standing_rule(memories[position].draft.kind) { positions.push(position) }
+    }
+    positions.sort_by { left, right => compare_ages(memories[left], memories[right]) }
+
+    positions
+}
+
+fn compare_ages(left: koko.memory.Memory, right: koko.memory.Memory) -> Ordering {
+    if left.created_at_in_seconds == right.created_at_in_seconds { return left.id.cmp(right.id) }
+
+    left.created_at_in_seconds.cmp(right.created_at_in_seconds)
+}

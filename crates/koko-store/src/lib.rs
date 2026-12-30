@@ -38,7 +38,7 @@ mod visuals;
 pub use broker::{LoanRole, LoanRow};
 pub use command_history::{COMMAND_HISTORY_CAP, COMMAND_HISTORY_MAX_LIMIT, CommandHistoryRow, NewCommandHistory};
 pub use command_ledger::{COMMAND_LEDGER_OUTCOME_CAP, COMMAND_LEDGER_RETENTION_DAYS, COMMAND_LEDGER_ROW_CAP, CommandClaim};
-pub use find::{FIND_DEFAULT_LIMIT, FIND_MAX_LIMIT, FIND_MAX_QUERY_CHARS, FindOutcome, FindQuery};
+pub use find::{FIND_DEFAULT_LIMIT, FIND_MAX_LIMIT, FIND_MAX_QUERY_CHARS, FindOutcome, FindQuery, output_text};
 pub use groups::{GROUP_FOLDER_MEMBER, folder_name, member_display_names};
 pub use mcp_app_context::McpAppNote;
 pub use mcp_gateway::McpGatewayClaim;
@@ -2418,6 +2418,24 @@ impl Store {
                  ('assistant_message_completed','html_published','image_received','tool_call_started',
                   'tool_call_completed','approval_requested','user_input_requested',
                   'async_questions_requested','browser_open_requested')
+                 ORDER BY seq LIMIT 20000",
+            )?;
+            Ok(statement
+                .query_map(params![thread_id.to_string(), turn_id.to_string()], row_to_event)?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// One turn as project memory reads it: what the person sent, the replies, and the tool
+    /// records. The scan starts at the turn's own start, found from the newest event back, so a
+    /// long conversation behind it is never read.
+    pub fn turn_learning_events(&self, thread_id: ThreadId, turn_id: TurnId) -> Result<Vec<ThreadEvent>> {
+        self.with(|c| {
+            let mut statement = c.prepare(
+                "SELECT seq,thread_id,turn_id,at,payload FROM events
+                 WHERE thread_id=?1 AND turn_id=?2 AND seq >= (
+                     SELECT seq FROM events WHERE thread_id=?1 AND turn_id=?2 AND kind='turn_started' ORDER BY seq DESC LIMIT 1
+                 ) AND kind IN ('turn_started','message_steered','assistant_message_completed','tool_call_started','tool_call_completed')
                  ORDER BY seq LIMIT 20000",
             )?;
             Ok(statement

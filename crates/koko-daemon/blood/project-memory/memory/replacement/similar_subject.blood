@@ -1,0 +1,18 @@
+namespace koko.memory
+
+// loose on purpose, it only asks the agent to look and never hides anything
+pub fn is_similar_subject(old: Draft, new: Draft) -> bool {
+    if !is_rule(old.kind) || !is_rule(new.kind) { return false }
+    if drops_a_word_of(old, new) { return true }
+    if serves_other_purpose(old, new) { return false }
+
+    let old_terms = subject_terms(old.title)
+    let new_terms = subject_terms(new.title)
+    let shared = count_shared_terms(old_terms, new_terms)
+
+    shared >= 1 && shared * 3 >= std.num.min(old_terms.len(), new_terms.len())
+}
+
+fn is_rule(kind: Kind) -> bool {
+    kind == .Preference || kind == .Decision
+}

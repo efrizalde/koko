@@ -1,0 +1,46 @@
+namespace koko.memory
+
+struct StatedValue {
+    subject: str
+    value: str
+}
+
+// "port is 3000" then "port is 4000", but never "phase 1 is done" and "phase 2 is done"
+fn states_new_value(old_title: str, new_title: str) -> bool {
+    let .Some(old) = read_stated_value(old_title) else { return false }
+    let .Some(new) = read_stated_value(new_title) else { return false }
+
+    old.subject == new.subject && old.value != new.value
+}
+
+// only a number that ends the sentence is a value, anywhere else it names a thing
+fn read_stated_value(title: str) -> Option<StatedValue> {
+    let sentence: str = std.text.lower(title).trim().trim_bytes({ byte => byte == '.' }).clone()
+
+    let separators: Vec<str> = [" is ", " es ", " adalah ", " jadi ", ": ", " = "]
+    for separator in separators {
+        let parts = sentence.split(separator)
+        if parts.len() != 2 || !is_amount(parts[1].trim()) { continue }
+
+        let subject: str = parts[0].trim().clone()
+        let value: str = parts[1].trim().clone()
+        return .Some(StatedValue { subject: subject, value: value })
+    }
+
+    .None
+}
+
+fn is_amount(text: str) -> bool {
+    let has_digit = false
+
+    for position in 0..text.len() {
+        let byte = text.byte(position)
+        if byte >= '0' && byte <= '9' {
+            has_digit = true
+        } else if byte != '.' && byte != ',' {
+            return false
+        }
+    }
+
+    has_digit
+}

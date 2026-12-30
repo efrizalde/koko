@@ -14,6 +14,7 @@ Start with [installation and a first session](README.md#start-a-session). Return
 | Work across repositories and folders elsewhere | [Project folders](#project-folders) |
 | Organize an ongoing project | [Coordinator](#the-project-coordinator) |
 | Work with persistent teammates | [Koko Pals](#koko-pals) |
+| Share what agents learn in a project | [Project memory](#project-memory) |
 | Run from a phone or another desktop | [Device pairing](#connect-to-another-machine-over-tailscale) |
 | Understand disk use | [Storage](#check-storage) |
 
@@ -375,6 +376,19 @@ A **Pal** is a named, long-lived agent with its own profile, avatar, `SOUL` pers
 - **Browser.** With [Browser use](#let-agents-use-a-browser) on, a Pal can open sites as any agent can, and you watch it in its chat or in the corner of a group. Turn it off for one Pal under **Capabilities** in its settings, or on its page on the phone. In a chat app where other people can write, a Pal never asks for a password or hands you the browser: do those from its chat in Koko. Both rules also hold for agents the Pal starts on the same computer.
 - **Chat channels and packages.** Connect Slack, Telegram, or Discord in Pal settings to talk to a Pal outside Koko (outbound connections are listed in [where traffic goes](NETWORK.md)). Export a Pal as a portable package or move it between paired computers.
 - **Mobile companion.** On the phone, **Pals** sits beside **Home** in the default bottom bar (`Home`, `Pals`, `Tasks`, `Menu`, plus `Search`), using the bot icon, with **Schedules** waiting in **Menu**. See the [mobile Pals guide](apps/mobile/README.md#pals).
+
+<a id="project-memory"></a>
+
+## Let agents remember a project (experimental)
+
+Turn on **Remember what agents learn** under **Project memory** in **Settings → Memory**, on the desktop or the phone. It is off by default and marked **Experimental**: it can miss or misread things, and it may still change. From then on, Koko keeps for each project the rules you give ("never round before tax"), decisions, commands that failed and how they were fixed, and finished work. Every new session in that project starts with a short index of them, whichever agent runs it, and can look up the rest.
+
+- **No model is asked.** When a turn ends, fixed rules read it on this machine. They know corrections in English, Spanish and Indonesian, and hide what looks like a credential before anything is kept. The memories are saved on this machine; an agent that starts in the project gets the index in its instructions, so its provider sees it like the rest of the chat.
+- **Only you speak for you.** A chat another agent drives adds fixes only, and can read but not save. Pals keep their own memory.
+- **See and delete it.** Pick the project under **Whose memories** to read, edit or delete an entry, or delete all of it. Rewinding a chat also forgets what the removed turns taught, and removing a project deletes its memory.
+- **Off means off.** Agents stop reading and adding to it. What was saved stays until you delete it.
+
+The rules come from an MIT-licensed project, with changes; see [how they are built](crates/koko-daemon/blood/project-memory/README.md).
 
 <a id="asking-for-secrets"></a>
 

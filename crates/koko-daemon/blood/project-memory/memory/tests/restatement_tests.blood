@@ -1,0 +1,22 @@
+namespace koko.memory
+
+fn state(title: str) -> Draft {
+    Draft { kind: .Decision, title: title.clone(), body: title.clone(), session_id: "s1", agent: .ClaudeCode }
+}
+
+test "the same words in the same order state one fact" {
+    assert is_same_fact(state("decision: use Redis for the cache"), state("We use Redis for caches"))
+    assert is_same_fact(state("usar Postgres para los usuarios"), state("usamos Postgres para usuarios"))
+}
+
+test "a negation, a number or another order states another fact" {
+    assert !is_same_fact(state("use Redis for the cache"), state("never use Redis for the cache"))
+    assert !is_same_fact(state("the port is 3000"), state("the port is 4000"))
+    assert !is_same_fact(state("move from Redis to Postgres"), state("move from Postgres to Redis"))
+    assert !is_same_fact(state("use Redis for the cache"), state("use Redis for the queue"))
+}
+
+test "a use for another purpose is not offered as a conflict" {
+    assert !is_similar_subject(state("use Redis for the cache"), state("use Redis for the rate limiter"))
+    assert is_similar_subject(state("usar Postgres para los usuarios"), state("usar S3 para los archivos en vez de Postgres"))
+}

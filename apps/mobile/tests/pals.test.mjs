@@ -142,7 +142,15 @@ test("a memory edit needs a title and text within its limits", () => {
   assert.equal(model.memoryEditProblem({ title: "t".repeat(102), body: "x" }), "The title is 2 characters too long.");
   assert.equal(model.memoryEditProblem({ title: "T", body: "é".repeat(4097) }), "This memory is too long. Shorten it or split it in two.");
   assert.equal(model.memoryEditProblem({ title: "T", body: "é".repeat(4096) }), null);
-  assert.equal(model.memoryTypeTitle("feedback"), "Your preferences");
+  assert.equal(model.memoryTypeTitle({ type: "feedback" }), "Your preferences");
+  const details = { kind: "fix", automatic: true, replaces: 2 };
+  assert.equal(model.memoryTypeTitle({ type: "reference", project: details }), "Fixes");
+  assert.deepEqual(model.groupMemories([{ name: "1", type: "reference", updated_at: "2026-12-01", project: details }]).map((group) => group.title), ["Fixes"]);
+  assert.equal(model.projectMemorySource(details), "Koko saved this from a chat. It replaced 2 older versions.");
+  const project = model.memoryScope("project", "p1");
+  assert.equal(model.memoryChangeHits({ scope: { kind: "project", project_id: "p1" } }, project), true);
+  assert.equal(model.memoryChangeHits({ scope: { kind: "project", project_id: "p2" } }, project), false);
+  assert.equal(model.memoryEditProblem({ title: "Use pnpm", body: "" }, true), null);
 });
 
 const call = (id, input, output, patch = {}) => ({

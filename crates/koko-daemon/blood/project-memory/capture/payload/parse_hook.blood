@@ -1,0 +1,39 @@
+namespace koko.capture
+
+pub struct CapturedHook {
+    pub event: koko.memory.Event
+    pub working_directory: str
+}
+
+pub fn parse_hook(agent: koko.memory.Agent, event_name: str, payload: str, project: str, created_at_in_seconds: i64) -> koko.memory.Event {
+    let captured = read_hook(agent, event_name, payload, created_at_in_seconds)
+    let event = captured.event.clone()
+    event.project = project.clone()
+
+    event
+}
+
+// reading the payload once matters, the hook runs it on every tool call
+pub fn read_hook(agent: koko.memory.Agent, event_name: str, payload: str, created_at_in_seconds: i64) -> CapturedHook {
+    let parsed = read_hook_payload(payload)
+    if agent == .Gemini { parsed.prompt = remove_hook_context(parsed.prompt) }
+
+    let (step, tool_class) = classify_hook(agent, event_name, parsed.tool_name)
+    let (kind, body) = describe_step(step, tool_class, event_name, parsed)
+
+    let tool_name = redact_and_cut(parsed.tool_name, COMMAND_LIMIT_IN_BYTES)
+    let event = koko.memory.Event { session_id: parsed.session_id.clone(), project: "", agent: agent, kind: kind, tool_name: tool_name, body: body, created_at_in_seconds: created_at_in_seconds }
+
+    CapturedHook { event: event, working_directory: pick_working_directory(parsed) }
+}
+
+fn classify_hook(agent: koko.memory.Agent, event_name: str, tool_name: str) -> (HookStep, ToolClass) {
+    match agent {
+        .ClaudeCode => (classify_claude_code_step(event_name), classify_claude_code_tool(tool_name))
+        .Codex => (classify_codex_step(event_name), classify_codex_tool(tool_name))
+        .Cursor => (classify_cursor_step(event_name), classify_cursor_tool(tool_name))
+        .Gemini => (classify_gemini_step(event_name), classify_gemini_tool(tool_name))
+        .Opencode => (classify_opencode_step(event_name), classify_opencode_tool(tool_name))
+        .Copilot | .Windsurf | .Zed | .Amp | .Unknown => (.Unknown, .Other)
+    }
+}

@@ -1,0 +1,23 @@
+namespace koko.capture
+
+// Koko's daemon already knows which step ran, so there is no hook payload to parse.
+// The rest of the path is the one a hook takes: redact, then cut, then name the failure.
+pub fn observe_step(kind: str, text: str, output: str, is_error: bool) -> (koko.memory.EventKind, str) {
+    let parsed = empty_hook_payload()
+
+    if kind == "prompt" {
+        parsed.prompt = text.clone()
+        return describe_step(.Prompt, .Other, "", parsed)
+    }
+    if kind == "answer" {
+        parsed.final_answer = text.clone()
+        return describe_step(.Answer, .Other, "", parsed)
+    }
+    if kind == "file-change" { return describe_file_change(text) }
+    if kind != "command" { return describe_other(text) }
+
+    parsed.input.command = text.clone()
+    parsed.outcome.stdout = output.clone()
+    parsed.outcome.is_error = is_error
+    describe_step(.ToolUse, .Shell, "", parsed)
+}

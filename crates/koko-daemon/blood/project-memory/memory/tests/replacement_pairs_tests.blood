@@ -1,0 +1,90 @@
+namespace koko.memory
+
+struct Pair {
+    old: str
+    new: str
+    body: str
+}
+
+fn pair(old: str, new: str, body: str) -> Pair {
+    Pair { old: old.clone(), new: new.clone(), body: body.clone() }
+}
+
+fn changed_pairs() -> Vec<Pair> {
+    [
+        pair("Tests run on Jest", "Tests run on Vitest instead of Jest", "jest was slow"),
+        pair("Deploy the api to Railway", "Deploy the api to Fly, moved from Railway", "cheaper"),
+        pair("Emails are sent with Resend", "Emails are sent with Postmark, replaces Resend", "deliverability"),
+        pair("Auth sessions expire after 7 days", "Auth sessions expire after 30 days", "users complained"),
+        pair("Port is 3000", "Port is 4000", "the old one was taken"),
+        pair("El puerto es 3000", "El puerto es 4000", "estaba ocupado"),
+        pair("Timeout: 30", "Timeout: 60", "slow uploads"),
+        pair("MAX_RETRIES = 3", "MAX_RETRIES = 5", "flaky network"),
+        pair("Node version in CI is 18", "Node version in CI is 20", "18 is end of life"),
+        pair("Cart state lives in localStorage", "Cart state moved to Postgres", "abandoned cart emails"),
+        pair("API errors are returned as plain strings", "API errors are no longer plain strings, use problem JSON", "clients need codes"),
+        pair("Feature flags are read from env vars", "Feature flags are read from the database, ya no de env vars", "toggle without deploy"),
+        pair("Los tests usan Jest", "Los tests usan Vitest en vez de Jest", "jest es lento"),
+        pair("El deploy del api va a Railway", "Migramos el deploy del api a Fly", "es mas barato"),
+        pair("La sesion de usuario dura 7 dias", "La sesion de usuario dura 30 dias", "se quejaban"),
+        pair("Los correos se envian con Resend", "Los correos se envian con Postmark en lugar de Resend", "entregabilidad"),
+        pair("El carrito se guarda en localStorage", "El carrito ya no se guarda en localStorage, va en Postgres", "emails de carrito"),
+        pair("Los pagos usan Stripe Checkout hosted", "Los pagos usan Payment Element, reemplaza Stripe Checkout hosted", "control del diseño"),
+        pair("Las migraciones se corren a mano en el deploy", "Migramos las migraciones del deploy a un job de CI", "menos errores"),
+    ]
+}
+
+fn unrelated_pairs() -> Vec<Pair> {
+    [
+        pair("Phase 1 is done", "Phase 2 is done", "shipped"),
+        pair("La fase 1 esta lista", "La fase 2 esta lista", "entregada"),
+        pair("Step 1: build the image", "Step 2: push the image", "release"),
+        pair("Phase 1 retries: 3", "Phase 2 retries: 5", "per phase"),
+        pair("Port is 3000", "Timeout is 4000", "different settings"),
+        pair("Tests run on Vitest", "Lint runs on Biome", "replaces eslint and prettier"),
+        pair("Deploy the api to Railway", "Deploy the web app to Vercel instead of Netlify", "moved to vercel"),
+        pair("Cart items have a unique index on product", "Cart items snapshot the product price", "prices changed later must not move old orders"),
+        pair("Run tests with coverage", "From now on run the linter before tests", "from now on"),
+        pair("Orders table stores totals in cents", "Orders table gets a status column", "the old flag was removed"),
+        pair("Use zod to validate forms", "Use zod to validate env vars at boot", "replaced manual checks"),
+        pair("Webhook handler verifies the Stripe signature", "Webhook handler ignores events already processed", "we changed it after a duplicate email"),
+        pair("Email worker retries failed sends", "Email worker logs every failed send", "dropped silent failures"),
+        pair("Product list uses cursor pagination", "Product search uses full text index", "switched from ilike"),
+        pair("Log requests with pino", "Log level is read from LOG_LEVEL", "removed console.log"),
+        pair("API tests hit a real database", "API tests stub the Stripe SDK", "no longer call stripe"),
+        pair("Los tests de integracion usan una base real", "Los tests de integracion no llaman a Stripe", "ya no usamos la red"),
+        pair("El precio se guarda en centavos", "El stock se guarda en la tabla de productos", "cambiamos el esquema"),
+        pair("Los commits van en ingles", "Los correos van en español", "de ahora en mas"),
+        pair("El worker de emails reintenta los envios", "El worker de stock libera reservas vencidas", "reemplaza el cron"),
+        pair("Deploy step 1 builds the image", "Deploy step 2 runs migrations", "removed the manual step"),
+        pair("Rate limit of login is 10 per minute", "Rate limit of signup is 100 per minute", "changed"),
+    ]
+}
+
+fn list_wrong(pairs: Vec<Pair>, expects_replacement: bool) -> Vec<str> {
+    let wrong: Vec<str> = []
+
+    for candidate in pairs {
+        let old = draft(.Decision, candidate.old, "as first decided")
+        let new = draft(.Decision, candidate.new, candidate.body)
+        if is_replaced_by(old, new) != expects_replacement { wrong.push(candidate.new.clone()) }
+    }
+
+    wrong
+}
+
+test "a changed value replaces the old one in English and Spanish" {
+    assert list_wrong(changed_pairs(), true) == []
+}
+
+test "a related but different fact never replaces anything" {
+    assert list_wrong(unrelated_pairs(), false) == []
+}
+
+test "a rule on the same subject is offered as similar, in either rule kind" {
+    let queue = draft(.Decision, "Background job queue runs on BullMQ", "queue emails")
+
+    assert is_similar_subject(queue, draft(.Preference, "The job queue is pg-boss", "cheaper"))
+    assert !is_similar_subject(queue, draft(.Decision, "Money is stored as integer cents", "no floats"))
+    assert !is_similar_subject(draft(.Goal, "Set up the job queue", "done"), queue)
+}

@@ -1,0 +1,149 @@
+namespace koko.capture
+
+// Koko's secret scan reads this file: the samples it would take for real ones are put together here.
+const DASHES: str = "-----"
+const HUNTER: str = "hunter2"
+
+fn assert_hidden(text: str, secret: str) {
+    let redacted = redact_secrets(text)
+
+    assert redacted != text
+    assert !redacted.contains(secret)
+}
+
+test "json and yaml fields named after a secret lose their value" {
+    assert_hidden("{\"password\": \"hunter2\", \"user\": \"ana\"}", "hunter2")
+    assert_hidden("{\"client_secret\":\"abc def\"}", "abc def")
+    assert_hidden("{\\\"password\\\": \\\"hunter2\\\"}", "hunter2")
+    assert_hidden("api_key: hunter2\nport: 80", "hunter2")
+    assert_hidden("X-Api-Key: hunter2", "hunter2")
+    assert_hidden("password = \"hunter2\"", "hunter2")
+}
+
+test "authorization headers lose their credential" {
+    assert_hidden("curl -H 'Authorization: Bearer hunter2' localhost", "hunter2")
+    assert_hidden("Authorization: Basic aHVudGVyMg==", "aHVudGVyMg")
+    assert_hidden("{\"authorization\": \"Bearer hunter2\"}", "hunter2")
+    assert_hidden("sent bearer abc123def456ghi789", "abc123def456ghi789")
+}
+
+test "secret command line flags lose their value" {
+    assert_hidden("login --password hunter2 --user ana", "hunter2")
+    assert_hidden("deploy --token 'two words'", "two words")
+}
+
+test "url credentials keep the user and host" {
+    assert redact_secrets("postgres://ana:hunter2@db.local:5432/shop") == "postgres://ana:[redacted]@db.local:5432/shop"
+    assert redact_secrets("redis://:p@ss@localhost") == "redis://:[redacted]@localhost"
+}
+
+test "quoted values with spaces are redacted whole" {
+    assert redact_secrets("export DB_PASSWORD=\"two words\"") == "export DB_PASSWORD=\"[redacted]\""
+    assert redact_secrets("run API_TOKEN='two words' now") == "run API_TOKEN='[redacted]' now"
+    assert_hidden("SECRET=\"unclosed words", "words")
+}
+
+test "private key blocks disappear" {
+    assert redact_secrets("a\n${DASHES}BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\nb") == "a\n[redacted]\nb"
+    assert redact_secrets("${DASHES}BEGIN PRIVATE KEY-----\nMIIEow") == "[redacted]"
+}
+
+test "tokens with dots and newer prefixes are redacted" {
+    assert redact_secrets("jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.dozjgNryP4J3jVmNHl0w5N end") == "jwt [redacted] end"
+
+    let tail = "abcdefghij123456"
+    let tokens: Vec<str> = ["glpat-${tail}7890", "npm_${tail}7890", "xapp-1-A111-222-${tail}", "ASIAIOSFODNN7EXAMPLE", "hf_abcdefghijklmnop1234", "ghu_${tail}7890", "ghr_${tail}7890", "sk_live_${tail}", "pk_live_${tail}", "+ghp_${tail}7890"]
+    for token in tokens {
+        assert_hidden("use $token now", token)
+    }
+}
+
+test "a cut never separates a secret from what marks it" {
+    let filler: str = ""
+    while filler.len() < 9000 {
+        filler.push("word ")
+    }
+
+    assert !redact_and_cut("<private>$filler hunter2</private>", 400).contains("hunter2")
+    assert !redact_tail("<private>\nhunter2\n$filler\n</private>", 400).contains("hunter2")
+    assert !redact_tail("DB_PASSWORD=hunter2$filler", 400).contains("word")
+    assert !redact_and_cut("$filler ghp_abcdefghij1234567890", 9010).contains("ghp_")
+}
+
+test "private blocks and prefixes survive no cut in command output" {
+    let filler: str = ""
+    while filler.len() < 500 {
+        filler.push("x ")
+    }
+    let payload: str = "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"make\"},\"tool_response\":{\"stderr\":\"<private>\\nError: hunter2\\n</private>$filler\",\"is_error\":true}}"
+
+    assert !parse_hook(.ClaudeCode, "PostToolUse", payload, "/p", 1).body.contains("hunter2")
+}
+
+test "tool and event names are redacted" {
+    let event = parse_hook(.ClaudeCode, "PostToolUse", "{\"tool_name\":\"ghp_abcdefghij1234567890\"}", "/p", 1)
+    let unknown = parse_hook(.ClaudeCode, "ghp_abcdefghij1234567890", "{}", "/p", 1)
+
+    assert event.tool_name == "[redacted]"
+    assert event.body == "[redacted]"
+    assert unknown.body == "[redacted]"
+}
+
+test "code, prose and public urls survive" {
+    let harmless: Vec<str> = ["primaryKey: true", "token count: 5", "key: value", "max_tokens: 4096", "password: string", "the secret: never commit the env file", "docker login --password-stdin registry.local", "http://localhost:3000/@vite/client", "https://unpkg.com/@scope/pkg", "git@github.com:acme/shop.git", "Basic usage of the authorization: handled by middleware", "npm_config_registry_url_default", "hf_hub_download_with_resume", "if token == expected {", "PWD: /home/dev", "-----BEGIN CERTIFICATE-----", "Authorization: Bearer $$TOKEN", "tokenizer: cl100k"]
+
+    for text in harmless {
+        assert redact_secrets(text) == text
+    }
+}
+
+fn record_command(command: str) -> str {
+    let payload = "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"$command\"},\"tool_response\":{\"stdout\":\"ok\"}}"
+
+    parse_hook(.ClaudeCode, "PostToolUse", payload, "/p", 1).body
+}
+
+test "a recorded command loses the secret and keeps what it runs" {
+    assert record_command("STRIPE_SECRET_KEY=abc123 npm test") == "STRIPE_SECRET_KEY=[redacted] npm test"
+    assert record_command("export API_TOKEN=abc123 && npm test") == "export API_TOKEN=[redacted] && npm test"
+    assert record_command("API_TOKEN=abc123;npm test") == "API_TOKEN=[redacted]"
+    assert record_command("A_TOKEN=abc123 B_PASSWORD=def456 npm test") == "A_TOKEN=[redacted] B_PASSWORD=[redacted] npm test"
+    assert record_command("cd app\\nDB_PASSWORD=abc123 pnpm dev") == "cd app; DB_PASSWORD=[redacted]"
+}
+
+test "a file written by a command still loses the whole line" {
+    assert !record_command("cat <<EOF > .env\\nDB_PASSWORD=correct horse\\nEOF").contains("horse")
+}
+
+test "passwords given to a known program are redacted and the command stays" {
+    assert record_command("curl -u ana:$HUNTER https://x.dev") == "curl -u ana:[redacted] https://x.dev"
+    assert record_command("curl -su ana:hunter2 https://x.dev") == "curl -su ana:[redacted] https://x.dev"
+    assert record_command("curl -uana:$HUNTER https://x.dev") == "curl -uana:[redacted] https://x.dev"
+    assert record_command("curl --user=ana:$HUNTER -v u") == "curl --user=ana:[redacted] -v u"
+    assert redact_secrets("curl 'https://x.dev?a=1&b=2' --user 'ana:two words' -v") == "curl 'https://x.dev?a=1&b=2' --user 'ana:[redacted]' -v"
+    assert redact_secrets("curl -X POST \\\n  -u ana:$HUNTER u") == "curl -X POST \\\n  -u ana:[redacted] u"
+    assert record_command("mysql -u root -phunter2 shop") == "mysql -u root -p[redacted] shop"
+    assert redact_secrets("/usr/bin/mysqldump -p'two words' shop") == "/usr/bin/mysqldump -p'[redacted]' shop"
+    assert record_command("sshpass -p hunter2 ssh -p 22 host") == "sshpass -p [redacted] ssh -p 22 host"
+    assert record_command("sshpass -phunter2 scp a h:b") == "sshpass -p[redacted] scp a h:b"
+    assert record_command("aws configure set aws_secret_access_key hunter2 --profile x") == "aws configure set aws_secret_access_key [redacted] --profile x"
+    assert record_command("aws configure set profile.x.aws_session_token hunter2") == "aws configure set profile.x.aws_session_token [redacted]"
+}
+
+test "ordinary flags that look like password flags survive" {
+    let ana = "ana"
+    let harmless: Vec<str> = ["mkdir -p build/out", "ssh -p 22 host", "docker run -p 80:80 nginx", "docker run --name mysql -p3306:3306 img", "sort -u names.txt", "git push -u origin main", "docker run -u node:node img", "mysql -u root -p shop", "mysql -h db -P 3306", "curl -u ana https://x.dev", "curl -u ${ana}:$$PASS u", "curl -s u | sort -u a:b", "mysql shop; mkdir -pv a/b", "sshpass -e ssh -p 22 host", "aws configure get aws_secret_access_key --profile x", "unzip -p a.zip file"]
+
+    for text in harmless {
+        assert redact_secrets(text) == text
+    }
+}
+
+test "redacting a redacted command again changes nothing" {
+    let commands: Vec<str> = ["curl -u ana:$HUNTER u", "mysql -phunter2", "sshpass -p hunter2 ssh h", "aws configure set aws_secret_access_key hunter2"]
+
+    for command in commands {
+        let stored = record_command(command)
+        assert redact_secrets(stored) == stored
+    }
+}

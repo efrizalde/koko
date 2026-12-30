@@ -1,0 +1,83 @@
+namespace koko.capture
+
+fn event_of(kind: koko.memory.EventKind, body: str) -> koko.memory.Event {
+    koko.memory.Event { session_id: "s1", project: "/code/shop", agent: .Codex, kind: kind, tool_name: "", body: body.clone(), created_at_in_seconds: 1 }
+}
+
+fn count_of_kind(drafts: Vec<koko.memory.Draft>, kind: koko.memory.Kind) -> u64 {
+    let count: u64 = 0
+
+    for draft in drafts {
+        if draft.kind == kind { count += 1 }
+    }
+
+    count
+}
+
+fn fixed_session() -> Vec<koko.memory.Event> {
+    [event_of(.Prompt, "Make the migrations work"), event_of(.FailedCommand, "pnpm migrate\nError: port refused"), event_of(.FileChange, "/code/shop/.env"), event_of(.Command, "pnpm migrate 2>&1 | tail"), event_of(.Answer, "Changed the port to 5433.")]
+}
+
+test "a failed command that later passes becomes a fix" {
+    let drafts = distill_session_events(fixed_session())
+
+    assert count_of_kind(drafts, .Fix) == 1
+    assert drafts[1].body == "command: pnpm migrate\nError: port refused\ndone: Changed the port to 5433.\nfiles: .env"
+}
+
+test "a goal keeps the prompt, the answer and the files" {
+    let drafts = distill_session_events(fixed_session())
+
+    assert drafts[0].kind == .Goal
+    assert drafts[0].title == "Make the migrations work"
+    assert drafts[0].body == "Make the migrations work\nChanged the port to 5433.\nfiles: .env"
+    assert drafts[0].agent == .Codex
+}
+
+test "a failure with no edits in between is not a fix" {
+    let events: Vec<koko.memory.Event> = [event_of(.FailedCommand, "pnpm test\nError: flaky"), event_of(.Command, "pnpm test")]
+
+    assert count_of_kind(distill_session_events(events), .Fix) == 0
+}
+
+test "a time limit in front of a command does not hide its fix" {
+    let events: Vec<koko.memory.Event> = [event_of(.FailedCommand, "timeout 300 pnpm test\nError: port in use"), event_of(.FileChange, "/code/shop/a.ts"), event_of(.Command, "time pnpm test 2>&1 | tail -5"), event_of(.Answer, "Closed the server.")]
+    let drafts = distill_session_events(events)
+
+    assert count_of_kind(drafts, .Fix) == 1
+    assert drafts[drafts.len() - 1].body.starts_with("command: pnpm test\n")
+}
+
+test "corrections in english and spanish become preferences" {
+    let corrections: Vec<str> = ["no, never round before tax", "siempre usa pnpm en este repo", "No, nunca mockees la base", "please don't add comments", "stop doing that"]
+
+    for correction in corrections {
+        assert is_correction(correction)
+    }
+    assert !is_correction("how do I test the webhook locally?")
+    assert !is_correction("I don't know why the build fails")
+}
+
+test "a session with nothing useful is dropped" {
+    let events: Vec<koko.memory.Event> = [event_of(.Prompt, "hi"), event_of(.Answer, "Hello.")]
+
+    assert distill_session_events(events).is_empty()
+}
+
+test "a repeated prompt yields one memory per title" {
+    let events: Vec<koko.memory.Event> = [event_of(.Prompt, "always use pnpm here"), event_of(.Prompt, "always use pnpm here")]
+
+    assert count_of_kind(distill_session_events(events), .Preference) == 1
+}
+
+test "a goal whose last command failed is marked unverified" {
+    let events: Vec<koko.memory.Event> = [event_of(.Prompt, "Make the tests pass"), event_of(.FileChange, "/code/shop/a.ts"), event_of(.FailedCommand, "pnpm test\nError: 2 failed"), event_of(.Command, "grep -n total a.ts"), event_of(.Answer, "All tests pass.")]
+
+    assert distill_session_events(events)[0].title == "unverified: Make the tests pass"
+}
+
+test "a goal whose last command passed is not marked" {
+    let events: Vec<koko.memory.Event> = [event_of(.Prompt, "Make the tests pass"), event_of(.FailedCommand, "pnpm test\nError: 2 failed"), event_of(.FileChange, "/code/shop/a.ts"), event_of(.Command, "pnpm test"), event_of(.Answer, "All tests pass.")]
+
+    assert distill_session_events(events)[0].title == "Make the tests pass"
+}

@@ -1,0 +1,54 @@
+namespace koko.search
+
+fn ranking_of(scale: Scale, entries: Vec<Ranked>) -> Ranking {
+    Ranking { scale: scale, entries: entries.clone() }
+}
+
+fn newer_than(older_id: i64, newer_id: i64) -> Revision {
+    Revision { older_id: older_id, newer_id: newer_id }
+}
+
+test "a newer memory close in score comes before the one it revises" {
+    let ranking = ranking_of(.Words, [Ranked { id: 1, score: 4.0 }, Ranked { id: 2, score: 2.0 }])
+    raise_newer(mut ranking, [newer_than(1, 2)])
+
+    assert pick_ids(ranking, [], 5) == [2, 1]
+}
+
+test "a newer memory far behind in score stays behind" {
+    let ranking = ranking_of(.Words, [Ranked { id: 1, score: 4.0 }, Ranked { id: 2, score: 1.0 }])
+    raise_newer(mut ranking, [newer_than(1, 2)])
+
+    assert pick_ids(ranking, [], 5) == [1, 2]
+}
+
+test "the newest of three versions ends on top" {
+    let ranking = ranking_of(.Fused, [Ranked { id: 1, score: 0.9 }, Ranked { id: 2, score: 0.8 }, Ranked { id: 3, score: 0.7 }])
+    raise_newer(mut ranking, [newer_than(1, 2), newer_than(1, 3), newer_than(2, 3)])
+
+    assert pick_ids(ranking, [], 5) == [3, 2, 1]
+}
+
+test "a newer memory left behind by meaning still follows the older one" {
+    let ranking = ranking_of(.Fused, [Ranked { id: 1, score: 0.9 }, Ranked { id: 2, score: 0.1 }, Ranked { id: 3, score: 0.05 }])
+
+    assert pick_ids(ranking, [newer_than(1, 3)], 5) == [1, 3]
+}
+
+test "an automatic memory ranks below an equal one saved on purpose" {
+    let ranking = ranking_of(.Words, [Ranked { id: 2, score: 4.0 }, Ranked { id: 1, score: 4.0 }])
+    lower_automatic(mut ranking, [2])
+
+    assert pick_ids(ranking, [], 5) == [1, 2]
+}
+
+test "titles about one thing share a subject" {
+    assert is_same_subject(describe_subject("Payments go through Paddle", ""), describe_subject("Payments go through Stripe", ""), .None)
+    assert !is_same_subject(describe_subject("Payments go through Paddle", ""), describe_subject("Cache the feed", ""), .None)
+}
+
+test "meaning decides the subject when there is a model" {
+    assert is_same_subject(describe_subject("billing runs monthly", ""), describe_subject("billing by usage", ""), .Some(0.6))
+    assert !is_same_subject(describe_subject("billing", ""), describe_subject("invoices", ""), .Some(0.9))
+    assert !is_same_subject(describe_subject("billing runs monthly", ""), describe_subject("billing by usage", ""), .Some(0.2))
+}

@@ -1,0 +1,59 @@
+namespace koko.rules
+
+// rules keep a wrong memory about one time in four, so theirs count as a week older
+const DAYS_AN_AUTOMATIC_MEMORY_YIELDS: i64 = 7
+const SECONDS_PER_DAY: i64 = 86400
+
+@derive(Copy)
+struct AgedEntry {
+    position: u64
+    age_rank: i64
+}
+
+// measured from the newest memory, so a project left alone for a season keeps its index
+fn find_newest_time(rules: Vec<IndexEntry>, work: Vec<IndexEntry>) -> i64 {
+    let newest: i64 = 0
+
+    for entry in rules {
+        newest = std.num.max(newest, entry.created_at_in_seconds)
+    }
+    for entry in work {
+        newest = std.num.max(newest, entry.created_at_in_seconds)
+    }
+
+    newest
+}
+
+fn drop_archived_entries(entries: Vec<IndexEntry>, newest_time: i64) -> Vec<IndexEntry> {
+    let kept: Vec<IndexEntry> = []
+
+    for position in 0..entries.len() {
+        let entry = entries[position].clone()
+        if !koko.memory.is_archived(entry.is_automatic, entry.use_count, entry.created_at_in_seconds, newest_time) { kept.push(entry) }
+    }
+
+    kept
+}
+
+// newest first, ties keep the order they came in
+fn rank_by_age(entries: Vec<IndexEntry>) -> Vec<IndexEntry> {
+    let aged: Vec<AgedEntry> = []
+    for position in 0..entries.len() {
+        let handicap = if entries[position].is_automatic { DAYS_AN_AUTOMATIC_MEMORY_YIELDS * SECONDS_PER_DAY } else { 0 }
+        aged.push(AgedEntry { position: position, age_rank: entries[position].created_at_in_seconds - handicap })
+    }
+    aged.sort_by { left, right => compare_aged(left, right) }
+
+    let ranked: Vec<IndexEntry> = []
+    for entry in aged {
+        ranked.push(entries[entry.position].clone())
+    }
+
+    ranked
+}
+
+fn compare_aged(left: AgedEntry, right: AgedEntry) -> Ordering {
+    if left.age_rank == right.age_rank { return left.position.cmp(right.position) }
+
+    right.age_rank.cmp(left.age_rank)
+}

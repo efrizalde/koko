@@ -1,0 +1,30 @@
+namespace koko.memory
+
+test "a cut title ends with the cut mark" {
+    assert cut_at_word("one two three four", 14) == "one two…"
+}
+
+test "a title cut before its exception keeps the exception" {
+    let title = "move every customer of the european and american regions to the new billing system except Germany, where we keep the old one"
+
+    let cut = cut_at_word(title, 90)
+
+    assert cut.len() <= 90
+    assert cut.starts_with("move every customer")
+    assert cut.contains("… except Germany, where we keep the old one")
+}
+
+test "a but clause past the limit is not dropped" {
+    let cut = cut_at_word("use the shared queue for every job of every service in the whole platform, but not for billing", 70)
+
+    assert cut.len() <= 70
+    assert cut.ends_with("but not for billing")
+}
+
+test "a distilled fix gives its command without the output" {
+    let body = "command: npm run build\nError: run this\ndone: fixed\nfiles: a.ts"
+
+    assert find_fix_command(.Fix, "s1", body) == .Some("npm run build")
+    assert find_fix_command(.Fix, "", body).is_none()
+    assert find_fix_command(.Goal, "s1", body).is_none()
+}

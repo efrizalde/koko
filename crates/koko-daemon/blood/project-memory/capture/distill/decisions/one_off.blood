@@ -1,0 +1,76 @@
+namespace koko.capture
+
+// "do not write code" is about this turn, "never write code" is a rule
+fn is_one_off(sentence: str) -> bool {
+    let lowered = std.text.lower(sentence).replace(".", "").replace("!", "")
+    let present_only: Vec<str> = ["this time", "for now", "esta vez", "por ahora"]
+    if contains_any(lowered, present_only) { return true }
+
+    let lasting: Vec<str> = ["always", "never", "from now on", "siempre", "nunca", "de ahora en"]
+    if contains_any(lowered, lasting) || contains_any(lowered, indonesian_lasting()) { return false }
+    if is_about_the_moment(lowered) { return true }
+    if is_narrowed_refusal(lowered) { return true }
+    if spares_one_thing(lowered) { return true }
+
+    let requests = one_off_requests()
+    for clause in lowered.replace(" and ", ",").replace(" y ", ",").replace(" dan ", ",").split(",") {
+        let request = strip_politeness(clause)
+        if requests.contains(request) || indonesian_requests().contains(request) { return true }
+    }
+
+    false
+}
+
+// "don't commit yet", "run it now", "show me the code"
+fn is_about_the_moment(lowered: str) -> bool {
+    let padded: str = " ${lowered.replace(",", " ")} "
+    let moments: Vec<str> = [
+        " yet ", " run it now ", " right now ", " that now ", " todavía ", " ainda ", " me the ", " until ", " hasta que ", " até que ", " i only ", " i just ",
+        // Koko: what is on the screen now
+        " here ", " i don't want this ", " i don't want that ", " i don't want it ",
+    ]
+
+    contains_any(padded, moments) || contains_any(padded, indonesian_moments())
+}
+
+// "just list the files, don't edit them"
+fn is_narrowed_refusal(lowered: str) -> bool {
+    let narrows = lowered.starts_with("just ") || lowered.starts_with("only ") || lowered.starts_with("solo ")
+
+    narrows && contains_any(lowered, ["don't ", "do not ", " no "])
+}
+
+// Koko: "don't change the color" is about what is on the table, "don't add comments" is a habit
+fn spares_one_thing(lowered: str) -> bool {
+    let words = strip_politeness(lowered).replace("do not ", "don't ").replace(",", " ").split(" ")
+    let edits: Vec<str> = ["touch", "change", "remove", "delete", "rename", "move", "edit"]
+    let pointers: Vec<str> = ["the", "this", "that", "these", "those", "it", "them"]
+    if (words.get_cloned(0) ?? "") != "don't" { return is_indonesian_spare(words) }
+
+    edits.contains(words.get_cloned(1) ?? "") && pointers.contains(words.get_cloned(2) ?? "")
+}
+
+fn one_off_requests() -> Vec<str> {
+    [
+        "acknowledge", "acknowledge it", "confirm", "answer", "answer briefly", "be brief", "do not write code", "don't write code",
+        "do not write any code", "don't write any code", "do not run anything", "don't run anything", "do not change anything", "don't change anything",
+        "do not change any file", "don't change any file", "do not touch anything", "don't touch anything",
+        "confirma", "confirmá", "responde", "respondé", "responde breve", "respondé breve", "no escribas código", "no escribas codigo",
+        "no ejecutes nada", "no cambies nada", "no toques nada",
+    ]
+}
+
+fn strip_politeness(clause: str) -> str {
+    let request: str = clause.trim().clone()
+    let openings: Vec<str> = ["ok ", "oke ", "please ", "tolong ", "just ", "only ", "solo ", "sólo ", "cukup "]
+    for opening in openings {
+        if request.starts_with(opening) { request = request[opening.len()..request.len()].clone() }
+    }
+
+    let endings: Vec<str> = [" yet", " please", " todavía", " ya"]
+    for ending in endings {
+        if request.ends_with(ending) { request = request[0..request.len() - ending.len()].clone() }
+    }
+
+    request
+}

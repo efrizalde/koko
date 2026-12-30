@@ -402,6 +402,38 @@ pub enum MemoryScope {
     User,
     /// One Pal's own memory.
     Pal { pal_id: PalId },
+    /// What Koko learned in one project, shared by every agent that works there. An
+    /// experiment, only offered while [`crate::ProjectMemorySettings::enabled`] is on or
+    /// something is still saved.
+    Project { project_id: crate::ProjectId },
+}
+
+/// What a project memory holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectMemoryKind {
+    /// A lasting rule the user gave.
+    Preference,
+    /// Something that was settled.
+    Decision,
+    /// A command that failed and later passed, with the files edited in between.
+    Fix,
+    /// A finished piece of work.
+    Goal,
+}
+
+/// The part of an entry only a project memory has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectMemoryDetails {
+    pub kind: ProjectMemoryKind,
+    /// Koko's rules wrote it from a chat; otherwise an agent or the user did.
+    pub automatic: bool,
+    /// The chat it came from. That chat may be gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<crate::ThreadId>,
+    /// How many older versions it replaced.
+    #[serde(default)]
+    pub replaces: u32,
 }
 
 /// What an entry is about.
@@ -444,6 +476,9 @@ pub struct MemoryEntrySummary {
     pub title: String,
     pub description: String,
     pub updated_at: DateTime<Utc>,
+    /// Only on an entry of a project's memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<ProjectMemoryDetails>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -456,11 +491,11 @@ pub struct MemoryEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MemoryScopeInfo {
     pub scope: MemoryScope,
-    /// "About you", or the Pal's name.
+    /// "About you", the Pal's name or the project's.
     pub label: String,
     pub entries: u32,
     pub index_bytes: u32,
-    /// The Pal's memory switch; always true for the shared scope.
+    /// The Pal's memory switch, or the project memory experiment's; always true for the shared scope.
     pub enabled: bool,
 }
 
@@ -519,7 +554,7 @@ pub struct MemoryClearParams {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MemorySearchParams {
-    /// Absent searches every scope.
+    /// Absent searches "About you" and every Pal; a project is searched on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<MemoryScope>,
     pub query: String,
@@ -553,6 +588,9 @@ pub struct MemoryChangedNotification {
 /// The name of the tool Pal sessions use for memory. Clients render a reply's
 /// "Remembered" and "Read N memories" lines from its calls.
 pub const PAL_MEMORY_TOOL: &str = "koko_memory";
+
+/// The name of the tool every agent of a project uses for the project's memory.
+pub const PROJECT_MEMORY_TOOL: &str = "koko_project_memory";
 
 // ---- groups ----
 //

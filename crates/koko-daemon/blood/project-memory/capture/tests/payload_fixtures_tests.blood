@@ -1,0 +1,33 @@
+namespace koko.capture
+
+fn prompt_payload() -> str {
+    r#"{"session_id":"s1","cwd":"/code/shop","hook_event_name":"UserPromptSubmit","prompt":"Add a cart to the shop"}"#
+}
+
+fn command_payload() -> str {
+    r#"{"session_id":"s1","cwd":"/code/shop","tool_name":"Bash","tool_input":{"command":"pnpm test","description":"run"},"tool_response":{"stdout":"5 passed; 0 failed","stderr":"","interrupted":false}}"#
+}
+
+fn failed_command_payload() -> str {
+    r#"{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"pnpm migrate"},"tool_response":{"stdout":"migrating","stderr":"Error: connect ECONNREFUSED 127.0.0.1:5432","interrupted":false}}"#
+}
+
+fn failure_event_payload() -> str {
+    r#"{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"make"},"error":"Command exited with non-zero status code 2"}"#
+}
+
+fn log_reading_payload() -> str {
+    r#"{"session_id":"s1","tool_name":"Bash","tool_input":{"command":"tail -n 5 api.log"},"tool_response":{"stdout":"Error: old request","stderr":""}}"#
+}
+
+fn edit_payload() -> str {
+    r#"{"session_id":"s1","tool_name":"Edit","tool_input":{"file_path":"/code/shop/src/cart.ts","old_string":"a","new_string":"b"},"tool_response":{"success":true}}"#
+}
+
+fn read_payload() -> str {
+    r#"{"session_id":"s1","tool_name":"Read","tool_input":{"file_path":"/code/shop/.env"},"tool_response":{"type":"text","file":{"content":"SECRET"}}}"#
+}
+
+fn stop_payload() -> str {
+    r#"{"session_id":"s1","last_assistant_message":"The cart is stored in Postgres."}"#
+}

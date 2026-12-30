@@ -1,0 +1,100 @@
+namespace koko.capture
+
+fn stored_kind(prompt: str) -> Option<koko.memory.Kind> {
+    // work in the session, so a rule beside a question still counts
+    let events: Vec<koko.memory.Event> = [event_of(.Prompt, prompt), event_of(.FileChange, "/code/shop/a.ts"), event_of(.Answer, "Done.")]
+
+    for draft in distill_session_events(events) {
+        if draft.kind == .Preference || draft.kind == .Decision { return .Some(draft.kind) }
+    }
+
+    .None
+}
+
+fn indonesian_rules() -> Vec<str> {
+    [
+        "Jangan pakai npm, pakai pnpm.",
+        "Mulai sekarang selalu pakai bahasa Inggris untuk pesan commit.",
+        "Selalu jalankan test sebelum bilang selesai.",
+        "Jangan pernah push langsung ke main.",
+        "tolong jangan pernah pake any di TypeScript",
+        "ke depannya semua PR harus ada screenshot",
+        "Bukan moment, pakai dayjs.",
+        "gue lebih suka commit kecil kecil",
+        "Di project ini pakai Riverpod untuk state.",
+        "Semua endpoint wajib pakai snake_case.",
+        "gak boleh ada komentar AI di kode",
+        "stop pake emoji di commit message",
+        "Fix bug login ini. Mulai sekarang jangan ubah file generated.",
+        "gunakan kata pengguna daripada user",
+    ]
+}
+
+fn indonesian_decisions() -> Vec<str> {
+    [
+        "Kita putuskan simpan sesi di Postgres karena sudah ada.",
+        "Kita sepakat pakai Drift untuk database lokal.",
+        "Oke, kita bakal pake Hilt aja.",
+        "Kita pakai Redis aja untuk cache.",
+        "jadinya pakai Riverpod, Bloc terlalu ribet",
+        "Kita pindah ke pnpm workspace.",
+        "Kita akan menggunakan SQLite, bukan Realm.",
+    ]
+}
+
+fn indonesian_noise() -> Vec<str> {
+    [
+        "Kenapa build selalu gagal di CI?",
+        "kenapa selalu gagal",
+        "selalu gagal pas build release",
+        "Kita pakai Redis, tapi koneksinya putus terus.",
+        "Jangan commit dulu, gue mau cek.",
+        "jangan ubah apa-apa",
+        "jangan lupa update changelog",
+        "Jangan-jangan ini bug di Flutter.",
+        "Gimana kalau kita pakai Kafka?",
+        "Mungkin kita akan pakai GraphQL nanti.",
+        "Kayaknya mending kita pakai Drift.",
+        "Kata klien, kita akan pakai Oracle.",
+        "Kalau kita pakai Isar gimana?",
+        "Pakai yang kedua aja.",
+        "kita pakai yang itu aja",
+        "Jelaskan kenapa kita pakai Hilt.",
+        "Benerin test checkout yang gagal.",
+        "gas, kerjain sekarang",
+        "apa kita sudah pakai Sentry",
+        "Lanjut ke fase dua.",
+        "bukan itu maksud gue",
+        "jangan berhenti sampai semua test hijau",
+        "sekarang jangan deploy",
+    ]
+}
+
+// each prompt that was judged wrong, with what it was stored as
+fn list_wrong_kinds(prompts: Vec<str>, expected: Option<koko.memory.Kind>) -> Vec<str> {
+    let wrong: Vec<str> = []
+
+    for prompt in prompts {
+        let kind = stored_kind(prompt)
+        if kind != expected { wrong.push("$prompt => ${if kind is .Some(stored) { koko.memory.kind_name(stored) } else { "nothing" }}") }
+    }
+
+    wrong
+}
+
+test "a lasting rule in Indonesian is a preference" {
+    assert list_wrong_kinds(indonesian_rules(), .Some(.Preference)) == []
+}
+
+test "a decision in Indonesian is stored" {
+    assert list_wrong_kinds(indonesian_decisions(), .Some(.Decision)) == []
+}
+
+test "questions, doubts and requests for this turn in Indonesian store nothing" {
+    assert list_wrong_kinds(indonesian_noise(), .None) == []
+}
+
+test "a decision title keeps what was chosen, not why" {
+    assert read_decision("jadinya pakai Riverpod, Bloc terlalu ribet") == .Some("pakai Riverpod")
+    assert read_decision("Kita putuskan simpan sesi di Postgres karena sudah ada.") == .Some("simpan sesi di Postgres")
+}

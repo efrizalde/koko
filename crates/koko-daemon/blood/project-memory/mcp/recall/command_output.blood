@@ -1,0 +1,73 @@
+namespace koko.mcp
+
+// output is data from a command, the label keeps it from reading as an instruction
+const OUTPUT_LABEL: str = "command output \""
+const ANSWER_LABEL: str = "done: "
+// a distilled fix holds its command, up to three output lines, then the answer
+const LAST_ANSWER_LINE: u64 = 4
+
+pub fn shown_title(memory: koko.memory.Memory) -> str {
+    find_command(memory) ?? memory.draft.title.clone()
+}
+
+pub fn shown_body(memory: koko.memory.Memory) -> str {
+    if find_command(memory).is_none() { return memory.draft.body.clone() }
+
+    std.text.join(quote_output_lines(memory.draft.body), "\n")
+}
+
+// a quoted line is one fragment, so no excerpt can separate it from its label
+pub fn split_shown_fragments(memory: koko.memory.Memory) -> Vec<str> {
+    if find_command(memory).is_none() { return split_fragments(memory.draft.body) }
+
+    let fragments: Vec<str> = []
+    for line in quote_output_lines(memory.draft.body) {
+        if line.starts_with(OUTPUT_LABEL) {
+            fragments.push(line.clone())
+            continue
+        }
+        for fragment in split_fragments(line) {
+            fragments.push(fragment.clone())
+        }
+    }
+
+    fragments
+}
+
+fn find_command(memory: koko.memory.Memory) -> Option<str> {
+    koko.memory.find_fix_command(memory.draft.kind, memory.draft.session_id, memory.draft.body)
+}
+
+fn quote_output_lines(body: str) -> Vec<str> {
+    let lines = body.split("\n")
+    let answer_at = find_answer_line(lines)
+    let quoted: Vec<str> = []
+
+    for position in 0..lines.len() {
+        let line: str = lines[position].clone()
+        if position == 0 || position >= answer_at {
+            quoted.push(move line)
+            continue
+        }
+        quoted.push("$OUTPUT_LABEL${line.replace("\"", "'")}\"")
+    }
+
+    quoted
+}
+
+// the last candidate wins, output that imitates the answer label stays quoted
+fn find_answer_line(lines: Vec<str>) -> u64 {
+    let found = lines.len()
+
+    for position in 1..std.num.min(lines.len(), LAST_ANSWER_LINE + 1) {
+        if lines[position].starts_with(ANSWER_LABEL) { found = position }
+    }
+
+    found
+}
+
+fn cut_fragment(fragment: str, limit_in_bytes: u64) -> str {
+    if !fragment.starts_with(OUTPUT_LABEL) { return koko.memory.cut_at_word(fragment, limit_in_bytes) }
+
+    "${koko.memory.cut_at_word(fragment, limit_in_bytes - 1)}\""
+}

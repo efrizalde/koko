@@ -1,0 +1,11 @@
+namespace koko.memory
+
+pub const BODY_LIMIT_IN_BYTES: u64 = 6144
+
+pub fn cap_body(text: str) -> str {
+    if text.len() <= BODY_LIMIT_IN_BYTES { return text.clone() }
+
+    let head: str = text[0..text.floor_char_boundary(BODY_LIMIT_IN_BYTES - CUT_MARK.len())].clone()
+
+    "$head$CUT_MARK"
+}

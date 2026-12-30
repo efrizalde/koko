@@ -1,0 +1,30 @@
+namespace koko.capture
+
+const MOST_ERROR_LINES: u64 = 3
+
+// without a known marker the command that broke printed last, after any dumped files
+fn pick_error_lines(body: str) -> Vec<str> {
+    let output = list_output_lines(body)
+
+    for start in 0..output.len() {
+        if !is_failure_line(output[start]) { continue }
+
+        return output.slice(start, std.num.min(start + MOST_ERROR_LINES, output.len()))
+    }
+    if output.is_empty() { return [] }
+
+    [output[output.len() - 1].clone()]
+}
+
+fn list_output_lines(body: str) -> Vec<str> {
+    let lines = body.split("\n")
+    let output: Vec<str> = []
+
+    for index in 1..lines.len() {
+        let line: str = lines[index].trim().clone()
+        if line.is_empty() || line.starts_with("Exit code") || line.starts_with("at ") { continue }
+        output.push(move line)
+    }
+
+    output
+}

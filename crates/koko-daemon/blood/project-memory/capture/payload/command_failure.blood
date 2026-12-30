@@ -1,0 +1,47 @@
+namespace koko.capture
+
+const FAILURE_SCAN_LIMIT_IN_BYTES: u64 = 65536
+
+fn find_failure_output(command: str, outcome: ToolOutcome) -> Option<str> {
+    let reported_failure = outcome.is_error || outcome.exit_code != 0
+    if !reported_failure && is_reading_command(command) { return .None }
+
+    if find_marked_output(outcome.stderr) is .Some(output) { return .Some(output) }
+    if find_marked_output(outcome.stdout) is .Some(output) { return .Some(output) }
+    if !reported_failure { return .None }
+
+    .Some(redact_tail(if outcome.stderr.is_empty() { outcome.stdout } else { outcome.stderr }, EXCERPT_LIMIT_IN_BYTES))
+}
+
+fn find_marked_output(output: str) -> Option<str> {
+    let visible = last_whole_lines(remove_hidden_blocks(output), FAILURE_SCAN_LIMIT_IN_BYTES)
+    let line_start: u64 = 0
+
+    for line in visible.split("\n") {
+        if is_failure_line(line) { return .Some(visible[line_start..visible.len()].trim()) }
+        line_start += line.len() + 1
+    }
+
+    .None
+}
+
+fn is_reading_command(command: str) -> bool {
+    let readers: Vec<str> = ["cat ", "head ", "tail ", "grep ", "rg ", "sed ", "awk ", "ls ", "find ", "git log", "git diff", "git show"]
+
+    for reader in readers {
+        if command.starts_with(reader) { return true }
+    }
+
+    false
+}
+
+fn is_failure_line(line: str) -> bool {
+    if line.contains(" 0 failed") { return false }
+
+    let markers: Vec<str> = ["npm ERR!", "ERR_", "Error:", "Error [", "error TS", "error:", "error[", " failed", "✖", "FAIL ", "command not found", "fatal:", "panic:", "panicked at", "Traceback", "Invalid "]
+    for marker in markers {
+        if line.contains(marker) { return true }
+    }
+
+    false
+}

@@ -1,0 +1,104 @@
+namespace koko.rules
+
+@derive(std.Json)
+pub struct Text {
+    pub text: str
+}
+
+// what the daemon saw in a turn, before anything is redacted or cut
+@derive(std.Json)
+pub struct Step {
+    pub kind: str
+    pub text: str
+    pub output: str
+    pub failed: bool
+}
+
+@derive(std.Json)
+pub struct ObserveRequest {
+    pub steps: Vec<Step>
+}
+
+// what is kept of a step, and what the rules read
+@derive(std.Json)
+pub struct Line {
+    pub kind: str
+    pub body: str
+}
+
+@derive(std.Json)
+pub struct Lines {
+    pub lines: Vec<Line>
+}
+
+@derive(std.Json)
+pub struct DistillRequest {
+    pub root: str
+    pub lines: Vec<Line>
+}
+
+@derive(std.Json)
+pub struct DraftText {
+    pub kind: str
+    pub title: str
+    pub body: str
+}
+
+@derive(std.Json)
+pub struct Drafts {
+    pub drafts: Vec<DraftText>
+}
+
+@derive(std.Json)
+pub struct StoredMemory {
+    pub id: i64
+    pub kind: str
+    pub title: str
+    pub body: str
+    pub automatic: bool
+    pub at: i64
+    pub uses: u64
+    pub superseded_by: i64
+}
+
+@derive(std.Json)
+pub struct SettleRequest {
+    pub draft: DraftText
+    pub current: Vec<StoredMemory>
+}
+
+@derive(std.Json)
+pub struct Settled {
+    // a current memory already says this in other words
+    pub restates: bool
+    pub replaced: Vec<i64>
+    pub related: Vec<i64>
+}
+
+@derive(std.Json)
+pub struct SearchRequest {
+    pub query: str
+    pub limit: u64
+    pub found: Vec<StoredMemory>
+    pub replaced: Vec<StoredMemory>
+}
+
+@derive(std.Json)
+pub struct SearchReply {
+    pub text: str
+    pub ids: Vec<i64>
+}
+
+@derive(std.Json)
+pub struct PackRequest {
+    pub budget_in_bytes: u64
+    pub rules: Vec<StoredMemory>
+    pub work: Vec<StoredMemory>
+    pub most_used: Vec<StoredMemory>
+}
+
+@derive(std.Json)
+pub struct ReadRequest {
+    pub memory: StoredMemory
+    pub older: Vec<StoredMemory>
+}

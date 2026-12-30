@@ -1,0 +1,102 @@
+namespace koko.memory
+
+fn draft(kind: Kind, title: str, body: str) -> Draft {
+    Draft { kind: kind, title: title.clone(), body: body.clone(), session_id: "s1", agent: .ClaudeCode }
+}
+
+test "a moved job queue replaces the old queue decision" {
+    let old = draft(.Decision, "Background job queue runs on BullMQ with Redis", "BullMQ queue emails on redis://localhost:6379")
+    let new = draft(.Decision, "Job queue moved to pg-boss on Postgres; Redis/BullMQ removed", "Redis was one more service to pay for on Railway")
+
+    assert is_replaced_by(old, new)
+}
+
+test "an embedded payment element replaces the hosted checkout page" {
+    let old = draft(.Decision, "Checkout initially used Stripe hosted Checkout page", "Redirects with checkout.sessions.create")
+    let new = draft(.Decision, "Checkout embeds Stripe Payment Element; replaces hosted redirect", "Creates a PaymentIntent")
+
+    assert is_replaced_by(old, new)
+}
+
+test "a longer cart cookie replaces the old lifetime" {
+    let old = draft(.Decision, "Guest cart cookie sl_cart expires after 7 days", "Max-Age 604800")
+    let new = draft(.Decision, "sl_cart cookie lasts 30 days (was 7 days)", "Users complained the cart disappeared after a week")
+
+    assert is_replaced_by(old, new)
+}
+
+test "a new number on the same subject replaces the old one" {
+    let old = draft(.Preference, "Stock reservations expire after 15 min", "sweeper every 5 min")
+    let new = draft(.Preference, "Stock reservations expire after 30 min", "sweeper every 5 min")
+
+    assert is_replaced_by(old, new)
+}
+
+test "a repeated fix of the same files replaces the old one" {
+    let old = draft(.Fix, "integration test command failed", "disabled parallelism\nfiles: vitest.config.ts, setup.ts")
+    let new = draft(.Fix, "integration test command failed again", "run files one by one\nfiles: setup.ts, vitest.config.ts")
+
+    assert is_replaced_by(old, new)
+}
+
+test "fixes of different files never replace each other" {
+    let old = draft(.Fix, "integration test command failed", "files: setup.ts")
+    let new = draft(.Fix, "integration test command failed again", "files: app.ts")
+
+    assert !is_replaced_by(old, new)
+}
+
+test "a goal is never replaced" {
+    let old = draft(.Goal, "Move the job queue to pg-boss", "done")
+    let new = draft(.Goal, "Move the job queue to pg-boss again", "replaced it")
+
+    assert !is_replaced_by(old, new)
+}
+
+test "a different kind never replaces" {
+    let old = draft(.Preference, "Checkout stripe hosted page", "a")
+    let new = draft(.Decision, "Checkout stripe hosted page", "replaces it")
+
+    assert !is_replaced_by(old, new)
+}
+
+test "a related cart decision keeps its own information" {
+    let old = draft(.Decision, "Cart persisted in Postgres, guest cart id in sl_cart cookie", "Max-Age 7 days")
+    let new = draft(.Decision, "sl_cart cookie lasts 30 days (was 7 days)", "Replaces the 7-day Max-Age")
+
+    assert !is_replaced_by(old, new)
+}
+
+test "the kind prefix of a title is not part of its subject" {
+    let old = draft(.Preference, "preference: run the tests", "run the tests")
+    let new = draft(.Preference, "preference: run lint instead of prettier", "run lint instead of prettier")
+
+    assert !is_replaced_by(old, new)
+}
+
+test "only the hosted checkout decision is replaced among the benchmark memories" {
+    let memories = benchmark_drafts()
+    let replaced_titles: Vec<str> = []
+
+    for newer in 1..memories.len() {
+        for older in 0..newer {
+            if is_replaced_by(memories[older], memories[newer]) { replaced_titles.push(memories[older].title.clone()) }
+        }
+    }
+
+    assert replaced_titles == ["Checkout initially used Stripe hosted Checkout page"]
+}
+
+test "moving away from a tool replaces the rule to use it" {
+    let old = draft(.Preference, "preference: Always use jest.", "Always use jest.")
+    let new = draft(.Preference, "preference: Use vitest instead of jest.", "Use vitest instead of jest.")
+
+    assert is_replaced_by(old, new)
+}
+
+test "dropping a tool keeps what does not ask to use it" {
+    let new = draft(.Preference, "preference: Use pnpm instead of npm.", "Use pnpm instead of npm.")
+
+    assert !is_replaced_by(draft(.Preference, "preference: Never use npm.", "a"), new)
+    assert !is_replaced_by(draft(.Preference, "preference: Never commit the npm lockfile.", "a"), new)
+}

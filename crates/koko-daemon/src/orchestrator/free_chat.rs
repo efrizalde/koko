@@ -236,6 +236,7 @@ impl Orchestrator {
         self.cleanup_thread_pal_consultations(thread_id).await;
         self.archive_thread_for_cleanup(thread_id).await?;
         self.inner.store.thread_delete(thread_id)?;
+        self.project_memory_thread_deleted(thread_id);
         if let Some(thread) = thread
             && is_free_chat_project(thread.project_id)
             && let Err(error) = self.remove_free_chat_folder(&thread)
