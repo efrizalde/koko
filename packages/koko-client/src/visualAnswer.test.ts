@@ -26,6 +26,7 @@ test("the bar's words follow the draft", () => {
   expect(answerAction("settings", "2 changes")).toBe("Apply 2 changes");
   expect(draftLabel({ layout: "B" })).toBe("B");
   expect(draftLabel({ max: 30, quality: 62 })).toBe("2 values");
+  expect(draftLabel({ range: [1, 2] })).toBe("1 value");
   expect(draftLabel("B", " Side panel ")).toBe("Side panel");
 });
 
