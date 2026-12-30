@@ -9,6 +9,8 @@ export interface ModalitySupportRow {
   kind: ProviderKind;
   providerName: string;
   modelId: string;
+  /** The id this model resolves to, when the catalog names one. A declaration may be stored under either spelling. */
+  resolvedId: string | null;
   modelName: string;
   /** What the harness reports; `null` when it says nothing. */
   reported: boolean | null;
@@ -40,6 +42,7 @@ function supportRows(
         kind: provider.kind,
         providerName: provider.display_name,
         modelId: model.id,
+        resolvedId: model.resolved_id ?? null,
         modelName: model.display_name || model.id,
         reported,
         override,
@@ -69,17 +72,25 @@ export function audioSupportRows(
 /**
  * The override map after declaring `value` for a model. Declaring what the
  * harness already reports clears the override instead of storing a copy
- * that would go stale when the harness changes its mind.
+ * that would go stale when the harness changes its mind. Both spellings of
+ * the model move together: rows and the daemon read a declaration stored
+ * under the resolved id too, so clearing only the catalog id left that
+ * declaration in force, and storing only the catalog id hid the new one
+ * from a thread that selected the resolved id.
  */
 export function withModalitySupport(
   current: Record<string, boolean> | undefined,
   modelId: string,
   reported: boolean | null,
   value: boolean,
+  resolvedId?: string | null,
 ): Record<string, boolean> {
   const next = { ...(current ?? {}) };
-  if (value === reported) delete next[modelId];
-  else next[modelId] = value;
+  const ids = resolvedId && resolvedId !== modelId ? [modelId, resolvedId] : [modelId];
+  for (const id of ids) {
+    if (value === reported) delete next[id];
+    else next[id] = value;
+  }
   return next;
 }
 
