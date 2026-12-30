@@ -11,7 +11,7 @@ static NSMutableArray<NSString *> *events;
 static NSString *lastEvent;
 static NSMutableDictionary *hosts;
 static NSMutableDictionary<NSNumber *, NSDictionary *> *occlusions;
-static id keyMonitor, mouseMonitor, wheelMonitor;
+static id keyMonitor, mouseMonitor, wheelMonitor, swipeMonitor;
 static BOOL pointerCaptured;
 // Interface zoom (#292): every page is zoomed like a browser page; placements arrive in window points already.
 static CGFloat uiZoom = 1;
@@ -72,6 +72,8 @@ static BOOL releaseFocus(NSWindow *window) {
 @interface KokoWebHost : NSObject <WKNavigationDelegate, WKScriptMessageHandler, WKURLSchemeHandler>
 @property NSString *identifier;
 @property NSString *category;
+/// The document kind JS created (`file`, `server`, `visual`, `mcp`): a file page is interactive, so only an edge swipe navigates.
+@property NSString *kind;
 @property WKWebView *web;
 @property KokoWebClip *clip;
 @property NSArray<NSArray<NSNumber *> *> *roundedClips;
@@ -368,6 +370,23 @@ void koko_web_command(const char *json) {
         return event;
       }];
       if (!wheelMonitor) wheelMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel handler:^NSEvent *(NSEvent *event) { return routeWheel(event); }];
+      // Swipe back and forward over a preview (#309): the gesture is reported, never handed to the web view's own
+      // history, which would walk wrapper pages and desync the chrome. JS maps it onto the app history. A file
+      // page is interactive, so a swipe across it stays with the page and only an edge swipe is reported.
+      if (!swipeMonitor) swipeMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskSwipe handler:^NSEvent *(NSEvent *event) {
+        if (event.deltaX == 0 || !event.window) return event;
+        NSView *frame = event.window.contentView.superview ?: event.window.contentView;
+        NSView *hit = [frame hitTest:[frame convertPoint:event.locationInWindow fromView:nil]];
+        for (KokoWebHost *h in hosts.allValues) {
+          if (![h.category isEqual:@"preview"] || !h.placed || h.web.window != event.window || !hit || ![hit isDescendantOf:h.web]) continue;
+          NSPoint local = [h.web convertPoint:event.locationInWindow fromView:nil];
+          BOOL edge = local.x <= 24 || local.x >= h.web.bounds.size.width - 24;
+          if (!edge && [h.kind isEqual:@"file"]) return event;
+          emit(@{@"id":h.identifier,@"generation":h.generation,@"type":@"swipe",@"data":@{@"direction":event.deltaX > 0 ? @-1 : @1,@"origin":edge ? @"edge" : @"page"}});
+          return nil;
+        }
+        return event;
+      }];
       // A press anywhere outside the document that holds the keyboard (GPUI, a popup cut out of the document, the
       // title bar) gives it back to GPUI before the press is dispatched. A press in another document moves it there.
       if (!mouseMonitor) mouseMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown handler:^NSEvent *(NSEvent *event) {
@@ -391,7 +410,7 @@ void koko_web_command(const char *json) {
       if (host || ([cmd[@"category"] isEqual:@"preview"] && count >= 2)) { emit(@{@"id":identifier,@"type":@"failed",@"message":@"Close another preview and try again."}); return; }
       NSWindow *window = nil; for (NSWindow *w in NSApp.windows) if (w.canBecomeKeyWindow) { window = w; break; }
       if (!window) { emit(@{@"id":identifier,@"type":@"failed",@"message":@"The preview window is unavailable."}); return; }
-      host = [KokoWebHost new]; host.identifier = identifier; host.category = cmd[@"category"]; host.generation = cmd[@"generation"];
+      host = [KokoWebHost new]; host.identifier = identifier; host.category = cmd[@"category"]; host.kind = cmd[@"kind"]; host.generation = cmd[@"generation"];
       host.allowedOrigins = cmd[@"allowedOrigins"];
       host.trustedCertificates = [cmd[@"trustedCertificates"] isKindOfClass:NSArray.class] ? cmd[@"trustedCertificates"] : @[];
       host.wrapperHTML = cmd[@"html"]; host.wrapperURL = [NSURL URLWithString:[@"tauri://localhost/embedded/" stringByAppendingString:[identifier stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLPathAllowedCharacterSet]]];
@@ -455,7 +474,7 @@ void koko_web_command(const char *json) {
       if (script && host.childFrame) [host.web evaluateJavaScript:script inFrame:host.childFrame inContentWorld:[WKContentWorld worldWithName:@"KokoPreview"] completionHandler:^(id value, NSError *error) {}];
       return;
     }
-    if ([op isEqual:@"destroy"]) { [host dispose]; [hosts removeObjectForKey:identifier]; if (!hosts.count && keyMonitor) { [NSEvent removeMonitor:keyMonitor]; keyMonitor = nil; } if (!hosts.count && mouseMonitor) { [NSEvent removeMonitor:mouseMonitor]; mouseMonitor = nil; } if (!hosts.count && wheelMonitor) { [NSEvent removeMonitor:wheelMonitor]; wheelMonitor = nil; } emit(@{@"id":identifier,@"generation":host.generation,@"type":@"destroyed"}); return; }
+    if ([op isEqual:@"destroy"]) { [host dispose]; [hosts removeObjectForKey:identifier]; if (!hosts.count && keyMonitor) { [NSEvent removeMonitor:keyMonitor]; keyMonitor = nil; } if (!hosts.count && mouseMonitor) { [NSEvent removeMonitor:mouseMonitor]; mouseMonitor = nil; } if (!hosts.count && wheelMonitor) { [NSEvent removeMonitor:wheelMonitor]; wheelMonitor = nil; } if (!hosts.count && swipeMonitor) { [NSEvent removeMonitor:swipeMonitor]; swipeMonitor = nil; } emit(@{@"id":identifier,@"generation":host.generation,@"type":@"destroyed"}); return; }
     if ([op isEqual:@"place"]) {
       NSView *content = host.clip.superview;
       double x = [cmd[@"x"] doubleValue], y = [cmd[@"y"] doubleValue], width = [cmd[@"width"] doubleValue], height = [cmd[@"height"] doubleValue];
