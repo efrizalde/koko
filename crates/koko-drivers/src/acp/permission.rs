@@ -199,7 +199,7 @@ fn command_segments(command: &str) -> Option<Vec<(bool, Vec<String>)>> {
     let mut token = String::new();
     let mut stdin = false;
     let mut chars = command.chars().peekable();
-    let mut flush_token = |token: &mut String, tokens: &mut Vec<String>| {
+    let flush_token = |token: &mut String, tokens: &mut Vec<String>| {
         if !token.is_empty() {
             tokens.push(std::mem::take(token));
         }
