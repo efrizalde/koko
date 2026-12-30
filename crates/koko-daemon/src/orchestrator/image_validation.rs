@@ -302,10 +302,10 @@ fn declared_size(bytes: &[u8], range: std::ops::Range<usize>) -> Result<Option<(
                 }
             }
             b"iprp" | b"ipco" => {
-                if let Some(size) = declared_size(bytes, payload)? {
-                    if largest.is_none_or(|(w, h)| u64::from(size.0) * u64::from(size.1) > u64::from(w) * u64::from(h)) {
-                        largest = Some(size);
-                    }
+                if let Some(size) = declared_size(bytes, payload)?
+                    && largest.is_none_or(|(w, h)| u64::from(size.0) * u64::from(size.1) > u64::from(w) * u64::from(h))
+                {
+                    largest = Some(size);
                 }
             }
             _ => {}
