@@ -12,6 +12,13 @@ test('sizes read like Finder: decimal units, one decimal below 100', () => {
   expect(formatBytes(4.9 * GB)).toBe('4.9 GB')
   expect(formatBytes(145_000_000)).toBe('145 MB')
   expect(formatBytes(512)).toBe('512 bytes')
+  // A size just under the next unit promotes instead of reading 1000 KB,
+  // and the decimal drops once rounding reaches 100.
+  expect(formatBytes(999_499)).toBe('999 KB')
+  expect(formatBytes(999_500)).toBe('1.0 MB')
+  expect(formatBytes(999_999_999)).toBe('1.0 GB')
+  expect(formatBytes(99_949)).toBe('99.9 KB')
+  expect(formatBytes(99_950)).toBe('100 KB')
 })
 
 test('the reclaim row offers only an action that can run', () => {

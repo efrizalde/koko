@@ -1,6 +1,7 @@
 import { router } from "expo-router";
 import { useState } from "react";
 import { View } from "react-native";
+import { count } from "../state/format";
 import type { RuntimeTask } from "../state/protocol";
 import {
   errorText,
@@ -34,7 +35,7 @@ export function TaskRow({ task }: { task: RuntimeTask }) {
   const agent = task.kind === "agent";
   const title = agent ? task.title : displayCommand(task.title).text;
   const word = runtimeTaskStatusWord(task.status, task.backgrounded);
-  const meta = [word, elapsed(task), task.model, task.stats.token_count != null ? `${task.stats.token_count.toLocaleString()} tokens` : ""]
+  const meta = [word, elapsed(task), task.model, task.stats.token_count != null ? count(task.stats.token_count, "token") : ""]
     .filter(Boolean)
     .join(" · ");
   return (

@@ -59,3 +59,9 @@ test("sidebar thread counts say 1 thread, not 1 threads", () => {
   assert.match(sidebar, /countLabel\(hidden, "more thread"\)/);
   assert.doesNotMatch(sidebar, /\$\{(?:count|hidden)\} (?:more )?threads/);
 });
+
+test("count phrases say 1 token and group larger counts", () => {
+  assert.equal(count(1, "token"), "1 token");
+  assert.equal(count(0, "token"), "0 tokens");
+  assert.equal(count(1234, "token"), "1,234 tokens");
+});

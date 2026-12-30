@@ -38,7 +38,9 @@ function fileSizeLabel(size: number): string {
   let value = size / 1024
   let unit = units[0]!
   for (const next of units.slice(1)) {
-    if (value < 1024) break
+    // Promote at 1023.5, so a file just under 1 MB reads 1 MB,
+    // never 1024 KB.
+    if (value < 1023.5) break
     value /= 1024
     unit = next
   }
