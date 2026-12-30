@@ -19,7 +19,7 @@ import { allowOutsideFile, useBareFileLinks, useRefusedFileLinks } from './outsi
 import { useTranscriptRowLease } from './Window.tsx'
 // Native GFM keeps prose, tables and syntax highlighting in single bounded
 // nodes. Code expansion contributes rows to the OUTER transcript virtual list.
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { useGpuix, type MarkdownProps, type PublicInstance } from '@gpuix/react'
 import { chatLink, kokoLinkRefusal } from '../../../../packages/koko-client/src/chatLinks.ts'
 import { bareAbsolutePathCandidates, fileRefCandidate, fileRefCandidates, linkifyBareAbsolutePaths, linkifyFileRefs } from '../../../../packages/koko-client/src/fileRefs.ts'
@@ -52,6 +52,7 @@ import { isDiffLanguage } from './diffFence.ts'
 import { createStreamingSplitter, isMermaidLanguage, isSuggestionLanguage, parseSuggestionTag, splitSpecialBlocks } from '../../../../packages/koko-client/src/specialFences.ts'
 import { hasMath, rewriteInlineMath, splitMath } from './mathText.ts'
 import { splitTables, type ParsedTable } from '../../../../packages/koko-client/src/tableCopy.ts'
+import { useBoxWidth } from '../usage/useBoxWidth.ts'
 import { TableBlock } from './TableBlock.tsx'
 import { MathBlock } from './MathBlock.tsx'
 import { MermaidBlock } from './MermaidBlock.tsx'
@@ -992,14 +993,14 @@ export const Prose = memo(function Prose({ text, definitions, linkedVideos: show
   const linkIcons = useLinkIcons(carried, threadId, t)
   const theme = useMemo(() => { const base = cachedMarkdownTheme(t); return { ...base, markdown: { ...base.markdown, linkIcons: [...linkIcons, ...base.markdown.linkIcons] } } }, [t, linkIcons])
   // FencedMarkdown, not the raw node, so tables in the prose carry their copy menu (#253) beside the diff fences.
-  const proseNode = (segmentSource: string) => <FencedMarkdown testId="reply-prose" source={segmentSource} theme={theme} skipRepair skipAlerts {...linkProps} style={{ color: t.text, userSelect: 'text' }} />
+  const proseNode = (segmentSource: string) => <FencedMarkdown testId="reply-prose" source={segmentSource} threadId={threadId} theme={theme} skipRepair skipAlerts {...linkProps} style={{ color: t.text, userSelect: 'text' }} />
   const alertNode = (segmentSource: string) => {
     const parts = splitAlerts(segmentSource)
     if (parts.length === 1 && parts[0]!.kind === 'text') return proseNode(withReferenceDefinitions(transform(segmentSource), definitions ?? ''))
     return <div testId="reply-prose" style={{ display: 'flex', flexDirection: 'column', gap: BLOCK_MARGIN }}>
       {parts.map((segment, i) => segment.kind === 'alert'
-        ? <AlertCallout key={i} kind={segment.alert}><FencedMarkdown source={withReferenceDefinitions(transform(segment.body), definitions ?? '')} theme={theme} skipRepair skipAlerts {...linkProps} style={{ color: t.text, userSelect: 'text' }} /></AlertCallout>
-        : <FencedMarkdown key={i} source={withReferenceDefinitions(transform(segment.text), definitions ?? '')} theme={theme} skipRepair skipAlerts {...linkProps} style={{ color: t.text, userSelect: 'text' }} />)}
+        ? <AlertCallout key={i} kind={segment.alert}><FencedMarkdown source={withReferenceDefinitions(transform(segment.body), definitions ?? '')} threadId={threadId} theme={theme} skipRepair skipAlerts {...linkProps} style={{ color: t.text, userSelect: 'text' }} /></AlertCallout>
+        : <FencedMarkdown key={i} source={withReferenceDefinitions(transform(segment.text), definitions ?? '')} threadId={threadId} theme={theme} skipRepair skipAlerts {...linkProps} style={{ color: t.text, userSelect: 'text' }} />)}
     </div>
   }
   // A linked local clip plays below its link (#417); the link and its file menu stay as written. The
@@ -1252,6 +1253,54 @@ export function resolveCrossBlockFootnotes(text: string, definedLabels: Readonly
   return out.join('\n')
 }
 
+// PR descriptions must use their repository's image loader, including for nested Markdown.
+const TableImage = createContext<ComponentType<{ source: string; alt: string; room: number; compact: boolean }> | null>(null)
+export const TableImageProvider = TableImage.Provider
+
+/** Only image tables need custom cells. Keep escaped markers, links and code in native Markdown. */
+export function imageTableRows(table: ParsedTable, definitions: string) {
+  if (!table.source.includes('![')) return null
+  const refs = collectReferenceDefinitions(definitions)
+  let found = false
+  const rows = [table.header, ...table.rows].map(row => row.map((cell): TextSegment[] => {
+    const parts = inlineImages(cell, '', refs, { spanOpen: 0, afterBlank: false, inTable: false })
+    if (!parts || parts.some(part => part.kind === 'image' && part.isAudio)) return [{ kind: 'text', text: cell }]
+    found = true
+    return parts
+  }))
+  return found ? rows : null
+}
+
+function ImageTable({ rows, table, renderImage, renderText }: {
+  rows: TextSegment[][][]
+  table: ParsedTable
+  renderImage: (source: string, alt: string, room: number) => ReactNode
+  renderText: (source: string, header: boolean) => ReactNode
+}) {
+  const t = useTheme()
+  const [box, width] = useBoxWidth()
+  // Subtract the outer border, then the padding and divider inside each equal-width column.
+  const padding = 8
+  const room = Math.floor((width - 2) / table.header.length) - 2 * padding - 1
+  return <div ref={box} testId="image-table" style={{ display: 'flex', flexDirection: 'column', alignSelf: 'stretch', borderWidth: 1, borderColor: t.borderLight }}>
+    {rows.map((row, i) => <div key={i} style={{ display: 'flex', borderTopWidth: i ? 1 : 0, borderColor: t.borderLight }}>
+      {row.map((cell, j) => {
+        const align = table.alignments[j]
+        const alignItems = align === 'right' ? 'flex-end' : align === 'center' ? 'center' : 'flex-start'
+        return <div key={j} style={{
+          display: 'flex', flexDirection: 'column', alignItems, flexGrow: 1, flexBasis: 0, minWidth: 0,
+          gap: 4, padding, borderLeftWidth: j ? 1 : 0, borderColor: t.borderLight,
+        }}>
+          {cell.map((part, k) => <div key={k} style={{ display: 'flex', flexDirection: 'column', maxWidth: '100%' }}>
+            {part.kind === 'text' ? part.text.trim() && renderText(part.text.trim(), i === 0)
+              : room > 0 && renderImage(part.source, part.alt, room)}
+          </div>)}
+        </div>
+      })}
+    </div>)}
+  </div>
+}
+
 /**
  * Drop-in for `<markdown>` (and, with `document`, a worker-parsed `DocumentMarkdown`) that also draws `diff` / `patch`,
  * `mermaid`, `svg`, `suggestion`, `<details>` blocks, tables, alerts, and typeset math (#75) across every Markdown surface.
@@ -1259,6 +1308,7 @@ export function resolveCrossBlockFootnotes(text: string, definedLabels: Readonly
  * transcript; file previews opt in, other surfaces (PR bodies, release notes) keep the literal text.
  */
 export const FencedMarkdown = memo(function FencedMarkdown({ document = false, definitions, skipRepair = false, skipAlerts = false, wiki = false, threadId, ...props }: MarkdownProps & { document?: boolean; definitions?: string; skipRepair?: boolean; skipAlerts?: boolean; wiki?: boolean; threadId?: string | null }) {
+  const Image = useContext(TableImage)
   const defaultLinkClick = useCallback((e: LinkEvent) => {
     if (e.value) void openMarkdownHref(e.value, { threadId, browser: browserClick(e) })
   }, [threadId])
@@ -1324,6 +1374,16 @@ export const FencedMarkdown = memo(function FencedMarkdown({ document = false, d
   // text style (colour, selection), or each prose piece would be capped and scroll on its own.
   const [box, text] = splitBoxStyle(hostProps.style)
   const { ref: _ref, ...rest } = hostProps as MarkdownProps & { ref?: unknown }
+  const renderTable = (block: Extract<FencedBlock, { kind: 'table' }>) => {
+    const rows = Image || threadId ? imageTableRows(block.table, carried) : null
+    const prose = (value: string) => withReferenceDefinitions(resolveCrossBlockFootnotes(value, footnoteLabels), carried)
+    if (!rows) return <Prose {...rest} style={text} source={prose(block.text)} />
+    return <ImageTable rows={rows} table={block.table}
+      renderImage={(source, alt, room) => Image
+        ? <Image source={source} alt={alt} room={room} compact />
+        : <ThreadImage threadId={threadId ?? null} source={source} alt={alt} maxWidth={room} />}
+      renderText={(value, header) => <markdown {...rest} style={header ? { ...text, fontWeight: 600 } : text} source={prose(mathOn ? rewriteInlineMath(value) : value)} />} />
+  }
   const firstProse = blocks.findIndex(block => block.kind === 'markdown')
   return <div style={{ display: 'flex', flexDirection: 'column', gap: BLOCK_MARGIN, minWidth: 0, ...box }}>
     {blocks.map((block, i) => block.kind === 'diff'
@@ -1341,7 +1401,7 @@ export const FencedMarkdown = memo(function FencedMarkdown({ document = false, d
       : block.kind === 'math'
         ? <MathFence key={i} tex={block.tex} source={block.source} />
       : block.kind === 'table'
-        ? <TableBlock key={i} table={block.table}><Prose {...rest} style={text} source={withReferenceDefinitions(resolveCrossBlockFootnotes(block.text, footnoteLabels), carried)} /></TableBlock>
+        ? <TableBlock key={i} table={block.table}>{renderTable(block)}</TableBlock>
       : <div key={i} style={{ display: 'flex', flexDirection: 'column' }}><Prose {...(i === firstProse ? hostProps : rest)} style={text} source={withReferenceDefinitions(resolveCrossBlockFootnotes(block.text, footnoteLabels), carried)} /></div>)}
   </div>
 })
