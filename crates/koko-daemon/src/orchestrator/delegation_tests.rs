@@ -919,6 +919,94 @@ async fn results_start_the_next_turn_while_a_background_process_keeps_running() 
 }
 
 #[tokio::test]
+async fn an_interrupted_turn_settles_at_once_even_with_a_native_agent_running() {
+    let t = Delegating::new().await;
+    let result = t.delegate(json!({"task": "mid job"})).await;
+    let child = t.delegation(&result["task_id"]);
+    let child_live = t.child_session(&child).await;
+    let agent = t.agent("mid job").await;
+    // A native subagent the child launched is still running when its turn is
+    // interrupted: the delegation ends now, not when that agent reports.
+    let mut native = background_process("native-helper");
+    native.kind = RuntimeTaskKind::Agent;
+    t.fixture
+        .orchestrator
+        .process_driver_event(child.id, &child_live, DriverEvent::RuntimeTaskStarted(native), false)
+        .await
+        .unwrap();
+    t.end_parent_turn().await;
+    agent.tx.send(completed_response(StopReason::Interrupted)).await.unwrap();
+
+    let items = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!(items[0].status, DelegationStatus::Interrupted);
+    assert_eq!(t.delegation(&result["task_id"]).delegation.unwrap().status, DelegationStatus::Interrupted);
+}
+
+#[tokio::test]
+async fn a_child_waiting_on_its_own_agent_stays_running_until_it_settles() {
+    let t = Delegating::new().await;
+    let result = t.delegate(json!({"task": "mid job"})).await;
+    let child = t.delegation(&result["task_id"]);
+    let child_live = t.child_session(&child).await;
+    t.fixture.tool(&child, &child_live, "nested", "koko_agent_delegate", json!({"task": "leaf job"})).await.unwrap();
+    let mid_agent = t.agent("mid job").await;
+    let leaf_agent = t.agent("leaf job").await;
+    t.end_parent_turn().await;
+
+    // The child ends its turn while its own agent still runs: the parent
+    // hears nothing yet and the delegation stays running.
+    mid_agent.finish("waiting for the leaf").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(t.delegation(&result["task_id"]).delegation.unwrap().status, DelegationStatus::Running);
+    assert!(t.queued_results().is_empty(), "no holding text reaches the parent");
+
+    // The leaf result reaches the child and starts its next turn; that
+    // turn's text is the result the parent gets.
+    leaf_agent.finish("leaf done").await;
+    eventually(|| async {
+        let _ = t.fixture.orchestrator.drain_queues().await;
+        mid_agent.transcript().await.contains("leaf done").then_some(())
+    })
+    .await;
+    mid_agent.finish("final answer").await;
+    let items = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!((items[0].status, items[0].result.as_deref()), (DelegationStatus::Completed, Some("final answer")));
+}
+
+#[tokio::test]
+async fn a_queued_follow_up_holds_the_delegation_until_that_turn_settles() {
+    let t = Delegating::new().await;
+    let result = t.delegate(json!({"task": "queued job"})).await;
+    let child = t.delegation(&result["task_id"]);
+    let agent = t.agent("queued job").await;
+    t.end_parent_turn().await;
+    // A follow-up is queued before the child's turn ends, so the turn that
+    // follows it is the one that reports.
+    t.fixture
+        .orchestrator
+        .enqueue(methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: child.id,
+            message: UserMessage::text("one more thing"),
+            paused: false,
+        })
+        .unwrap();
+    agent.finish("first answer").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(t.delegation(&result["task_id"]).delegation.unwrap().status, DelegationStatus::Running);
+    assert!(t.queued_results().is_empty(), "no early result reaches the parent");
+
+    eventually(|| async {
+        let _ = t.fixture.orchestrator.drain_queues().await;
+        agent.transcript().await.contains("one more thing").then_some(())
+    })
+    .await;
+    agent.finish("second answer").await;
+    let items = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!((items[0].status, items[0].result.as_deref()), (DelegationStatus::Completed, Some("second answer")));
+}
+
+#[tokio::test]
 async fn failed_children_report_their_error_to_the_parent() {
     let t = Delegating::new().await;
     let result = t.delegate(json!({"task": "doomed job"})).await;
