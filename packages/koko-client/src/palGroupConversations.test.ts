@@ -75,6 +75,9 @@ test("attachments are checked, sized and added once", () => {
   assert.equal(fileSize(820), "820 B");
   assert.equal(fileSize(14 * 1024), "14 KB");
   assert.equal(fileSize(3.2 * 1024 * 1024), "3.2 MB");
+  assert.equal(fileSize(1024 * 1024 - 513), "1023 KB");
+  assert.equal(fileSize(1024 * 1024 - 512), "1.0 MB");
+  assert.equal(fileSize(1024 * 1024 - 1), "1.0 MB");
   const a = { asset_id: "a", name: "a.png", media_type: "image/png", size: 1 };
   const b = { asset_id: "b", name: "b.pdf", media_type: "application/pdf", size: 2 };
   assert.deepEqual(addAttachments([a], [b, a]), [a, b]);

@@ -7,6 +7,11 @@ test("bytes read the way a file manager says them", () => {
   assert.equal(formatBytes(2048), "2 KiB");
   assert.equal(formatBytes(5 * 1024 * 1024 + 300_000), "5.3 MiB");
   assert.equal(formatBytes(2 * 1024 ** 3), "2.0 GiB");
+  assert.equal(formatBytes(1024 * 1024 - 513), "1023 KiB");
+  assert.equal(formatBytes(1024 * 1024 - 512), "1.0 MiB");
+  assert.equal(formatBytes(1024 ** 3 - 52_429), "1023.9 MiB");
+  assert.equal(formatBytes(1024 ** 3 - 52_428), "1.0 GiB");
+  assert.equal(formatBytes(1024 ** 3 - 1), "1.0 GiB");
   assert.equal(sendTooLarge(2 * 1024 ** 3), false);
   assert.equal(sendTooLarge(2 * 1024 ** 3 + 1), true);
 });

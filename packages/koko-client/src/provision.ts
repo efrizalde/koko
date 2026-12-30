@@ -119,9 +119,12 @@ export function defaultEnvFiles(files: readonly EnvFileCandidate[]): string[] {
 /** "812 B", "4.2 KB". */
 export function formatSize(bytes: number): string {
   if (bytes < 1000) return `${bytes} B`;
-  // Promote where rounding would read 1000 of the smaller unit, so a
-  // size just under 1 MB reads 1.0 MB, never 1000 KB.
-  if (bytes < 999_500) return `${(bytes / 1000).toFixed(bytes < 10_000 ? 1 : 0)} KB`;
+  // Promote at the rounding boundary, so a size just under the next unit
+  // never reads as 1000 KB or 1000.0 MB, and 10 KB drops its decimal.
+  if (bytes < 999_500) {
+    const kb = bytes / 1000;
+    return `${kb.toFixed(kb < 9.95 ? 1 : 0)} KB`;
+  }
   if (bytes < 999_950_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
   return `${(bytes / 1_000_000_000).toFixed(2)} GB`;
 }
