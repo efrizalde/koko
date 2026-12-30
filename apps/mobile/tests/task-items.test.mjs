@@ -142,6 +142,12 @@ test("the prompt reads as title, description, Done when and the saved follow-up"
   assert.equal(model.buildTaskPrompt({ title: "Ship it?", body: "" }), "Ship it?");
   assert.equal(model.formatTokens(model.approxTokens(7200)), "1.8k");
   assert.equal(model.formatTokens(0), "0k");
+  // The unit follows the rounded value at each boundary.
+  assert.equal(model.formatTokens(9_949), "9.9k");
+  assert.equal(model.formatTokens(9_950), "10k");
+  assert.equal(model.formatTokens(999_499), "999k");
+  assert.equal(model.formatTokens(999_500), "1.0M");
+  assert.equal(model.formatTokens(9_950_000), "10M");
 });
 
 test("task links are recognized and keys sort naturally", () => {
