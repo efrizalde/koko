@@ -97,7 +97,7 @@ export function EnvironmentOverlay() {
     style={{ position: 'absolute', left: dock.x + dock.width - width - 12, top: dock.y + 12, pointerEvents: leaving ? 'none' : 'auto' }}>
     <div testId="environment-panel"
       backdrop={frostBackdrop(g, 'menus', 16)}
-      style={{ display: 'flex', flexDirection: 'column', width, maxHeight: height, padding: 6, borderRadius: 12, borderWidth: 1, borderColor: g.on ? g.frostRim : t.borderLight, backgroundColor: frostFill(g, 'menus', t.popover, 'frostMenu'), ...(g.on ? {} : { boxShadow: surfaceShadow(t) }), pointerEvents: leaving ? 'none' : 'auto' }}>
+      style={{ display: 'flex', flexDirection: 'column', width, maxHeight: height, padding: 6, borderRadius: 12, borderWidth: 1, borderColor: g.on ? g.frostRim : t.borderLight, backgroundColor: frostFill(g, 'menus', t.popover, 'frostStacked'), ...(g.on ? {} : { boxShadow: surfaceShadow(t) }), pointerEvents: leaving ? 'none' : 'auto' }}>
       <EnvironmentPanel key={scope} threadId={threadId} scope={scope} height={height} autoFocus={!panel.restored} />
     </div>
   </motion.div>
