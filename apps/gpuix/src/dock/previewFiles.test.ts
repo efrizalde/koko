@@ -39,6 +39,9 @@ test('a binary file names its kind and size instead of a bare placeholder', () =
   expect(binaryFileNote('book.xlsx', 2 * 1024 * 1024).body).toContain('2 MB')
   expect(binaryFileNote('blob.bin', 42)).toEqual({ title: 'Binary file', body: 'Open this file in your editor to view it.' })
   expect(binaryFileNote('book.epub', 42).title).toBe('Archive file')
+  expect(binaryFileNote('bundle.zip', 1023 * 1024).body).toContain('1023 KB')
+  expect(binaryFileNote('bundle.zip', 1024 * 1024 - 1).body).toContain('1 MB.')
+  expect(binaryFileNote('bundle.zip', 1024 * 1024 * 1024 - 1).body).toContain('1 GB.')
   expect(binaryFileNote('book.xlsb', 42).title).toBe('Office document')
 })
 
