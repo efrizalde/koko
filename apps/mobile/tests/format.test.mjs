@@ -56,3 +56,9 @@ test("library show-more label says 1 more thread, not 1 more threads", () => {
   assert.match(library, /countLabel\(next, "more thread"\)/);
   assert.doesNotMatch(library, /\$\{next\} more threads/);
 });
+
+test("count phrases say 1 token and group larger counts", () => {
+  assert.equal(count(1, "token"), "1 token");
+  assert.equal(count(0, "token"), "0 tokens");
+  assert.equal(count(1234, "token"), "1,234 tokens");
+});

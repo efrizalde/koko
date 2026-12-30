@@ -28,11 +28,13 @@ const counts = new Intl.NumberFormat()
 
 /** Sizes as Finder and Explorer write them: decimal units, one decimal under 100. */
 export function formatBytes(bytes: number): string {
-  if (bytes < 1000) return `${Math.max(0, Math.round(bytes))} bytes`
+  if (!Number.isFinite(bytes) || bytes < 1000) return `${Math.max(0, Math.round(bytes) || 0)} bytes`
   const units = ['KB', 'MB', 'GB', 'TB']
   let value = bytes / 1000, unit = 0
-  while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit++ }
-  return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`
+  // Promote at 999.5 of a unit, so a size just under 1 MB reads 1.0 MB,
+  // never 1000 KB. The decimal drops once rounding reaches 100.
+  while (value >= 999.5 && unit < units.length - 1) { value /= 1000; unit++ }
+  return `${value >= 99.95 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`
 }
 
 export type ReclaimView =
