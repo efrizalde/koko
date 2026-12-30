@@ -39,12 +39,9 @@ impl ReviewGuides {
     pub fn get(&self, params: &PrGuideGetParams) -> Result<PrGuideResult> {
         ensure!(params.number > 0, "Choose a pull request number greater than zero.");
         let key = key(params.project_id, params.repo.as_deref(), params.number)?;
-        let guide: Option<PrReviewGuide> =
-            self.store.meta_get(&key)?.and_then(|text| serde_json::from_str(&text).ok());
+        let guide: Option<PrReviewGuide> = self.store.meta_get(&key)?.and_then(|text| serde_json::from_str(&text).ok());
         let stale = match (&guide, params.current_head_sha.as_deref()) {
-            (Some(guide), Some(current)) if !current.trim().is_empty() => {
-                !guide.head_sha.eq_ignore_ascii_case(current.trim())
-            }
+            (Some(guide), Some(current)) if !current.trim().is_empty() => !guide.head_sha.eq_ignore_ascii_case(current.trim()),
             _ => false,
         };
         Ok(PrGuideResult { guide, stale })
@@ -164,21 +161,14 @@ mod tests {
     }
 
     fn get_params(project_id: ProjectId, current_head_sha: Option<&str>) -> PrGuideGetParams {
-        PrGuideGetParams {
-            project_id,
-            number: 12,
-            repo: None,
-            current_head_sha: current_head_sha.map(str::to_owned),
-        }
+        PrGuideGetParams { project_id, number: 12, repo: None, current_head_sha: current_head_sha.map(str::to_owned) }
     }
 
     #[test]
     fn a_guide_round_trips_with_mechanical_steps_last_and_staleness_by_head() {
         let guides = ReviewGuides::new(Store::open_in_memory().unwrap());
         let project_id = ProjectId::now_v7();
-        let stored = guides
-            .set(&set_params(project_id, vec![step("rename", true), step("core", false), step("format", true)]))
-            .unwrap();
+        let stored = guides.set(&set_params(project_id, vec![step("rename", true), step("core", false), step("format", true)])).unwrap();
         let titles: Vec<&str> = stored.guide.as_ref().unwrap().steps.iter().map(|step| step.title.as_str()).collect();
         assert_eq!(titles, ["core", "rename", "format"], "mechanical steps group at the end, written order kept");
         assert_eq!(stored.guide.as_ref().unwrap().head_sha, "abcdef1234567", "the head is stored lower case");
