@@ -545,6 +545,7 @@ pub(crate) fn background_command_label(command: &str) -> &str {
 
 #[derive(Debug, Clone, Default)]
 pub struct DriverRuntimeTaskUpdate {
+    pub title: Option<String>,
     pub id: String,
     pub model: Option<String>,
     pub effort: Option<String>,
