@@ -8,7 +8,8 @@ const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&
 
 /**
  * Every match of `query` in `text`, capped at `cap`. An invalid pattern returns no matches and a short error to show,
- * never a silent empty result. Zero-width matches advance by one so patterns like `x*` cannot loop.
+ * never a silent empty result. Zero-width matches advance by one code point so patterns like `x*` cannot loop,
+ * including before an astral character, where one code unit would land inside its surrogate pair.
  */
 export function findMatches(text: string, query: string, options: FindOptions, cap = 10_000): { matches: FileMatch[]; error: string | null } {
   if (!query) return { matches: [], error: null }
@@ -23,7 +24,7 @@ export function findMatches(text: string, query: string, options: FindOptions, c
   const matches: FileMatch[] = []
   for (let hit = pattern.exec(text); hit && matches.length < cap; hit = pattern.exec(text)) {
     matches.push({ start: hit.index, end: hit.index + hit[0].length, groups: hit.slice(1) })
-    if (!hit[0].length) pattern.lastIndex++
+    if (!hit[0].length) pattern.lastIndex += (text.codePointAt(hit.index) ?? 0) > 0xffff ? 2 : 1
   }
   return { matches, error: null }
 }
