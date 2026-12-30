@@ -1553,7 +1553,6 @@ pub(crate) fn read_verified_handle(
     })
 }
 
-
 /// Archive listing bounds (#48): only the central directory is read, never an
 /// entry body, so a decompression bomb costs the directory bytes alone.
 const MAX_ARCHIVE_ENTRIES_SHOWN: usize = 500;
@@ -1624,7 +1623,8 @@ fn zip_listing(file: &mut std::fs::File, size: u64) -> Option<koko_protocol::met
         };
         let extra_len = zip_u16(&directory, at + 30).map(usize::from).unwrap_or(0);
         let comment_len = zip_u16(&directory, at + 32).map(usize::from).unwrap_or(0);
-        let record_len = 46usize.checked_add(name_len).and_then(|len| len.checked_add(extra_len)).and_then(|len| len.checked_add(comment_len));
+        let record_len =
+            46usize.checked_add(name_len).and_then(|len| len.checked_add(extra_len)).and_then(|len| len.checked_add(comment_len));
         let Some(record_len) = record_len.filter(|len| at + len <= directory.len()) else {
             malformed = true;
             break;
