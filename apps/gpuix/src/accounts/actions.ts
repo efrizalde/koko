@@ -11,7 +11,7 @@ import { refreshAccounts } from '../usage/accounts.ts'
 import { setSharing, signOutTerminalLogin, supportsShared, writeShared } from './adapter.ts'
 import { TERMINAL_SIGN_IN_KINDS, type Offer } from './offers.ts'
 import { existingFor, needsAccountsUpdate, planOnMachine, planSetup, planSignIn, signInNeedsUpdate, type LenderSource, type SignInItem } from './queue.ts'
-import { adoptSettings, clientOf, computerId, infoOf, lendableOn, lenderOf, prefsChanged, primaryId, readMachine, refreshAllAccounts, type UnifiedView } from './store.ts'
+import { adoptSettings, applyRemoteDefaults, clientOf, computerId, infoOf, lendableOn, lenderOf, prefsChanged, primaryId, readMachine, refreshAllAccounts, type UnifiedView } from './store.ts'
 import { standings, type UnifiedAccount } from './unified.ts'
 
 const list = (names: readonly string[]) => new Intl.ListFormat('en', { style: 'long', type: 'conjunction' }).format(names)
@@ -56,7 +56,7 @@ export function defaultMessage(account: string, agent: string, took: readonly st
 }
 
 /** One default per agent, on every machine that has the account. */
-export async function makeDefault(view: UnifiedView, account: UnifiedAccount): Promise<boolean> {
+export async function makeDefault(view: UnifiedView, account: UnifiedAccount, connect = clientOf): Promise<boolean> {
   try {
     const away: string[] = []
     let took: string[] = []
@@ -69,16 +69,20 @@ export async function makeDefault(view: UnifiedView, account: UnifiedAccount): P
       for (const standing of standings(account)) {
         if (!standing.online) { away.push(standing.machine); continue }
         const named = standing.presences.find((p) => !p.terminal)
-        const client = clientOf(standing.machineId)
+        const client = connect(standing.machineId)
         const settings = await client.call('settings.get', {})
         const current = settings.providers[account.kind] ?? { env: {} }
         const saved = await client.call('settings.update', { settings: { ...settings, providers: { ...settings.providers, [account.kind]: { ...current, default_account: named?.instance ?? null } } }, base: settings })
-        if (standing.machineId === primaryId()) setSettings(saved)
-        await reread(standing.machineId)
+        if (standing.machineId === primaryId()) {
+          setSettings(saved)
+          adoptSettings(saved)
+        } else {
+          applyRemoteDefaults(standing.machineId, saved)
+        }
         took.push(standing.machine)
       }
     }
-    await refreshAccounts()
+    void refreshAccounts()
     toast.success(defaultMessage(account.name, PROVIDER_NAMES[account.kind] ?? account.kind, took, { later, kept: away }, view.machines.length))
     return true
   } catch (error) {
