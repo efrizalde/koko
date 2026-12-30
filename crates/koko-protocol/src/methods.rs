@@ -7319,6 +7319,49 @@ pub struct ActionsLogResult {
 }
 method!(ActionsLog, "github.actions.log", Some(Scope::OrchestrationRead), ActionsLogParams, ActionsLogResult);
 
+/// Report artifacts a commit's checks published (#1070): list them, or read one artifact's Markdown and
+/// HTML reports. HTML is source text only, never rendered. No agent tool exposes this method.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ActionsArtifactsParams {
+    pub project_id: ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// The commit whose reports are listed; a read is refused for an artifact from any other commit.
+    pub head_sha: String,
+    /// 0 lists the commit's artifacts; otherwise the artifact whose report files are read.
+    #[serde(default)]
+    pub artifact_id: u64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReportArtifact {
+    pub id: u64,
+    pub name: String,
+    pub size_bytes: u64,
+    pub run_id: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expired: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReportFile {
+    pub path: String,
+    /// `markdown` or `html`.
+    pub kind: String,
+    pub size_bytes: u64,
+    /// The file as text, capped; empty when `too_large`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub too_large: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ActionsArtifactsResult {
+    pub artifacts: Vec<ReportArtifact>,
+    /// The read artifact's report files; empty on a list call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ReportFile>,
+}
+method!(ActionsArtifacts, "github.actions.artifacts", Some(Scope::OrchestrationRead), ActionsArtifactsParams, ActionsArtifactsResult);
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Workflow {
     pub id: u64,
