@@ -132,6 +132,9 @@ test('an oversized terminal selection is capped and names how much was omitted',
   expect(quote.truncated).toBe(true)
   expect(quote.terminal!.omittedChars).toBe(250)
   expect(serializeQuote(quote)).toContain('Selection truncated: 250 characters omitted.')
+  const oneOver = makeTerminalQuote('q2', 'thread-1' as never, { intent: 'fix', cwd: '/w' }, 'y'.repeat(MAX_QUOTE_CHARS + 1))!
+  expect(oneOver.terminal!.omittedChars).toBe(1)
+  expect(serializeQuote(oneOver)).toContain('Selection truncated: 1 character omitted.')
   expect(quote.comment).toContain('```sh')
   expect(quote.comment).toContain('do not run anything')
   expect(quoteSourceLabel(quote)).toBe('Terminal · truncated')
