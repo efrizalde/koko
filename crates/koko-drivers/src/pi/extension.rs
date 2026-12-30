@@ -30,7 +30,7 @@ pub const APP_TOOL_TITLE_PREFIX: &str = "koko_app_tool_request:";
 pub const ALLOW_ONCE: &str = "Allow once";
 pub const ALLOW_ALWAYS: &str = "Always allow this exact call";
 pub const DENY: &str = "Deny";
-pub const APP_TOOL_NAMES: [&str; 54] = [
+pub const APP_TOOL_NAMES: [&str; 56] = [
     "koko_thread_context",
     "koko_workspace_diff",
     "koko_read_file",
@@ -47,6 +47,8 @@ pub const APP_TOOL_NAMES: [&str; 54] = [
     "koko_thread_rename",
     "koko_schedule_list",
     "koko_schedule_propose",
+    "koko_schedule_pause",
+    "koko_schedule_delete",
     "koko_agent_capabilities",
     "koko_agent_delegate",
     "koko_agent_status",

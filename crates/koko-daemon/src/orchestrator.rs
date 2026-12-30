@@ -618,6 +618,12 @@ impl Orchestrator {
             if name == schedules::SCHEDULE_LIST_TOOL {
                 return self.execute_schedule_list(thread, arguments).await;
             }
+            if name == schedules::SCHEDULE_PAUSE_TOOL {
+                return self.execute_schedule_pause(thread, arguments).await;
+            }
+            if name == schedules::SCHEDULE_DELETE_TOOL {
+                return self.execute_schedule_delete(thread, arguments).await;
+            }
             if name == snooze::TOOL {
                 return self.execute_thread_snooze(thread, arguments);
             }
