@@ -228,9 +228,16 @@ export function notePreviewText(
 ) {
   const preview = (snippet ?? note.preview).replace(/\s+/g, " ").trim();
   if (snippet || note.title.trim()) return preview;
-  const title = noteTitle(note);
-  return preview.startsWith(title)
-    ? preview.slice(title.length).replace(/^[\s·:;,-]+/, "")
+  // The borrowed title drops its line's markdown markers (a heading, a
+  // checklist box, a quote) and keeps its own spacing, so compare against
+  // the preview with the same markers dropped and spacing collapsed.
+  const title = noteTitle(note).replace(/\s+/g, " ");
+  const head = preview.replace(
+    /^(?:#{1,6}\s+|[-*+]\s+(?:\[[ xX]\]\s*)?|\d+[.)]\s+|>\s*)/,
+    "",
+  );
+  return head.startsWith(title)
+    ? head.slice(title.length).replace(/^[\s·:;,-]+/, "")
     : preview;
 }
 

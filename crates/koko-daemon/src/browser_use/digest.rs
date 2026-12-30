@@ -147,6 +147,24 @@ pub(super) fn parse_ref(text: &str) -> Option<u32> {
 }
 
 impl Snapshot {
+    // Only visible challenge prompts. A site can include a passive captcha on every page.
+    pub(super) fn human_check(&self) -> bool {
+        self.rows.iter().any(|row| {
+            matches!(row.role.as_str(), "text" | "checkbox" | "heading" | "button")
+                && !row.states.iter().any(|state| state == "checked")
+                && matches!(
+                    row.name.trim().trim_end_matches('.').to_ascii_lowercase().as_str(),
+                    "i'm not a robot"
+                        | "i’m not a robot"
+                        | "verify you are human"
+                        | "verify you are human by completing the action below"
+                        | "verify you are a human"
+                        | "saya bukan robot"
+                        | "verifikasi bahwa anda manusia"
+                )
+        })
+    }
+
     pub(super) fn element(&self, row: &Row) -> Option<Element> {
         Some(Element { frame: self.frames.get(row.frame)?.clone(), id: row.id? })
     }
@@ -314,6 +332,17 @@ mod tests {
 
     fn row(id: Option<u64>, role: &str, name: &str) -> Row {
         Row { id, role: role.into(), name: name.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn human_check_needs_a_visible_prompt() {
+        assert!(page(vec![row(None, "text", "I'm not a robot")]).human_check());
+        assert!(page(vec![row(Some(1), "checkbox", "Saya bukan robot")]).human_check());
+        assert!(page(vec![row(None, "heading", "Verify you are human.")]).human_check());
+        let mut done = row(Some(1), "checkbox", "I'm not a robot");
+        done.states.push("checked".into());
+        assert!(!page(vec![done]).human_check());
+        assert!(!page(vec![row(None, "frame", "reCAPTCHA"), row(None, "text", "How to verify you are human")]).human_check());
     }
 
     fn page(rows: Vec<Row>) -> Snapshot {

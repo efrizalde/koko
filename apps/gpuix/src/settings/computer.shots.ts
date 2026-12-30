@@ -7,7 +7,7 @@ import { launchFixture } from '../requests/harness.ts'
 
 const out = process.env.SHOT_OUT ?? '/Users/mymac/projects/ade/.koko-artifacts/ade-83'
 const themes = (process.env.SHOT_THEMES ?? 'dark,light').split(',')
-const ALL = ['mac-cua', 'mac-cua-missing', 'mac-agent', 'mac-agent-granted', 'windows', 'linux-wayland', 'linux-long', 'old-daemon', 'live-paused', 'live-paused-only']
+const ALL = ['mac-cua', 'mac-cua-missing', 'mac-agent', 'mac-agent-granted', 'windows', 'linux-wayland', 'linux-long', 'old-daemon', 'live-ok', 'live-paused', 'live-paused-only']
 const modes = process.argv.slice(2).length ? process.argv.slice(2) : ALL
 mkdirSync(out, { recursive: true })
 for (const theme of themes) {
@@ -29,6 +29,9 @@ for (const theme of themes) {
         }
         await app.getByTestId(`fixture-${mode}`).click()
         await app.getByTestId('computer-live-paused').waitFor({ timeoutMs: 20_000 })
+      } else if (mode === 'live-ok') {
+        await app.getByTestId('fixture-live-ok').click()
+        await app.getByTestId('computer-live-stop').waitFor({ timeoutMs: 20_000 })
       } else await app.getByTestId(`fixture-${mode}`).click()
       await app.clock.fastForward(1500)
       await Bun.sleep(600)

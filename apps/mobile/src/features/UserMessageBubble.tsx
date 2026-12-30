@@ -51,6 +51,8 @@ import {
 import { MessagePart, imageSource, thumbnailSource } from "./MessagePart";
 import { useFindQuery } from "../ui/FindHighlight";
 import { AuthedImage } from "../ui/AuthedImage";
+import { useOwnBubbleColor } from "../state/ownBubbleColor";
+import { ownBubbleFill } from "../../../../packages/koko-client/src/ownBubbleColor";
 
 /** The message as text: its words and mentions, in order. */
 const messageText = (parts: Extract<Block, { kind: "user" }>["message"]["parts"]) =>
@@ -189,6 +191,8 @@ export function UserMessageBubble({
   threadId: string;
 }) {
   const { colors } = useTheme();
+  const { color: ownColor } = useOwnBubbleColor();
+  const bubbleFill = ownBubbleFill(ownColor, colors.ink, colors.raised);
   const pals = usePals();
   const palNames = useMemo(() => {
     const map = new Map<string, string>();
@@ -388,7 +392,7 @@ export function UserMessageBubble({
               borderCurve: "continuous",
               paddingHorizontal: 14,
               paddingVertical: 10,
-              backgroundColor: colors.raised,
+              backgroundColor: bubbleFill,
               gap: 8,
             }}
           >
@@ -439,7 +443,7 @@ export function UserMessageBubble({
                       </T>
                       {shut && overflowing && (
                         <LinearGradient
-                          colors={[`${colors.raised}00`, colors.raised]}
+                          colors={[`${bubbleFill}00`, bubbleFill]}
                           pointerEvents="none"
                           style={{
                             position: "absolute",

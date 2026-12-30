@@ -6356,7 +6356,7 @@ export interface ThreadVideoParams {
 export interface ThreadVideoResult {
   name: string;
   size: number;
-  /** `video/mp4`, `video/webm` or `video/quicktime`. */
+  /** `video/mp4`, `video/webm`, `video/quicktime`, `audio/mpeg`, `audio/wav`, `audio/mp4`, `audio/ogg` or `audio/flac`. */
   mime: string;
   /** With `play`: `/video/{ticket}` is the player, `/video/{ticket}/media` the file by range. */
   ticket?: string;

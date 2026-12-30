@@ -63,6 +63,42 @@ const QUERY_END = new RegExp(`[\\s${FULLWIDTH_PUNCTUATION}]`)
 /** Words joined by single spaces, with one trailing space while the next word is typed. */
 const SPACED_QUERY = new RegExp(`^[^\\s$@#${FULLWIDTH_PUNCTUATION}]+(?: [^\\s$@#${FULLWIDTH_PUNCTUATION}]+)* ?$`)
 
+export interface MentionContinuation {
+  /** Index of the `@` that opened the picker. */
+  start: number
+  /** End offset of the active mention query in `text`. */
+  end: number
+  /** Snapshot of `text` when `start` and `end` were recorded. */
+  text: string
+}
+
+/**
+ * Carry an open `@` picker's continuation forward across a single edit inside
+ * its query or caret movement within `[start + 1, end]`. Moving the caret past
+ * the query into existing words, editing outside the query, or touching the `@`
+ * itself ends continuation so an old `@` never swallows later prose.
+ */
+export function advanceMentionContinuation(
+  prev: MentionContinuation | null,
+  text: string,
+  caret: number,
+): MentionContinuation | null {
+  if (!prev) return null
+  const at = Math.max(0, Math.min(caret, text.length))
+  if (text === prev.text) return at > prev.start && at <= prev.end ? prev : null
+  const minLen = Math.min(prev.text.length, text.length)
+  let editStart = 0
+  while (editStart < minLen && prev.text[editStart] === text[editStart]) editStart++
+  let suffix = 0
+  const maxSuffix = minLen - editStart
+  while (suffix < maxSuffix && prev.text[prev.text.length - 1 - suffix] === text[text.length - 1 - suffix]) suffix++
+  const oldEnd = prev.text.length - suffix
+  if (editStart <= prev.start || oldEnd > prev.end) return null
+  const end = prev.end + (text.length - prev.text.length)
+  if (at <= prev.start || at > end) return null
+  return { start: prev.start, end, text }
+}
+
 /**
  * The `@` token the caret is in, or null. `@` must begin a token (start of
  * text, after whitespace, or after full-width punctuation or an opening

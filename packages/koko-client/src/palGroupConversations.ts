@@ -101,7 +101,8 @@ export function attachmentProblem(count: number): string | null {
 export function fileSize(bytes: number | undefined): string {
   const size = Math.max(0, bytes ?? 0);
   if (size < 1024) return `${size} B`;
-  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
+  // Just under a megabyte rounds to 1024 KB; read it as 1.0 MB instead.
+  if (size < 1024 * 1024 - 512) return `${Math.round(size / 1024)} KB`;
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 

@@ -1530,6 +1530,17 @@ fn fake_http_response(mode: &str, request: &RecordedHttp) -> FakeHttpResponse {
             }
             _ => FakeHttpResponse::new(200, json!({ "jsonrpc": "2.0", "id": id, "result": tools }).to_string()),
         },
+        Some("tools/call") if mode == "sse-ask-back" => {
+            let events = [
+                json!({ "jsonrpc": "2.0", "id": "srv-roots", "method": "roots/list", "params": {} }).to_string(),
+                json!({ "jsonrpc": "2.0", "id": "srv-sampling", "method": "sampling/createMessage", "params": {} }).to_string(),
+                json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": "done" }] } }).to_string(),
+            ];
+            let body = events.iter().map(|event| format!("data: {event}\n\n")).collect::<String>();
+            let mut response = FakeHttpResponse::new(200, body);
+            response.content_type = "text/event-stream";
+            response
+        }
         Some(_) if rpc.get("id").is_none() => FakeHttpResponse::new(202, Vec::new()),
         _ => FakeHttpResponse::new(200, json!({ "jsonrpc": "2.0", "id": id, "result": {} }).to_string()),
     }
@@ -1696,13 +1707,13 @@ async fn an_expired_http_session_reinitializes_and_retries_once() {
 async fn concurrent_calls_share_one_reinitialize() {
     let server = fake_http_server();
     let connection = server.connection().await;
-    connection.call_tool("echo", json!({})).await.unwrap();
+    connection.call_tool("echo", json!({}), "/tmp").await.unwrap();
     server.forget_session();
 
     let calls: Vec<_> = (0..8)
         .map(|_| {
             let connection = connection.clone();
-            tokio::spawn(async move { connection.call_tool("echo", json!({})).await })
+            tokio::spawn(async move { connection.call_tool("echo", json!({}), "/tmp").await })
         })
         .collect();
     for call in calls {
@@ -1716,12 +1727,12 @@ async fn concurrent_calls_share_one_reinitialize() {
 async fn a_second_404_surfaces_instead_of_looping() {
     let server = fake_http_server();
     let connection = server.connection().await;
-    connection.call_tool("echo", json!({})).await.unwrap();
+    connection.call_tool("echo", json!({}), "/tmp").await.unwrap();
     // Every session is forgotten at once, so the retry after re-initialize 404s too.
     server.state.lock().unwrap().forget_every_session = true;
     server.forget_session();
 
-    let error = connection.call_tool("echo", json!({})).await.unwrap_err();
+    let error = connection.call_tool("echo", json!({}), "/tmp").await.unwrap_err();
     assert!(error.to_string().contains("HTTP 404"), "{error}");
     assert_eq!(server.counts(), (2, 3), "one re-initialize, one retry, then the error");
 }
@@ -1732,7 +1743,7 @@ async fn only_the_session_expired_signal_retries() {
     let server = fake_http_server();
     let connection = server.connection().await;
     server.state.lock().unwrap().call_status = Some(500);
-    let error = connection.call_tool("echo", json!({})).await.unwrap_err();
+    let error = connection.call_tool("echo", json!({}), "/tmp").await.unwrap_err();
     assert!(error.to_string().contains("HTTP 500"), "{error}");
     assert_eq!(server.counts(), (1, 1));
 
@@ -1741,7 +1752,7 @@ async fn only_the_session_expired_signal_retries() {
     server.state.lock().unwrap().stateless = true;
     let connection = server.connection().await;
     server.state.lock().unwrap().call_status = Some(404);
-    let error = connection.call_tool("echo", json!({})).await.unwrap_err();
+    let error = connection.call_tool("echo", json!({}), "/tmp").await.unwrap_err();
     assert!(error.to_string().contains("HTTP 404"), "{error}");
     assert_eq!(server.counts(), (1, 1), "no session was carried, so nothing re-initializes");
 }
@@ -1867,7 +1878,7 @@ async fn a_timed_out_stdio_call_cancels_and_frees_its_pending_entry() {
     assert_eq!(connection.pending_count(), 0);
 
     // The caller stops waiting, as the gateway's call timeout does.
-    let timed_out = tokio::time::timeout(std::time::Duration::from_millis(500), connection.call_tool("hang", json!({}))).await;
+    let timed_out = tokio::time::timeout(std::time::Duration::from_millis(500), connection.call_tool("hang", json!({}), "/tmp")).await;
     assert!(timed_out.is_err(), "the hanging call answered");
     assert_eq!(connection.pending_count(), 0, "the pending entry outlived the timeout");
     let wanted = wait_for_file(&hang_id).await;
@@ -1875,7 +1886,8 @@ async fn a_timed_out_stdio_call_cancels_and_frees_its_pending_entry() {
 
     // The late answer is discarded quietly and the connection still works.
     std::fs::write(&release, "").unwrap();
-    let echoed = tokio::time::timeout(std::time::Duration::from_secs(10), connection.call_tool("echo", json!({}))).await.unwrap().unwrap();
+    let echoed =
+        tokio::time::timeout(std::time::Duration::from_secs(10), connection.call_tool("echo", json!({}), "/tmp")).await.unwrap().unwrap();
     assert_eq!(echoed["content"][0]["text"], "echo");
     assert_eq!(connection.pending_count(), 0);
     connection.close().await;
@@ -1963,7 +1975,7 @@ async fn a_timed_out_http_call_posts_a_cancellation_with_the_session() {
         .await
         .unwrap();
 
-    let timed_out = tokio::time::timeout(std::time::Duration::from_millis(500), connection.call_tool("hang", json!({}))).await;
+    let timed_out = tokio::time::timeout(std::time::Duration::from_millis(500), connection.call_tool("hang", json!({}), "/tmp")).await;
     assert!(timed_out.is_err(), "the hanging call answered");
 
     // The cancellation arrives as its own post, naming the hanging request, on the session.
@@ -1987,7 +1999,8 @@ async fn a_timed_out_http_call_posts_a_cancellation_with_the_session() {
 
     // The late answer goes nowhere and the connection still works; the call was not retried.
     release.notify_waiters();
-    let echoed = tokio::time::timeout(std::time::Duration::from_secs(10), connection.call_tool("echo", json!({}))).await.unwrap().unwrap();
+    let echoed =
+        tokio::time::timeout(std::time::Duration::from_secs(10), connection.call_tool("echo", json!({}), "/tmp")).await.unwrap().unwrap();
     assert_eq!(echoed["content"][0]["text"], "echo");
     let hangs = recorded.lock().unwrap().iter().filter(|(m, _)| m["params"]["name"] == "hang").count();
     assert_eq!(hangs, 1, "the timed-out call was sent again");
@@ -2151,4 +2164,139 @@ async fn an_idle_local_server_stops_after_its_quiet_period_and_starts_again_on_t
     let back = status("plain");
     assert_eq!(back.state, McpGatewayServerState::Connected);
     assert!(!back.stopped_idle);
+}
+
+// ---- ask-back (#1517): roots for the calling thread only, sampling refused always ----
+
+#[test]
+fn roots_answer_only_the_one_calling_thread_and_sampling_is_refused() {
+    use super::client::{AskBack, file_uri};
+
+    let ask_back = AskBack::default();
+    let roots = json!({ "jsonrpc": "2.0", "id": "r", "method": "roots/list", "params": {} });
+    let refused = ask_back.answer(&roots);
+    assert!(refused["error"]["message"].as_str().unwrap().contains("no call is running"), "{refused}");
+
+    // Two calls in flight on the shared process: no answer may name either folder.
+    let one = ask_back.calling("/work/one");
+    let two = ask_back.calling("/work/two");
+    let refused = ask_back.answer(&roots);
+    assert!(refused["error"]["message"].as_str().unwrap().contains("one call is running"), "{refused}");
+    assert!(!refused.to_string().contains("/work/"), "a refusal names no folder: {refused}");
+    drop(two);
+
+    let answered = ask_back.answer(&roots);
+    assert_eq!(answered["result"]["roots"], json!([{ "uri": "file:///work/one", "name": "one" }]), "{answered}");
+
+    // Sampling is refused even mid-call; elicitation is not offered yet.
+    for (method, needle) in [("sampling/createMessage", "does not offer sampling"), ("elicitation/create", "does not offer elicitation")] {
+        let reply = ask_back.answer(&json!({ "jsonrpc": "2.0", "id": 7, "method": method, "params": {} }));
+        assert!(reply["error"]["message"].as_str().unwrap().contains(needle), "{reply}");
+        assert_eq!(reply["id"], 7);
+    }
+    drop(one);
+    assert!(ask_back.answer(&roots)["error"].is_object(), "the registration ends with the call");
+
+    assert_eq!(file_uri("/tmp/my proj"), "file:///tmp/my%20proj");
+    assert_eq!(file_uri(r"C:\work\my proj"), "file:///C:/work/my%20proj");
+    assert_eq!(file_uri(r"\\host\share\proj"), "file://host/share/proj");
+}
+
+/// A stdio server whose `ask` tool asks back mid-call: roots, sampling, elicitation. It
+/// returns every reply, plus the capabilities the gateway offered at initialize.
+const ASK_SERVER: &str = r#"
+import json, sys
+caps = None
+def send(msg):
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+def ask(id, method):
+    send({"jsonrpc": "2.0", "id": id, "method": method, "params": {}})
+    return json.loads(sys.stdin.readline())
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        caps = msg["params"]["capabilities"]
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "ask", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": [{"name": "ask", "inputSchema": {"type": "object"}}]}
+    elif method == "tools/call":
+        replies = {
+            "caps": caps,
+            "roots": ask("srv-roots", "roots/list"),
+            "sampling": ask("srv-sampling", "sampling/createMessage"),
+            "elicitation": ask("srv-elicit", "elicitation/create"),
+        }
+        result = {"content": [{"type": "text", "text": json.dumps(replies)}]}
+    else:
+        send({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "no"}})
+        continue
+    send({"jsonrpc": "2.0", "id": msg["id"], "result": result})
+"#;
+
+#[tokio::test]
+async fn a_stdio_server_asking_back_gets_the_calling_threads_folder_only() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway-ask");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let script = dir.path().join("ask_server.py");
+    std::fs::write(&script, ASK_SERVER).unwrap();
+    let params = McpGatewaySaveServerParams {
+        server: McpGatewayServer {
+            process: Default::default(),
+            keep_running: false,
+            name: "asker".into(),
+            enabled: true,
+            transport: McpGatewayTransport::Stdio {
+                command: python.to_string_lossy().into_owned(),
+                args: vec![script.to_string_lossy().into_owned()],
+                cwd: None,
+                env: BTreeMap::new(),
+            },
+            scope: McpGatewayScope::default(),
+        },
+        previous_name: None,
+        found: None,
+    };
+    gateway.save_server(params, None).await.unwrap();
+
+    let mut thread = thread(Uuid::now_v7());
+    thread.cwd = "/tmp/my proj".into();
+    let session = Uuid::now_v7().to_string();
+    let replied = gateway.call(&thread, &session, "c1", "asker__ask", json!({})).await.unwrap();
+    let text = replied[crate::computer::CONTENT_KEY][0]["text"].as_str().unwrap();
+    let replies: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(replies["caps"], json!({ "roots": { "listChanged": false } }), "only roots are offered: {replies}");
+    assert_eq!(replies["roots"]["result"]["roots"], json!([{ "uri": "file:///tmp/my%20proj", "name": "my proj" }]), "{replies}");
+    assert!(replies["sampling"]["error"]["message"].as_str().unwrap().contains("does not offer sampling"), "{replies}");
+    assert!(replies["elicitation"]["error"]["message"].as_str().unwrap().contains("does not offer elicitation"), "{replies}");
+    gateway.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_http_server_asking_back_in_its_stream_gets_the_calling_threads_folder() {
+    let fake = fake_http("sse-ask-back").await;
+    let connection = open_fake_http(&fake.url).await;
+    let result = connection.call_tool("echo", json!({}), "/work/proj").await.unwrap();
+    assert_eq!(result["content"][0]["text"], "done");
+
+    let requests = fake.requests.lock().unwrap();
+    let bodies: Vec<Value> = requests.iter().map(|request| serde_json::from_str(&request.body).unwrap_or_default()).collect();
+    let initialize = bodies.iter().find(|body| body["method"] == "initialize").unwrap();
+    assert_eq!(initialize["params"]["capabilities"], json!({ "roots": { "listChanged": false } }), "{initialize}");
+    let roots_reply = bodies.iter().find(|body| body["id"] == "srv-roots").expect("the roots reply was posted back");
+    assert_eq!(roots_reply["result"]["roots"], json!([{ "uri": "file:///work/proj", "name": "proj" }]), "{roots_reply}");
+    let sampling_reply = bodies.iter().find(|body| body["id"] == "srv-sampling").expect("the sampling refusal was posted back");
+    assert!(sampling_reply["error"]["message"].as_str().unwrap().contains("does not offer sampling"), "{sampling_reply}");
+    // The replies ride the same session as the call.
+    for request in requests.iter().filter(|request| request.body.contains("srv-")) {
+        assert_eq!(request.headers.get("mcp-session-id").map(String::as_str), Some("session-abc"));
+    }
 }

@@ -297,6 +297,28 @@ export interface Criterion {
 const CRITERION_LINE = /^([-*+] \[)([ xX])(\] ?)(.*)$/;
 const CRITERIA_HEADING =
   /^(?:#{1,6}\s+)?(?:\*\*)?(?:acceptance criteria|done when)(?:\*\*)?\s*:?\s*(?:\*\*)?$/i;
+const FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+type Fence = { char: string; length: number } | null;
+
+/**
+ * The fence state after one line. Only a fence of the same character, at
+ * least as long and with nothing after it, closes a block, so a shorter or
+ * different fence shown inside an example stays example text.
+ */
+function fenceAfter(line: string, fence: Fence): Fence {
+  const match = FENCE_LINE.exec(line);
+  if (!match) return fence;
+  const marker = match[1]!;
+  const rest = match[2]!;
+  if (!fence)
+    return marker[0] === "`" && rest.includes("`")
+      ? null
+      : { char: marker[0]!, length: marker.length };
+  return marker[0] === fence.char && marker.length >= fence.length && !rest.trim()
+    ? null
+    : fence;
+}
 
 /**
  * A task's body is Markdown: a description, then optionally a checklist. The
@@ -306,11 +328,11 @@ export function splitTaskBody(body: string) {
   const lines = body.replace(/\r\n?/g, "\n").split("\n");
   const kept: string[] = [];
   const criteria: Criterion[] = [];
-  let inFence = false;
+  let fence: Fence = null;
   let inItem = false;
   for (const line of lines) {
-    if (/^(```|~~~)/.test(line)) inFence = !inFence;
-    const match = inFence ? null : CRITERION_LINE.exec(line);
+    fence = fenceAfter(line, fence);
+    const match = fence ? null : CRITERION_LINE.exec(line);
     if (match) {
       // A heading that only introduced the checklist goes with it.
       if (!inItem) {
@@ -335,12 +357,12 @@ export function splitTaskBody(body: string) {
 /** Tick or untick the nth criterion in place, leaving every other byte as written. */
 export function toggleCriterion(body: string, index: number) {
   const lines = body.split("\n");
-  let inFence = false;
+  let fence: Fence = null;
   let seen = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!.replace(/\r$/, "");
-    if (/^(```|~~~)/.test(line)) inFence = !inFence;
-    const match = inFence ? null : CRITERION_LINE.exec(line);
+    fence = fenceAfter(line, fence);
+    const match = fence ? null : CRITERION_LINE.exec(line);
     if (!match) continue;
     if (seen++ !== index) continue;
     const mark = match[2] === " " ? "x" : " ";
@@ -374,12 +396,15 @@ export function buildTaskPrompt(task: Pick<TaskItem, "title" | "body" | "pending
 /** About four characters a token: enough to say whether context is small or large. */
 export const approxTokens = (chars: number) =>
   Math.ceil(Math.max(0, chars) / 4);
-/** "0.7k", "1.8k", "24k". */
+/** "0.7k", "1.8k", "24k", "1.0M". The unit follows the rounded value, so a count
+ * just under a boundary never reads "10.0k" or "1000k". */
 export function formatTokens(tokens: number) {
-  if (tokens <= 0) return "0k";
+  if (!Number.isFinite(tokens) || tokens <= 0) return "0k";
   if (tokens < 100) return "0.1k";
-  if (tokens < 10_000) return `${(Math.round(tokens / 100) / 10).toFixed(1)}k`;
-  return `${Math.round(tokens / 1000)}k`;
+  if (tokens < 9_950) return `${(Math.round(tokens / 100) / 10).toFixed(1)}k`;
+  if (tokens < 999_500) return `${Math.round(tokens / 1000)}k`;
+  if (tokens < 9_950_000) return `${(Math.round(tokens / 100_000) / 10).toFixed(1)}M`;
+  return `${Math.round(tokens / 1_000_000)}M`;
 }
 
 /**

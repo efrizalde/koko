@@ -42,14 +42,15 @@ export function rotationBudgetChoices(current?: number | null): { value: string;
 /** What the daemon uses when neither a project nor Settings sets a budget. */
 export const DEFAULT_ROTATION_BUDGET = 200_000;
 
-/** "200k", "1.5M", "950": a token count as the popover and the row say it. */
+/** "200k", "1.5M", "950": a token count as the popover and the row say it. A count that rounds
+ *  up to the next unit takes that unit: 999500 is "1M", never "1000k". */
 export function formatTokens(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens <= 0) return "0";
-  if (tokens >= 1_000_000) {
+  if (tokens >= 999_500) {
     const millions = tokens / 1_000_000;
     return `${Number.isInteger(millions) ? millions : millions.toFixed(1).replace(/\.0$/, "")}M`;
   }
-  if (tokens >= 1000) return `${Math.round(tokens / 1000)}k`;
+  if (tokens >= 999.5) return `${Math.round(tokens / 1000)}k`;
   return String(Math.round(tokens));
 }
 
@@ -152,12 +153,13 @@ export interface HandoffSection {
   none: boolean;
 }
 
-/** Split handoff markdown at its `## ` headings. Text before the first heading is kept as an unlabelled section. */
+/** Split handoff markdown at its `## ` headings. Text before the first heading is kept as an unlabelled section. A heading inside a fenced code block is code, not a section, so the fence stays whole in its section's body. */
 export function parseHandoff(markdown: string | null | undefined): HandoffSection[] {
   if (!markdown?.trim()) return [];
   const sections: HandoffSection[] = [];
   let heading: string | null = null;
   let lines: string[] = [];
+  let fence = "";
   const flush = () => {
     const body = lines.join("\n").trim();
     if (heading === null && !body) return;
@@ -165,6 +167,18 @@ export function parseHandoff(markdown: string | null | undefined): HandoffSectio
     sections.push({ heading: title, label: title.replace(/\s*\(.*\)\s*$/, "").trim(), body, none: !body || /^none\.?$/i.test(body) });
   };
   for (const line of markdown.replace(/\r\n/g, "\n").split("\n")) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      // A closing fence carries no info string and is at least as long as its opener.
+      if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !marker[2]!.trim()) fence = "";
+      lines.push(line);
+      continue;
+    }
+    if (marker && (marker[1]![0] === "~" || !marker[2]!.includes("`"))) {
+      fence = marker[1]!;
+      lines.push(line);
+      continue;
+    }
     const match = /^##\s+(.*)$/.exec(line);
     if (match) {
       flush();

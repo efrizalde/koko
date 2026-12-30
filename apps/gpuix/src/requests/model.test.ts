@@ -165,6 +165,13 @@ describe('the rows of each card, in key order', () => {
     expect(background?.rows[2]!.action).toEqual({ kind: 'decide', decision: { decision: 'submit', response: { scope: 'always' } } })
     expect(rowLabels(approvalCard(request('koko_computer_use', { app: 'Safari', mode: 'foreground' }), 'claude-code'))).toHaveLength(3)
   })
+  test('a clipboard paste: this paste only, no session or always row', () => {
+    const card = approvalCard(request('koko_computer_use', { app: 'Notes', mode: 'background', clipboard: true }), 'claude-code')
+    expect(card?.title).toBe('Let this chat paste from your clipboard into Notes?')
+    expect(card?.meta).toContain('not shown')
+    expect(rowLabels(card)).toEqual(['Allow this paste', 'Decline and tell Claude what to do instead'])
+    expect(answerFloorMs(request('koko_computer_use', { app: 'Notes', clipboard: true }))).toBe(750)
+  })
   test('browser use: a site can be always allowed, a step cannot, and declining a hand-over is a plain no', () => {
     const site = approvalCard(request('koko_browser_use', { ask: 'site', site: 'example.com' }), 'claude-code')
     expect(site?.title).toBe('Let this chat open example.com?')

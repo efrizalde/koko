@@ -15,6 +15,7 @@ import { writeClipboardText } from '../platform/os.ts'
 import type { ChromeTheme, ThemeVariant } from '../shared/lib/kit/theme/theme.logic.ts'
 import { toast } from '../shell/toasts.tsx'
 import {
+  formatContrastLabel,
   mixHexColors,
   themeSlug,
   wcagContrast,
@@ -164,7 +165,6 @@ function EditBody({ initial, isNew, active, onClose }: { initial: KokoThemeDefin
   }, [active, variant, seed.surface, seed.ink, seed.accent, seed.contrast, seed.semanticColors.diffAdded, seed.semanticColors.diffRemoved, seed.semanticColors.skill, name])
 
   const ratio = wcagContrast(seed.ink, seed.surface)
-  const contrastLabel = ratio >= 7 ? 'AAA' : ratio >= 4.5 ? 'AA' : 'Low'
   const contrastColor = ratio >= 4.5 ? t.green : t.warning
 
   const patchSeed = (patch: Partial<ChromeTheme>) => setSeed((prev) => ({ ...prev, ...patch }))
@@ -252,7 +252,7 @@ function EditBody({ initial, isNew, active, onClose }: { initial: KokoThemeDefin
             />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 4, borderTopWidth: 1, borderColor: t.borderLight }}>
-            <Label color={contrastColor} size={12}>{`Text contrast: ${ratio.toFixed(1)}:1 (${contrastLabel})`}</Label>
+            <Label color={contrastColor} size={12}>{`Text contrast: ${formatContrastLabel(ratio)}`}</Label>
             <div style={{ display: 'flex', gap: 6 }}>
               {canMatchBg && (
                 <Button variant="ghost" size="sm" testId="theme-studio-match-bg" onClick={matchBackground}>

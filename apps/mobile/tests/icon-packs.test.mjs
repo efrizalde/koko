@@ -78,6 +78,9 @@ test("every pack manifest entry is complete and pinned", () => {
   assert.equal(formatPackSize(512), "512 B");
   assert.equal(formatPackSize(2048), "2 KB");
   assert.equal(formatPackSize(1574199), "1.5 MB");
+  assert.equal(formatPackSize(1024 * 1024 - 513), "1023 KB");
+  assert.equal(formatPackSize(1024 * 1024 - 512), "1.0 MB");
+  assert.equal(formatPackSize(1024 * 1024 - 1), "1.0 MB");
 });
 
 test("bundled artwork hashes match the manifest and previews sanitize", () => {

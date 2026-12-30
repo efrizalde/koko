@@ -47,11 +47,9 @@ function classifyClosedFence(lang: string): 'mermaid' | 'svg' | 'suggestion' | '
 function cleanSummary(raw: string): string {
   const plain = raw
     .replace(/<[^>]+>/g, ' ')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&amp;/gi, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
+    // One pass, so an escaped entity stays text: `&amp;quot;` reads `&quot;`, not a quote.
+    .replace(/&(?:amp|quot|#39|lt|gt);/gi, (entity) =>
+      ({ '&amp;': '&', '&quot;': '"', '&#39;': "'", '&lt;': '<', '&gt;': '>' })[entity.toLowerCase()] ?? entity)
     .replace(/\s+/g, ' ')
     .trim()
   return plain || 'Details'

@@ -28,6 +28,12 @@ test("the sheet starts on a usable folder and every detected env file", () => {
   assert.equal(formatSize(812), "812 B");
   assert.equal(formatSize(4200), "4.2 KB");
   assert.equal(formatSize(52_400_000), "52.4 MB");
+  assert.equal(formatSize(9_949), "9.9 KB");
+  assert.equal(formatSize(9_999), "10 KB");
+  assert.equal(formatSize(999_499), "999 KB");
+  assert.equal(formatSize(999_500), "1.0 MB");
+  assert.equal(formatSize(999_949_999), "999.9 MB");
+  assert.equal(formatSize(999_950_000), "1.00 GB");
 });
 
 test("any machine can send and any other can take it", () => {

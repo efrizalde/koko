@@ -94,9 +94,11 @@ export class ImageDownloadQueue<Result, Resume = unknown> {
     entry.refs = Math.max(0, entry.refs - 1);
     if (entry.refs > 0 || entry.state === "done") return;
     if (entry.state === "queued") {
-      // Intercepted before it was sent: no connection was ever opened.
+      // Intercepted before it was sent. A fresh read leaves nothing behind,
+      // but a resumed one keeps its resume state for the next view.
       this.dequeue(entry.key);
-      this.entries.delete(entry.key);
+      if (entry.resume === undefined) this.entries.delete(entry.key);
+      else this.trim();
       this.settle(entry, new Error("Download cancelled."));
       return;
     }

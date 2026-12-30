@@ -13,7 +13,6 @@ use uuid::Uuid;
 
 use super::{DaemonAnswer, LiveSession, Orchestrator};
 
-const TURN_ENDED: &str = "turn ended";
 const TIMED_OUT: &str = "timed out";
 
 fn card_key(visual_id: Uuid) -> String {
@@ -83,13 +82,11 @@ impl Orchestrator {
                     None,
                 ),
             },
-            Some(ApprovalDecision::Deny { reason }) if reason.as_deref() == Some(TIMED_OUT) => {
-                (VisualAnswerStatus::TimedOut, None, None, None)
-            }
-            Some(ApprovalDecision::Deny { reason }) if reason.as_deref() == Some(TURN_ENDED) => {
-                (VisualAnswerStatus::Cancelled, None, None, None)
-            }
-            Some(ApprovalDecision::Deny { .. }) => (VisualAnswerStatus::Skipped, None, None, None),
+            Some(ApprovalDecision::Deny { reason }) => match koko_drivers::approval_deny_status(reason.as_deref()) {
+                "timed_out" => (VisualAnswerStatus::TimedOut, None, None, None),
+                "cancelled" => (VisualAnswerStatus::Cancelled, None, None, None),
+                _ => (VisualAnswerStatus::Skipped, None, None, None),
+            },
             Some(_) => (VisualAnswerStatus::Skipped, None, None, None),
             None => (VisualAnswerStatus::Cancelled, None, None, None),
         };

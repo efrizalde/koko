@@ -39,6 +39,8 @@ test("the route comes from the address", () => {
   assert.equal(connectionRoute("ws://my-mac.local:4199/ws"), "Local network");
   assert.equal(connectionRoute("ws://127.0.0.1:4199/ws"), "This computer");
   assert.equal(connectionRoute("ws://127.0.0.2:4199/ws"), "This computer");
+  assert.equal(connectionRoute("ws://[fd7a:115c:a1e0::1]:4199/ws"), "Tailscale");
+  assert.equal(connectionRoute("ws://[fd7a:115c:a1e1::1]:4199/ws"), "Local network");
   assert.equal(connectionRoute("ws://[fd00::1]:4199/ws"), "Local network");
   assert.equal(connectionRoute("ws://[fc00::1]:4199/ws"), "Local network");
   assert.equal(connectionRoute("ws://[fe80::1]:4199/ws"), "Local network");

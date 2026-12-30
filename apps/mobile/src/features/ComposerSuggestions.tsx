@@ -90,6 +90,7 @@ export function ComposerSuggestions({
   onPickAttachment,
   onDismiss,
   onCatalog,
+  onEmptySpace,
 }: {
   trigger: ComposerTrigger;
   projectId: string;
@@ -108,6 +109,7 @@ export function ComposerSuggestions({
   onPickAttachment: (label: string) => void;
   onDismiss: () => void;
   onCatalog: (skills: SkillInfo[]) => void;
+  onEmptySpace?: () => void;
 }) {
   const { colors } = useTheme();
   const app = useApp();
@@ -381,6 +383,11 @@ export function ComposerSuggestions({
       ...(kind === null || kind === ("plugin" as string) ? plugins.slice(0, kind === null ? PER_KIND : LIMIT) : []),
     ];
   }, [mention, hash, pulls, trigger.marker, trigger.query, actions, commands, attachments, skills, files, app.threads, app.providers, lists.projects, projectLists.projects, notes.notes, tasks.tasks, pals.pals, palMentionsSupported, kind, parsed.term, preparedTerm, threadId, projectId, provider]);
+  useEffect(() => {
+    if (mention && !loading && !skillsLoading && rows.length === 0 && trigger.query.endsWith(" ") && parsed.term.length > 0) {
+      onEmptySpace?.();
+    }
+  }, [mention, loading, skillsLoading, rows.length, trigger.query, parsed.term, onEmptySpace]);
   return (
     <View
       style={{

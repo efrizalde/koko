@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { themeContrastWarnings, themeSlug } from './catalog.ts'
+import { formatContrastLabel, themeContrastWarnings, themeSlug } from './catalog.ts'
 import { KOKO_COLORS } from '../../../../packages/koko-client/src/brand.ts'
 import { controlsFor } from '../kit/controls.ts'
 import { THEMES, materialFor, themeFor } from '../theme.ts'
@@ -106,5 +106,11 @@ describe('theme ids and contrast (#270)', () => {
     expect(warnings.map(w => w.token)).toEqual(['Text', 'Added lines'])
     expect(warnings[0]).toEqual({ token: 'Text', ratio: 2.8, minimum: 4.5 })
     expect(themeContrastWarnings({ surface: '#000000', ink: '#ffffff', accent: '#ffcc00', semanticColors: { diffAdded: '#40c977', diffRemoved: '#fa423e', skill: '#ad7bf9' } })).toEqual([])
+  })
+  test('contrast label floors to one decimal so it never rounds up past its grade', () => {
+    expect(formatContrastLabel(4.46)).toBe('4.4:1 (Low)')
+    expect(formatContrastLabel(4.5)).toBe('4.5:1 (AA)')
+    expect(formatContrastLabel(6.96)).toBe('6.9:1 (AA)')
+    expect(formatContrastLabel(7.0)).toBe('7.0:1 (AAA)')
   })
 })

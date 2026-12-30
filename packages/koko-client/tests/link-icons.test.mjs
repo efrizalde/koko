@@ -12,6 +12,17 @@ test('reply link classification preserves labels and separates GitHub targets', 
   assert.deepEqual(markdownLinks('[#277](https://github.com/a/b/issues/277)'), ['https://github.com/a/b/issues/277'])
   assert.equal(linkStateColor('draft'), '#848d97')
 })
+test('a bare link ends where the sentence does, as the renderer autolinks it', () => {
+  assert.deepEqual(markdownLinks('See https://example.test/page.'), ['https://example.test/page'])
+  assert.deepEqual(markdownLinks('See https://example.test/a, then https://example.test/b!'), ['https://example.test/a', 'https://example.test/b'])
+  assert.deepEqual(markdownLinks('See https://example.test/page。次'), ['https://example.test/page'])
+  assert.deepEqual(markdownLinks('See (https://example.test/page)'), ['https://example.test/page'])
+  // Brackets that belong to the link itself stay.
+  assert.deepEqual(markdownLinks('See https://example.test/wiki/Foo_(bar) end'), ['https://example.test/wiki/Foo_(bar)'])
+  // A written destination is read exactly as written, and an image is not a link.
+  assert.deepEqual(markdownLinks('[page](https://example.test/page.)'), ['https://example.test/page.'])
+  assert.deepEqual(markdownLinks('![shot](https://example.test/shot.png)'), [])
+})
 test('a single-ink site icon gets a plate only where it is hard to see, and dark mode prefers the dark icon', async () => {
   const { replyFavicon, opaqueColor, contrastRatio, relativeLuminance } = await import('../src/linkIcons.ts')
   const dark = '#181818', light = '#ffffff'

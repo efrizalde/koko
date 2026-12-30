@@ -230,6 +230,12 @@ export function themeSlug(name: string): string {
   return head ? `${head}-${suffix}` : `theme-${suffix}`
 }
 
+/** Floored one-decimal contrast label, so the number never rounds up past the grade beside it: 4.46 reads 4.4 Low and 6.96 reads 6.9 AA. */
+export function formatContrastLabel(ratio: number): string {
+  const grade = ratio >= 7 ? 'AAA' : ratio >= 4.5 ? 'AA' : 'Low'
+  return `${(Math.floor(ratio * 10) / 10).toFixed(1)}:1 (${grade})`
+}
+
 /** A theme color that falls below its contrast minimum against the theme's surface. */
 export interface ContrastWarning { token: 'Text' | 'Accent' | 'Added lines' | 'Removed lines' | 'Skills'; ratio: number; minimum: number }
 /** Per-token contrast check for an imported or edited theme: body text needs 4.5:1, accents and diff colors 3:1 (WCAG AA for text and for UI parts). */

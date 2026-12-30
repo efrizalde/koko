@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { goalBarLabel, goalBarText, goalChars, goalDraftState } from "../src/state/threadGoalModel.ts";
+import { goalBarLabel, goalBarText, goalChars, goalDraftState, goalTokenEstimateLabel } from "../src/state/threadGoalModel.ts";
 
 const goal = { text: "Ship the mobile goal slice", revision: 3, updated_at: "2026-12-21T00:00:00Z" };
 
@@ -25,4 +25,10 @@ test("the bar names a paused goal first", () => {
   assert.equal(goalBarText(goal), goal.text);
   assert.equal(goalBarText({ ...goal, paused: true }), `Paused · ${goal.text}`);
   assert.equal(goalBarLabel({ ...goal, paused: true }), `Paused goal: ${goal.text}. Edit goal`);
+});
+
+test("the token estimate says 1 token for a short goal", () => {
+  assert.equal(goalTokenEstimateLabel(1), "About 1 token each turn");
+  assert.equal(goalTokenEstimateLabel(4), "About 1 token each turn");
+  assert.equal(goalTokenEstimateLabel(5), "About 2 tokens each turn");
 });

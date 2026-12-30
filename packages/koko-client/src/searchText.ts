@@ -5,7 +5,8 @@
 // and marks, so only normalization differences fold away there. Display text
 // is never altered; a match reports the original grapheme ranges it covers
 // and whether it also matches with accents kept (exact), so callers can rank
-// exact matches first and highlight whole graphemes.
+// exact matches first and highlight whole graphemes. A phrase also matches
+// across a collapsed whitespace run, the way rendered text shows it.
 
 export interface SearchMatchRange {
   /** UTF-16 offset in the original text, inclusive. */
@@ -210,6 +211,55 @@ export function foldSearchText(text: string): string {
   return /[^\x00-\x7f]/.test(text) ? prepareSearchText(text).folded : text.toLowerCase();
 }
 
+/**
+ * Rendered text collapses a run of spaces, tabs, or a soft line wrap to one
+ * space, so a phrase typed as displayed must match across that run (#86).
+ * A run holding two or more line breaks is a paragraph break the renderer
+ * keeps, so it stays as it is and no phrase crosses it.
+ */
+function isParagraphBreak(run: string): boolean {
+  return (run.match(/\r\n|\r|\n/g) ?? []).length >= 2;
+}
+
+function collapseWhitespace(text: string): string {
+  return text.replace(/\s+/g, (run) => (isParagraphBreak(run) ? run : " "));
+}
+
+/** The candidate with whitespace runs collapsed, ranges still mapping back
+ *  to the whole original run so a highlight covers the gap as rendered. */
+function collapsePreparedWhitespace(prepared: PreparedSearchText): PreparedSearchText {
+  if (!/[^\S ]|\s\s/.test(prepared.folded)) return prepared;
+  let folded = "";
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (let i = 0; i < prepared.folded.length;) {
+    const char = prepared.folded[i]!;
+    if (!/\s/.test(char)) {
+      folded += char;
+      starts.push(prepared.starts[i]!);
+      ends.push(prepared.ends[i]!);
+      i++;
+      continue;
+    }
+    let j = i + 1;
+    while (j < prepared.folded.length && /\s/.test(prepared.folded[j]!)) j++;
+    const run = prepared.folded.slice(i, j);
+    if (isParagraphBreak(run)) {
+      folded += run;
+      for (let k = i; k < j; k++) {
+        starts.push(prepared.starts[k]!);
+        ends.push(prepared.ends[k]!);
+      }
+    } else {
+      folded += " ";
+      starts.push(prepared.starts[i]!);
+      ends.push(prepared.ends[j - 1]!);
+    }
+    i = j;
+  }
+  return { text: prepared.text, folded, starts, ends };
+}
+
 const MAX_SEARCH_TERMS = 8;
 
 function searchTerms(foldedPhrase: string): string[] {
@@ -230,8 +280,8 @@ export function prepareSearchQuery(query: string): PreparedSearchQuery {
     raw.length > 2 && raw.startsWith('"') && raw.endsWith('"') && raw.slice(1, -1).trim()
       ? raw.slice(1, -1).trim()
       : raw;
-  const folded = foldSearchText(unquoted);
-  const exact = unquoted.normalize("NFC").toLowerCase();
+  const folded = collapseWhitespace(foldSearchText(unquoted));
+  const exact = collapseWhitespace(unquoted.normalize("NFC").toLowerCase());
   const terms = searchTerms(folded);
   const parts =
     terms.length === 1 && terms[0]!.includes("_")
@@ -261,7 +311,7 @@ export function matchFoldedSearchText(
   query: PreparedSearchQuery,
 ): boolean | null {
   if (!query.folded) return null;
-  if (folded.includes(query.folded)) return exact.includes(query.exact);
+  if (collapseWhitespace(folded).includes(query.folded)) return collapseWhitespace(exact).includes(query.exact);
   const words = query.terms.length > 1 ? query.terms : query.parts;
   if (!words.length || !words.every((word) => folded.includes(word))) return null;
   return query.exactTerms.length > 1 && query.exactTerms.every((word) => exact.includes(word));
@@ -297,8 +347,8 @@ function mergeRanges(ranges: SearchMatchRange[]): SearchMatchRange[] {
  */
 export function matchSearchText(prepared: PreparedSearchText, query: PreparedSearchQuery): SearchTextMatch | null {
   if (!query.folded) return null;
-  const exactText = prepared.text.normalize("NFC").toLowerCase();
-  const phraseRanges = occurrenceRanges(prepared, query.folded);
+  const exactText = collapseWhitespace(prepared.text.normalize("NFC").toLowerCase());
+  const phraseRanges = occurrenceRanges(collapsePreparedWhitespace(prepared), query.folded);
   if (phraseRanges.length) {
     return { exact: exactText.includes(query.exact), ranges: mergeRanges(phraseRanges) };
   }
