@@ -17,8 +17,9 @@
 
 use image::AnimationDecoder as _;
 use image::codecs::gif::GifDecoder;
+use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use std::io::Cursor;
 
 /// Decoded-pixel budget for one image. Uploads cap at 50 MB; a small file
@@ -143,6 +144,38 @@ fn decode_fully(bytes: &[u8], format: ImageFormat) -> Result<(), ImageProblem> {
     limits.max_image_height = Some(MAX_DIMENSION);
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     match format {
+        ImageFormat::Png => {
+            // The still decode reads the default image only. An animated
+            // PNG keeps its later frames in `fdAT` chunks that decode never
+            // touches, so a corrupt later frame would reach the model
+            // unchecked, unlike GIF and WebP below. Decode every frame too.
+            // Sixteen-bit animation is the exception: the frame decoder
+            // cannot composite it, and a valid file must not be refused
+            // for a decoder limit, so those keep the still decode only.
+            let decoder = PngDecoder::with_limits(Cursor::new(bytes), limits.clone()).map_err(|error| match error {
+                image::ImageError::Limits(_) => ImageProblem::TooLarge,
+                _ => ImageProblem::Corrupt,
+            })?;
+            let (width, height) = decoder.dimensions();
+            if width == 0 || height == 0 {
+                return Err(ImageProblem::Corrupt);
+            }
+            if decoder.total_bytes() > MAX_DECODE_BYTES {
+                return Err(ImageProblem::TooLarge);
+            }
+            let animated = decoder.is_apng().unwrap_or(false);
+            let deep = matches!(decoder.color_type(), ColorType::L16 | ColorType::La16 | ColorType::Rgb16 | ColorType::Rgba16);
+            DynamicImage::from_decoder(decoder).map_err(|error| match error {
+                image::ImageError::Limits(_) => ImageProblem::TooLarge,
+                _ => ImageProblem::Corrupt,
+            })?;
+            if animated && !deep {
+                let decoder = PngDecoder::with_limits(Cursor::new(bytes), limits).map_err(|_| ImageProblem::Corrupt)?;
+                let frames = decoder.apng().map_err(|_| ImageProblem::Corrupt)?.into_frames();
+                decode_frames(frames)?;
+            }
+            Ok(())
+        }
         ImageFormat::Gif => {
             let mut decoder = GifDecoder::new(Cursor::new(bytes)).map_err(|_| ImageProblem::Corrupt)?;
             decoder.set_limits(limits).map_err(|_| ImageProblem::TooLarge)?;
@@ -317,6 +350,73 @@ mod tests {
         assert_eq!(validate(&jpeg[..jpeg.len() / 3]), Err(ImageProblem::Corrupt));
         let gif = encoded(ImageFormat::Gif);
         assert_eq!(validate(&gif[..gif.len() - 4]), Err(ImageProblem::Corrupt));
+    }
+
+    fn chunk(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = (payload.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(payload);
+        let mut crc = 0xffff_ffffu32;
+        for byte in kind.iter().chain(payload) {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            }
+        }
+        out.extend_from_slice(&(!crc).to_be_bytes());
+        out
+    }
+
+    fn stored_zlib(raw: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x78, 0x01, 0x01];
+        out.extend_from_slice(&(raw.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(!(raw.len() as u16)).to_le_bytes());
+        out.extend_from_slice(raw);
+        let (mut a, mut b) = (1u32, 0u32);
+        for byte in raw {
+            a = (a + u32::from(*byte)) % 65_521;
+            b = (b + a) % 65_521;
+        }
+        out.extend_from_slice(&((b << 16) | a).to_be_bytes());
+        out
+    }
+
+    fn frame_control(sequence: u32) -> Vec<u8> {
+        let mut payload = sequence.to_be_bytes().to_vec();
+        for value in [2u32, 2, 0, 0] {
+            payload.extend_from_slice(&value.to_be_bytes());
+        }
+        payload.extend_from_slice(&[0, 1, 0, 10, 0, 0]);
+        payload
+    }
+
+    /// A two-frame animated PNG whose second frame carries `second` as its
+    /// zlib stream, so a test can corrupt that frame alone.
+    fn apng(second: &[u8]) -> Vec<u8> {
+        let row = [0u8, 200, 40, 90, 255, 200, 40, 90, 255];
+        let raw: Vec<u8> = row.iter().chain(&row).copied().collect();
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend(chunk(b"IHDR", &[0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0, 0, 0]));
+        bytes.extend(chunk(b"acTL", &[0, 0, 0, 2, 0, 0, 0, 0]));
+        bytes.extend(chunk(b"fcTL", &frame_control(0)));
+        bytes.extend(chunk(b"IDAT", &stored_zlib(&raw)));
+        bytes.extend(chunk(b"fcTL", &frame_control(1)));
+        let mut fdat = 2u32.to_be_bytes().to_vec();
+        fdat.extend_from_slice(second);
+        bytes.extend(chunk(b"fdAT", &fdat));
+        bytes.extend(chunk(b"IEND", &[]));
+        bytes
+    }
+
+    #[test]
+    fn a_corrupt_later_apng_frame_is_rejected() {
+        let row = [0u8, 40, 90, 200, 255, 40, 90, 200, 255];
+        let raw: Vec<u8> = row.iter().chain(&row).copied().collect();
+        assert_eq!(validate(&apng(&stored_zlib(&raw))), Ok("image/png"));
+        // The default image still decodes; only the second frame is broken.
+        let mut broken = stored_zlib(&raw);
+        broken.truncate(broken.len() / 2);
+        assert_eq!(validate(&apng(&broken)), Err(ImageProblem::Corrupt));
     }
 
     fn bmff(brand: &[u8; 4], boxes: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
