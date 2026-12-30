@@ -257,14 +257,14 @@ export function prButtonLabel(count: number): string {
 
 /**
  * Caption under the create button: which repositories get a pull request and
- * which are left out ("No changes", "No GitHub remote"), named so nothing is silent.
+ * which are left out ("No changes", "No supported Git remote"), named so nothing is silent.
  */
 export function prCaption(changed: readonly string[], unchanged: readonly string[], noRemote: readonly string[] = []): string {
   const parts: string[] = [];
   if (changed.length === 1) parts.push(`One in ${changed[0]}.`);
   else if (changed.length > 1)
     parts.push(`One in each changed repository (${joinNames(changed)}), each linking to the ${changed.length === 2 ? "other" : "others"}.`);
-  if (noRemote.length) parts.push(`${joinNames(noRemote)} ${plural(noRemote.length, "has", "have")} no Git remote, so ${plural(noRemote.length, "it’s", "they’re")} skipped.`);
+  if (noRemote.length) parts.push(`${joinNames(noRemote)} ${plural(noRemote.length, "has", "have")} no supported Git remote, so ${plural(noRemote.length, "it’s", "they’re")} skipped.`);
   if (unchanged.length) parts.push(`${joinNames(unchanged)} ${plural(unchanged.length, "has", "have")} no changes.`);
   return parts.join(" ");
 }
