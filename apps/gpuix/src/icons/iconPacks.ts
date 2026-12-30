@@ -280,7 +280,9 @@ export function packGlyphUrl(pack: IconPack, meaning: MeaningId): string | null 
 
 export function formatPackSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  // Promote at 1023.5 KB, so a pack just under 1 MB reads 1.0 MB,
+  // never 1024 KB.
+  if (bytes < 1023.5 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 

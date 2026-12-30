@@ -132,8 +132,10 @@ export function audioReference(source: string): { kind: "local" | "remote"; valu
 }
 const AUDIO_FILE = /\.(?:mp3|wav|m4a|ogg|opus|flac)$/i
 
+// One pass, so an escaped entity stays text: `&amp;quot;` reads `&quot;`, not a quote.
 const decodeHtmlAttr = (value: string) =>
-  value.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+  value.replace(/&(?:amp|quot|#39|lt|gt);/g, (entity) =>
+    ({ "&amp;": "&", "&quot;": '"', "&#39;": "'", "&lt;": "<", "&gt;": ">" })[entity] ?? entity)
 
 function htmlAttr(tag: string, name: string): string | undefined {
   // An unquoted value may carry slashes: an absolute path or a web address
