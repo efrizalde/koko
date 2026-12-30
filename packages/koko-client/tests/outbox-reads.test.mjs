@@ -76,3 +76,35 @@ test("a send queued while the first read is still on its way goes once that read
   assert.equal(queued, true);
   assert.equal(calls, 1);
 });
+
+test("a slow older read landing after a newer one does not overwrite how the latest read went", async () => {
+  const reads = createOutboxReads();
+
+  // The newer read fails first; the older one succeeding after it must not
+  // clear that failure, or the next send would queue without reading again.
+  const client = {};
+  let release;
+  const older = reads.read(client, () => new Promise((resolve) => { release = resolve; }));
+  let calls = 0;
+  await assert.rejects(reads.read(client, async () => {
+    calls += 1;
+    if (calls === 1) throw new Error("database is locked");
+  }));
+  release();
+  await older;
+  assert.equal(reads.unread(client), true, "the latest read failed, so the outbox is still unread");
+  await reads.beforeQueue(client);
+  assert.equal(calls, 2, "the next queued send reads again first");
+  assert.equal(reads.unread(client), false);
+
+  // The other way round: an older failure landing after a newer success
+  // must not mark a read outbox unread again.
+  const healed = {};
+  let fail;
+  const stale = reads.read(healed, () => new Promise((_, reject) => { fail = reject; }));
+  stale.catch(() => {});
+  await reads.read(healed, async () => {});
+  fail(new Error("timed out"));
+  await assert.rejects(stale);
+  assert.equal(reads.unread(healed), false);
+});
