@@ -1,0 +1,62 @@
+namespace koko.capture
+
+const REDACTED: str = "[redacted]"
+
+@derive(Copy)
+struct SecretSpan {
+    start: u64
+    end: u64
+}
+
+pub fn redact_secrets(text: str) -> str {
+    redact_visible_text(remove_hidden_blocks(text), false)
+}
+
+fn redact_visible_text(text: str, is_plain_command: bool) -> str {
+    hide_program_passwords(redact_marked_text(text, is_plain_command))
+}
+
+fn redact_marked_text(text: str, is_plain_command: bool) -> str {
+    let bytes = std.bytes.of_str(text)
+    let output = std.bytes.Bytes.with_capacity(bytes.len())
+
+    loop (at: u64 = 0) {
+        if at >= bytes.len() { break }
+        continue(copy_next_piece(text, bytes, at, is_plain_command, mut output))
+    }
+
+    output.to_str() ?? REDACTED
+}
+
+fn copy_next_piece(text: str, bytes: [u8], at: u64, is_plain_command: bool, mut output: std.bytes.Bytes) -> u64 {
+    let end = find_token_end(bytes, at)
+    if end == at {
+        output.push_byte(bytes[at])
+        return at + 1
+    }
+
+    let token = text[at..end].clone()
+    if find_token_secret(bytes, at, token) is .Some(secret_end) {
+        output.push_str(REDACTED)
+        return secret_end
+    }
+    if find_marked_secret(text, bytes, at, token, is_plain_command) is .Some(span) {
+        output.push_bytes(bytes[at..span.start])
+        output.push_str(REDACTED)
+        return span.end
+    }
+
+    output.push_str(token)
+    end
+}
+
+fn find_token_end(bytes: [u8], start: u64) -> u64 {
+    loop (at: u64 = start) {
+        if at >= bytes.len() || !is_token_byte(bytes[at]) { break at }
+        continue(at + 1)
+    }
+}
+
+fn is_token_byte(byte: u8) -> bool {
+    is_alphanumeric_byte(byte) || byte == '_' || byte == '-' || byte == '+' || byte == '/'
+}

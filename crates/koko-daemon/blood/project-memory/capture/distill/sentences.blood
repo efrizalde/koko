@@ -1,0 +1,39 @@
+namespace koko.capture
+
+fn split_sentences(text: str) -> Vec<str> {
+    let sentences: Vec<str> = []
+    let start: u64 = 0
+
+    for position in 0..text.len() {
+        if !ends_sentence(text, position) { continue }
+        add_sentence(mut sentences, text, start, position + 1)
+        start = position + 1
+    }
+
+    add_sentence(mut sentences, text, start, text.len())
+    sentences
+}
+
+// a period inside a name like Math.round is not followed by a space
+fn ends_sentence(text: str, position: u64) -> bool {
+    let byte = text.byte(position)
+    if byte == '\n' { return true }
+    if byte != '.' && byte != '!' && byte != '?' { return false }
+    if position + 1 >= text.len() || text.byte(position + 1) != ' ' { return false }
+
+    !ends_with_abbreviation(text, position + 1)
+}
+
+fn ends_with_abbreviation(text: str, end: u64) -> bool {
+    let head: str = text[0..end].clone()
+    let lowered = std.text.lower(head)
+
+    lowered.ends_with("e.g.") || lowered.ends_with("i.e.") || lowered.ends_with("etc.") || lowered.ends_with("vs.")
+}
+
+fn add_sentence(mut sentences: Vec<str>, text: str, start: u64, end: u64) {
+    let whole: str = text[start..end].clone()
+    let sentence: str = whole.trim().clone()
+
+    if !sentence.is_empty() { sentences.push(move sentence) }
+}

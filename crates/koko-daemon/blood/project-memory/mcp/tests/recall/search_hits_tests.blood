@@ -1,0 +1,116 @@
+namespace koko.mcp
+
+fn memory_of(id: i64, kind: koko.memory.Kind, title: str, body: str) -> koko.memory.Memory {
+    let draft = koko.memory.Draft { kind: kind, title: title.clone(), body: body.clone(), session_id: "s1", agent: .Codex }
+
+    koko.memory.store_draft(id, "/code/shop", draft, 86_400)
+}
+
+fn long_body() -> str {
+    let body = ""
+    for number in 0..30 {
+        body.push("Filler sentence number $number says nothing about the question. ")
+    }
+    body.push("The webhook needs the raw body, so it is mounted before the JSON parser. ")
+
+    body
+}
+
+test "a long body is cut to the sentences that answer the query" {
+    let text = describe_hits([memory_of(3, .Fix, "stripe signature failed", long_body())], [], [], "why does the webhook need the raw body", Map.new(), 300)
+
+    assert text.len() <= 300
+    assert text.starts_with("#3 fix 1970-01-02 auto stripe signature failed\n")
+    assert text.contains("mounted before the JSON parser.")
+    assert text.contains("… ")
+}
+
+test "a short body is returned whole and its title is not printed twice" {
+    let rule = "never use floats for money"
+    let text = describe_hits([memory_of(4, .Preference, "preference: $rule", rule)], [], [], "money", Map.new(), 1_200)
+
+    assert text == "#4 preference 1970-01-02 auto never use floats for money"
+}
+
+test "sentences that were apart are never joined as one" {
+    let body = "The cache is off. This middle sentence talks about something else entirely. The queue is on."
+
+    let text = describe_hits([memory_of(5, .Decision, "flags", body)], [], [], "cache queue", Map.new(), 100)
+
+    assert text == "#5 decision 1970-01-02 auto flags\nThe cache is off. … The queue is on."
+}
+
+test "a hit printed whole has no mark" {
+    let text = describe_hits([memory_of(6, .Decision, "flags", "The cache is off. The queue is on.")], [], [], "cache", Map.new(), 2_400)
+
+    assert text == "#6 decision 1970-01-02 auto flags\nThe cache is off. The queue is on."
+}
+
+test "hits stay within the budget, best first" {
+    let memories: Vec<koko.memory.Memory> = []
+    let count: i64 = 20
+    for number in 1..=count {
+        memories.push(memory_of(number, .Decision, "decision number $number", long_body()))
+    }
+
+    let text = describe_hits(memories, [], [], "webhook", Map.new(), 1_200)
+
+    assert text.len() <= 1_200
+    assert text.starts_with("#1 decision ")
+    assert text.contains("#5 decision ")
+}
+
+test "a hit with no room for its body still says what it is" {
+    let rule = "never use floats for money, use Decimal with two places"
+    let memories: Vec<koko.memory.Memory> = [memory_of(1, .Decision, "queue", long_body()), memory_of(2, .Preference, "preference: $rule", rule)]
+
+    let text = describe_hits(memories, [], [], "queue", Map.new(), 80)
+
+    assert text.contains("#2 preference 1970-01-02 auto never use floats for money")
+    assert describe_hits([memory_of(2, .Preference, "preference: $rule", rule)], [], [], "money", Map.new(), 30) == "#2 preference 1970-01-02 auto $rule"
+}
+
+test "a hit marks the id it replaced" {
+    let old = memory_of(12, .Decision, "queue is bullmq", "redis")
+    old.superseded_by = .Some(20)
+
+    let text = describe_hits([memory_of(20, .Decision, "queue is pg-boss", "no redis")], [old], [], "queue", Map.new(), 1_200)
+
+    assert text == "#20 decision 1970-01-02 auto (replaces #12) queue is pg-boss\nno redis"
+    assert describe_hits([], [], [], "queue", Map.new(), 1_200) == "no memories found"
+}
+
+test "a history dates every replaced version" {
+    let oldest = memory_of(1, .Decision, "queue is sidekiq", "first pick")
+    oldest.superseded_by = .Some(12)
+    let older = memory_of(12, .Decision, "queue is bullmq", "redis")
+    older.superseded_by = .Some(20)
+    older.created_at_in_seconds = 2 * 86_400
+    let current = memory_of(20, .Decision, "queue is pg-boss", "no redis")
+    current.created_at_in_seconds = 3 * 86_400
+
+    let text = describe_history(current, [older, oldest])
+
+    assert text.starts_with("#20 decision queue is pg-boss (1970-01-04 auto, codex)\nno redis\n\nit replaced:")
+    assert text.contains("#12 decision queue is bullmq (1970-01-03 auto, codex) until 1970-01-04\nredis")
+    assert text.contains("#1 decision queue is sidekiq (1970-01-02 auto, codex) until 1970-01-03\nfirst pick")
+}
+
+test "a hit after the best one keeps only its opening and what answers" {
+    let body = "The calendar page was built. Each lesson lasts 45 minutes. I also tidied imports."
+    let memories: Vec<koko.memory.Memory> = [memory_of(8, .Decision, "lessons are booked online", "no phone calls"), memory_of(7, .Goal, "calendar", body)]
+    let closeness: Map<str, f64> = Map.new()
+    closeness.insert("Each lesson lasts 45 minutes.", 0.6)
+
+    let text = describe_hits(memories, [], [], "how long is a class", closeness, 1_200)
+
+    assert text.ends_with("#7 goal 1970-01-02 auto calendar\nThe calendar page was built. Each lesson lasts 45 minutes. …")
+}
+
+test "the best hit is shown whole when it fits" {
+    let body = "The calendar page was built. Each lesson lasts 45 minutes."
+
+    let text = describe_hits([memory_of(7, .Goal, "calendar", body)], [], [], "lesson", Map.new(), 1_200)
+
+    assert text == "#7 goal 1970-01-02 auto calendar\n$body"
+}

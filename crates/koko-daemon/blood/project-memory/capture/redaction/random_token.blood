@@ -1,0 +1,45 @@
+namespace koko.capture
+
+@derive(Copy)
+struct CharacterMix {
+    lowercase: u64
+    uppercase: u64
+    digits: u64
+    switches: u64
+}
+
+fn looks_random(token: str) -> bool {
+    let mix = count_character_mix(token)
+    let counted = mix.lowercase + mix.uppercase + mix.digits
+    if mix.lowercase == 0 || mix.uppercase == 0 || mix.digits < 2 { return false }
+
+    mix.switches * 10 >= counted * 3
+}
+
+fn count_character_mix(token: str) -> CharacterMix {
+    let mix = CharacterMix { lowercase: 0, uppercase: 0, digits: 0, switches: 0 }
+    let previous_class: u8 = 0
+
+    for index in 0..token.len() {
+        let class = classify_byte(token.byte(index))
+        if class == 1 { mix.lowercase += 1 }
+        if class == 2 { mix.uppercase += 1 }
+        if class == 3 { mix.digits += 1 }
+        if class != 0 && previous_class != 0 && class != previous_class { mix.switches += 1 }
+        previous_class = class
+    }
+
+    mix
+}
+
+fn classify_byte(byte: u8) -> u8 {
+    if byte >= 'a' && byte <= 'z' { return 1 }
+    if byte >= 'A' && byte <= 'Z' { return 2 }
+    if byte >= '0' && byte <= '9' { return 3 }
+
+    0
+}
+
+fn is_alphanumeric_byte(byte: u8) -> bool {
+    classify_byte(byte) != 0
+}

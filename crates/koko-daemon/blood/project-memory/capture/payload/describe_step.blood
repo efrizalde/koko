@@ -1,0 +1,77 @@
+namespace koko.capture
+
+const PROMPT_LIMIT_IN_BYTES: u64 = 2000
+const ANSWER_LIMIT_IN_BYTES: u64 = 4000
+const COMMAND_LIMIT_IN_BYTES: u64 = 300
+const SHELL_COMMAND_LIMIT_IN_BYTES: u64 = 1000
+const EXCERPT_LIMIT_IN_BYTES: u64 = 400
+
+fn describe_step(step: HookStep, tool_class: ToolClass, event_name: str, parsed: HookPayload) -> (koko.memory.EventKind, str) {
+    match step {
+        .SessionStart => (.SessionStart, "")
+        .SessionEnd => (.SessionEnd, "")
+        .Prompt => (.Prompt, redact_and_cut(parsed.prompt, PROMPT_LIMIT_IN_BYTES))
+        .Answer => (.Answer, redact_and_cut(parsed.final_answer, ANSWER_LIMIT_IN_BYTES))
+        .ToolUse => describe_tool_use(tool_class, parsed)
+        .ToolFailure => describe_tool_failure(tool_class, parsed)
+        .FileEdit => describe_file_change(parsed.file_path)
+        .Unknown => describe_other(event_name)
+    }
+}
+
+fn describe_tool_use(tool_class: ToolClass, parsed: HookPayload) -> (koko.memory.EventKind, str) {
+    match tool_class {
+        .Shell => describe_command(parsed)
+        .FileChange => describe_file_change(parsed.input.file_path)
+        .Patch => describe_patch(parsed)
+        .Other => describe_other(parsed.tool_name)
+    }
+}
+
+fn describe_tool_failure(tool_class: ToolClass, parsed: HookPayload) -> (koko.memory.EventKind, str) {
+    if tool_class != .Shell { return describe_other(parsed.tool_name) }
+
+    (.FailedCommand, join_failed_command(parsed.input.command, excerpt_error(parsed.input.command, parsed.error)))
+}
+
+// a chain prints a lot before the line that says what broke
+fn excerpt_error(command: str, error: str) -> str {
+    let outcome = ToolOutcome { stdout: "", stderr: error.clone(), is_error: true, exit_code: 0 }
+
+    find_failure_output(command, outcome) ?? error.clone()
+}
+
+fn describe_command(parsed: HookPayload) -> (koko.memory.EventKind, str) {
+    let command = parsed.input.command
+    if !parsed.error.is_empty() { return (.FailedCommand, join_failed_command(command, excerpt_error(command, parsed.error))) }
+    if find_failure_output(command, parsed.outcome) is .Some(output) { return (.FailedCommand, join_failed_command(command, output)) }
+
+    (.Command, summarize_command(command))
+}
+
+fn describe_patch(parsed: HookPayload) -> (koko.memory.EventKind, str) {
+    let paths = list_patched_paths(parsed.input.command)
+    if paths.is_empty() { return describe_other(parsed.tool_name) }
+
+    describe_file_change(std.text.join(paths, ", "))
+}
+
+fn describe_file_change(path: str) -> (koko.memory.EventKind, str) {
+    (.FileChange, redact_and_cut(path, COMMAND_LIMIT_IN_BYTES))
+}
+
+fn describe_other(name: str) -> (koko.memory.EventKind, str) {
+    (.Tool, redact_and_cut(name, COMMAND_LIMIT_IN_BYTES))
+}
+
+fn summarize_command(command: str) -> str {
+    redact_command_and_cut(command, SHELL_COMMAND_LIMIT_IN_BYTES).replace("\\\n", " ").replace("\n", "; ")
+}
+
+fn join_failed_command(command: str, output: str) -> str {
+    let body = summarize_command(command)
+    body.push("\n")
+    body.push(redact_and_cut(output, EXCERPT_LIMIT_IN_BYTES))
+
+    body
+}

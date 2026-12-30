@@ -1,0 +1,49 @@
+namespace koko.search
+
+const TITLE_WEIGHT: u64 = 2
+const PREFIX_MATCH_STRENGTH: f64 = 0.5
+
+@derive(Eq)
+pub struct Candidate {
+    pub id: i64
+    pub title: str
+    pub body: str
+    pub use_count: u64
+}
+
+struct Profile {
+    id: i64
+    use_count: u64
+    term_count: u64
+    frequencies: Vec<f64>
+}
+
+fn profile_candidate(candidate: Candidate, query_terms: Vec<str>) -> Profile {
+    let profile = Profile { id: candidate.id, use_count: candidate.use_count, term_count: 0, frequencies: Vec.filled(query_terms.len(), 0.0) }
+
+    count_terms(mut profile, candidate.title, query_terms, TITLE_WEIGHT)
+    count_terms(mut profile, candidate.body, query_terms, 1)
+    profile
+}
+
+fn count_terms(mut profile: Profile, text: str, query_terms: Vec<str>, weight: u64) {
+    for term in split_terms(text) {
+        profile.term_count += weight
+        count_matches(mut profile, term, query_terms, weight.to_f64())
+    }
+}
+
+fn count_matches(mut profile: Profile, term: str, query_terms: Vec<str>, weight: f64) {
+    for position in 0..query_terms.len() {
+        profile.frequencies[position] += weight * match_strength(query_terms[position], term)
+    }
+}
+
+// agrees with the match expression, which retrieves longer words by prefix
+fn match_strength(query_term: str, term: str) -> f64 {
+    if query_term.byte(0) != term.byte(0) { return 0.0 }
+    if term == query_term { return 1.0 }
+    if query_term.len() >= SHORTEST_PREFIX_IN_BYTES && term.starts_with(query_term) { return PREFIX_MATCH_STRENGTH }
+
+    0.0
+}

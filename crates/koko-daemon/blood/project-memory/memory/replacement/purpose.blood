@@ -1,0 +1,62 @@
+namespace koko.memory
+
+// a tool dropped for the files may still be the right one for the users
+fn serves_other_purpose(old: Draft, new: Draft) -> bool {
+    let old_purpose = read_purpose(old)
+    let new_purpose = read_purpose(new)
+    if old_purpose.is_empty() || new_purpose.is_empty() { return false }
+
+    !contains_every_term(old_purpose, new_purpose) && !contains_every_term(new_purpose, old_purpose)
+}
+
+fn read_purpose(draft: Draft) -> Vec<str> {
+    let stated = read_stated_purpose(draft.title)
+    if !stated.is_empty() { return stated }
+    if read_move(draft.title) is .Some(found) { return purpose_terms(found.object) }
+
+    read_stated_purpose(draft.body)
+}
+
+// "for the unit tests", "para los archivos"
+fn read_stated_purpose(text: str) -> Vec<str> {
+    let padded: str = " ${std.text.lower(text).replace("\n", " , ")} "
+    let cues: Vec<str> = [" for ", " para ", " as ", " como ", " untuk ", " buat "]
+
+    for cue in cues {
+        let parts = padded.split(cue)
+        if parts.len() < 2 { continue }
+
+        let terms = purpose_terms(cut_at_boundary(parts[1]))
+        if !terms.is_empty() { return terms }
+    }
+
+    []
+}
+
+fn cut_at_boundary(clause: str) -> str {
+    let boundaries: Vec<str> = [",", ". ", ";", " instead ", " rather ", " because ", " since ", " from ", " to ", " in ", " on ", " with ", " and ", " en ", " con ", " y ", " porque ", " daripada ", " karena ", " dari ", " ke ", " di ", " dengan ", " dan "]
+    let kept = clause.clone()
+
+    for boundary in boundaries {
+        kept = kept.split(boundary).get_cloned(0) ?? ""
+    }
+
+    kept
+}
+
+// "for them", "for now" and "for the whole app" name no purpose of their own
+fn purpose_terms(phrase: str) -> Vec<str> {
+    let empty_words: Vec<str> = ["them", "this", "these", "those", "all", "everything", "project", "app", "repo", "while", "proyecto", "projeto", "todo", "esto", "eso", "ahora", "agora", "whole", "semua", "semuanya", "ini", "itu", "sekarang", "proyek"]
+    let terms: Vec<str> = []
+
+    for term in subject_terms(phrase) {
+        if empty_words.contains(term) || is_number(term) { continue }
+        terms.push(term.clone())
+    }
+
+    terms
+}
+
+fn contains_every_term(terms: Vec<str>, wanted: Vec<str>) -> bool {
+    count_shared_terms(wanted, terms) == wanted.len()
+}

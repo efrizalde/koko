@@ -5,7 +5,7 @@ import type { ToolCall } from "./types.ts"
 
 const titles: Record<string, string> = {
   html_preview: "HTML preview", html_publish: "Inline visual", preview_open: "Preview panel",
-  workspace_diff: "Workspace changes", project_map: "Project map", runtime_tasks: "Background tasks",
+  workspace_diff: "Workspace changes", project_map: "Project map", project_memory: "Project memory", runtime_tasks: "Background tasks",
   list_terminals: "Terminals", read_terminal: "Terminal output", thread_context: "Thread context",
   threads_search: "Matching threads", thread_read: "Conversation", thread_snooze: "Thread reminder",
   thread_rename: "Thread name", thread_interrupt: "Thread interruption", schedule_propose: "Schedule proposal",
@@ -150,6 +150,7 @@ export function nativePreview(call: ToolCall, original: unknown, isError: boolea
     case "note_read": case "task_read": case "note_create": case "note_update": case "note_append":
     case "task_create": case "task_update": case "task_claim":
       return text(lines(join(words(data.action), summary(data)), truncated, data.body, ...list(data.criteria).map(c => (fields(c).checked ? "✓ " : "○ ") + str(fields(c).text)), ...list(data.changes)))
+    case "project_memory": return text(str(result))
     case "project_map": {
       const section = data.layout ?? data.commands ?? data.busy ?? data.removed ?? data.entries ?? data.repos
       return rows(section, r => {

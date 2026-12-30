@@ -1,0 +1,70 @@
+namespace koko.capture
+
+fn state_decision(verb: str, clause: str) -> Option<str> {
+    let subject = cut_reason(drop_leading_words(clause))
+    if subject.is_empty() || is_vague(subject) { return .None }
+
+    let decision: str = "$verb$subject"
+    if decision.split(" ").len() < 2 || is_vague_in_indonesian(std.text.lower(decision)) { return .None }
+
+    .Some(decision)
+}
+
+// "change of plan: we will use X" states the same as "use X"
+fn drop_leading_words(clause: str) -> str {
+    let rest: str = clause.trim_bytes({ byte => byte == ' ' || byte == ':' || byte == ',' || byte == '-' }).clone()
+    let lowered = std.text.lower(rest)
+    let leading: Vec<str> = ["we will ", "we'll ", "we are going to ", "we're going to ", "vamos a ", "mejor "]
+
+    for words in leading {
+        if lowered.starts_with(words) { return rest[words.len()..rest.len()].clone() }
+    }
+    for words in indonesian_leading_words() {
+        if lowered.starts_with(words) { return rest[words.len()..rest.len()].clone() }
+    }
+
+    rest
+}
+
+fn cut_reason(clause: str) -> str {
+    let kept = clause.clone()
+    let reasons: Vec<str> = [" because ", " since ", " so that ", " porque ", " ya que ", ";"]
+    for reason in reasons {
+        kept = kept.split(reason).get_cloned(0) ?? ""
+    }
+    for reason in indonesian_reasons() {
+        kept = kept.split(reason).get_cloned(0) ?? ""
+    }
+
+    let trimmed: str = drop_complaint(kept).trim_bytes({ byte => byte == ' ' || byte == '.' || byte == '!' || byte == ',' }).clone()
+    trimmed
+}
+
+// ", Postgres was too slow" says why, not what
+fn drop_complaint(clause: str) -> str {
+    let parts = clause.split(", ")
+    if parts.len() < 2 { return clause.clone() }
+
+    let last = std.text.lower(parts[parts.len() - 1])
+    let complaints: Vec<str> = [" was ", " is too ", " era ", " es muy "]
+    if !contains_any(last, complaints) && !contains_any(" $last", indonesian_complaints()) { return clause.clone() }
+
+    std.text.join(parts.slice(0, parts.len() - 1), ", ")
+}
+
+// a title like "use that" says nothing on its own
+fn is_vague(subject: str) -> bool {
+    let lowered = std.text.lower(subject)
+    let first_word = without_usage_verb(lowered).split(" ").get_cloned(0) ?? ""
+    let pointers: Vec<str> = ["it", "it.", "that", "that.", "this", "this.", "those", "them", "eso", "eso.", "esto", "lo", "ese", "esa", "esta", "este", "estas", "estos"]
+    let references: Vec<str> = ["option ", "opción", "opcion", "that one", "the first", "the second", "the next", "siguiente", "próximo", "calma"]
+
+    pointers.contains(first_word) || contains_any(lowered, references)
+}
+
+// "usar esta función" points at something as much as "esta función" does
+fn without_usage_verb(subject: str) -> str {
+    if !subject.starts_with("usar ") { return subject.clone() }
+
+    subject[5..subject.len()].clone()
+}

@@ -1,0 +1,45 @@
+namespace koko.search
+
+pub fn is_stop_word(word: str) -> bool {
+    is_english_stop_word(word) || is_spanish_stop_word(word) || is_indonesian_stop_word(word)
+}
+
+fn is_english_stop_word(word: str) -> bool {
+    match word {
+        "a" | "about" | "after" | "all" | "also" | "an" | "and" | "any" | "are" | "as" | "at" => true
+        "be" | "been" | "before" | "being" | "but" | "by" | "can" | "could" | "did" | "do" | "does" => true
+        "for" | "from" | "get" | "had" | "has" | "have" | "he" | "her" | "here" | "his" | "how" => true
+        "i" | "if" | "in" | "into" | "is" | "it" | "its" | "just" | "me" | "my" | "of" | "on" => true
+        "or" | "our" | "s" | "she" | "should" | "so" | "some" | "t" | "than" | "that" | "the" => true
+        "their" | "them" | "then" | "there" | "these" | "they" | "this" | "those" | "to" | "us" => true
+        "was" | "we" | "were" | "what" | "when" | "where" | "which" | "while" | "who" | "why" => true
+        "will" | "with" | "would" | "you" | "your" => true
+        _ => false
+    }
+}
+
+fn is_spanish_stop_word(word: str) -> bool {
+    match word {
+        "al" | "algo" | "como" | "cómo" | "con" | "cual" | "cuál" | "cuando" | "cuándo" => true
+        "de" | "del" | "donde" | "dónde" | "el" | "él" | "en" | "era" | "es" | "esa" | "ese" => true
+        "eso" | "esta" | "está" | "están" | "este" | "esto" | "fue" | "ha" | "hay" | "la" => true
+        "las" | "le" | "les" | "lo" | "los" | "más" | "mas" | "me" | "mi" | "mis" | "nos" => true
+        "o" | "para" | "pero" | "por" | "porque" | "que" | "qué" | "quien" | "quién" => true
+        "se" | "si" | "sí" | "sin" | "sobre" | "son" | "su" | "sus" | "también" | "tiene" => true
+        "tu" | "tus" | "un" | "una" | "uno" | "unos" | "unas" | "y" | "ya" | "yo" => true
+        _ => false
+    }
+}
+
+// Koko: "ada" and "bisa" ask, "jangan" and "tidak" carry meaning and stay
+fn is_indonesian_stop_word(word: str) -> bool {
+    match word {
+        "yang" | "dan" | "di" | "ke" | "dari" | "untuk" | "buat" | "ini" | "itu" | "dengan" | "pada" => true
+        "atau" | "juga" | "adalah" | "ada" | "akan" | "bisa" | "kita" | "kami" | "saya" | "aku" | "kamu" => true
+        "gue" | "gua" | "lu" | "nya" | "apa" | "apakah" | "kenapa" | "mengapa" | "gimana" | "bagaimana" => true
+        "kapan" | "dimana" | "mana" | "siapa" | "aja" | "saja" | "sih" | "dong" | "ya" | "kok" | "deh" => true
+        "kan" | "udah" | "sudah" | "belum" | "lagi" | "jadi" | "kalau" | "kalo" | "jika" | "karena" => true
+        "tapi" | "seperti" | "agar" | "supaya" | "biar" | "waktu" | "pas" | "oleh" | "para" | "harus" => true
+        _ => false
+    }
+}

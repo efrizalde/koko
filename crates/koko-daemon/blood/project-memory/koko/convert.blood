@@ -1,0 +1,60 @@
+namespace koko.rules
+
+// the rules mark a memory that a rule wrote by its session, Koko keeps its own thread ids
+const RULE_SESSION: str = "koko"
+
+fn to_draft(kind: str, title: str, body: str, is_automatic: bool) -> koko.memory.Draft {
+    let session: str = if is_automatic { RULE_SESSION.clone() } else { "" }
+
+    koko.memory.Draft { kind: koko.memory.parse_kind(kind) ?? .Goal, title: title.clone(), body: body.clone(), session_id: session, agent: .Unknown }
+}
+
+fn to_memory(stored: StoredMemory) -> koko.memory.Memory {
+    let replacement: Option<i64> = if stored.superseded_by > 0 { .Some(stored.superseded_by) } else { .None }
+
+    koko.memory.Memory {
+        id: stored.id,
+        project: "",
+        draft: to_draft(stored.kind, stored.title, stored.body, stored.automatic),
+        created_at_in_seconds: stored.at,
+        use_count: stored.uses,
+        superseded_by: replacement,
+    }
+}
+
+fn to_memories(stored: Vec<StoredMemory>) -> Vec<koko.memory.Memory> {
+    let memories: Vec<koko.memory.Memory> = []
+
+    for memory in stored {
+        memories.push(to_memory(memory))
+    }
+
+    memories
+}
+
+// a line of the pack, titled by its command when it is a fix, so output is never shown there
+struct IndexEntry {
+    id: i64
+    kind: koko.memory.Kind
+    title: str
+    created_at_in_seconds: i64
+    use_count: u64
+    is_automatic: bool
+}
+
+fn to_entries(stored: Vec<StoredMemory>) -> Vec<IndexEntry> {
+    let entries: Vec<IndexEntry> = []
+
+    for memory in to_memories(stored) {
+        entries.push(IndexEntry {
+            id: memory.id,
+            kind: memory.draft.kind,
+            title: koko.mcp.shown_title(memory),
+            created_at_in_seconds: memory.created_at_in_seconds,
+            use_count: memory.use_count,
+            is_automatic: koko.memory.is_automatic(memory.draft.session_id),
+        })
+    }
+
+    entries
+}

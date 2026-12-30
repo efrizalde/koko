@@ -49,6 +49,7 @@ function Groups({
       title={item.title}
       leading={item.icon}
       subtitle={item.subtitle}
+      badge={item.badge}
       compact
       selected={selected === item.id}
       chevron={!selected}

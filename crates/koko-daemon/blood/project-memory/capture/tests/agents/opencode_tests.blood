@@ -1,0 +1,41 @@
+namespace koko.capture
+
+fn parse_opencode(event_name: str, payload: str) -> koko.memory.Event {
+    parse_hook(.Opencode, event_name, payload, "/code/shop", 1700000000)
+}
+
+test "an opencode shell result with an exit code is a failed command" {
+    let payload = r#"{"session_id":"ses_1","tool_name":"shell","tool_input":{"command":"bun test"},"tool_response":{"output":{"exitCode":1},"content":[{"type":"text","text":"1 pass"}]}}"#
+    let event = parse_opencode("execute.after", payload)
+
+    assert event.kind == .FailedCommand
+    assert event.body == "bun test\n1 pass"
+}
+
+test "an opencode tool error is a failed command" {
+    let payload = r#"{"tool_name":"shell","tool_input":{"command":"bun test"},"error":{"message":"Command was stopped"}}"#
+    let event = parse_opencode("execute.after", payload)
+
+    assert event.kind == .FailedCommand
+    assert event.body == "bun test\nCommand was stopped"
+}
+
+test "an opencode edit and patch keep the files" {
+    let edit = parse_opencode("execute.after", r#"{"tool_name":"edit","tool_input":{"path":"src/cart.ts"}}"#)
+    let patch = parse_opencode("execute.after", r#"{"tool_name":"patch","tool_input":{"patchText":"*** Begin Patch\n*** Delete File: src/old.ts\n*** End Patch"}}"#)
+
+    assert edit.kind == .FileChange
+    assert edit.body == "src/cart.ts"
+    assert patch.kind == .FileChange
+    assert patch.body == "src/old.ts"
+}
+
+test "an opencode prompt and answer keep their text" {
+    let prompt = parse_opencode("prompt", r#"{"session_id":"ses_1","prompt":"Add a cart"}"#)
+    let answer = parse_opencode("session.execution.succeeded", r#"{"session_id":"ses_1","last_assistant_message":"Done."}"#)
+
+    assert prompt.kind == .Prompt
+    assert prompt.body == "Add a cart"
+    assert answer.kind == .Answer
+    assert answer.body == "Done."
+}

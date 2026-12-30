@@ -1,0 +1,50 @@
+namespace koko.capture
+
+struct Hidden {
+    text: str
+    secret: str
+}
+
+// every one of these was already hidden before the program password rules
+fn list_hidden_secrets() -> Vec<Hidden> {
+    [
+        Hidden { text: "use sk-proj-abcdefgh12345678 now", secret: "abcdefgh" },
+        Hidden { text: "auth q8ZrT2mKd9LpXw4VbN7cJh1FsG6yQa3E", secret: "q8ZrT2" },
+        Hidden { text: "DB_PASSWORD=correct horse\nPORT=5433", secret: "horse" },
+        Hidden { text: "run API_TOKEN=abc123 pnpm dev", secret: "abc123" },
+        Hidden { text: "client_secret=\"abc123\"", secret: "abc123" },
+        Hidden { text: "{\"password\": \"hunter2\"}", secret: "hunter2" },
+        Hidden { text: "api_key: hunter2\nport: 80", secret: "hunter2" },
+        Hidden { text: "password = \"hunter2\"", secret: "hunter2" },
+        Hidden { text: "curl -H 'Authorization: Bearer hunter2' localhost", secret: "hunter2" },
+        Hidden { text: "Authorization: Basic aHVudGVyMg==", secret: "aHVudGVyMg" },
+        Hidden { text: "login --password hunter2 --user ana", secret: "hunter2" },
+        Hidden { text: "deploy --token 'two words'", secret: "two words" },
+        Hidden { text: "postgres://ana:hunter2@db.local:5432/shop", secret: "hunter2" },
+        Hidden { text: "export DB_PASSWORD=\"two words\"", secret: "two words" },
+        Hidden { text: "SECRET=\"unclosed words", secret: "words" },
+        Hidden { text: "a\n-----BEGIN RSA PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----\nb", secret: "MIIEow" },
+        Hidden { text: "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.dozjgNryP4J3jVmNHl0w5N end", secret: "dozjgN" },
+        Hidden { text: "DB_PASSWORD=correct\\ horse npm test", secret: "horse" },
+        Hidden { text: "DB_PASSWORD=abc\"def horse\" npm test", secret: "horse" },
+        Hidden { text: "DB_PASSWORD=abc'def horse' npm test", secret: "horse" },
+        Hidden { text: "echo \"\nDB_PASSWORD=correct horse\n\" > .env", secret: "horse" },
+        Hidden { text: "printf '\nDB_PASSWORD=correct horse\n' > .env", secret: "horse" },
+        Hidden { text: "# don't\nprintf 'A=1\nDB_PASSWORD=correct horse\n' > .env", secret: "horse" },
+        Hidden { text: "echo $$'it\\'s'\nDB_PASSWORD=correct horse", secret: "horse" },
+        Hidden { text: "login --password abc&horse", secret: "horse" },
+        Hidden { text: "login --password abc;horse", secret: "horse" },
+        Hidden { text: "aws configure set region x, aws_secret_access_key = \"horse123\"", secret: "horse123" },
+        Hidden { text: "DB_PASSWORD=abc$${X:-d horse} npm test", secret: "horse" },
+        Hidden { text: "DB_PASSWORD=[redacted] horse", secret: "horse" },
+        Hidden { text: "A_TOKEN=abc123,horse npm test", secret: "horse" },
+        Hidden { text: "--token=abc horse", secret: "horse" },
+    ]
+}
+
+test "no secret that was hidden before is stored now, in text or in a command" {
+    for hidden in list_hidden_secrets() {
+        assert !redact_secrets(hidden.text).contains(hidden.secret)
+        assert !redact_command_and_cut(hidden.text, 1000).contains(hidden.secret)
+    }
+}

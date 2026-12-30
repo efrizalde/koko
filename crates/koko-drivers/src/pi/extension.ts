@@ -36,6 +36,7 @@ const APP_TOOL_NAMES = new Set([
   "koko_list_files",
   "koko_runtime_tasks",
   "koko_project_map",
+  "koko_project_memory",
   "koko_list_terminals",
   "koko_read_terminal",
   "koko_html_preview",

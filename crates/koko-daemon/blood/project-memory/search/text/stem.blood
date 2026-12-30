@@ -1,0 +1,33 @@
+namespace koko.search
+
+const SHORTEST_STEM_IN_BYTES: u64 = 4
+
+// a stem is always a prefix of its word, so the FTS5 prefix query still finds it
+pub fn stem_word(move word: str) -> str {
+    if !is_ascii_letters(word) { return word }
+
+    let singular = strip_plural(word)
+    let action = strip_ending(strip_ending(singular, "ing"), "ed")
+    strip_ending(strip_ending(action, "ion"), "e")
+}
+
+fn strip_plural(move word: str) -> str {
+    if word.ends_with("ss") || word.ends_with("us") || word.ends_with("is") { return word }
+
+    strip_ending(word, "s")
+}
+
+fn strip_ending(move word: str, ending: str) -> str {
+    if !word.ends_with(ending) || word.len() < SHORTEST_STEM_IN_BYTES + ending.len() { return word }
+
+    word[..word.len() - ending.len()].clone()
+}
+
+fn is_ascii_letters(word: str) -> bool {
+    for index in 0..word.len() {
+        let letter = word.byte(index)
+        if letter < 'a' || letter > 'z' { return false }
+    }
+
+    true
+}

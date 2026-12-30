@@ -1,0 +1,20 @@
+namespace koko.capture
+
+// looking around is not work, so a question answered with grep is not a goal
+fn does_real_work(command: str) -> bool {
+    for segment in list_command_segments(command) {
+        if !is_read_only_command(segment) { return true }
+    }
+
+    false
+}
+
+fn is_read_only_command(segment: str) -> bool {
+    let readers: Vec<str> = ["grep", "rg", "find", "head", "tail", "wc", "tree", "stat", "file", "which", "sort", "uniq", "awk", "less", "jq", "true", "test", "["]
+    let queries: Vec<str> = ["git log", "git show", "git status", "git diff", "git grep", "git branch", "git ls-files", "git remote", "sed -n"]
+    for query in queries {
+        if segment.starts_with(query) { return true }
+    }
+
+    readers.contains(segment.split(" ").get_cloned(0) ?? "")
+}

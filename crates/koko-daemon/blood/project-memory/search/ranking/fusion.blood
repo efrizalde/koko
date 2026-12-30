@@ -1,0 +1,70 @@
+namespace koko.search
+
+// tuned on tools/meaning/dev, never on the benchmark questions
+const WORD_WEIGHT: f64 = 0.3
+const HALF_WEIGHT_RELEVANCE: f64 = 3.0
+const CLOSE_ENOUGH_SIMILARITY: f64 = 0.23
+const COVERED_ENOUGH: f64 = 0.15
+const LOWEST_SIMILARITY: f64 = 0.2
+
+@derive(Copy)
+pub struct MeaningScore {
+    pub id: i64
+    pub similarity: f64
+}
+
+// nothing when neither words nor meaning come close, otherwise every memory that counts
+pub fn rank_by_words_and_meaning(words: Vec<WordScore>, meaning: Vec<MeaningScore>) -> Ranking {
+    if !is_anything_close(words, meaning) { return Ranking { scale: .Fused, entries: [] } }
+
+    let entries = add_scores(words, meaning)
+    entries.sort_by { left, right => compare_ranked(left, right) }
+
+    Ranking { scale: .Fused, entries: entries }
+}
+
+fn is_anything_close(words: Vec<WordScore>, meaning: Vec<MeaningScore>) -> bool {
+    for score in words {
+        if score.coverage >= COVERED_ENOUGH { return true }
+    }
+    for score in meaning {
+        if score.similarity >= CLOSE_ENOUGH_SIMILARITY { return true }
+    }
+
+    false
+}
+
+// a memory counts when its words cover enough of the query or its meaning is near
+fn add_scores(words: Vec<WordScore>, meaning: Vec<MeaningScore>) -> Vec<Ranked> {
+    let positions: Map<i64, u64> = Map.new()
+    for position in 0..words.len() {
+        positions.insert(words[position].id, position)
+    }
+
+    let fused: Vec<Ranked> = []
+    let scored: Set<i64> = Set.new()
+    for near in meaning {
+        let word = word_score(words, positions, near.id)
+        if near.similarity < LOWEST_SIMILARITY && word.coverage < COVERED_ENOUGH { continue }
+        let _ = scored.insert(near.id)
+        fused.push(Ranked { id: near.id, score: near.similarity + weigh_words(word.relevance) })
+    }
+
+    for word in words {
+        if word.coverage < COVERED_ENOUGH || scored.contains(word.id) { continue }
+        fused.push(Ranked { id: word.id, score: weigh_words(word.relevance) })
+    }
+
+    fused
+}
+
+fn word_score(words: Vec<WordScore>, positions: Map<i64, u64>, id: i64) -> WordScore {
+    let .Some(position) = positions.lookup(id) else { return WordScore { id: id, relevance: 0.0, coverage: 0.0 } }
+
+    words[position]
+}
+
+// saturates, so a long run of matched words cannot drown a much closer meaning
+fn weigh_words(relevance: f64) -> f64 {
+    WORD_WEIGHT * relevance / (relevance + HALF_WEIGHT_RELEVANCE)
+}

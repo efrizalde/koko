@@ -1,0 +1,41 @@
+namespace koko.mcp
+
+// an older version is context, its own id reads it whole
+const OLDER_BODY_BUDGET_IN_BYTES: u64 = 240
+const MOST_OLDER_VERSIONS: u64 = 8
+
+pub fn describe_history(memory: koko.memory.Memory, older: Vec<koko.memory.Memory>) -> str {
+    let text = describe_version(memory, older)
+    text.push("\n${shown_body(memory)}")
+    if memory.superseded_by is .Some(newer) { text.push("\nreplaced by #$newer, read that one for the current value") }
+    if older.is_empty() { return text }
+
+    text.push("\n\nit replaced:")
+    for position in 0..std.num.min(older.len(), MOST_OLDER_VERSIONS) {
+        text.push("\n${describe_version(older[position], older)}")
+        if older[position].superseded_by is .Some(newer) { text.push(" until ${describe_replacement_day(memory, older, newer)}") }
+        text.push("\n${pick_excerpt(split_shown_fragments(older[position]), Set.new(), [], Map.new(), false, OLDER_BODY_BUDGET_IN_BYTES)}")
+    }
+    if older.len() > MOST_OLDER_VERSIONS { text.push("\nand ${older.len() - MOST_OLDER_VERSIONS} older versions") }
+
+    text
+}
+
+fn describe_version(memory: koko.memory.Memory, older: Vec<koko.memory.Memory>) -> str {
+    let kind = koko.memory.kind_name(memory.draft.kind)
+    let title = plain_title(shown_title(memory), memory.draft.kind)
+    let agent = koko.memory.agent_name(memory.draft.agent)
+
+    let origin = describe_provenance(memory.created_at_in_seconds, koko.memory.is_automatic(memory.draft.session_id))
+
+    "#${memory.id} $kind $title ($origin, $agent)"
+}
+
+// a version stopped being true on the day its replacement was saved
+fn describe_replacement_day(current: koko.memory.Memory, older: Vec<koko.memory.Memory>, replacement_id: i64) -> str {
+    for memory in older {
+        if memory.id == replacement_id { return describe_day(memory.created_at_in_seconds) }
+    }
+
+    describe_day(current.created_at_in_seconds)
+}

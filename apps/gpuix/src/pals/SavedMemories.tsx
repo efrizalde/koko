@@ -1,11 +1,11 @@
 // Portions adapted from Apache-2.0 licensed upstream work, Copyright 2026 XD Inc. See third_party/pals-upstream/. Modified for Koko.
 //
-// Saved memories (#248 §2): one scope's entries grouped About you, Preferences, Projects and References, each with its title and
-// opening line; search through `memory.search`; and an entry opened in place to read and edit, saving as you type. A save
+// Saved memories (#248 §2): one scope's entries grouped About you, Preferences, Projects and References (a project's own by
+// Preferences, Decisions, Fixes and Finished work), each with its title and opening line; search through `memory.search`; and an entry opened in place to read and edit, saving as you type. A save
 // carries the entry's `updated_at` from when it opened: when a session changed it meanwhile, the choice is "Use latest" or
 // "Keep my changes". Used in a Pal's settings drawer, in Settings › Memory, and for an entry a receipt opens.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { MemoryEntry, MemoryEntrySummary, MemoryScope, MemorySearchHit } from '../../../../packages/koko-client/src/types.ts'
+import type { MemoryEntry, MemoryEntrySummary, MemoryScope, MemorySearchHit, ProjectMemoryDetails } from '../../../../packages/koko-client/src/types.ts'
 import { MEMORY_BODY_HARD_BYTES, MEMORY_TITLE_MAX_CHARS } from '../../../../packages/koko-client/src/types.ts'
 import { groupMemoryEntries, memoryPreview, memoryScopeKey, palCharCount } from '../../../../packages/koko-client/src/pals.ts'
 import { AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../kit/AlertDialog.tsx'
@@ -22,9 +22,21 @@ import { Icon } from '../icons.tsx'
 import { problemSentence } from '../problems/sentence.ts'
 import { toast } from '../shell/toasts.tsx'
 import { ink, Label, useTheme } from '../ui.tsx'
+import { openThread } from '../nav/history.ts'
+import { useApp } from '../state.ts'
 import { memoriesSpoken } from './memoriesSpoken.ts'
 import { deleteMemory, readMemory, searchMemory, updateMemory, useMemoryEntries } from './memory.ts'
 import { isConflict } from './store.ts'
+
+/** Who loses a deleted entry. */
+const FORGETS: Record<MemoryScope['kind'], string> = { user: 'Every Pal', pal: 'This Pal', project: 'Every agent in this project' }
+
+/** Who wrote a project's entry, and what it replaced. */
+export function projectMemorySource(details: ProjectMemoryDetails): string {
+  const by = details.automatic ? 'Koko saved this from a chat.' : 'Saved by an agent or edited by you.'
+  if (!details.replaces) return by
+  return `${by} It replaced ${details.replaces === 1 ? 'an older version' : `${details.replaces} older versions`}.`
+}
 
 const SAVE_DELAY_MS = 800
 const SEARCH_DELAY_MS = 250
@@ -167,6 +179,9 @@ export function MemoryEntryEditor({ scope, name, onBack, backLabel = 'All memori
 
   const titleProblem = !title.trim() ? 'Add a title' : palCharCount(title) > MEMORY_TITLE_MAX_CHARS ? `Title is ${palCharCount(title)} of ${MEMORY_TITLE_MAX_CHARS} characters` : null
   const bodyProblem = bytesOf(body) > MEMORY_BODY_HARD_BYTES ? 'Too long to save. Keep a memory under 8 KB.' : null
+  // The chat it came from, while there still is one.
+  const from = entry?.project?.thread_id
+  const source = useApp((s) => (from && s.threads.some((thread) => thread.id === from) ? from : null))
   const dirty = !!entry && (title !== saved.current.title || body !== saved.current.body)
 
   const write = async (force: boolean) => {
@@ -233,6 +248,12 @@ export function MemoryEntryEditor({ scope, name, onBack, backLabel = 'All memori
         />
       )}
       {save === 'error' && saveError && <Label color={t.red} size={12}>{saveError}</Label>}
+      {entry?.project && (
+        <div testId={`${testId}-source`} style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Label color={muted(t, 0.75)} size={12} style={{ flexShrink: 1, minWidth: 0 }}>{projectMemorySource(entry.project)}</Label>
+          {source && <Button variant="ghost" size="sm" testId={`${testId}-chat`} onClick={() => openThread(source)}>Open chat</Button>}
+        </div>
+      )}
       {entry && (
         <>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -257,7 +278,7 @@ export function MemoryEntryEditor({ scope, name, onBack, backLabel = 'All memori
       <AlertDialog open={confirmDelete} onOpenChange={setConfirmDelete} width={420} testId={`${testId}-delete-dialog`}>
         <AlertDialogHeader>
           <AlertDialogTitle>{`Delete “${title || name}”?`}</AlertDialogTitle>
-          <AlertDialogDescription>{scope.kind === 'user' ? 'Every Pal forgets it. This can’t be undone.' : 'This Pal forgets it. This can’t be undone.'}</AlertDialogDescription>
+          <AlertDialogDescription>{`${FORGETS[scope.kind]} forgets it${entry?.project?.replaces ? ', with the older versions it replaced' : ''}. This can’t be undone.`}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogClose variant="outline" testId={`${testId}-delete-cancel`}>Cancel</AlertDialogClose>

@@ -41,6 +41,7 @@ impl Shard {
             title: self.title.clone(),
             description: self.description.clone(),
             updated_at: self.updated_at,
+            project: None,
         }
     }
 

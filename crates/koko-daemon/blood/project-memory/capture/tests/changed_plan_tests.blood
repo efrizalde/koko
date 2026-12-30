@@ -1,0 +1,79 @@
+namespace koko.capture
+
+fn distill_statement(prompt: str) -> koko.memory.Draft {
+    let drafts = distill_session_events([event_of(.Prompt, prompt)])
+    if drafts.is_empty() { return koko.memory.Draft { kind: .Goal, title: "", body: "", session_id: "s1", agent: .Codex } }
+
+    drafts[0].clone()
+}
+
+fn list_wrong_changes(pairs: Vec<(str, str)>, expects_replacement: bool) -> Vec<str> {
+    let wrong: Vec<str> = []
+
+    for (old, new) in pairs {
+        let first = distill_statement(old)
+        let second = distill_statement(new)
+        let is_missing = first.kind == .Goal || second.kind == .Goal
+        if is_missing || koko.memory.is_replaced_by(first, second) != expects_replacement { wrong.push("$old => $new") }
+    }
+
+    wrong
+}
+
+test "a distilled change of plan replaces the distilled old decision" {
+    let changes: Vec<(str, str)> = [
+        ("We decided to store sessions in Postgres because we already run it.", "Change of plan: sessions will live in Redis with a 30 day expiry, Postgres was too slow."),
+        ("Decidimos guardar las sesiones en Postgres porque ya lo tenemos.", "Cambio de planes: las sesiones van a vivir en Redis con 30 días de vida, Postgres era muy lento."),
+        ("We decided to run the queue on Redis.", "let's drop Redis and just keep the queue in Postgres."),
+        ("We decided that access tokens last 60 minutes.", "Actually make the access token last 15 minutes, not 60."),
+        ("We will use S3 for uploads.", "Change of plan: uploads will use R2 instead of S3."),
+        ("Decidimos usar Resend para los correos.", "Cambio de planes: los correos salen por Postmark en vez de Resend."),
+    ]
+
+    assert list_wrong_changes(changes, true) == []
+}
+
+test "a change of plan keeps a decision that only shares a technology or a word" {
+    let unrelated: Vec<(str, str)> = [
+        ("We decided that Postgres holds the orders.", "Change of plan: sessions will live in Redis with a 30 day expiry, Postgres was too slow."),
+        ("We decided to store orders in Postgres.", "Change of plan: sessions will live in Redis, Postgres was too slow."),
+        ("Decidimos que los pedidos van en Postgres.", "Cambio de planes: las sesiones van a vivir en Redis, Postgres era muy lento."),
+        ("We will use Bootstrap on the admin page.", "Change of plan: the login page will use Tailwind, not Bootstrap."),
+        ("We decided to store sessions in Postgres.", "Change of plan: orders move to Redis, sessions stay in Postgres."),
+        ("We will use Redis to cache product pages.", "let's drop Redis and just keep the queue in Postgres."),
+        ("We decided to store audit logs in Postgres.", "Change of plan: debug logs will go to Loki, Postgres was too slow."),
+    ]
+
+    assert list_wrong_changes(unrelated, false) == []
+}
+
+test "a request to explain a decision stores nothing" {
+    let requests: Vec<str> = [
+        "Explain why we decided to use Postgres.",
+        "Tell me how we will use the queue.",
+        "Remind me what we decided to do about logging.",
+        "Explicame por qué decidimos usar Redis.",
+        "Contame cómo vamos a usar la cola.",
+        "Recordame si decidimos usar Sentry.",
+    ]
+
+    for request in requests {
+        assert distill_session_events([event_of(.Prompt, request)]).is_empty()
+    }
+}
+
+test "new wordings of a decision are stored, and the same words for a task are not" {
+    let stated: Vec<str> = [
+        "A partir de ahora los precios se guardan en centavos.",
+        "Definimos que el login es solo con magic link.",
+        "Let's standardize on ISO dates everywhere in the API.",
+        "Actually make the access token last 15 minutes, not 60.",
+        "let's drop Redis and just keep the queue in Postgres",
+    ]
+    for prompt in stated {
+        assert !distill_session_events([event_of(.Prompt, prompt)]).is_empty()
+    }
+
+    assert distill_session_events([event_of(.Prompt, "Actually make this function shorter.")]).is_empty()
+    assert distill_session_events([event_of(.Prompt, "let's drop the debug logs I added and just keep going")]).is_empty()
+}

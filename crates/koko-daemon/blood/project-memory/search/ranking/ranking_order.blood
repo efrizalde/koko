@@ -1,0 +1,126 @@
+namespace koko.search
+
+// rules keep a wrong memory about one time in four
+const AUTOMATIC_WORD_SHARE: f64 = 0.9
+const AUTOMATIC_FUSED_PENALTY: f64 = 0.03
+
+// how far behind an older memory a newer one may score and still come first
+const CLOSE_WORD_SHARE: f64 = 0.4
+const CLOSE_FUSED_GAP: f64 = 0.25
+
+const LARGEST_GAP_TO_BEST: f64 = 0.3
+const STEP_ABOVE: f64 = 0.000001
+
+@derive(Copy, Eq)
+pub enum Scale {
+    Words
+    Fused
+}
+
+@derive(Copy)
+pub struct Ranked {
+    pub id: i64
+    pub score: f64
+}
+
+pub struct Ranking {
+    pub scale: Scale
+    pub entries: Vec<Ranked>
+}
+
+@derive(Copy, Eq)
+pub struct Revision {
+    pub older_id: i64
+    pub newer_id: i64
+}
+
+pub fn list_contenders(ranking: Ranking, limit: u64) -> Vec<i64> {
+    let ids: Vec<i64> = []
+
+    for position in 0..std.num.min(limit, ranking.entries.len()) {
+        ids.push(ranking.entries[position].id)
+    }
+
+    ids
+}
+
+pub fn lower_automatic(mut ranking: Ranking, automatic_ids: Vec<i64>) {
+    for position in 0..ranking.entries.len() {
+        if !automatic_ids.contains(ranking.entries[position].id) { continue }
+
+        let score = ranking.entries[position].score
+        ranking.entries[position].score = if ranking.scale == .Words { score * AUTOMATIC_WORD_SHARE } else { score - AUTOMATIC_FUSED_PENALTY }
+    }
+
+    sort_entries(mut ranking)
+}
+
+// revisions come oldest first, so the newest of a chain ends on top
+pub fn raise_newer(mut ranking: Ranking, revisions: Vec<Revision>) {
+    for revision in revisions {
+        let .Some(older) = find_position(ranking, revision.older_id) else { continue }
+        let .Some(newer) = find_position(ranking, revision.newer_id) else { continue }
+        let older_score = ranking.entries[older].score
+        let newer_score = ranking.entries[newer].score
+        if newer_score > older_score || !is_close(ranking.scale, older_score, newer_score) { continue }
+
+        ranking.entries[newer].score = older_score + STEP_ABOVE
+    }
+
+    sort_entries(mut ranking)
+}
+
+// meaning scores are comparable, so what falls far behind the best is left out
+pub fn pick_ids(ranking: Ranking, revisions: Vec<Revision>, limit: u64) -> Vec<i64> {
+    let ids: Vec<i64> = []
+
+    for entry in ranking.entries {
+        if ranking.scale == .Fused && entry.score < ranking.entries[0].score - LARGEST_GAP_TO_BEST { break }
+        ids.push(entry.id)
+    }
+
+    let picked = add_newer(ids, revisions)
+    picked.truncate(limit)
+    picked
+}
+
+// an old value is never shown without the newer memory about it
+fn add_newer(ids: Vec<i64>, revisions: Vec<Revision>) -> Vec<i64> {
+    let picked: Vec<i64> = []
+
+    for id in ids {
+        if !picked.contains(id) { picked.push(id) }
+
+        for revision in revisions {
+            if revision.older_id == id && !picked.contains(revision.newer_id) && !ids.contains(revision.newer_id) { picked.push(revision.newer_id) }
+        }
+    }
+
+    picked
+}
+
+fn is_close(scale: Scale, older_score: f64, newer_score: f64) -> bool {
+    if scale == .Words { return newer_score >= older_score * CLOSE_WORD_SHARE }
+
+    newer_score >= older_score - CLOSE_FUSED_GAP
+}
+
+fn find_position(ranking: Ranking, id: i64) -> Option<u64> {
+    for position in 0..ranking.entries.len() {
+        if ranking.entries[position].id == id { return .Some(position) }
+    }
+
+    .None
+}
+
+fn sort_entries(mut ranking: Ranking) {
+    ranking.entries.sort_by { left, right => compare_ranked(left, right) }
+}
+
+// ties go to the newer memory so the order never depends on the input
+fn compare_ranked(left: Ranked, right: Ranked) -> Ordering {
+    if left.score > right.score { return .Less }
+    if left.score < right.score { return .Greater }
+
+    right.id.cmp(left.id)
+}

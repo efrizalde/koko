@@ -27,6 +27,7 @@ mod pal_group_conversations;
 mod pal_learning;
 mod pal_transfer;
 mod pals;
+mod project_memory;
 mod thread_history;
 
 /// Dispatch with exactly-once semantics when the request carries a

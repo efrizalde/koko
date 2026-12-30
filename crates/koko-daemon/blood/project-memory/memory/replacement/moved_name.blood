@@ -1,0 +1,31 @@
+namespace koko.memory
+
+struct Move {
+    object: str
+    origin: str
+}
+
+// "move hosting from Heroku to Fly" moves hosting away from Heroku
+fn read_move(text: str) -> Option<Move> {
+    let words = split_words(std.text.lower(text))
+    let verbs = move_verbs()
+    let origins: Vec<str> = ["from", "de", "do", "da", "dari"]
+    let targets: Vec<str> = ["to", "a", "al", "para", "pro", "ke"]
+
+    for verb_position in 0..words.len() {
+        if !verbs.contains(words[verb_position]) { continue }
+
+        for position in verb_position + 3..words.len() {
+            if !targets.contains(words[position]) || !origins.contains(words[position - 2]) { continue }
+
+            let object = std.text.join(words.slice(verb_position + 1, position - 2), " ")
+            return .Some(Move { object: object, origin: words[position - 1].clone() })
+        }
+    }
+
+    .None
+}
+
+fn move_verbs() -> Vec<str> {
+    ["move", "moved", "moving", "migrate", "migrated", "switch", "switched", "mover", "movemos", "migrar", "migramos", "pasar", "pasamos", "mudar", "mudamos", "cambiar", "cambiamos", "trocar", "trocamos", "pindah", "pindahkan", "pindahin", "migrasi", "ganti"]
+}

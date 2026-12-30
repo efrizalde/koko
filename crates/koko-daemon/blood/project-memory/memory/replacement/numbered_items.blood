@@ -1,0 +1,22 @@
+namespace koko.memory
+
+fn item_nouns() -> Vec<str> {
+    ["phase", "step", "stage", "part", "milestone", "sprint", "chapter", "task", "fase", "paso", "etapa", "parte", "capitulo", "capítulo", "tarea"]
+}
+
+// "phase 1" and "phase 2" are two things, not one thing whose value changed
+fn names_other_items(old_title: str, new_title: str) -> bool {
+    list_item_numbers(old_title) != list_item_numbers(new_title)
+}
+
+fn list_item_numbers(title: str) -> Vec<str> {
+    let words = split_words(std.text.lower(title))
+    let nouns = item_nouns()
+    let numbers: Vec<str> = []
+
+    for position in 1..words.len() {
+        if is_number(words[position]) && nouns.contains(words[position - 1]) { numbers.push(words[position].clone()) }
+    }
+
+    numbers
+}

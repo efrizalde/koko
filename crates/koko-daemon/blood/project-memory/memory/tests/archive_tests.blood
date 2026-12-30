@@ -1,0 +1,20 @@
+namespace koko.memory
+
+test "an unused automatic memory older than the archive age is archived" {
+    let newest_time: i64 = 100 * SECONDS_PER_DAY
+
+    assert is_archived(true, 0, newest_time - 61 * SECONDS_PER_DAY, newest_time)
+}
+
+test "an automatic memory inside the archive age stays current" {
+    let newest_time: i64 = 100 * SECONDS_PER_DAY
+
+    assert !is_archived(true, 0, newest_time - 59 * SECONDS_PER_DAY, newest_time)
+}
+
+test "a used or a saved on purpose memory is never archived" {
+    let newest_time: i64 = 100 * SECONDS_PER_DAY
+
+    assert !is_archived(true, 2, newest_time - 90 * SECONDS_PER_DAY, newest_time)
+    assert !is_archived(false, 0, newest_time - 90 * SECONDS_PER_DAY, newest_time)
+}

@@ -206,6 +206,7 @@ impl Orchestrator {
             self.publish_task_deleted(task_id);
         }
         self.publish_projects();
+        self.project_memory_project_removed(project_id);
         Ok(())
     }
 

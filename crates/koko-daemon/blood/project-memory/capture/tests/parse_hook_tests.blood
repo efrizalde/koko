@@ -1,0 +1,81 @@
+namespace koko.capture
+
+fn parse_sample(event_name: str, payload: str) -> koko.memory.Event {
+    parse_hook(.ClaudeCode, event_name, payload, "/code/shop", 1700000000)
+}
+
+test "a prompt keeps its text and session" {
+    let event = parse_sample("UserPromptSubmit", prompt_payload())
+
+    assert event.kind == .Prompt
+    assert event.body == "Add a cart to the shop"
+    assert event.session_id == "s1"
+    assert event.agent == .ClaudeCode
+}
+
+test "a passing command keeps only the command" {
+    let event = parse_sample("PostToolUse", command_payload())
+
+    assert event.kind == .Command
+    assert event.body == "pnpm test"
+}
+
+test "a command that printed an error is failed and keeps the error" {
+    let event = parse_sample("PostToolUse", failed_command_payload())
+
+    assert event.kind == .FailedCommand
+    assert event.body == "pnpm migrate\nError: connect ECONNREFUSED 127.0.0.1:5432"
+}
+
+test "a failure hook is a failed command" {
+    let event = parse_sample("PostToolUseFailure", failure_event_payload())
+
+    assert event.kind == .FailedCommand
+    assert event.body.starts_with("make\n")
+}
+
+test "reading a log with errors is not a failure" {
+    assert parse_sample("PostToolUse", log_reading_payload()).kind == .Command
+}
+
+test "an edit keeps only the file path" {
+    let event = parse_sample("PostToolUse", edit_payload())
+
+    assert event.kind == .FileChange
+    assert event.body == "/code/shop/src/cart.ts"
+}
+
+test "other tools keep only their name" {
+    let event = parse_sample("PostToolUse", read_payload())
+
+    assert event.kind == .Tool
+    assert event.body == "Read"
+}
+
+test "stop keeps the final answer" {
+    let event = parse_sample("Stop", stop_payload())
+
+    assert event.kind == .Answer
+    assert event.body == "The cart is stored in Postgres."
+}
+
+test "an unknown event is a short generic event" {
+    let event = parse_sample("PreCompact", "{}")
+
+    assert event.kind == .Tool
+    assert event.body == "PreCompact"
+}
+
+test "a malformed payload never fails" {
+    let broken: Vec<str> = ["", "not json", "{\"prompt\":", "[1,2]", "{\"tool_input\":7,\"tool_name\":\"Bash\"}"]
+
+    for payload in broken {
+        assert parse_sample("UserPromptSubmit", payload).kind == .Prompt
+        assert parse_sample("PostToolUse", payload).session_id == ""
+    }
+}
+
+test "the working directory is read from the payload" {
+    assert read_working_directory(prompt_payload()) == "/code/shop"
+    assert read_working_directory("{}") == ""
+}

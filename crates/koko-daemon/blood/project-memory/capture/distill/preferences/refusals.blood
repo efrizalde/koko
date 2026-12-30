@@ -1,0 +1,39 @@
+namespace koko.capture
+
+// "don't use any" is a rule, "I don't get it" is not an order
+fn forbids_something(words: str) -> bool {
+    let request = strip_openers(words.trim())
+    let refusals: Vec<str> = ["don't ", "do not ", "we don't ", "no uses ", "no usar ", "no usen ", "não use ", "não usar ", "nunca use "]
+    let talk: Vec<str> = ["don't know", "don't think", "don't understand", "don't see", "don't get", "don't worry", "don't mind", "don't bother", "don't forget", "don't stop", "don't need", "don't care", "don't have", "don't remember"]
+    if contains_any(request, talk) || contains_any(request, indonesian_talk()) { return false }
+
+    for refusal in refusals {
+        if request.starts_with(refusal) { return true }
+    }
+    for refusal in indonesian_refusals() {
+        if request.starts_with(refusal) { return true }
+    }
+
+    offers_an_alternative(request)
+}
+
+// "no armes el HTML a mano, usá react-email" says what to do instead
+fn offers_an_alternative(request: str) -> bool {
+    if request.starts_with("bukan ") { return contains_any(request, indonesian_alternatives()) }
+
+    request.starts_with("no ") && contains_any(request, [" , use ", " , usa ", " , usá "])
+}
+
+fn strip_openers(text: str) -> str {
+    let request: str = text.clone()
+    let openers: Vec<str> = ["please ", "ok ", "also ", "and ", "but ", "no , ", "por favor ", ", "]
+
+    for opener in openers {
+        if request.starts_with(opener) { request = request[opener.len()..request.len()].clone() }
+    }
+    for opener in indonesian_openers() {
+        if request.starts_with(opener) { request = request[opener.len()..request.len()].clone() }
+    }
+
+    request
+}

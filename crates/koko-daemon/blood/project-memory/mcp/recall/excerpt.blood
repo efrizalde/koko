@@ -1,0 +1,162 @@
+namespace koko.mcp
+
+// a piece shorter than this says too little to be worth its tokens
+const SHORTEST_CUT_IN_BYTES: u64 = 40
+// the answer often follows the sentence that shares the words of the question
+const NEIGHBOR_SHARE: f64 = 0.5
+// a question kept from a prompt shares the words of the query and answers nothing
+const QUESTION_WEIGHT: f64 = 0.5
+// tuned on tools/meaning/dev, never on the benchmark questions
+const MEANING_WEIGHT: f64 = 1.0
+const NEAR_SENTENCE: f64 = 0.3
+
+@derive(Copy)
+struct RankedFragment {
+    position: u64
+    score: f64
+}
+
+// the sentences that answer the query, in their own order, within the budget
+fn pick_excerpt(fragments: Vec<str>, printed: Set<str>, query_terms: Vec<str>, closeness: Map<str, f64>, is_trimmed: bool, budget_in_bytes: u64) -> str {
+    let taken: Vec<str> = []
+    for _ in 0..fragments.len() {
+        taken.push("")
+    }
+
+    // a body that may be cut keeps room for the marks around its sentences
+    let mark_in_bytes = if fits_whole(fragments, printed, budget_in_bytes) { 0 } else { koko.memory.CUT_MARK.len() + 1 }
+    let room_in_bytes = std.num.max(budget_in_bytes, mark_in_bytes) - mark_in_bytes
+    let used_in_bytes: u64 = 0
+    let ranked_fragments = rank_fragments(fragments, score_fragments(fragments, query_terms), closeness)
+    let chosen = if is_trimmed { keep_answering(ranked_fragments) } else { ranked_fragments }
+    for ranked in chosen {
+        if was_printed(printed, fragments[ranked.position]) { continue }
+
+        let free_in_bytes = std.num.max(room_in_bytes, used_in_bytes + mark_in_bytes) - used_in_bytes - mark_in_bytes
+        if fragments[ranked.position].len() < free_in_bytes {
+            taken[ranked.position] = fragments[ranked.position].clone()
+        } else if free_in_bytes >= SHORTEST_CUT_IN_BYTES {
+            taken[ranked.position] = cut_fragment(fragments[ranked.position], free_in_bytes - 1)
+        }
+        if !taken[ranked.position].is_empty() { used_in_bytes += taken[ranked.position].len() + 1 + mark_in_bytes }
+    }
+
+    join_taken(taken)
+}
+
+fn fits_whole(fragments: Vec<str>, printed: Set<str>, budget_in_bytes: u64) -> bool {
+    let needed_in_bytes: u64 = 0
+
+    for fragment in fragments {
+        if was_printed(printed, fragment) { return false }
+        needed_in_bytes += fragment.len() + 1
+    }
+
+    needed_in_bytes <= budget_in_bytes
+}
+
+// memories of one session often share their answer, which is said once
+fn was_printed(printed: Set<str>, fragment: str) -> bool {
+    printed.contains(without_label(fragment))
+}
+
+// distilled fixes put their answer after "done: "
+fn without_label(fragment: str) -> str {
+    if !fragment.starts_with("done: ") { return fragment.clone() }
+
+    fragment["done: ".len()..fragment.len()].clone()
+}
+
+// every place where sentences were left out is marked, so two distant ones never read as one
+fn join_taken(taken: Vec<str>) -> str {
+    let excerpt = ""
+    let has_gap = false
+
+    for fragment in taken {
+        if fragment.is_empty() {
+            has_gap = true
+            continue
+        }
+        if has_gap { mark_cut(mut excerpt) }
+        if !excerpt.is_empty() { excerpt.push(" ") }
+        excerpt.push(fragment)
+        has_gap = false
+    }
+    if has_gap && !excerpt.is_empty() { mark_cut(mut excerpt) }
+
+    excerpt
+}
+
+fn mark_cut(mut text: str) {
+    if text.ends_with(koko.memory.CUT_MARK) { return }
+    if !text.is_empty() { text.push(" ") }
+
+    text.push(koko.memory.CUT_MARK)
+}
+
+// words and meaning add up, a sentence the model puts far from the question adds nothing
+fn rank_fragments(fragments: Vec<str>, scores: Vec<f64>, closeness: Map<str, f64>) -> Vec<RankedFragment> {
+    let ranked: Vec<RankedFragment> = []
+
+    for position in 0..fragments.len() {
+        let score = scores[position]
+        if position > 0 { score += scores[position - 1] * NEIGHBOR_SHARE }
+
+        let similarity = closeness.lookup(fragments[position]) ?? 0.0
+        if similarity >= NEAR_SENTENCE { score += similarity * MEANING_WEIGHT }
+        if fragments[position].ends_with("?") { score *= QUESTION_WEIGHT }
+        ranked.push(RankedFragment { position: position, score: score })
+    }
+
+    ranked.sort_by { left, right => compare_fragments(left, right) }
+    ranked
+}
+
+// after the best hit filler costs tokens and answers nothing
+fn keep_answering(ranked: Vec<RankedFragment>) -> Vec<RankedFragment> {
+    let kept: Vec<RankedFragment> = []
+
+    for fragment in ranked {
+        // the opening sentence says what the memory is about
+        if fragment.score > 0.0 || fragment.position == 0 { kept.push(fragment) }
+    }
+
+    kept
+}
+
+// a query term found in few fragments says more about where the answer is
+fn score_fragments(fragments: Vec<str>, query_terms: Vec<str>) -> Vec<f64> {
+    let terms_of: Vec<Vec<str>> = []
+    let scores: Vec<f64> = []
+    for fragment in fragments {
+        terms_of.push(koko.search.distinct_terms(fragment))
+        scores.push(0.0)
+    }
+
+    for query_term in query_terms {
+        let containing: Vec<u64> = []
+        for position in 0..terms_of.len() {
+            if has_term(terms_of[position], query_term) { containing.push(position) }
+        }
+        for position in containing {
+            scores[position] += 1.0 / containing.len().to_f64()
+        }
+    }
+
+    scores
+}
+
+fn has_term(terms: Vec<str>, query_term: str) -> bool {
+    for term in terms {
+        if term.starts_with(query_term) { return true }
+    }
+
+    false
+}
+
+fn compare_fragments(left: RankedFragment, right: RankedFragment) -> Ordering {
+    if left.score > right.score { return .Less }
+    if left.score < right.score { return .Greater }
+
+    left.position.cmp(right.position)
+}

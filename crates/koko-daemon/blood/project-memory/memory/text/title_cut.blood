@@ -1,0 +1,56 @@
+namespace koko.memory
+
+pub const CUT_MARK: str = "…"
+
+const SHORTEST_LIMIT_FOR_AN_EXCEPTION_IN_BYTES: u64 = 60
+
+pub fn cut_at_word(text: str, limit_in_bytes: u64) -> str {
+    if text.len() <= limit_in_bytes { return text.clone() }
+
+    let cut = cut_words(text, limit_in_bytes)
+    if limit_in_bytes < SHORTEST_LIMIT_FOR_AN_EXCEPTION_IN_BYTES { return cut }
+    let .Some(at) = find_dropped_exception(text, cut.len() - CUT_MARK.len()) else { return cut }
+
+    // a rule without its exception says the opposite for some cases
+    let exception: str = text[at + 1..text.len()].clone()
+    let kept_exception = cut_words(exception, limit_in_bytes / 2)
+    let before: str = text[0..at].clone()
+
+    "${cut_words(before, limit_in_bytes - kept_exception.len() - 1)} $kept_exception"
+}
+
+fn cut_words(text: str, limit_in_bytes: u64) -> str {
+    if text.len() <= limit_in_bytes { return text.clone() }
+    if limit_in_bytes <= CUT_MARK.len() { return "" }
+
+    let head: str = text[0..text.floor_char_boundary(limit_in_bytes - CUT_MARK.len())].clone()
+    let words = head.split(" ")
+    let whole_words = std.text.join(words.slice(0, words.len() - 1), " ")
+    // a very long last word, such as a path, would take most of the text with it
+    let cut = if whole_words.len() * 2 < head.len() { head } else { whole_words }
+
+    "$cut$CUT_MARK"
+}
+
+// where the first exception that is not wholly in the kept part starts
+fn find_dropped_exception(text: str, kept_in_bytes: u64) -> Option<u64> {
+    let openings: Vec<str> = [" except ", " but ", " unless ", " excepto ", " salvo ", " pero ", " a menos que "]
+
+    for position in 0..text.len() {
+        for opening in openings {
+            let end = position + opening.len()
+            if end <= kept_in_bytes || end > text.len() { continue }
+            if text.byte(position) == ' ' && matches_at(text, position, opening) { return .Some(position) }
+        }
+    }
+
+    .None
+}
+
+fn matches_at(text: str, position: u64, wanted: str) -> bool {
+    for offset in 0..wanted.len() {
+        if text.byte(position + offset) != wanted.byte(offset) { return false }
+    }
+
+    true
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "koko.search"
+    src: "."
+    caps: []
+}

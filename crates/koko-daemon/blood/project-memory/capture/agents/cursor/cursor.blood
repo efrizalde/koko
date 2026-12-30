@@ -1,0 +1,19 @@
+namespace koko.capture
+
+fn classify_cursor_step(event_name: str) -> HookStep {
+    if event_name == "sessionStart" { return .SessionStart }
+    if event_name == "sessionEnd" { return .SessionEnd }
+    if event_name == "beforeSubmitPrompt" { return .Prompt }
+    if event_name == "afterAgentResponse" { return .Answer }
+    if event_name == "postToolUse" { return .ToolUse }
+    if event_name == "postToolUseFailure" { return .ToolFailure }
+    if event_name == "afterFileEdit" { return .FileEdit }
+
+    .Unknown
+}
+
+fn classify_cursor_tool(tool_name: str) -> ToolClass {
+    if tool_name == "Shell" { return .Shell }
+
+    .Other
+}

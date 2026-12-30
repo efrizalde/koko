@@ -15,6 +15,8 @@ import {
   PAL_USER_CONTEXT_MAX_CHARS,
   type MemoryScope,
   type MemoryType,
+  type ProjectMemoryDetails,
+  type ProjectMemoryKind,
   type Pal,
   type PalAvatar,
   type PalModel,
@@ -277,13 +279,24 @@ export const MEMORY_GROUPS: readonly { type: MemoryType; title: string }[] = [
   { type: "reference", title: "References" },
 ];
 
-export function groupMemories<T extends { type: MemoryType; updated_at: string }>(
-  entries: readonly T[],
-): { type: MemoryType; title: string; entries: T[] }[] {
-  return MEMORY_GROUPS.map((group) => ({
-    ...group,
-    entries: entries.filter((entry) => entry.type === group.type).sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
-  })).filter((group) => group.entries.length > 0);
+/** A project's memory is grouped by what it holds instead. */
+export const PROJECT_MEMORY_GROUPS: readonly { type: ProjectMemoryKind; title: string }[] = [
+  { type: "preference", title: "Preferences" },
+  { type: "decision", title: "Decisions" },
+  { type: "fix", title: "Fixes" },
+  { type: "goal", title: "Finished work" },
+];
+
+type Grouped = { type: MemoryType; updated_at: string; project?: ProjectMemoryDetails };
+
+export function groupMemories<T extends Grouped>(entries: readonly T[]): { type: MemoryType | ProjectMemoryKind; title: string; entries: T[] }[] {
+  const groups: readonly { type: MemoryType | ProjectMemoryKind; title: string }[] = entries.some((entry) => entry.project) ? PROJECT_MEMORY_GROUPS : MEMORY_GROUPS;
+  return groups
+    .map((group) => ({
+      ...group,
+      entries: entries.filter((entry) => (entry.project?.kind ?? entry.type) === group.type).sort((a, b) => b.updated_at.localeCompare(a.updated_at)),
+    }))
+    .filter((group) => group.entries.length > 0);
 }
 
 /** A search snippet without the daemon's `**` match marks. */
@@ -291,20 +304,30 @@ export function plainSnippet(snippet: string): string {
   return snippet.replace(/\*\*/g, "").replace(/\s+/g, " ").trim();
 }
 
-export type MemoryScopeKey = "pal" | "user";
+export type MemoryScopeKey = "pal" | "user" | "project";
 
-export function memoryScope(key: MemoryScopeKey, palId: string): MemoryScope {
-  return key === "user" ? { kind: "user" } : { kind: "pal", pal_id: palId };
+/** `id` is the Pal or the project; About you has none. */
+export function memoryScope(key: MemoryScopeKey, id: string): MemoryScope {
+  if (key === "project") return { kind: "project", project_id: id };
+  return key === "user" ? { kind: "user" } : { kind: "pal", pal_id: id };
 }
 
 export function scopeKey(scope: MemoryScope): MemoryScopeKey {
-  return scope.kind === "user" ? "user" : "pal";
+  return scope.kind;
+}
+
+/** Who wrote a project's entry, and what it replaced. */
+export function projectMemorySource(details: ProjectMemoryDetails): string {
+  const by = details.automatic ? "Koko saved this from a chat." : "Saved by an agent or edited by you.";
+  if (!details.replaces) return by;
+  return `${by} It replaced ${details.replaces === 1 ? "an older version" : `${details.replaces} older versions`}.`;
 }
 
 /** A `memory.changed` notification touches what a screen shows. */
 export function memoryChangeHits(change: { scope?: MemoryScope | null; name?: string | null }, scope: MemoryScope, name?: string): boolean {
   if (!change.scope || change.scope.kind !== scope.kind) return false;
   if (change.scope.kind === "pal" && scope.kind === "pal" && change.scope.pal_id !== scope.pal_id) return false;
+  if (change.scope.kind === "project" && scope.kind === "project" && change.scope.project_id !== scope.project_id) return false;
   return !name || !change.name || change.name === name;
 }
 
@@ -318,18 +341,20 @@ export function utf8Bytes(text: string): number {
   return bytes;
 }
 
-/** Why a memory edit can't be saved: an empty title or body, or one over its limit. */
-export function memoryEditProblem(edit: { title: string; body: string }): string | null {
+/** Why a memory edit can't be saved: an empty title or body, or one over its limit. A project's rule can be its title alone. */
+export function memoryEditProblem(edit: { title: string; body: string }, bodyOptional = false): string | null {
   if (!edit.title.trim()) return "Add a title to save.";
-  if (!edit.body.trim()) return "Add some text to save.";
+  if (!bodyOptional && !edit.body.trim()) return "Add some text to save.";
   const extra = over(edit.title.trim(), MEMORY_TITLE_MAX_CHARS);
   if (extra > 0) return `The title is ${extra} ${extra === 1 ? "character" : "characters"} too long.`;
   if (utf8Bytes(edit.body) > MEMORY_BODY_HARD_BYTES) return "This memory is too long. Shorten it or split it in two.";
   return null;
 }
 
-export function memoryTypeTitle(type: MemoryType): string {
-  return MEMORY_GROUPS.find((group) => group.type === type)?.title ?? type;
+export function memoryTypeTitle(entry: { type: MemoryType; project?: ProjectMemoryDetails }): string {
+  const groups: readonly { type: string; title: string }[] = entry.project ? PROJECT_MEMORY_GROUPS : MEMORY_GROUPS;
+  const type = entry.project?.kind ?? entry.type;
+  return groups.find((group) => group.type === type)?.title ?? type;
 }
 
 // ---- receipts ----

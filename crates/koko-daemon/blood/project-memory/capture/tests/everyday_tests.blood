@@ -1,0 +1,33 @@
+namespace koko.capture
+
+// Koko: what people type between two rules. Every agent would read it back if it were kept.
+test "everyday messages are not lasting rules" {
+    let everyday: Vec<str> = [
+        "thanks, never mind", "never mind, I found it", "ok never mind then", "never seen that before", "never heard of it", "I never said that",
+        "always the same error", "always crashing", "never works", "always wrong", "always happy to help", "selalu aja error", "selalu begini",
+        "don't bother", "don't need it anymore", "don't forget the tests", "don't have access to that", "don't push yet",
+        "don't touch the header", "don't change the color, only the size", "please do not remove that", "I don't want it like that",
+        "use a modal instead of a page here", "jangan sekarang", "jangan yang itu", "jangan ubah warnanya", "pakai modal daripada halaman di sini",
+    ]
+    let kept: Vec<str> = []
+
+    for text in everyday {
+        if is_lasting_rule(text) { kept.push(text.clone()) }
+    }
+
+    assert std.text.join(kept, " | ") == ""
+}
+
+test "the rules beside them still are" {
+    let rules: Vec<str> = [
+        "never push to main", "always run the tests first", "never round before tax", "always process refunds in cents", "don't add comments", "don't touch generated files",
+        "never change the public API", "use dayjs instead of moment", "I don't want emoji in commits", "jangan ubah file generated", "jangan pernah ubah migrasinya",
+    ]
+    let missed: Vec<str> = []
+
+    for text in rules {
+        if !is_lasting_rule(text) { missed.push(text.clone()) }
+    }
+
+    assert std.text.join(missed, " | ") == ""
+}

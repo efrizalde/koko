@@ -1,0 +1,8 @@
+namespace koko.mcp
+
+pub fn describe_memory(memory: koko.memory.Memory, now_in_seconds: i64) -> str {
+    let kind = koko.memory.kind_name(memory.draft.kind)
+    let age = describe_age(now_in_seconds - memory.created_at_in_seconds)
+
+    "#${memory.id} $kind ${shown_title(memory)} ($age)\n${shown_body(memory)}"
+}

@@ -202,7 +202,7 @@ Fail-closed rules, in order of how badly breaking them hurts:
 
 The allowlist is fixed in both halves and must match exactly
 (`rust_and_typescript_allow_lists_match_and_daemon_owns_app_tool_deadlines`):
-54 names, from `koko_thread_context` through
+55 names, from `koko_thread_context` through
 `koko_coordinator_propose_settings`, covering thread context and diff, file
 and terminal reads, HTML preview and publish, thread search/read/send/rename,
 schedule proposal, agent delegation and status, pending questions, computer

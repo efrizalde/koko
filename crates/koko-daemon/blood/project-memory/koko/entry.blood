@@ -1,0 +1,34 @@
+namespace koko.rules
+
+const BAD_REQUEST: i64 = -1
+const REPLY_TOO_LARGE: i64 = -2
+
+// One stateless entry for the daemon: JSON in, JSON out, both in buffers the daemon owns.
+// The reply's length, or a negative code. Nothing is kept between two calls.
+@export("koko_memory_rules")
+pub fn answer(operation: u32, request: [u8], mut reply: [u8]) -> i64 {
+    let text = std.text.from_utf8_slice(request) catch { std.Malformed { .. } => { return BAD_REQUEST } }
+    let result = answer_text(operation, text) catch { std.json.Bad { .. } => { return BAD_REQUEST } }
+    let bytes = std.bytes.of_str(result)
+    if bytes.len() > reply.len() { return REPLY_TOO_LARGE }
+
+    for at in 0..bytes.len() {
+        reply[at] = bytes[at]
+    }
+
+    bytes.len().to_i64()
+}
+
+fn answer_text(operation: u32, request: str) -> str fails { std.json.Bad } {
+    match operation {
+        1 => std.json.encode(observe(std.json.decode<ObserveRequest>(request)?))
+        2 => std.json.encode(distill(std.json.decode<DistillRequest>(request)?))
+        3 => std.json.encode(settle(std.json.decode<SettleRequest>(request)?))
+        4 => std.json.encode(Text { text: koko.search.build_match_expression(std.json.decode<Text>(request)?.text) })
+        5 => std.json.encode(search(std.json.decode<SearchRequest>(request)?))
+        6 => std.json.encode(Text { text: format_session_index(std.json.decode<PackRequest>(request)?) })
+        7 => std.json.encode(Text { text: read_one(std.json.decode<ReadRequest>(request)?) })
+        8 => std.json.encode(Text { text: koko.capture.redact_secrets(std.json.decode<Text>(request)?.text) })
+        _ => std.json.decode<str>("")?
+    }
+}

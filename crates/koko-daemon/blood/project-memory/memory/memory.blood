@@ -1,0 +1,29 @@
+// events, drafts and stored memories shared by every package
+namespace koko.memory
+
+@derive(Eq)
+pub struct Draft {
+    pub kind: Kind
+    pub title: str
+    pub body: str
+    pub session_id: str
+    pub agent: Agent
+}
+
+@derive(Eq)
+pub struct Memory {
+    pub id: i64
+    pub project: str
+    pub draft: Draft
+    pub created_at_in_seconds: i64
+    pub use_count: u64
+    pub superseded_by: Option<i64>
+}
+
+pub fn store_draft(id: i64, project: str, move draft: Draft, created_at_in_seconds: i64) -> Memory {
+    Memory { id: id, project: project.clone(), draft: draft, created_at_in_seconds: created_at_in_seconds, use_count: 0, superseded_by: .None }
+}
+
+pub fn is_superseded(memory: Memory) -> bool {
+    memory.superseded_by.is_some()
+}
