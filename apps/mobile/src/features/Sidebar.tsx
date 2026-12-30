@@ -18,6 +18,7 @@ import { currentSpaceId, useSpaces } from "../state/spaces";
 import { useTasks } from "../state/tasks";
 import { usePals } from "../state/pals";
 import { activitySummary } from "../state/tasksModel";
+import { count as countLabel } from "../state/format";
 import {
   comparisonLabels,
   DEFAULT_FILTER,
@@ -61,7 +62,7 @@ function capRows(rows: readonly ThreadRow[], all: boolean): { shown: readonly Th
 function ShowMoreLink({ hidden, onPress }: { hidden: number; onPress: () => void }) {
   return (
     <Tap
-      label={`Show ${hidden} more threads`}
+      label={`Show ${countLabel(hidden, "more thread")}`}
       feedback="highlight"
       onPress={onPress}
       style={{ paddingStart: 12, minHeight: 32, justifyContent: "center", borderRadius: 9 }}
@@ -214,7 +215,7 @@ function GroupHeader({ name, count, open, onToggle }: { name: string; count: num
   const style = { flexDirection: "row" as const, alignItems: "center" as const, gap: space.sm, paddingHorizontal: space.sm, minHeight: 32, borderRadius: 9 };
   if (!onToggle) return <View style={style}>{content}</View>;
   return (
-    <Tap label={`${name}, ${count} threads`} expanded={open} feedback="highlight" onPress={onToggle} style={style}>
+    <Tap label={`${name}, ${countLabel(count, "thread")}`} expanded={open} feedback="highlight" onPress={onToggle} style={style}>
       {content}
     </Tap>
   );
