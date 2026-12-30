@@ -225,7 +225,7 @@ export function serializeTerminalExplain(
     `Working directory: ${source.cwd}`,
     ...(source.command ? [`Last recorded command in that terminal: ${source.command}`] : []),
     ...(source.exitCode != null ? [`Exit code: ${source.exitCode}`] : []),
-    ...(omittedChars > 0 ? [`Selection truncated: ${omittedChars} characters omitted.`] : []),
+    ...(omittedChars > 0 ? [`Selection truncated: ${omittedChars} character${omittedChars === 1 ? "" : "s"} omitted.`] : []),
   ];
   const parts = [
     "Terminal output I selected:",

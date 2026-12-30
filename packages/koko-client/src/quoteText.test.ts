@@ -37,6 +37,9 @@ test("an oversized selection is capped and states how much was omitted", () => {
   // A bridge that only carried part of the selection still reports the full omission.
   const partial = serializeTerminalExplain({ cwd: "/work" }, big.slice(0, 100), big.length);
   expect(partial?.omittedChars).toBe(big.length - 100);
+  const one = serializeTerminalExplain({ cwd: "/work" }, "x".repeat(MAX_QUOTE_CHARS + 1));
+  expect(one?.omittedChars).toBe(1);
+  expect(one?.text).toContain("Selection truncated: 1 character omitted.");
 });
 
 test("a file quote cut by the character cap ends at the last kept line", () => {
