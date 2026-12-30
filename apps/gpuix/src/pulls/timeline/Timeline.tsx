@@ -127,7 +127,7 @@ export function Timeline({ projectId, number, repo, review, onSend, viewKey }: {
   </div></GithubImages>
 }
 
-function dotFor(event: PrTimelineEvent): { icon: string; tone: 'green' | 'red' | 'warning' | 'link' | 'plain' } {
+function dotFor(event: PrTimelineEvent): { icon: string; tone: 'green' | 'red' | 'warning' | 'merged' | 'plain' } {
   switch (event.kind) {
     case 'comment': return { icon: DOT.comment, tone: 'plain' }
     case 'review': {
@@ -139,7 +139,7 @@ function dotFor(event: PrTimelineEvent): { icon: string; tone: 'green' | 'red' |
     case 'review_requested': return { icon: DOT.requested, tone: 'plain' }
     case 'ready_for_review': return { icon: DOT.opened, tone: 'green' }
     case 'converted_to_draft': return { icon: DOT.draft, tone: 'plain' }
-    case 'merged': return { icon: DOT.merged, tone: 'link' }
+    case 'merged': return { icon: DOT.merged, tone: 'merged' }
     case 'closed': return { icon: DOT.closed, tone: 'red' }
     case 'reopened': return { icon: DOT.opened, tone: 'green' }
   }
@@ -166,7 +166,7 @@ export const TimelineRow = memo(function TimelineRow({ item, requestName = 'pull
   const push = item.type === 'push' ? item : null
   const event = item.type === 'event' ? item.event : null
   const dot = push ? { icon: DOT.commit, tone: 'plain' as const } : dotFor(event!)
-  const color = dot.tone === 'green' ? t.green : dot.tone === 'red' ? t.red : dot.tone === 'warning' ? t.warning : dot.tone === 'link' ? t.link : t.iconSecondary
+  const color = dot.tone === 'green' ? t.green : dot.tone === 'red' ? t.red : dot.tone === 'warning' ? t.warning : dot.tone === 'merged' ? t.prMerged : t.iconSecondary
   const author = push ? push.author : event!.author
   const avatar = push ? push.avatar_url : event!.avatar_url
   const when = push ? push.created_at : event!.created_at

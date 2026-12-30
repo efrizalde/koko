@@ -56,6 +56,7 @@ const light = {
   onProminent: "#FFFFFF",
   /** Text on an `accent` fill (count badges). */
   onAccent: "#FFFFFF",
+  prMerged: "#7137BC",
   positive: "#007459",
   negative: "#B52B48",
   negativeSoft: "#FDE5E9",
@@ -87,6 +88,7 @@ const dark: typeof light = {
   prominent: KOKO_COLORS.lime,
   onProminent: KOKO_COLORS.carbon,
   onAccent: KOKO_COLORS.carbon,
+  prMerged: "#C099FF",
   positive: "#62E3B4",
   negative: "#FF90A2",
   negativeSoft: "#472334",
