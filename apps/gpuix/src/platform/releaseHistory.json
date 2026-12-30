@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.5.7",
+    "channel": "Stable",
+    "date": "2026-12-30",
+    "summary": "Pal Heartbeat check-in moves in-flow with a wavy divider, and a dead mention picker closes at once when typing ends it, across 1 update.",
+    "links": [
+      {
+        "label": "Move Heartbeat check-in in-flow with wavy divider",
+        "url": "https://github.com/efrizalde/koko/pull/2447"
+      }
+    ]
+  },
+  {
     "version": "0.5.6",
     "channel": "Stable",
     "date": "2026-12-30",
