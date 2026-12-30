@@ -382,9 +382,6 @@ mod tests {
         assert!(!text.chars().any(|c| c.is_control()), "{text:?}");
         assert!(!text.contains('\u{202e}') && !text.contains('\u{200b}'), "{text:?}");
         // A name that is only marks leaves no label at all.
-        assert_eq!(
-            error_text(Some("\u{202e}\u{200b}"), ImageProblem::Empty),
-            "[attached image could not be sent: the file is empty.]"
-        );
+        assert_eq!(error_text(Some("\u{202e}\u{200b}"), ImageProblem::Empty), "[attached image could not be sent: the file is empty.]");
     }
 }
