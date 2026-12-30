@@ -116,7 +116,7 @@ function ImageSupportSection() {
           value={row.effective}
           onChange={(value) => {
             const provider = settings.providers[row.kind] ?? { env: {} };
-            const model_image_input = withImageSupport(provider.model_image_input, row.modelId, row.reported, value);
+            const model_image_input = withImageSupport(provider.model_image_input, row.modelId, row.reported, value, row.resolvedId);
             void saveSettings({ ...settings, providers: { ...settings.providers, [row.kind]: { ...provider, model_image_input } } });
           }}
         />
@@ -145,7 +145,7 @@ function AudioSupportSection() {
           value={row.effective}
           onChange={(value) => {
             const provider = settings.providers[row.kind] ?? { env: {} };
-            const model_audio_input = withAudioSupport(provider.model_audio_input, row.modelId, row.reported, value);
+            const model_audio_input = withAudioSupport(provider.model_audio_input, row.modelId, row.reported, value, row.resolvedId);
             void saveSettings({ ...settings, providers: { ...settings.providers, [row.kind]: { ...provider, model_audio_input } } });
           }}
         />
