@@ -57,3 +57,9 @@ test("the folded paste notice says 1 line, not 1 lines", () => {
   assert.match(composer, /count\(pasteNotice\.lines, "line"\)/);
   assert.doesNotMatch(composer, /pasteNotice\.lines\.toLocaleString\(\)\} lines/);
 });
+
+test("count phrases say 1 token and group larger counts", () => {
+  assert.equal(count(1, "token"), "1 token");
+  assert.equal(count(0, "token"), "0 tokens");
+  assert.equal(count(1234, "token"), "1,234 tokens");
+});
