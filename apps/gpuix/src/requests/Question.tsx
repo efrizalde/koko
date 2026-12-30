@@ -683,17 +683,29 @@ function FormSecretField({ fieldKey, label, shown, busy, value, onToggle, onChan
   const ownerRef = useKeyboardOwnerRef()
   const editableFocus = useEditableFocusNote()
   const focusInput = () => { if (input.current) renderer.focusElement?.(input.current.id) }
+  // Emptiness is local state: a form secret lives in a ref, so typing alone would not
+  // re-render this field to drop the placeholder or enable Show.
+  const [empty, setEmpty] = useState(() => !value())
   const focusedOnce = useRef(false)
   useEffect(() => {
     if (autoFocus && !busy && !focusedOnce.current) { focusedOnce.current = true; focusInput() }
   })
   const editMenu = useEditMenu({ value, disabled: busy, secure: !shown, testId: `form-secret-${fieldKey}`, elementId: () => input.current?.id ?? null, focus: focusInput })
   const toggle = () => { if (busy) return; onToggle(); focusInput() }
-  const reveal = <Button variant="ghost" size="sm" disabled={busy} testId={`form-secret-reveal-${fieldKey}`} label={shown ? 'Hide value' : 'Show value'} onClick={toggle} style={{ flexShrink: 0, ...(bare ? { height: 18, paddingLeft: 6, paddingRight: 6 } : {}) }}>{shown ? 'Hide' : 'Show'}</Button>
+  // Bare, the reveal fills the 32 row height (18 of text plus the row's 7 padding each
+  // side, taken back as negative margin) so the hit target matches the row it sits in.
+  const reveal = <Button variant="ghost" size="sm" disabled={busy || empty} testId={`form-secret-reveal-${fieldKey}`} label={shown ? 'Hide value' : 'Show value'} onClick={toggle} style={{ flexShrink: 0, ...(bare ? { height: 32, marginTop: -7, marginBottom: -7, paddingLeft: 6, paddingRight: 6 } : {}) }}>{shown ? 'Hide' : 'Show'}</Button>
   const entry = (
-    <div onAuxClick={editMenu.onAuxClick} style={{ display: 'flex', flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, height: '100%' }}>
+    <div onAuxClick={editMenu.onAuxClick} style={{ position: 'relative', display: 'flex', flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, height: '100%' }}>
+      {/* The bare row reads like the plain answer field, placeholder included; the
+          theme colour, painted over the input as TextField does. */}
+      {bare && empty && (
+        <div testId={`form-secret-${fieldKey}-placeholder`} style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, display: 'flex', alignItems: 'center', pointerEvents: 'none' }}>
+          <Label color={k.t.textPlaceholder} size={13} truncate>Type your answer</Label>
+        </div>
+      )}
       <input ref={(el) => { input.current = el; ownerRef(el) }} {...{ secure: !shown, spellcheck: false, autocomplete: 'off' }} autoFocus={autoFocus && !busy ? true : undefined} interceptKeys={onEnter || onEscape ? ['enter', 'escape'] : undefined} testId={`form-secret-${fieldKey}`} aria-label={label} readOnly={busy} tabIndex={busy ? -1 : 0}
-        onChange={e => onChange(e.value ?? '')}
+        onChange={e => { const next = e.value ?? ''; setEmpty(!next); onChange(next) }}
         onKeyDown={(e) => {
           if (e.key === 'escape' && onEscape) { e.preventDefault(); onEscape() }
           else if (e.key === 'enter' && !e.modifiers?.shift && onEnter) { e.preventDefault(); onEnter() }
