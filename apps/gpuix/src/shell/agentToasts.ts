@@ -21,6 +21,7 @@ import { IdleCompactionTurns } from '../../../../packages/koko-client/src/compac
 import { DONE_GENERIC_BODY } from '../../../../packages/koko-client/src/notificationQuote.ts'
 import { DoneQuotes } from './doneQuote.ts'
 import { openThread } from '../nav/history.ts'
+import { getPals } from '../pals/store.ts'
 import { markNotificationOpen } from '../transcript/openAtLast.ts'
 import { onLiveEvent, setSnoozeWakeNotifier } from '../nav/live.ts'
 import { snoozeWakeOsNotice } from '../nav/wake.ts'
@@ -239,7 +240,7 @@ export function startAgentToasts() {
       // Visible but not focused: the system notification above says it, and a toast would only sit on the page being read.
       if (viewingNow && isWindowVisible()) return
       const owner = sideOwner(own)
-      const open = { label: owner ? 'Open side chat' : 'Open thread', onClick: () => { markNotificationOpen(event.thread_id); openThread(event.thread_id, undefined, null, owner) } }
+      const open = { label: owner ? 'Open side chat' : getPals().threadIds.has(event.thread_id) ? 'Open Pal' : 'Open thread', onClick: () => { markNotificationOpen(event.thread_id); openThread(event.thread_id, undefined, null, owner) } }
       if (event.kind === 'user_input_requested' || event.kind === 'approval_requested') {
         const id = `agent-input:${event.approval.id}`
         waiting.set(event.thread_id, (waiting.get(event.thread_id) ?? new Set()).add(id))

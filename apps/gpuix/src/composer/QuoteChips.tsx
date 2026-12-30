@@ -76,7 +76,7 @@ function QuoteChip({ quote, paneId, editing, onEdit, onComment, onRemove, onSend
       </div>
       {(quote.side || quote.terminal) && expanded && (
         <div style={{ maxHeight: 160, overflowY: 'scroll', paddingLeft: 21, paddingRight: 6 }}>
-          {quote.terminal && <Label color={t.textTertiary} size={11.5} lineHeight={16}>{[quote.terminal.cwd, quote.terminal.command, quote.terminal.exitCode != null ? `exit ${quote.terminal.exitCode}` : null, quote.terminal.omittedChars > 0 ? `${quote.terminal.omittedChars} characters omitted` : null].filter(Boolean).join(' · ')}</Label>}
+          {quote.terminal && <Label color={t.textTertiary} size={11.5} lineHeight={16}>{[quote.terminal.cwd, quote.terminal.command, quote.terminal.exitCode != null ? `exit ${quote.terminal.exitCode}` : null, quote.terminal.omittedChars > 0 ? `${quote.terminal.omittedChars} character${quote.terminal.omittedChars === 1 ? '' : 's'} omitted` : null].filter(Boolean).join(' · ')}</Label>}
           <Label color={t.text} size={13} lineHeight={19}>{quote.text}</Label>
         </div>
       )}

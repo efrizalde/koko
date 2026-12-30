@@ -142,6 +142,11 @@ export function commitSummary(git: GitStatus | null, group: boolean, includeUnst
     : `Commits staged only: ${staged}. Unstaged changes stay.`
 }
 
+/** "1 file" / "3 files" for a git file count. */
+export function fileCountLabel(count: number): string {
+  return `${count} ${count === 1 ? 'file' : 'files'}`
+}
+
 /** Paths a Stage all / Unstage all would touch, from the per-file status. */
 export function stageablePaths(files: GitFileStatus[] | undefined): string[] {
   return (files ?? []).filter(file => file.unstaged || file.untracked).map(file => file.path)
@@ -214,8 +219,12 @@ export function pruneFileSelection(selected: ReadonlySet<string>, order: string[
 /** What discarding several files loses, with the count named first. */
 export function discardBatchWarning(files: GitFileStatus[]): string {
   const untracked = files.filter(file => file.untracked).length
-  if (untracked === files.length) return `Delete ${files.length} untracked files? They are not in git and cannot be recovered from there.`
-  const base = `Discard ${files.length} files? Their changes are lost and the files return to HEAD.`
+  if (untracked === files.length) return files.length === 1
+    ? 'Delete 1 untracked file? It is not in git and cannot be recovered from there.'
+    : `Delete ${files.length} untracked files? They are not in git and cannot be recovered from there.`
+  const base = files.length === 1
+    ? 'Discard 1 file? Its changes are lost and the file returns to HEAD.'
+    : `Discard ${files.length} files? Their changes are lost and the files return to HEAD.`
   return untracked ? `${base} ${untracked} untracked ${untracked === 1 ? 'file' : 'files'} will be deleted.` : base
 }
 

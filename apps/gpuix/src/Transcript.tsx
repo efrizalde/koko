@@ -480,8 +480,8 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
             // A linked local clip keeps its clickable filename (and file menu) above the player (#417).
             const definitions = part.link ? definitionsForAnswer() : undefined
             result.push({ key: partKey, turn, estimate: part.link ? 340 : 234, node: <Row>{part.link
-              ? <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}><Prose text={part.link} definitions={definitions} linkedVideos={false} /><ThreadImage threadId={threadId!} source={part.text} alt={part.alt ?? ''} at={turn.answer?.at} poster={part.poster} isVideo={part.isVideo} /></div>
-              : <ThreadImage threadId={threadId!} source={part.text} alt={part.alt ?? ''} at={turn.answer?.at} poster={part.poster} isVideo={part.isVideo} />}</Row> })
+              ? <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}><Prose text={part.link} definitions={definitions} linkedVideos={false} /><ThreadImage threadId={threadId!} source={part.text} alt={part.alt ?? ''} at={turn.answer?.at} poster={part.poster} isVideo={part.isVideo} isAudio={part.isAudio} /></div>
+              : <ThreadImage threadId={threadId!} source={part.text} alt={part.alt ?? ''} at={turn.answer?.at} poster={part.poster} isVideo={part.isVideo} isAudio={part.isAudio} />}</Row> })
           }
         } else if (part.kind === 'code' && isMathLanguage(part.language) && mathOn) {
           // One row: the header (Preview/Source, copy) and the formula or its TeX source.

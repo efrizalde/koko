@@ -288,6 +288,16 @@ export function approvalCard(approval: ApprovalRequest, provider: string | undef
   const connector = connectorApproval(approval)
   if (connector) return connectorCard(approval, connector, agent)
   const computer = computerConsent(approval)
+  if (computer?.clipboard) {
+    // One paste, asked every time. No session or always row to offer.
+    return {
+      kind: 'computer', glyph: 'laptop', agent,
+      rows: [decide('once', [text('Allow this paste')], { decision: 'allow_once' }), deniedRow(agent)],
+      well: null, chip: { label: 'Computer use' },
+      title: `Let this chat paste from your clipboard into ${computer.app}?`,
+      meta: 'The clipboard content is not shown here. This asks every time.',
+    }
+  }
   if (computer) {
     const rows = [
       // The daemon's "once" lasts the turn (`ConsentAnswer::Turn`), and "always" covers background work only.

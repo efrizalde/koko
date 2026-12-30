@@ -100,9 +100,12 @@ The `plan` job runs [check-release-protection.mjs](scripts/check-release-protect
 
 1. `main` has classic branch protection, or an **active** branch ruleset targeting the default branch with the *Require a pull request*, *Block force pushes* and *Restrict deletions* rules.
 2. An **active** tag ruleset whose targets include `refs/tags/release-v*` and `refs/tags/nightly-v*`, with the *Restrict creations*, *Restrict updates* and *Restrict deletions* rules. Add release maintainers to its bypass list so they can still push tags.
-3. The `koko-release-publication` environment has *Required reviewers* with at least one reviewer and *Prevent self-review* turned on.
+3. The `koko-release-publication`, `koko-desktop-release-signing`, and `koko-android-release-signing` environments each have *Required reviewers* with at least one reviewer and *Prevent self-review* turned on.
+4. `koko-release-publication` and `koko-desktop-release-signing` accept only `release-v*` and `nightly-v*` tag deployments, with no branch policies. Android signing keeps its branch policy for manual builds from main.
 
-Anything it cannot read counts as missing. To publish one tag before these exist, set the repository variable `KOKO_RELEASE_PROTECTION_WAIVER` (Settings → Secrets and variables → Actions → Variables) to that exact tag, for example `release-v0.3.1`. The waiver matches one tag only and the run summary records that it was used; clear it afterwards.
+Anything it cannot read counts as missing. To publish one tag before these exist, set the repository variable `KOKO_RELEASE_PROTECTION_WAIVER` (Settings → Secrets and variables → Actions → Variables) to that exact tag, for example `release-v0.3.1`. The waiver matches one tag only; clear it afterwards.
+
+Every gated run writes a redacted attestation to the run summary: the tag, the decision (`verified`, `waived`, or `refused`), whether the default branch and each tag pattern are protected, and per environment the reviewer count, self-review setting, and deployment policies. Reviewer identities, secret names, and secret values are never recorded. A waived release is therefore published with the exact missing protections named in its own run record, not silently.
 
 For SSH installs, provision the separate RSA public key in `~/.config/koko/release-public.pem` or through `KOKO_RELEASE_PUBLIC_KEY`. Set `KOKO_REPO` to the real release destination. Trust the signed archive after verification using that independently provisioned key. A daemon build needs a trusted source before the production feed can be enabled.
 

@@ -66,7 +66,7 @@ export function draftLabel(value: JsonValue, label?: string | null): string {
   if (value && typeof value === "object" && !Array.isArray(value)) {
     const entries = Object.values(value);
     if (entries.length === 1 && ["string", "number", "boolean"].includes(typeof entries[0])) return String(entries[0]);
-    return `${entries.length} values`;
+    return entries.length === 1 ? "1 value" : `${entries.length} values`;
   }
   return "your answer";
 }

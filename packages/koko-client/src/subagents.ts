@@ -192,11 +192,13 @@ export function spokenElapsed(ms: number): string {
   return parts.join(" ");
 }
 
-/** `18.2k tokens`; null when the harness reports nothing, so a bar never says "0 tokens". */
+/** `18.2k tokens`; null when the harness reports nothing, so a bar never says "0 tokens".
+ *  A count that rounds up to the next unit takes that unit: 999500 is "1.0M tokens", never
+ *  "1000k tokens", and 99950 drops its decimal like 100000 does ("100k tokens"). */
 export function formatTokenCount(count: number | null | undefined): string | null {
   if (typeof count !== "number" || !Number.isFinite(count) || count <= 0) return null;
-  if (count < 1000) return `${Math.round(count)} tokens`;
-  if (count < 1_000_000) return `${(count / 1000).toFixed(count < 100_000 ? 1 : 0)}k tokens`;
+  if (count < 999.5) return `${Math.round(count)} tokens`;
+  if (count < 999_500) return `${(count / 1000).toFixed(count < 99_950 ? 1 : 0)}k tokens`;
   return `${(count / 1_000_000).toFixed(1)}M tokens`;
 }
 

@@ -34,6 +34,11 @@ const GENERATED_FILE_NAMES: &[&str] = &[
     "pixi.lock",
     "verification-metadata.xml",
     "lint-baseline.xml",
+    "Podfile.lock",
+    "gradle.lockfile",
+    "packages.lock.json",
+    "Chart.lock",
+    "conan.lock",
 ];
 
 /// Generated outputs whose names follow a fixed pattern rather than one
@@ -179,6 +184,26 @@ mod tests {
             "proto/user_pb2_grpc.pyi",
         ] {
             assert!(is_generated_path(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn ecosystem_lockfiles_classify_by_exact_name_only() {
+        for path in ["ios/Podfile.lock", "android/gradle.lockfile", "src/App/packages.lock.json", "charts/app/Chart.lock", "conan.lock"] {
+            assert!(is_generated_path(path), "{path}");
+        }
+        for path in [
+            "ios/Podfile",
+            "podfile.lock",
+            "gradle.lockfile.md",
+            "packages.json",
+            "my-packages.lock.json",
+            "charts/app/Chart.yaml",
+            "chart.lock",
+            "conanfile.py",
+            "conan.lock.md",
+        ] {
+            assert!(!is_generated_path(path), "{path}");
         }
     }
 

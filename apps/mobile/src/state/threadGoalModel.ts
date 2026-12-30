@@ -2,6 +2,7 @@
 // tests. The bound and the revision guard live in the daemon; this only
 // keeps Save honest before the call.
 import { MAX_THREAD_GOAL_CHARS, type ThreadGoal } from "../../../../packages/koko-client/src/types.ts";
+import { count } from "./format.ts";
 
 /** Characters the daemon counts: the trimmed text, by code point. */
 export function goalChars(draft: string): number {
@@ -29,4 +30,9 @@ export function goalBarText(goal: ThreadGoal): string {
 
 export function goalBarLabel(goal: ThreadGoal): string {
   return goal.paused ? `Paused goal: ${goal.text}. Edit goal` : `Goal: ${goal.text}. Edit goal`;
+}
+
+/** The rough per-turn cost line under the editor, singular at one token. */
+export function goalTokenEstimateLabel(chars: number): string {
+  return `About ${count(Math.ceil(chars / 4), "token")} each turn`;
 }

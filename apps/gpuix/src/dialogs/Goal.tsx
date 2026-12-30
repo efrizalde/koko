@@ -98,7 +98,7 @@ export function GoalDialog({ threadId, machineId, close }: { threadId: string; m
         />
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
           <Label color={over ? t.v('--color-decoration-deleted') : t.textTertiary} size={12} lineHeight={16}>
-            {over ? `${chars} of ${MAX_THREAD_GOAL_CHARS} characters. Shorten it to save.` : chars ? `About ${Math.ceil(chars / 4)} tokens each turn` : ''}
+            {over ? `${chars} of ${MAX_THREAD_GOAL_CHARS} characters. Shorten it to save.` : chars ? `About ${Math.ceil(chars / 4)} token${Math.ceil(chars / 4) === 1 ? '' : 's'} each turn` : ''}
           </Label>
           <Label color={t.textTertiary} size={12} lineHeight={16}>{chars ? `${chars} / ${MAX_THREAD_GOAL_CHARS}` : ''}</Label>
         </div>

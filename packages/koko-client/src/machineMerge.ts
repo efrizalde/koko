@@ -88,13 +88,23 @@ export function sameGroupRepos(a: Pick<Project, "repos">, b: Pick<Project, "repo
   const mine = (a.repos ?? []).filter((r) => identityKey(r));
   const theirs = (b.repos ?? []).filter((r) => identityKey(r));
   if (!mine.length || mine.length !== theirs.length) return false;
-  const used = new Set<number>();
-  return mine.every((repo) => {
-    const index = theirs.findIndex((other, i) => !used.has(i) && sameRepository(repo, other));
-    if (index < 0) return false;
-    used.add(index);
-    return true;
-  });
+  // Pair by augmenting paths, not first fit: a member with several root
+  // commits matches more than one of theirs, and taking the first match can
+  // strand a later member that only matches that one, though a full pairing
+  // exists. An earlier member yields its match when a later one needs it.
+  const matchedBy = new Array<number>(theirs.length).fill(-1);
+  const assign = (at: number, seen: Set<number>): boolean => {
+    for (let i = 0; i < theirs.length; i++) {
+      if (seen.has(i) || !sameRepository(mine[at]!, theirs[i]!)) continue;
+      seen.add(i);
+      if (matchedBy[i] === -1 || assign(matchedBy[i]!, seen)) {
+        matchedBy[i] = at;
+        return true;
+      }
+    }
+    return false;
+  };
+  return mine.every((_, at) => assign(at, new Set()));
 }
 
 interface Entry {

@@ -17,7 +17,7 @@ test('a pull request per changed repository with a remote; the rest are named', 
   const plan = prPlan(repoRows([member('api'), member('web'), member('infra')], diff, status))
   expect(plan?.repos).toEqual(['api'])
   expect(plan?.label).toBe('Create pull request')
-  expect(plan?.caption).toContain('infra has no Git remote')
+  expect(plan?.caption).toContain('infra has no supported Git remote')
   expect(plan?.caption).toContain('web has no changes')
   expect(prPlan(repoRows([member('web')], { files: [], repos: [] }, status))).toBeNull()
 })

@@ -44,3 +44,18 @@ test("reveal boundaries preserve surrogate pairs and received joined emoji", () 
     assert.equal(revealBoundary(emoji, i), emoji.length);
   assert.equal(revealBoundary("éx", 1), 2);
 });
+
+test("reveal boundaries keep flag emoji whole", () => {
+  // A flag is a regional indicator pair: revealing one half shows a lone
+  // letter box until the second half lands.
+  assert.equal(revealBoundary("🇯🇵x", 2), 4);
+  assert.equal(revealBoundary("A🇯🇵x", 3), 5);
+  // A complete pair does not swallow the next flag, and the next flag's
+  // first half still pulls its second half in.
+  assert.equal(revealBoundary("🇯🇵🇺🇸x", 4), 4);
+  assert.equal(revealBoundary("🇯🇵🇺🇸x", 6), 8);
+  // Subdivision flags are a base plus tag characters.
+  const england = "🏴󠁧󠁢󠁥󠁮󠁧󠁿";
+  for (let i = 2; i <= england.length; i++)
+    assert.equal(revealBoundary(`${england}x`, i), england.length);
+});

@@ -20,6 +20,7 @@ import { showToast } from "../../ui/Toast";
 import { space } from "../../ui/theme";
 import { Section } from "./common";
 import { filterIntegrations } from "./integrationsModel";
+import { ToolsSettings } from "./Tools";
 
 const ACTIONS: Record<IntegrationAction, string> = {
   install: "Install",
@@ -240,6 +241,7 @@ export function IntegrationsSettings({
           </T>
         </View>
       ) : null}
+      <ToolsSettings />
     </>
   );
 }
