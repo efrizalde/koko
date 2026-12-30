@@ -6863,6 +6863,71 @@ pub struct PrTimelineEvent {
     pub inline_count: Option<u32>,
 }
 method!(PrPage, "github.pr.page", Some(Scope::OrchestrationRead), PrPageParams, PrPageResult);
+
+/// One step of a guided review: a stop in the reading order, linked to the
+/// exact hunks it covers when it names a path and line range.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PrGuideStep {
+    pub title: String,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
+    /// Risky or subtle: the reviewer should slow down here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub look_closely: bool,
+    /// Renames, formatting, generated output. The daemon stores mechanical
+    /// steps after every other step, in the order they were written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mechanical: bool,
+}
+
+/// An agent-written reading order for one pull request, tied to the head it
+/// was written for. Clients mark it stale when the head moves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PrReviewGuide {
+    pub head_sha: String,
+    pub summary: String,
+    pub steps: Vec<PrGuideStep>,
+    pub written_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PrGuideGetParams {
+    pub project_id: ProjectId,
+    pub number: u64,
+    /// Group projects: the member repository the pull request belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// The head the client is looking at now. A guide written for another
+    /// head comes back with `stale` set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_head_sha: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PrGuideSetParams {
+    pub project_id: ProjectId,
+    pub number: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    pub head_sha: String,
+    pub summary: String,
+    pub steps: Vec<PrGuideStep>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PrGuideResult {
+    pub guide: Option<PrReviewGuide>,
+    /// The stored guide was written for a different head than the one asked
+    /// about. Always false when no current head was given.
+    pub stale: bool,
+}
+method!(PrGuideGet, "github.pr.guide.get", Some(Scope::OrchestrationRead), PrGuideGetParams, PrGuideResult);
+method!(PrGuideSet, "github.pr.guide.set", Some(Scope::OrchestrationOperate), PrGuideSetParams, PrGuideResult);
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PrActionKind {
@@ -10069,6 +10134,8 @@ registry!(
     PrList,
     PrDetail,
     PrPage,
+    PrGuideGet,
+    PrGuideSet,
     PrAction,
     IssueList,
     IssueDetail,

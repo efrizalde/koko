@@ -5980,6 +5980,11 @@ export interface PrPageParams { project_id: ProjectId; number: number; kind: PrP
 /** `sha` is the file's blob at the head: it changes when the file does. */
 export interface PrFile { path: string; old_path: string | null; status: string; additions: number; deletions: number; patch: string; patch_truncated: boolean; sha?: string; generated?: boolean }
 export interface PrReviewEntry { id: number; author: string; body: string; state: string; path: string | null; line: number | null; side: string | null; url: string; updated_at: string; avatar_url?: string; author_is_bot?: boolean }
+export interface PrGuideStep { title: string; body: string; path?: string; start_line?: number; end_line?: number; look_closely?: boolean; mechanical?: boolean }
+export interface PrReviewGuide { head_sha: string; summary: string; steps: PrGuideStep[]; written_at: string }
+export interface PrGuideGetParams { project_id: ProjectId; number: number; repo?: string; current_head_sha?: string }
+export interface PrGuideSetParams { project_id: ProjectId; number: number; repo?: string; head_sha: string; summary: string; steps: PrGuideStep[] }
+export interface PrGuideResult { guide: PrReviewGuide | null; stale: boolean }
 export interface PrPageResult {
   checks?: PrCheck[]
   files: PrFile[]
@@ -8802,6 +8807,8 @@ export interface Methods {
   "github.issue.detail": [IssueDetailParams, IssueDetailResult];
   "github.issue.comment": [IssueCommentParams, IssueComment];
   "github.pr.page": [PrPageParams, PrPageResult];
+  "github.pr.guide.get": [PrGuideGetParams, PrGuideResult];
+  "github.pr.guide.set": [PrGuideSetParams, PrGuideResult];
   "github.pr.action": [PrActionParams, Empty];
   "github.actions.runs": [ActionsRunsParams, ActionsRunsResult];
   "github.actions.run": [ActionsRunParams, ActionsRunResult];

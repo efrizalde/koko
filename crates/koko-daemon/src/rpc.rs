@@ -3059,6 +3059,16 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 Forge::Github => crate::github_review::page(&dir, &p).await.map_err(gh_bad)?,
             })
         }
+        PrGuideGet::NAME => {
+            let p: PrGuideGetParams = parse(params)?;
+            require_project(&ctx.principal, p.project_id)?;
+            ok(state.review_guides.get(&p).map_err(bad)?)
+        }
+        PrGuideSet::NAME => {
+            let p: PrGuideSetParams = parse(params)?;
+            require_project(&ctx.principal, p.project_id)?;
+            ok(state.review_guides.set(&p).map_err(bad)?)
+        }
         PrAction::NAME => {
             let p: PrActionParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
