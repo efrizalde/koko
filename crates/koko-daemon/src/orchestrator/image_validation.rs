@@ -79,7 +79,7 @@ fn file_label(name: &str) -> String {
                 && !c.is_control()
                 && !matches!(
                     c,
-                    '\u{00ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}'
+                    '\u{00ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
                 )
         })
         .take(120)
@@ -377,11 +377,15 @@ mod tests {
     fn the_error_label_strips_control_and_direction_marks_from_the_name() {
         // Escape sequences, line breaks and invisible marks in a client
         // supplied name never reach the message; the readable name does.
-        let text = error_text(Some("shot\u{1b}[31m\n\u{202e}gnp.png\u{200b}"), ImageProblem::Corrupt);
+        let text = error_text(Some("shot\u{1b}[31m\n\u{202e}gnp\u{2066}.png\u{200b}\u{061c}\u{2069}"), ImageProblem::Corrupt);
         assert!(text.contains("shot31mgnp.png"), "{text}");
         assert!(!text.chars().any(|c| c.is_control()), "{text:?}");
         assert!(!text.contains('\u{202e}') && !text.contains('\u{200b}'), "{text:?}");
+        assert!(!text.contains('\u{2066}') && !text.contains('\u{2069}') && !text.contains('\u{061c}'), "{text:?}");
         // A name that is only marks leaves no label at all.
-        assert_eq!(error_text(Some("\u{202e}\u{200b}"), ImageProblem::Empty), "[attached image could not be sent: the file is empty.]");
+        assert_eq!(
+            error_text(Some("\u{202e}\u{200b}\u{2066}\u{061c}"), ImageProblem::Empty),
+            "[attached image could not be sent: the file is empty.]"
+        );
     }
 }
