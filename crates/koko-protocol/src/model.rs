@@ -2959,7 +2959,12 @@ impl ApprovalRequest {
                             if !answered {
                                 continue;
                             }
-                            if let Some(spec) = schema.get_mut("properties").and_then(Value::as_object_mut).and_then(|properties| properties.get_mut(&base)).and_then(Value::as_object_mut) {
+                            if let Some(spec) = schema
+                                .get_mut("properties")
+                                .and_then(Value::as_object_mut)
+                                .and_then(|properties| properties.get_mut(&base))
+                                .and_then(Value::as_object_mut)
+                            {
                                 spec.remove("enum");
                                 spec.remove("oneOf");
                                 spec.remove("anyOf");
@@ -3113,9 +3118,8 @@ impl ApprovalRequest {
                             // custom text, so it shares that field's secrecy.
                             let secrets = secret_elicitation_fields(schema);
                             for (key, value) in content.iter_mut() {
-                                let base = ["_custom_text", "_other_text", "_custom", "_other"]
-                                    .iter()
-                                    .find_map(|suffix| key.strip_suffix(suffix));
+                                let base =
+                                    ["_custom_text", "_other_text", "_custom", "_other"].iter().find_map(|suffix| key.strip_suffix(suffix));
                                 if base.is_some_and(|base| secrets.iter().any(|secret| secret == base)) {
                                     *value = Value::String(REDACTED_SECRET.into());
                                 }

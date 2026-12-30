@@ -26,8 +26,8 @@ mod code_span;
 #[cfg(all(test, unix))]
 mod compact_tests;
 mod content;
-mod elicitation;
 pub(crate) mod diff;
+mod elicitation;
 #[cfg(all(test, unix))]
 mod idle_tests;
 mod ingress;
@@ -1565,7 +1565,9 @@ impl<F: AcpFlavor> Connection<F> {
         let on_extension = {
             let (flavor, shared) = (flavor.clone(), shared.clone());
             async move |req: UntypedMessage, responder: Responder<Value>, cx: ConnectionTo<Agent>| {
-                let Some(extension) = flavor.extension_request(&req.method, &req.params).or_else(|| elicitation::parse(&req.method, &req.params)) else {
+                let Some(extension) =
+                    flavor.extension_request(&req.method, &req.params).or_else(|| elicitation::parse(&req.method, &req.params))
+                else {
                     // Still answered method-not-found below; the capture only
                     // keeps the evidence of what was asked.
                     unrecognized::capture_extension(F::KIND.as_str(), &req.method, &req.params);

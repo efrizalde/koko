@@ -153,7 +153,6 @@ fn options(value: Option<&Value>) -> Vec<UserInputOption> {
         .collect()
 }
 
-
 /// One primitive field of a standard form elicitation, read for the question
 /// card. A companion free-text field (`<key>_custom`, `<key>_other`, and the
 /// `_text` spellings) folds into its choice field instead of asking twice;
@@ -190,7 +189,13 @@ struct FormField {
 fn form_label(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
-        Value::Bool(flag) => if *flag { "Yes".into() } else { "No".into() },
+        Value::Bool(flag) => {
+            if *flag {
+                "Yes".into()
+            } else {
+                "No".into()
+            }
+        }
         other => other.to_string(),
     }
 }
@@ -206,13 +211,19 @@ fn form_options(spec: &Value) -> Vec<FormOption> {
                 continue;
             }
             let label = names.and_then(|names| names.get(index)).and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty());
-            options.push(FormOption { label: label.map(str::to_owned).unwrap_or_else(|| form_label(value)), description: None, value: value.clone() });
+            options.push(FormOption {
+                label: label.map(str::to_owned).unwrap_or_else(|| form_label(value)),
+                description: None,
+                value: value.clone(),
+            });
         }
     }
     for key in ["oneOf", "anyOf"] {
         if let Some(entries) = spec.get(key).and_then(Value::as_array) {
             for entry in entries {
-                let Some(value) = entry.get("const").filter(|value| !value.is_object() && !value.is_array() && !value.is_null()) else { continue };
+                let Some(value) = entry.get("const").filter(|value| !value.is_object() && !value.is_array() && !value.is_null()) else {
+                    continue;
+                };
                 let title = text(entry, "title");
                 options.push(FormOption {
                     label: title.clone().unwrap_or_else(|| form_label(value)),
@@ -242,11 +253,7 @@ fn form_kind(spec: &Value, options: &[FormOption]) -> Option<FormKind> {
         Some("array") => {
             let items = spec.get("items")?;
             let item_type = items.get("type").and_then(Value::as_str);
-            if !form_options(items).is_empty() || matches!(item_type, Some("string") | None) {
-                Some(FormKind::Multi)
-            } else {
-                None
-            }
+            if !form_options(items).is_empty() || matches!(item_type, Some("string") | None) { Some(FormKind::Multi) } else { None }
         }
         Some("string") | None => Some(if options.is_empty() { FormKind::Text } else { FormKind::Single }),
         _ => None,
@@ -320,7 +327,15 @@ fn form_fields(input: &Value) -> Vec<FormField> {
         }
         let companion = companions.iter().find(|(owner, _)| owner == key).map(|(_, companion)| companion.clone());
         let sentinel = companion.as_ref().and_then(|_| options.iter().position(is_other_sentinel).map(|at| options.remove(at)));
-        fields.push(FormField { key: key.clone(), spec: spec.clone(), required: required.contains(&key.as_str()), kind, options, companion, sentinel });
+        fields.push(FormField {
+            key: key.clone(),
+            spec: spec.clone(),
+            required: required.contains(&key.as_str()),
+            kind,
+            options,
+            companion,
+            sentinel,
+        });
     }
     fields
 }
@@ -406,11 +421,11 @@ fn encode_elicitation(approval: &ApprovalRequest, answers: &[UserInputAnswer]) -
         }
         if texts.is_empty() {
             // An untouched field keeps its schema default, never a secret's.
-            if let Some(default) = field.spec.get("default").filter(|default| !default.is_null()) {
-                if !crate::is_secret_elicitation_field(&field.key, &field.spec) {
-                    content.insert(field.key.clone(), default.clone());
-                    continue;
-                }
+            if let Some(default) = field.spec.get("default").filter(|default| !default.is_null())
+                && !crate::is_secret_elicitation_field(&field.key, &field.spec)
+            {
+                content.insert(field.key.clone(), default.clone());
+                continue;
             }
             if field.required {
                 return Err(format!("Answer every question before sending. \"{}\" has no answer.", field.key));
@@ -418,9 +433,8 @@ fn encode_elicitation(approval: &ApprovalRequest, answers: &[UserInputAnswer]) -
             continue;
         }
         let known = |text: &str| field.options.iter().find(|option| option.label == text);
-        let is_sentinel = |text: &str| {
-            field.sentinel.as_ref().is_some_and(|sentinel| sentinel.label == text || sentinel.value.as_str() == Some(text))
-        };
+        let is_sentinel =
+            |text: &str| field.sentinel.as_ref().is_some_and(|sentinel| sentinel.label == text || sentinel.value.as_str() == Some(text));
         match field.kind {
             FormKind::Text => {
                 content.insert(field.key.clone(), json!(texts.join("\n")));
@@ -428,7 +442,9 @@ fn encode_elicitation(approval: &ApprovalRequest, answers: &[UserInputAnswer]) -
             FormKind::Number | FormKind::Integer => {
                 let parsed = texts[0].parse::<f64>().ok().filter(|number| number.is_finite());
                 let value = match (field.kind, parsed) {
-                    (FormKind::Integer, Some(number)) if number.fract() == 0.0 && number.abs() <= 9_007_199_254_740_991.0 => json!(number as i64),
+                    (FormKind::Integer, Some(number)) if number.fract() == 0.0 && number.abs() <= 9_007_199_254_740_991.0 => {
+                        json!(number as i64)
+                    }
                     (FormKind::Number, Some(number)) => json!(number),
                     _ => Value::Null,
                 };
@@ -504,20 +520,20 @@ fn encode_elicitation(approval: &ApprovalRequest, answers: &[UserInputAnswer]) -
                 if !customs.is_empty() {
                     match &field.companion {
                         Some(companion) => {
-                            content.insert(
-                                companion.clone(),
-                                json!(customs.iter().map(|text| text.as_str()).collect::<Vec<_>>().join(", ")),
-                            );
-                            if let Some(sentinel) = &field.sentinel {
-                                if !values.contains(&sentinel.value) {
-                                    values.push(sentinel.value.clone());
-                                }
+                            content
+                                .insert(companion.clone(), json!(customs.iter().map(|text| text.as_str()).collect::<Vec<_>>().join(", ")));
+                            if let Some(sentinel) = &field.sentinel
+                                && !values.contains(&sentinel.value)
+                            {
+                                values.push(sentinel.value.clone());
                             }
                         }
                         None => {
                             // A free multi-select of strings keeps its texts.
                             let items = field.spec.get("items");
-                            if !field.options.is_empty() || items.is_some_and(|items| items.get("type").and_then(Value::as_str).is_some_and(|kind| kind != "string")) {
+                            if !field.options.is_empty()
+                                || items.is_some_and(|items| items.get("type").and_then(Value::as_str).is_some_and(|kind| kind != "string"))
+                            {
                                 return Err(format!("\"{}\" is not one of the options. Choose one of them.", customs[0]));
                             }
                             values.extend(customs.iter().map(|text| json!(text)));
@@ -1108,7 +1124,13 @@ mod tests {
         // A required number that does not parse is asked again, not sent wrong.
         let bad = encode_answers(
             &form,
-            &[answer("name", &["koko"]), answer("count", &["many"]), answer("ship", &["Yes"]), answer("pm", &["Bun"]), answer("tags", &["fast"])],
+            &[
+                answer("name", &["koko"]),
+                answer("count", &["many"]),
+                answer("ship", &["Yes"]),
+                answer("pm", &["Bun"]),
+                answer("tags", &["fast"]),
+            ],
             no_files,
         );
         assert!(bad.unwrap_err().contains("Enter a number"));
