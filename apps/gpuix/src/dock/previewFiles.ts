@@ -21,6 +21,12 @@ export function previewKind(path: string): PreviewKind | null {
 }
 
 const ARCHIVE_FILE = /\.(zip|tar|tgz|gz|bz2|xz|zst|7z|rar|jar|war|ear|epub|dmg|iso)$/i
+const ZIP_CONTAINER_FILE = /\.(zip|jar|war|ear)$/i
+
+/** ZIP containers Koko can list without unpacking (#48); other archives keep the plain note. */
+export function isZipContainer(path: string): boolean {
+  return ZIP_CONTAINER_FILE.test(path)
+}
 const OFFICE_FILE = /\.(doc|docx|docm|dotm|odt|xls|xlsx|xlsm|xlsb|xltm|ods|ppt|pptx|pptm|potm|ppsx|ppsm|odp)$/i
 
 /**
@@ -51,7 +57,9 @@ export function fileSizeLabel(size: number): string {
 export function binaryFileNote(path: string, size: number): { title: string; body: string } {
   const label = fileSizeLabel(size)
   if (ARCHIVE_FILE.test(path)) {
-    return { title: 'Archive file', body: `${label}. Koko could not list this archive, and nothing in this file has been unpacked.` }
+    return { title: 'Archive file', body: isZipContainer(path)
+      ? `${label}. Koko could not list this archive, and nothing in this file has been unpacked.`
+      : `${label}. Koko does not preview archives yet, and nothing in this file has been unpacked.` }
   }
   if (OFFICE_FILE.test(path)) {
     return { title: 'Office document', body: `${label}. Koko does not preview office documents yet, and no macros or scripts in this file have run.` }

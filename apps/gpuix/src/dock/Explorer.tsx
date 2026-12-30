@@ -3,7 +3,7 @@ import { isPdfFile } from '../../../../packages/koko-client/src/mediaTypes.ts'
 import { PdfPreview } from './PdfPreview.tsx'
 import { MarkdownPreview } from './MarkdownPreview.tsx'
 import { HtmlPreview, RtfPreview, SvgFilePreview, TablePreview } from './FilePreview.tsx'
-import { binaryFileNote, fileSizeLabel, opensOutsideOnOpen, previewKind } from './previewFiles.ts'
+import { binaryFileNote, fileSizeLabel, isZipContainer, opensOutsideOnOpen, previewKind } from './previewFiles.ts'
 import { VirtualCode, type SyntaxDocument } from '../native/syntax.tsx'
 import { acquireSyntax, cachedRead, forgetRead, peekSyntax, rememberRead } from './fileCache.ts'
 import { adoptRead, bufferKey, discardBuffer, EDITABLE_BYTES, getBuffer, noteFileReloading, noteGone, openBuffer, overwriteBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
@@ -34,7 +34,7 @@ import { directoryMissKey, permanentMissKind, sharedNegativeCache } from '../../
 import { toastProblem } from '../problems/toast.ts'
 import { toast } from '../shell/toasts.tsx'
 import { N } from '../nav/glyphs.ts'
-import { ContextMenu, Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator, MenuSub } from '../nav/overlay.tsx'
+import { ContextMenu, Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator, MenuSub, Tip } from '../nav/overlay.tsx'
 import { sendTargets } from '../../../../packages/koko-client/src/machineUtilities.ts'
 import { useMachines } from '../machines/index.ts'
 import { sendPath } from '../machines/utilities.ts'
@@ -584,6 +584,13 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   }, [isPdf, file?.binary, threadId, path, absolutePath])
   // A truncated read is incomplete text: previewing it would present a partial table or drawing as whole.
   const binaryNote = file?.binary ? binaryFileNote(path, file.size) : null
+  // One shared action: the listed archive header and the unreadable note both
+  // keep the deliberate open-outside step archives had before listing (#48).
+  const openOutsideAction = threadId && !opensOutsideOnOpen(path) ? <Button size="sm" variant="secondary" testId="file-open-outside" busy={openingOutside === path} onClick={() => {
+    if (openingOutside === path) return
+    setOpeningOutside(path)
+    void actOnThreadFile(threadId, absolutePath ?? path, 'open').finally(() => setOpeningOutside((current) => current === path ? null : current))
+  }}>Open outside Koko</Button> : undefined
   const canPreview = !!kind && !!file && !file.binary && !file.truncated
   const showPreview = preview && canPreview
   const showPreviewRef = useRef(showPreview)
@@ -657,11 +664,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     </div>}
     {/* The conflict bar is the failure notice while it shows; the error line never duplicates it. */}
     <ErrorLine error={error ?? (buffer?.conflict || (buffer?.gone && buffer.dirty) ? null : buffer?.error ?? null)} action={error ? 'open the file' : `save ${path.split('/').pop()}`} retry={error ? reloadFile : save} />
-    {isPdf ? <PdfPreview threadId={threadId} path={path} externalPath={absolutePath ?? path} root={projectId ? 'project' : 'thread'} name={path.split('/').pop() ?? path} reloadKey={pdfReload} /> : file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary && file.archive && /\.(?:zip|jar|war|ear)$/i.test(path) ? <ArchiveListingView listing={file.archive} size={file.size} /> : file.binary ? <DockEmpty icon={N.file} title={binaryNote!.title} body={binaryNote!.body} action={threadId && !opensOutsideOnOpen(path) ? <Button size="sm" variant="secondary" testId="file-open-outside" busy={openingOutside === path} onClick={() => {
-          if (openingOutside === path) return
-          setOpeningOutside(path)
-          void actOnThreadFile(threadId, absolutePath ?? path, 'open').finally(() => setOpeningOutside((current) => current === path ? null : current))
-        }}>Open outside Koko</Button> : undefined} /> : <>
+    {isPdf ? <PdfPreview threadId={threadId} path={path} externalPath={absolutePath ?? path} root={projectId ? 'project' : 'thread'} name={path.split('/').pop() ?? path} reloadKey={pdfReload} /> : file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary && file.archive && isZipContainer(path) ? <ArchiveListingView listing={file.archive} size={file.size} action={openOutsideAction} /> : file.binary ? <DockEmpty icon={N.file} title={binaryNote!.title} body={binaryNote!.body} action={openOutsideAction} /> : <>
       {!editable && <ReadOnlyNote size={file.size} outside={file.read_only} />}
       {showPreview ? kind === 'table' ? <TablePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
         : kind === 'svg' ? <SvgFilePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
@@ -689,19 +692,25 @@ function SendToMenu({ thread, path, separated = false }: { thread?: { id: string
 
 
 /** ZIP contents as a plain list (#48): names and sizes only, nothing unpacked or opened. */
-function ArchiveListingView({ listing, size }: { listing: ArchiveListing; size: number }) {
+function ArchiveListingView({ listing, size, action }: { listing: ArchiveListing; size: number; action?: ReactNode }) {
   const t = useTheme()
   const shown = listing.entries.length
   const total = listing.total_entries
   return <div testId="dock-archive-listing" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
-    <div style={{ display: 'flex', alignItems: 'center', minHeight: 32, paddingLeft: 12, paddingRight: 12, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
-      <Label color={t.textSecondary} size={12}>{`${total.toLocaleString()} ${total === 1 ? 'entry' : 'entries'} · ${fileSizeLabel(size)} · nothing has been unpacked${listing.truncated ? ` · showing first ${shown.toLocaleString()}` : ''}`}</Label>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 32, paddingLeft: 12, paddingRight: 12, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
+      <Label color={t.textSecondary} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{`${total.toLocaleString()} ${total === 1 ? 'entry' : 'entries'} · ${fileSizeLabel(size)} · nothing has been unpacked${listing.truncated ? ` · showing first ${shown.toLocaleString()}` : ''}`}</Label>
+      {action}
     </div>
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, overflowY: 'scroll', overflowX: 'hidden', paddingTop: 4, paddingBottom: 8 }}>
-      {listing.entries.map((entry, index) => <div key={`${index}-${entry.name}`} style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', minHeight: 24, paddingLeft: 12, paddingRight: 12, minWidth: 0 }}>
-        <Label color={entry.directory ? t.textSecondary : t.text} size={12} style={{ flexGrow: 1, minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden' }}>{entry.name}</Label>
-        <Label color={t.textSecondary} size={12} style={{ flexShrink: 0, paddingLeft: 12 }}>{entry.directory ? '' : `${fileSizeLabel(entry.size)}${entry.encrypted ? ' · locked' : ''}`}</Label>
-      </div>)}
+      {listing.entries.map((entry, index) => {
+        const name = <Label color={entry.directory ? t.textSecondary : t.text} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{entry.name}</Label>
+        return <div key={`${index}-${entry.name}`} style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', minHeight: 24, paddingLeft: 12, paddingRight: 12, minWidth: 0 }}>
+          {entry.name.length > 32
+            ? <Tip label={entry.name} rootStyle={{ flexGrow: 1, minWidth: 0, flexShrink: 1 }}><div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}>{name}</div></Tip>
+            : name}
+          <Label color={t.textSecondary} size={12} style={{ flexShrink: 0, paddingLeft: 12 }}>{entry.directory ? entry.encrypted ? 'locked' : '' : `${fileSizeLabel(entry.size)}${entry.encrypted ? ' · locked' : ''}`}</Label>
+        </div>
+      })}
       {shown === 0 && <Label color={t.textSecondary} size={12} style={{ paddingLeft: 12, paddingTop: 8 }}>This archive is empty.</Label>}
     </div>
   </div>

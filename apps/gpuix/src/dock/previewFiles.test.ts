@@ -35,6 +35,10 @@ test('a binary file names its kind and size instead of a bare placeholder', () =
     title: 'Archive file',
     body: '1.5 KB. Koko could not list this archive, and nothing in this file has been unpacked.',
   })
+  expect(binaryFileNote('app.jar', 42).body).toContain('could not list this archive')
+  for (const path of ['src.tar', 'bundle.7z', 'bundle.rar', 'setup.dmg', 'image.iso', 'book.epub']) {
+    expect(binaryFileNote(path, 42).body).toContain('does not preview archives yet')
+  }
   expect(binaryFileNote('book.xlsx', 2 * 1024 * 1024).title).toBe('Office document')
   expect(binaryFileNote('book.xlsx', 2 * 1024 * 1024).body).toContain('2 MB')
   expect(binaryFileNote('blob.bin', 42)).toEqual({ title: 'Binary file', body: 'Open this file in your editor to view it.' })
