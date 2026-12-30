@@ -306,7 +306,8 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
   const k = useCardTokens()
   const [attachError, setAttachError] = useState('')
   const defaults = (q: Spec) => defaultOption(deadline?.deadline ?? null, q)
-  const hasField = (q: Spec) => q.custom && !q.secret
+  // A secret question keeps its written-answer row; the field itself is masked.
+  const hasField = (q: Spec) => q.custom
   /** The row a question opens on: its default, else the first. In single choice that row is also picked, so Return sends it. */
   const arrival = (q: Spec) => Math.max(0, defaults(q))
   // A kept draft reopens where the user left it: their picks and typing, at the first question still open.
@@ -325,9 +326,10 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
   const pause = usePauseController(deadline?.approvalId ?? '', !!deadline && deadlinePhase !== 'held')
   const [custom, setCustom] = useState<Record<string, string>>(() => Object.fromEntries(specs.flatMap((q) => {
     const kept = savedAnswer(q)
-    return kept?.custom ? [[q.id, kept.custom]] : []
+    return kept?.custom && !q.secret ? [[q.id, kept.custom]] : []
   })))
   const [touched, setTouched] = useState<Record<string, boolean>>(() => Object.fromEntries(specs.flatMap((q) => (savedAnswer(q)?.touched ? [[q.id, true]] : []))))
+  const [secretShown, setSecretShown] = useState<Record<string, boolean>>({})
   // A pick the user made themselves (a click or a digit), not the arrival row or an
   // arrow passing over it. Only an explicit pick survives opening the note field, so
   // typing a note on arrival still answers with the note alone, as before.
@@ -515,8 +517,12 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
     </>
   } else hint = <HintText>The agent is waiting for your answer.</HintText>
 
-  const noteBesidePick = !!q && !q.multiple && !!explicit[q.id] && (selected[q.id] ?? []).length > 0
-  const field = q && fieldRow >= 0 && (
+  const noteBesidePick = !!q && !q.multiple && !q.secret && !!explicit[q.id] && (selected[q.id] ?? []).length > 0
+  const field = q && fieldRow >= 0 && (q.secret ? (
+    <FormSecretField key={q.id} fieldKey={q.id} label="Your answer" shown={!!secretShown[q.id]} busy={busy}
+      value={() => custom[q.id] ?? ''} onToggle={() => setSecretShown({ ...secretShown, [q.id]: !secretShown[q.id] })}
+      onChange={(v) => { pause.touch(); setTouched((current) => (current[q.id] ? current : { ...current, [q.id]: true })); setCustom((current) => ({ ...current, [q.id]: v })) }} />
+  ) : (
     <TextArea
       label={noteBesidePick ? 'Add a note' : 'Your answer'} testId="question-answer" bare autoFocus value={custom[q.id] ?? ''} placeholder={noteBesidePick ? 'Add a note' : 'Type your answer'} minRows={1} maxRows={4}
       style={{ fontSize: 13, fontWeight: 400 }} disabled={busy}
@@ -527,7 +533,7 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
         else if (e.key === 'enter' && !e.modifiers?.shift) { e.preventDefault(); keyboardAnswer(); next() }
       }}
     />
-  )
+  ))
   const preview = (layout: 'inline' | 'pane') => q && (
     <PreviewWell key="preview" layout={layout} option={cursor < rows ? q.options[cursor] : undefined} own={cursor === fieldRow} expanded={expanded} onToggle={toggleExpanded} questionKey={questionKey} />
   )
@@ -555,7 +561,7 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
       {!inline && fieldRow >= 0 && (
         <OptionRow
           key="free" quiet={asyncQuestion} enterHint={!asyncQuestion && !(selected[q.id] ?? []).length} n={q.multiple ? undefined : fieldRow + 1} testId="question-row-custom" role={q.multiple ? 'checkbox' : 'radio'}
-          label={plain(draft(q) ? custom[q.id]!.trim() : noteBesidePick ? 'Add a note…' : asyncQuestion ? 'Custom answer' : 'Something else…')} muted
+          label={plain(draft(q) ? (q.secret ? 'Hidden answer' : custom[q.id]!.trim()) : noteBesidePick ? 'Add a note…' : asyncQuestion ? 'Custom answer' : 'Something else…')} muted
           highlighted={!q.multiple && !editing && !(selected[q.id] ?? []).length && !!draft(q)} checked={q.multiple && !!draft(q)}
           cursor={q.multiple && cursor === fieldRow && !editing} focused={ring && cursor === fieldRow && !editing} disabled={busy} dim={busy}
           lead={q.multiple ? <DigitKey n="+" highlighted={editing || !!draft(q)} /> : undefined}

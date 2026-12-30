@@ -6,7 +6,7 @@ export const string = (value: unknown): string => typeof value === "string" ? va
 export const array = (value: unknown): unknown[] => Array.isArray(value) ? value : []
 
 export function isUserInput(approval: Pick<ApprovalRequest, "tool_name">): boolean {
-  return ["AskUserQuestion", "request_user_input", "opencode_question", CURSOR_QUESTION_TOOL, "mcp_elicitation", "ui_select", "ui_confirm", "ui_input", "ui_editor"].includes(approval.tool_name)
+  return ["AskUserQuestion", "request_user_input", "opencode_question", CURSOR_QUESTION_TOOL, "mcp_elicitation", "acp_elicitation", "ui_select", "ui_confirm", "ui_input", "ui_editor"].includes(approval.tool_name)
 }
 
 export interface QuestionOption {
@@ -79,6 +79,9 @@ export function questionResponse(approval: Pick<ApprovalRequest, "tool_name" | "
       && q.options.some((o) => o.label === answers[i]![0])
   }
   if (questions.some((q, i) => !q.multiple && answers[i]!.length > 1 && !optionNote(i))) throw new Error("Choose one answer for this question.")
+  // A standard form elicitation answers through the daemon's normalized
+  // path, which coerces each field back to its native type.
+  if (approval.tool_name === "acp_elicitation") return normalizedResponse(questions, answers)
   if (approval.tool_name === "opencode_question") return { answers }
   if (approval.tool_name === "AskUserQuestion") {
     // The option stays the exact answer; its note rides in `annotations`, as the daemon encodes it.

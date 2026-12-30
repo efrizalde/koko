@@ -26,6 +26,7 @@ mod code_span;
 #[cfg(all(test, unix))]
 mod compact_tests;
 mod content;
+mod elicitation;
 pub(crate) mod diff;
 #[cfg(all(test, unix))]
 mod idle_tests;
@@ -155,6 +156,8 @@ pub(crate) struct ConfigSelection {
 pub(crate) enum Extension {
     /// Shown to the user as a card; the agent gets the answer.
     Ask(Box<dyn ExtensionAsk>),
+    /// Answered at once, with no card (a request Koko declines outright).
+    Reply(Value),
 }
 
 /// An extension request shown to the user. Questions and plans reach the user whatever the permission mode.
@@ -1562,13 +1565,16 @@ impl<F: AcpFlavor> Connection<F> {
         let on_extension = {
             let (flavor, shared) = (flavor.clone(), shared.clone());
             async move |req: UntypedMessage, responder: Responder<Value>, cx: ConnectionTo<Agent>| {
-                let Some(extension) = flavor.extension_request(&req.method, &req.params) else {
+                let Some(extension) = flavor.extension_request(&req.method, &req.params).or_else(|| elicitation::parse(&req.method, &req.params)) else {
                     // Still answered method-not-found below; the capture only
                     // keeps the evidence of what was asked.
                     unrecognized::capture_extension(F::KIND.as_str(), &req.method, &req.params);
                     return Ok(Handled::No { message: (req, responder), retry: false });
                 };
                 match extension {
+                    Extension::Reply(reply) => {
+                        let _ = responder.respond(reply);
+                    }
                     Extension::Ask(ask) => {
                         let rx = shared.ask(ask.kind(), |request_id| ask.card(request_id)).await;
                         let shared = shared.clone();

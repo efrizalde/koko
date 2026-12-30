@@ -8,7 +8,8 @@ fn negotiated(answer: Value) -> Wire {
     assert_eq!(params["protocolVersion"], 2, "V2 is offered");
     assert_eq!(params["info"]["name"], "koko", "in V2's shape");
     assert_eq!(params["clientInfo"]["name"], "koko", "and V1's");
-    assert_eq!(params["clientCapabilities"], json!({}));
+    assert_eq!(params["clientCapabilities"], json!({ "elicitation": { "form": {} } }), "form elicitation is advertised");
+    assert_eq!(params["capabilities"]["elicitation"], json!({ "form": {} }), "in V2's shape too");
     wire.incoming(json!({ "jsonrpc": "2.0", "id": 0, "result": answer }));
     wire
 }

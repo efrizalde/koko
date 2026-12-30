@@ -2772,6 +2772,7 @@ pub fn is_user_input_tool(tool_name: &str) -> bool {
             | "opencode_question"
             | crate::CURSOR_QUESTION_TOOL
             | "mcp_elicitation"
+            | crate::ACP_ELICITATION_TOOL
             | "ui_select"
             | "ui_confirm"
             | "ui_input"
@@ -2924,14 +2925,51 @@ impl ApprovalRequest {
                     return Err(invalid());
                 }
             }
-            "mcp_elicitation" => {
+            "mcp_elicitation" | crate::ACP_ELICITATION_TOOL => {
                 if response.get("action").and_then(Value::as_str) != Some("accept") {
                     return Err(invalid());
                 }
                 if self.input.get("mode").and_then(Value::as_str) != Some("url") {
                     let content = response.get("content").filter(|v| v.is_object()).ok_or_else(invalid)?;
                     let schema = self.input.get("requestedSchema").or_else(|| self.input.get("requested_schema")).ok_or_else(invalid)?;
-                    validate_form_value(schema, content)?;
+                    // A folded companion answer stands for its choice field:
+                    // with custom text present, the field may carry that text
+                    // (or the other sentinel) instead of a listed choice, and
+                    // the companion alone satisfies a required choice.
+                    let mut schema = schema.clone();
+                    if self.tool_name == crate::ACP_ELICITATION_TOOL {
+                        let companions: Vec<(String, String)> = schema
+                            .get("properties")
+                            .and_then(Value::as_object)
+                            .map(|properties| {
+                                properties
+                                    .keys()
+                                    .filter_map(|key| {
+                                        ["_custom_text", "_other_text", "_custom", "_other"]
+                                            .iter()
+                                            .find_map(|suffix| key.strip_suffix(suffix))
+                                            .filter(|base| properties.contains_key(*base))
+                                            .map(|base| (base.to_owned(), key.clone()))
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        for (base, companion) in companions {
+                            let answered = content.get(&companion).and_then(Value::as_str).is_some_and(|text| !text.trim().is_empty());
+                            if !answered {
+                                continue;
+                            }
+                            if let Some(spec) = schema.get_mut("properties").and_then(Value::as_object_mut).and_then(|properties| properties.get_mut(&base)).and_then(Value::as_object_mut) {
+                                spec.remove("enum");
+                                spec.remove("oneOf");
+                                spec.remove("anyOf");
+                            }
+                            if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+                                required.retain(|key| key.as_str() != Some(base.as_str()));
+                            }
+                        }
+                    }
+                    validate_form_value(&schema, content)?;
                 }
             }
             SECRET_REQUEST_TOOL => {
@@ -3064,13 +3102,24 @@ impl ApprovalRequest {
             PROMPT_REQUEST_TOOL if response.get("secret").is_some() => {
                 ApprovalDecision::Submit { response: serde_json::json!({ "secret": REDACTED_SECRET }) }
             }
-            "mcp_elicitation" => {
+            "mcp_elicitation" | crate::ACP_ELICITATION_TOOL => {
                 let mut response = response.clone();
                 let schema = self.input.get("requestedSchema").or_else(|| self.input.get("requested_schema"));
                 match schema {
                     Some(schema) => {
                         if let Some(content) = response.get_mut("content").and_then(Value::as_object_mut) {
                             redact_form_content(schema, content);
+                            // A folded companion carries its choice field's
+                            // custom text, so it shares that field's secrecy.
+                            let secrets = secret_elicitation_fields(schema);
+                            for (key, value) in content.iter_mut() {
+                                let base = ["_custom_text", "_other_text", "_custom", "_other"]
+                                    .iter()
+                                    .find_map(|suffix| key.strip_suffix(suffix));
+                                if base.is_some_and(|base| secrets.iter().any(|secret| secret == base)) {
+                                    *value = Value::String(REDACTED_SECRET.into());
+                                }
+                            }
                         }
                         // A normalized-answers copy never reaches storage (the daemon
                         // turns it into the form response first), but redact it too so
