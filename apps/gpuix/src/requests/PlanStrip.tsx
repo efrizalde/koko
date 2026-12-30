@@ -18,7 +18,7 @@ import { StatusGlyph } from '../tasks/Glyphs.tsx'
 import { T } from '../transcript/glyphs.ts'
 import { useApp } from '../state.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
-import { planStripKey, planStripLine } from './planStripSpoken.ts'
+import { planAllDoneLine, planStripKey, planStripLine } from './planStripSpoken.ts'
 import { usePlanStripSpoken } from './usePlanStripSpoken.ts'
 
 /** A one-line step. The list shows seven and a half before it scrolls, so a cut row says it goes on. */
@@ -37,7 +37,7 @@ export const PlanStrip = memo(function PlanStrip({ threadId, turnId, steps }: { 
   const machineId = useApp((s) => s.selectedMachineId)
   const spoken = usePlanStripSpoken(planStripKey(threadId, turnId, machineId ?? undefined), planStripLine(steps))
   const toggle = (viaKeyboard: boolean) => { chosen.set(threadId, !open); setKeyboard(viaKeyboard); setOpen(!open) }
-  const line = open ? 'Tasks' : current ? planStepLabel(current) : `All ${total} tasks done`
+  const line = open ? 'Tasks' : current ? planStepLabel(current) : planAllDoneLine(total)
   const list = <PlanList steps={steps} current={current} />
   return (
     <div testId="plan-strip" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, position: 'relative' }}>

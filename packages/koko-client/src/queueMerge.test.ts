@@ -49,6 +49,13 @@ test("an attachment an edit would move asks first, naming the confirmed order", 
   expect(mergeConfirmation([item("a", [text("first")]), item("b", [image("shot.png")])], "b")).toEqual({
     order: ["Text: first", "Image: shot.png"],
   });
+  // Attachments with no text before them, then text in the later message:
+  // an edit joins the text first, so the attachments would move behind it.
+  expect(mergeConfirmation([item("a", [image("shot.png")]), item("b", [text("second")])], "b")).toEqual({
+    order: ["Image: shot.png", "Text: second"],
+  });
+  // No text on either side: nothing for an edit to reorder.
+  expect(mergeConfirmation([item("a", [image("a.png")]), item("b", [image("b.png")])], "b")).toBeNull();
 });
 
 test("a shortened merge label never splits a character at the cut", () => {

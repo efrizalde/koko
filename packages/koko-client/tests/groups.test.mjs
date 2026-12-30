@@ -7,6 +7,7 @@ import {
   editedFilesTitle,
   groupFilesByRepo,
   includedMembers,
+  instructionsCreatedText,
   instructionsOfferBody,
   instructionsPreview,
   isGroupProject,
@@ -135,7 +136,7 @@ test("pull request button, caption and toast name every repository", () => {
   assert.equal(prButtonLabel(2), "Create 2 pull requests");
   assert.equal(prButtonLabel(1), "Create pull request");
   assert.equal(prCaption(["api", "web"], ["infra"]), "One in each changed repository (api and web), each linking to the other. infra has no changes.");
-  assert.equal(prCaption(["api"], [], ["web"]), "One in api. web has no Git remote, so it’s skipped.");
+  assert.equal(prCaption(["api"], [], ["web"]), "One in api. web has no supported Git remote, so it’s skipped.");
   assert.equal(prResultToast(2, []), "2 pull requests opened");
   assert.equal(prResultToast(1, [{ path: "web", reason: "No GitHub remote" }]), "Opened 1 of 2 pull requests. web: No GitHub remote");
 });
@@ -143,6 +144,8 @@ test("pull request button, caption and toast name every repository", () => {
 test("instruction offer copy changes when the group folder is a repository", () => {
   assert.match(instructionsOfferBody("acme", ["api", "web", "infra"], ["AGENTS.md", "CLAUDE.md"], false), /Koko can create both, listing api, web and infra/);
   assert.match(instructionsOfferBody("acme", ["api", "web"], ["AGENTS.md", "CLAUDE.md"], true), /^acme is a git repository too, so the two files/);
+  assert.equal(instructionsCreatedText(["AGENTS.md"], "acme"), "Created AGENTS.md in acme. New chats use it.");
+  assert.equal(instructionsCreatedText(["AGENTS.md", "CLAUDE.md"], "acme"), "Created AGENTS.md and CLAUDE.md in acme. New chats use them.");
 });
 
 test("an outside change after a turn becomes a row of that turn, live and from a snapshot", () => {

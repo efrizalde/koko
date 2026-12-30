@@ -194,6 +194,7 @@ export function updateAllConfirmation(machines: readonly MachineCard[]): { title
     const current = m.version || m.update?.current_version || ''
     const latest = m.update?.latest_version || m.update?.target_version || ''
     if (m.status === 'offline') return `${m.name} is offline, so its version is not verified.`
+    if (m.status === 'paused') return `${m.name} is paused, so its version is not verified.`
     if (m.update?.busy_thread) return `${m.name} is busy with “${m.update.busy_thread}” and waits for it to finish.`
     if (m.update?.status === 'waiting') return `${m.name} is busy and waits for running work to finish.`
     if (current && latest && isNewer(latest, current)) return `${m.name} updates from ${current} to ${latest}.`

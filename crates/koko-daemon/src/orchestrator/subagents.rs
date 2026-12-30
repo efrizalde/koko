@@ -104,6 +104,7 @@ struct Child {
     /// `turn_started` is in the child's log. It waits for the prompt when the
     /// provider reports it after the subagent itself (Codex).
     turn_started: bool,
+    awaiting_prompt: bool,
     started: Instant,
     /// Provider message id -> our message id.
     messages: HashMap<String, MessageId>,
@@ -279,7 +280,15 @@ impl Orchestrator {
         if let Some(child_id) = router.keys.get(&(root, key.to_string())).copied()
             && let Some(child) = router.children.get_mut(&child_id)
         {
-            if !child.turn_started
+            // Output can beat the launch prompt. Preserve it once in the open
+            // turn, even when we already used the title to start the log.
+            if child.turn_open && child.awaiting_prompt {
+                let event = EventPayload::MessageSteered { message_id: Uuid::now_v7(), message: UserMessage::text(prompt) };
+                match self.emit(child_id, Some(child.turn_id), event) {
+                    Ok(_) => child.awaiting_prompt = false,
+                    Err(error) => tracing::warn!(%child_id, %error, "could not record the subagent prompt"),
+                }
+            } else if !child.turn_started
                 && child.turn_open
                 && let Err(error) = self.subagent_start_turn(child_id, child, prompt)
             {
@@ -319,9 +328,10 @@ impl Orchestrator {
             return Ok(());
         }
         let root = child.root;
-        let prompt = child.keys.iter().find_map(|key| router.prompts.remove(&(root, key.clone()))).unwrap_or_else(|| child.title.clone());
+        let prompt = child.keys.iter().find_map(|key| router.prompts.remove(&(root, key.clone())));
         if let Some(child) = router.children.get_mut(&child_id) {
-            self.subagent_start_turn(child_id, child, prompt)?;
+            child.awaiting_prompt = prompt.is_none();
+            self.subagent_start_turn(child_id, child, prompt.unwrap_or_else(|| child.title.clone()))?;
         }
         Ok(())
     }
@@ -430,6 +440,7 @@ impl Orchestrator {
                     turn_id: Uuid::now_v7(),
                     turn_open: created || task.status.is_active(),
                     turn_started: false,
+                    awaiting_prompt: false,
                     started: Instant::now(),
                     messages: HashMap::new(),
                     active_message: None,
@@ -479,6 +490,9 @@ impl Orchestrator {
         }
         if !task.title.trim().is_empty() && child_thread.title != clip_title(&task.title, 160) {
             child_thread.title = clip_title(&task.title, 160);
+            if let Some(child) = router.children.get_mut(&child_thread.id) {
+                child.title.clone_from(&child_thread.title);
+            }
             changed = true;
         }
         if task.model.is_some() && child_thread.model != task.model {

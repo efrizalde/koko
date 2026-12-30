@@ -98,6 +98,22 @@ export function cutAtWord(text: string, cap: number): string {
 }
 
 /**
+ * The collapsed form of a long message, or null when it fits as it is.
+ * A message is long when it runs past `cap` graphemes or past `maxLines`
+ * lines, whichever cut hides less, so a short many-line message keeps its
+ * first lines instead of gaining an ellipsis after its whole text.
+ */
+export function collapsedText(text: string, cap: number, maxLines: number): string | null {
+  const body = text.replace(/\n+$/, "");
+  const byChars = cutAtWord(body, cap);
+  const lines = body.split("\n");
+  const byLines = lines.length > maxLines ? `${lines.slice(0, maxLines).join("\n").trimEnd()}…` : null;
+  if (byChars === body) return byLines;
+  if (byLines === null) return byChars;
+  return byLines.length < byChars.length ? byLines : byChars;
+}
+
+/**
  * Markdown to one paragraph of plain text, with simple rules: fenced code
  * dropped (a reply that is only code reads "Code"), heading, quote, list and
  * emphasis marks removed, links keep their label, inline code keeps its

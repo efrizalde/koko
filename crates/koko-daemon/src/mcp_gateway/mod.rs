@@ -580,7 +580,7 @@ impl McpGateway {
                 bail!("The {server_name} server no longer offers the {tool} tool.");
             }
             let _in_flight = InFlight::new(&running);
-            match tokio::time::timeout(CALL_TIMEOUT, running.connection.call_tool(tool, arguments)).await {
+            match tokio::time::timeout(CALL_TIMEOUT, running.connection.call_tool(tool, arguments, &thread.cwd)).await {
                 Ok(Ok(result)) => Ok(result),
                 Ok(Err(error)) => {
                     if running.connection.alive() {

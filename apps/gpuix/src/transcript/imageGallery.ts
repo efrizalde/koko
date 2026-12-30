@@ -2,7 +2,7 @@
 // strip of bounded tiles instead of stacked full-width blocks; a lone image keeps its current presentation. Text,
 // code and anything else between images breaks a run, and so does a video reference (it keeps its own card).
 // Pure helpers only — the strip itself is `ImageGallery.tsx`.
-import { videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
+import { audioReference, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 
 /** A gallery tile: fixed, so a strip never shifts layout while its images load. Four fit the 736 px column. */
 export const GALLERY_TILE = { width: 168, height: 126, gap: 8, perRow: 4 } as const
@@ -19,7 +19,7 @@ export function galleryEstimate(count: number): number {
 }
 
 /** Whether a reply image source may join a strip: a video reference keeps its own card and breaks runs. */
-export const galleryEligible = (source: string): boolean => !videoReference(source)
+export const galleryEligible = (source: string): boolean => !videoReference(source) && !audioReference(source)
 
 /** The length of the run of eligible images starting at `index` (0 when the item there is not one). */
 export function imageRunLength<T>(items: readonly T[], index: number, isImage: (item: T) => boolean): number {

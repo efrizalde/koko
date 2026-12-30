@@ -103,6 +103,11 @@ test("token counts are omitted rather than shown as zero", () => {
   assert.equal(formatTokenCount(850), "850 tokens");
   assert.equal(formatTokenCount(18_200), "18.2k tokens");
   assert.equal(formatTokenCount(146_000), "146k tokens");
+  assert.equal(formatTokenCount(99_949), "99.9k tokens");
+  assert.equal(formatTokenCount(99_950), "100k tokens");
+  assert.equal(formatTokenCount(999_499), "999k tokens");
+  assert.equal(formatTokenCount(999_500), "1.0M tokens");
+  assert.equal(formatTokenCount(999_999), "1.0M tokens");
   assert.equal(subagentTokenCount(child("a", "running", { stats: { token_count: 900 } })), 900);
   assert.equal(subagentTokenCount(child("a", "running", { usage: { input_tokens: 10, output_tokens: 5 } })), 15);
   assert.equal(subagentTokenCount(child("a", "running")), null);

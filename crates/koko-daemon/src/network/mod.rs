@@ -497,6 +497,7 @@ impl Network {
             features::PALS_TRANSFER_V1.to_string(),
             features::PALS_TRANSFER_HEARTBEAT_V1.to_string(),
             features::SCHEDULES_LIST_V1.to_string(),
+            features::SCHEDULES_PAUSE_DELETE_V1.to_string(),
         ];
         list.extend(self.lock(&self.dynamic_features).iter().map(|feature| feature.to_string()));
         #[cfg(test)]

@@ -84,7 +84,7 @@ export function tokens(n: number): string {
 }
 
 export function usd(n: number): string {
-  return n < 0.01 ? "<$0.01" : `$${n.toFixed(2)}`
+  return n > 0 && n < 0.01 ? "<$0.01" : `$${n.toFixed(2)}`
 }
 
 export function plural(n: number, one: string, many = `${one}s`): string {

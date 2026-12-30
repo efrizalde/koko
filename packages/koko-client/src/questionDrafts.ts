@@ -86,7 +86,12 @@ export function expiredRestoreLines(drafts: QuestionDrafts, expiredKeys: readonl
 /** Merge restored lines into composer text: lines already present are skipped, the rest
  *  append after the existing draft. The existing text is never rewritten. */
 export function mergeRestoreText(existing: string, lines: readonly string[]): string {
-  const fresh = lines.filter((line) => line && !existing.includes(line))
+  const seen = new Set<string>()
+  const fresh = lines.filter((line) => {
+    if (!line || existing.includes(line) || seen.has(line)) return false
+    seen.add(line)
+    return true
+  })
   if (!fresh.length) return existing
   const joined = fresh.join("\n\n")
   return existing.trim() ? `${existing.replace(/\s+$/, "")}\n\n${joined}` : joined

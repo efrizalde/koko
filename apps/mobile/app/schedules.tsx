@@ -89,8 +89,10 @@ const openEditor = (schedule: ListedSchedule) =>
 function actions(schedule: ListedSchedule, row: ScheduleRowModel): MenuItem[] {
   const items: MenuItem[] = [
     {
-      title: schedule.unavailable ? "View" : waitingProposal(schedule) ? "Review proposal" : "Edit",
-      icon: waitingProposal(schedule) && !schedule.unavailable ? "calendar" : "pencil",
+      // A waiting proposal opens its review card even from the last known copy (#770),
+      // so the menu names that, not a plain view or edit.
+      title: waitingProposal(schedule) ? "Review proposal" : schedule.unavailable ? "View" : "Edit",
+      icon: waitingProposal(schedule) ? "calendar" : "pencil",
       onPress: () => openEditor(schedule),
     },
   ];

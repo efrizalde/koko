@@ -5,6 +5,7 @@ import { connectorLoginOutput } from "../../../../packages/koko-client/src/conne
 import { serializeTerminalExplain } from "../../../../packages/koko-client/src/quoteText";
 import { findSecret } from "../../../../packages/koko-client/src/secretCatcher";
 import { seedComposerText } from "../state/draft";
+import { count } from "../state/format";
 import { showToast } from "../ui/Toast";
 import { Alert } from "../ui/Alert";
 import { WebView } from "react-native-webview";
@@ -247,7 +248,7 @@ export function Terminal({ threadId, initialTerminalId, connectorLogin = false, 
     if (!ask) { showToast("Nothing to explain yet"); return; }
     seedComposerText(threadId, ask.text);
     showToast(ask.omittedChars > 0
-      ? `Explain added to the draft, truncated, ${ask.omittedChars} characters omitted`
+      ? `Explain added to the draft, truncated, ${count(ask.omittedChars, "character")} omitted`
       : "Explain added to the draft, review and send when ready");
     if (!embedded) router.dismissTo({ pathname: "/thread/[id]", params: { id: threadId } });
   }

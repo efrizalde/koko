@@ -133,7 +133,7 @@ export function serializeQuote(quote: Quote): string {
       `Working directory: ${term.cwd}`,
       ...(term.command ? [`Last recorded command in that terminal: ${term.command}`] : []),
       ...(term.exitCode != null ? [`Exit code: ${term.exitCode}`] : []),
-      ...(term.omittedChars > 0 ? [`Selection truncated: ${term.omittedChars} characters omitted.`] : []),
+      ...(term.omittedChars > 0 ? [`Selection truncated: ${term.omittedChars} character${term.omittedChars === 1 ? '' : 's'} omitted.`] : []),
     ]
     const parts = ['Terminal output I selected:', ...context, '', ...quote.text.split('\n').map((line) => `> ${line}`)]
     if (quote.comment.trim()) parts.push('', quote.comment.trim())

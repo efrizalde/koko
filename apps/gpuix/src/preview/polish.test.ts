@@ -76,7 +76,7 @@ describe('page title and audible state', () => {
 
   test('the observer reports once per change and again when reinstalled', async () => {
     const posted: unknown[] = [], listeners = new Map<string, () => void>()
-    const media = { paused: false, ended: false, muted: false, volume: 0.5 }
+    const media = { paused: false, ended: false, muted: false, volume: 0.5, playbackRate: 1 }
     const g = globalThis as Record<string, unknown>
     const saved = { window: g.window, document: g.document, MutationObserver: g.MutationObserver }
     g.window = { webkit: { messageHandlers: { kokoFrame: { postMessage: (data: unknown) => posted.push(data) } } } }
@@ -103,6 +103,47 @@ describe('page title and audible state', () => {
       listeners.get('volumechange')!()
       await new Promise(resolve => setTimeout(resolve, 150))
       expect(posted.length).toBe(2)
+      // Playing at rate zero makes no sound; restoring the rate does.
+      media.muted = false; media.playbackRate = 0
+      listeners.get('ratechange')!()
+      await new Promise(resolve => setTimeout(resolve, 150))
+      expect(posted.length).toBe(2)
+      media.playbackRate = 1
+      listeners.get('ratechange')!()
+      await new Promise(resolve => setTimeout(resolve, 150))
+      expect(posted[2]).toEqual({ kind: 'page-state', title: 'Player', audible: true })
+    } finally {
+      Object.assign(g, saved)
+    }
+  })
+
+  test('media inside an open shadow root counts, and nested removal reports', async () => {
+    const posted: unknown[] = []
+    const media = { paused: false, ended: false, muted: false, volume: 0.5, playbackRate: 1 }
+    const host = { tagName: 'X-PLAYER', shadowRoot: { querySelectorAll: () => [media] } }
+    let mutate: ((records: unknown[]) => void) | undefined, inPage = true
+    const g = globalThis as Record<string, unknown>
+    const saved = { window: g.window, document: g.document, MutationObserver: g.MutationObserver }
+    g.window = { webkit: { messageHandlers: { kokoFrame: { postMessage: (data: unknown) => posted.push(data) } } } }
+    g.document = {
+      title: 'Player',
+      documentElement: {},
+      querySelectorAll: (selector: string) => selector === '*' ? (inPage ? [host] : []) : [],
+      addEventListener: () => {},
+    }
+    g.MutationObserver = class { constructor(fn: (records: unknown[]) => void) { mutate = fn } observe() {} }
+    try {
+      installPageStateObserver()
+      expect(posted).toEqual([{ kind: 'page-state', title: 'Player', audible: true }])
+      // The host leaves nested inside a container: no media event fires,
+      // so the mutation alone must report the page silent.
+      inPage = false
+      mutate!([{ target: { tagName: 'DIV' }, addedNodes: [], removedNodes: [{ tagName: 'DIV', querySelector: () => null, querySelectorAll: () => [], shadowRoot: undefined }] }])
+      await new Promise(resolve => setTimeout(resolve, 150))
+      expect(posted.length).toBe(1)
+      mutate!([{ target: { tagName: 'DIV' }, addedNodes: [], removedNodes: [{ tagName: 'DIV', querySelector: () => null, querySelectorAll: () => [host] }] }])
+      await new Promise(resolve => setTimeout(resolve, 150))
+      expect(posted[1]).toEqual({ kind: 'page-state', title: 'Player', audible: false })
     } finally {
       Object.assign(g, saved)
     }

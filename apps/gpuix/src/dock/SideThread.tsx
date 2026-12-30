@@ -11,6 +11,8 @@ import { discardSideChat, isUnusedSideChat, registerSideChatClose } from './side
 import { getNav } from '../nav/store.ts'
 import { archiveThread } from '../nav/actions.ts'
 import { openThreadInMain } from '../nav/history.ts'
+import { clearAutomaticUnread, clearThreadUnread } from '../nav/manualUnread.ts'
+import { useNav } from '../nav/store.ts'
 import { toast } from '../shell/toasts.tsx'
 import { getGroup, groupsOfThread, useFocusedPane, useGroup } from '../split/store.ts'
 import { callThread, closePaneState, createPane, getPane, PaneProvider, selectPaneThread, useApp, useThreadLive } from '../state.ts'
@@ -144,6 +146,15 @@ function SideConversation({ ownerId, targetId, host, pane, machine }: { ownerId:
   const group = useGroup(host)
   const snapshot = useApp(s => s.open)
   const side = snapshot.thread
+  const visible = snapshot.loaded && side?.id === targetId
+  const unread = useNav(s => s.automaticUnread[targetId])
+  useEffect(() => {
+    if (visible) clearThreadUnread(targetId)
+  }, [visible, targetId])
+  // A reply can finish while the main chat still has focus.
+  useEffect(() => {
+    if (visible && unread) clearAutomaticUnread(targetId)
+  }, [visible, unread, targetId])
   useEffect(() => {
     if (side?.id === targetId) return registerSideConversation(pane)
   }, [pane, side?.id, targetId])
