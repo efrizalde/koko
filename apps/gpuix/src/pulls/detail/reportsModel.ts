@@ -12,3 +12,14 @@ const trim = (value: number) => value >= 100 ? String(Math.round(value)) : value
 
 /** What opening a report file shows: Markdown rendered, HTML as source. */
 export const reportKindWord = (kind: string) => kind === 'html' ? 'HTML source' : 'Markdown'
+
+/** Screen reader name for an artifact row: name, size, or expired. */
+export function reportArtifactLabel(name: string, sizeBytes: number, expired: boolean): string {
+  if (expired) return `${name} report, Expired`
+  const size = reportSize(sizeBytes)
+  return size ? `${name} report, ${size}` : `${name} report`
+}
+
+/** Screen reader name for a report file row: path, kind, or too large. */
+export const reportFileLabel = (path: string, kind: string, tooLarge: boolean) =>
+  `${path}, ${tooLarge ? 'Too large' : reportKindWord(kind)}`

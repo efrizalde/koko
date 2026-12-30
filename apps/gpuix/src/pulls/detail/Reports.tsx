@@ -6,7 +6,10 @@ import type { ReportArtifact, ReportFile } from '../../../../../packages/koko-cl
 import { errorMessage } from '../../../../../packages/koko-client/src/problem.ts'
 import { Icon } from '../../icons.tsx'
 import { N } from '../../nav/glyphs.ts'
+import { Button } from '../../kit/Button.tsx'
+import { highlightRing } from '../../kit/highlightRing.ts'
 import { Spinner } from '../../kit/Spinner.tsx'
+import { Tip } from '../../nav/overlay.tsx'
 import { FONT_MONO } from '../../theme.ts'
 import { cachedMarkdownTheme as markdownTheme } from '../../transcript/kit.tsx'
 import { Label, useTheme } from '../../ui.tsx'
@@ -14,7 +17,7 @@ import { column, row } from '../../usage/controls.tsx'
 import { prCall, usePullMachine } from '../client.ts'
 import { openUrl } from '../PrStates.tsx'
 import { GithubMarkdown } from '../markdown/GithubMarkdown.tsx'
-import { reportKindWord, reportSize } from './reportsModel.ts'
+import { reportArtifactLabel, reportFileLabel, reportKindWord, reportSize } from './reportsModel.ts'
 
 export function Reports({ projectId, repo, headSha }: { projectId: string; repo?: string; headSha: string }) {
   const t = useTheme()
@@ -24,7 +27,7 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
   const [files, setFiles] = useState<Record<number, ReportFile[]>>({})
   const [openPath, setOpenPath] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<number | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ id: number; message: string } | null>(null)
   const theme = useMemo(() => { const base = markdownTheme(t); return { ...base, markdown: { ...base.markdown, codeWrap: true } } }, [t])
 
   useEffect(() => {
@@ -42,18 +45,22 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
 
   if (!artifacts?.length) return null
 
+  const load = (artifact: ReportArtifact) => {
+    if (busyId != null) return
+    setError(null)
+    setBusyId(artifact.id)
+    prCall(projectId, 'github.actions.artifacts', { project_id: projectId, ...(repo ? { repo } : {}), head_sha: headSha, artifact_id: artifact.id }, machine)
+      .then(result => setFiles(current => ({ ...current, [artifact.id]: result.files ?? [] })))
+      .catch(cause => setError({ id: artifact.id, message: errorMessage(cause) }))
+      .finally(() => setBusyId(null))
+  }
+
   const toggle = (artifact: ReportArtifact) => {
     if (openId === artifact.id) { setOpenId(null); setOpenPath(null); return }
     if (artifact.expired || busyId != null) return
     setOpenId(artifact.id)
     setOpenPath(null)
-    setError(null)
-    if (files[artifact.id]) return
-    setBusyId(artifact.id)
-    prCall(projectId, 'github.actions.artifacts', { project_id: projectId, ...(repo ? { repo } : {}), head_sha: headSha, artifact_id: artifact.id }, machine)
-      .then(result => setFiles(current => ({ ...current, [artifact.id]: result.files ?? [] })))
-      .catch(cause => setError(errorMessage(cause)))
-      .finally(() => setBusyId(null))
+    if (!files[artifact.id]) load(artifact)
   }
 
   const press = (act: () => void) => (e: { key?: string; preventDefault?: () => void }) => {
@@ -66,26 +73,43 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
       {artifacts.map(artifact => {
         const open = openId === artifact.id
         const shown = files[artifact.id]
+        // While one artifact reads, other rows are marked disabled instead of taking a dead click.
+        const blocked = busyId != null && busyId !== artifact.id
+        const rowError = error?.id === artifact.id ? error.message : null
         return <div key={artifact.id} style={column}>
-          <div testId={`pr-report-${artifact.id}`} {...(artifact.expired ? {} : { role: 'button' as const, tabIndex: 0, 'aria-expanded': open, 'aria-label': `${artifact.name} report`, onKeyDown: press(() => toggle(artifact)) })}
+          <div testId={`pr-report-${artifact.id}`} aria-label={reportArtifactLabel(artifact.name, artifact.size_bytes, artifact.expired)} aria-busy={busyId === artifact.id || undefined}
+            {...(artifact.expired ? {} : { role: 'button' as const, tabIndex: blocked ? -1 : 0, 'aria-expanded': open, 'aria-disabled': blocked || undefined, onKeyDown: press(() => toggle(artifact)) })}
             onClick={() => toggle(artifact)}
-            style={{ ...row, gap: 8, minHeight: 36, paddingLeft: 6, paddingRight: 6, marginLeft: -6, marginRight: -6, borderRadius: 7, cursor: artifact.expired ? 'default' : 'pointer', hover: artifact.expired ? undefined : { backgroundColor: t.hover } }}>
-            <Icon source={open ? N.chevronDown : N.chevronRight} size={12} color={t.textTertiary} />
-            <Label color={artifact.expired ? t.textTertiary : t.text} size={13.5} lineHeight={18} truncate style={{ flexGrow: 1, minWidth: 0 }}>{artifact.name}</Label>
+            style={{ ...row, gap: 8, minHeight: 36, paddingLeft: 6, paddingRight: 6, marginLeft: -6, marginRight: -6, borderRadius: 7, opacity: blocked ? 0.55 : 1, cursor: artifact.expired || blocked ? 'default' : 'pointer', ...(artifact.expired || blocked ? {} : { hover: { backgroundColor: t.hover }, focusVisible: { boxShadow: highlightRing(t) } }) }}>
+            {artifact.expired
+              ? <div style={{ width: 12, height: 12, flexShrink: 0 }} />
+              : <Icon source={open ? N.chevronDown : N.chevronRight} size={12} color={t.textTertiary} />}
+            <Tip label={artifact.name} rootStyle={{ flexGrow: 1, minWidth: 0 }}>
+              <div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}>
+                <Label color={artifact.expired ? t.textTertiary : t.text} size={13.5} lineHeight={18} truncate style={{ flexGrow: 1, minWidth: 0 }}>{artifact.name}</Label>
+              </div>
+            </Tip>
             {busyId === artifact.id && <Spinner size={12} />}
             <Label color={t.textTertiary} size={12} lineHeight={16} style={{ flexShrink: 0 }}>{artifact.expired ? 'Expired' : reportSize(artifact.size_bytes)}</Label>
           </div>
           {open && <div style={{ ...column, paddingLeft: 20, paddingBottom: 10 }}>
-            {error && <Label color={t.red} size={13} lineHeight={18}>{error}</Label>}
-            {shown && shown.length === 0 && !error && <Label color={t.textSecondary} size={13} lineHeight={18}>No Markdown or HTML reports in this artifact.</Label>}
+            {rowError && <div style={{ ...row, gap: 8, alignItems: 'center' }}>
+              <Label color={t.red} size={13} lineHeight={18} style={{ flexGrow: 1, minWidth: 0 }}>{rowError}</Label>
+              <Button variant="ghost" size="sm" testId="pr-report-retry" busy={busyId === artifact.id} onClick={() => load(artifact)}>Retry</Button>
+            </div>}
+            {shown && shown.length === 0 && !rowError && <Label color={t.textSecondary} size={13} lineHeight={18}>No Markdown or HTML reports in this artifact.</Label>}
             {shown?.map(file => {
               const fileOpen = openPath === file.path
               return <div key={file.path} style={column}>
-                <div testId="pr-report-file" role="button" tabIndex={0} aria-expanded={fileOpen} aria-label={`${file.path}, ${reportKindWord(file.kind)}`}
+                <div testId="pr-report-file" role="button" tabIndex={0} aria-expanded={fileOpen} aria-label={reportFileLabel(file.path, file.kind, file.too_large)}
                   onClick={() => setOpenPath(fileOpen ? null : file.path)} onKeyDown={press(() => setOpenPath(fileOpen ? null : file.path))}
-                  style={{ ...row, gap: 8, minHeight: 32, paddingLeft: 6, paddingRight: 6, marginLeft: -6, marginRight: -6, borderRadius: 7, cursor: 'pointer', hover: { backgroundColor: t.hover } }}>
+                  style={{ ...row, gap: 8, minHeight: 32, paddingLeft: 6, paddingRight: 6, marginLeft: -6, marginRight: -6, borderRadius: 7, cursor: 'pointer', hover: { backgroundColor: t.hover }, focusVisible: { boxShadow: highlightRing(t) } }}>
                   <Icon source={fileOpen ? N.chevronDown : N.chevronRight} size={12} color={t.textTertiary} />
-                  <Label color={t.text} size={13} lineHeight={18} truncate style={{ flexGrow: 1, minWidth: 0 }}>{file.path}</Label>
+                  <Tip label={file.path} rootStyle={{ flexGrow: 1, minWidth: 0 }}>
+                    <div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}>
+                      <Label color={t.text} size={13} lineHeight={18} truncate style={{ flexGrow: 1, minWidth: 0 }}>{file.path}</Label>
+                    </div>
+                  </Tip>
                   <Label color={t.textTertiary} size={12} lineHeight={16} style={{ flexShrink: 0 }}>{file.too_large ? 'Too large' : reportKindWord(file.kind)}</Label>
                 </div>
                 {fileOpen && (file.too_large
