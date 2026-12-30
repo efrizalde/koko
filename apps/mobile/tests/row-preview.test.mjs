@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   ROW_PREVIEW_CHARS,
   ROW_PREVIEW_SPOKEN_CHARS,
+  collapsedText,
   cutAtWord,
   latestReplyText,
   linkedPrNumbers,
@@ -80,6 +81,18 @@ test("a preview that fits the grapheme cap stays whole, emoji included", () => {
   assert.equal(cutAtWord(emoji, ROW_PREVIEW_SPOKEN_CHARS), emoji);
   const words = `${"🎉".repeat(46)} done now`;
   assert.equal(cutAtWord(words, ROW_PREVIEW_SPOKEN_CHARS), words);
+});
+
+test("a collapsed message cuts on a grapheme boundary, never inside an emoji", () => {
+  const text = `${"x".repeat(319)}🎉${"y".repeat(50)}`;
+  assert.equal(collapsedText(text, 320, 10), `${"x".repeat(319)}🎉…`);
+  assert.equal(collapsedText("short", 320, 10), null);
+});
+
+test("a short many-line message keeps its first lines, not its whole text plus an ellipsis", () => {
+  const lines = Array.from({ length: 14 }, (_, i) => `line ${i + 1}`);
+  assert.equal(collapsedText(lines.join("\n"), 320, 10), `${lines.slice(0, 10).join("\n")}…`);
+  assert.equal(collapsedText(`${lines.slice(0, 10).join("\n")}\n`, 320, 10), null);
 });
 
 test("linked pull requests read as one number or a count", () => {

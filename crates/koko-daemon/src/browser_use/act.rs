@@ -330,6 +330,9 @@ impl Run<'_> {
             line.push_str(" · still loading");
         }
         line.push_str(&page.position());
+        if page.human_check() {
+            line.push_str("\nHuman verification requested. Ask the user with koko_browser_open {\"hand_over\":\"Complete the human check, then select Hand back.\"}. Do not solve it yourself.");
+        }
         line
     }
 
@@ -616,7 +619,7 @@ impl Run<'_> {
             Some(before) => {
                 let moved = before.url != after.url || before.title != after.title;
                 let changes = digest::changes(tab.id, before, &after, &mut self.agent.refs);
-                if moved || changes.len() > 25 {
+                if moved || changes.len() > 25 || after.human_check() {
                     output.push(format!("Now at {}", self.header(&tab, &after)));
                 }
                 if changes.is_empty() {

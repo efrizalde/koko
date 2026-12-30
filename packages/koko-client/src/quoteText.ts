@@ -70,8 +70,8 @@ export function fileQuoteLanguage(path: string): string {
 /**
  * A file selection capped for quoting: at most `MAX_FILE_QUOTE_LINES` lines
  * and `MAX_QUOTE_CHARS` characters, indentation kept. `endLine` moves to the
- * last line actually kept when the line cap cuts; `truncated` says either
- * cap cut something, so the chip and the sent note can both show it.
+ * last line actually kept when either cap cuts; `truncated` says a cap cut
+ * something, so the chip and the sent note can both show it.
  */
 export function capFileQuoteText(
   selected: string,
@@ -90,6 +90,9 @@ export function capFileQuoteText(
   let text = kept.join("\n");
   if (text.length > MAX_QUOTE_CHARS) {
     text = capQuoteChars(text);
+    // The character cap can cut lines the line cap kept whole, so the range
+    // ends at the last line still present instead of naming dropped lines.
+    keptEnd = Math.min(keptEnd, startLine + text.split("\n").length - 1);
     truncated = true;
   }
   return { text, truncated, endLine: keptEnd };
@@ -222,7 +225,7 @@ export function serializeTerminalExplain(
     `Working directory: ${source.cwd}`,
     ...(source.command ? [`Last recorded command in that terminal: ${source.command}`] : []),
     ...(source.exitCode != null ? [`Exit code: ${source.exitCode}`] : []),
-    ...(omittedChars > 0 ? [`Selection truncated: ${omittedChars} characters omitted.`] : []),
+    ...(omittedChars > 0 ? [`Selection truncated: ${omittedChars} character${omittedChars === 1 ? "" : "s"} omitted.`] : []),
   ];
   const parts = [
     "Terminal output I selected:",

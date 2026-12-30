@@ -90,8 +90,10 @@ export function videoFallbackReason(kind: 'local' | 'remote', opts: { platform?:
   return ''
 }
 
-type Info = { name: string; size: number }
-type Failure = { reason: string; retryable: boolean }
+export type MediaInfo = { name: string; size: number }
+export type MediaFailure = { reason: string; retryable: boolean }
+type Info = MediaInfo
+type Failure = MediaFailure
 const cache = new Map<string, Info>()
 
 /** What the card says when the daemon cannot give the video. An older daemon (no `threads.videos.get`) is no failure:
@@ -105,7 +107,19 @@ export function videoFailure(error: unknown): Failure | null {
   return { reason: 'Unable to read the video. Try again.', retryable: true }
 }
 
-function useVideoInfo(threadId: string | null, path: string | null) {
+/** What the audio card says when the daemon cannot give the file. An older daemon rejects audio names as not a
+ *  video, which reads the same as a corrupt file here, so the line names both and the card offers the file itself. */
+export function audioFailure(error: unknown): Failure | null {
+  const view = describeProblem(error, { action: 'play the audio' })
+  if (view.kind === 'update_needed') return null
+  if (view.kind === 'not_found') return { reason: 'Audio not found. Retry once the agent has saved it.', retryable: true }
+  if (view.kind === 'invalid_input') return { reason: 'Koko cannot play this audio here. The file may be damaged, or that machine may need an update.', retryable: false }
+  if (view.kind === 'permission') return { reason: 'This device cannot read files on that machine. Pair it again in Settings → Machines.', retryable: false }
+  return { reason: 'Unable to read the audio. Try again.', retryable: true }
+}
+
+/** Name and size for a media card, from the thread's own machine. Shared by video and audio. */
+export function useMediaInfo(threadId: string | null, path: string | null, failureOf: (error: unknown) => Failure | null = videoFailure) {
   const environment = useEnvironment()
   const key = `${environment.revision}:${threadId}:${path}`
   // `legacy`: the machine's daemon predates `threads.videos.get`; its videos open in the system's player.
@@ -125,7 +139,7 @@ function useVideoInfo(threadId: string | null, path: string | null) {
       setState({ key, info, attempt: current.attempt })
     }, error => {
       if (!alive) return
-      const failure = videoFailure(error)
+      const failure = failureOf(error)
       setState(failure ? { key, failure, attempt: current.attempt } : { key, legacy: true, attempt: current.attempt })
     })
     return () => { alive = false }
@@ -144,7 +158,7 @@ export function ThreadVideo({ threadId, source, alt, poster, isVideo = false }: 
   const parsed = videoReference(source)
   const video = parsed ?? (isVideo && /^https?:\/\//i.test(cleanSource) ? { kind: 'remote' as const, value: cleanSource } : null)
   const local = video?.kind === 'local' ? cleanSource : null
-  const info = useVideoInfo(threadId, local)
+  const info = useMediaInfo(threadId, local)
   const [open, setOpen] = useState(false)
   const card = useRef<PublicInstance | null>(null)
   // Stopped from outside (another video took over): the next play starts in the card.
@@ -194,7 +208,7 @@ export function ThreadVideo({ threadId, source, alt, poster, isVideo = false }: 
     <div style={{ display: 'flex', flexDirection: 'column', gap: 0, width: '100%', maxWidth: INLINE_WIDTH, marginTop: 12, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.buttonSecondary, overflow: 'hidden', position: 'relative' }}>
       <div style={{ position: 'relative', width: '100%', height: INLINE_HEIGHT, backgroundColor: playingInline && !failure ? '#000' : t.variant === 'dark' ? 'rgba(0, 0, 0, 0.45)' : 'rgba(13, 13, 13, 0.08)', overflow: 'hidden' }}>
         {playingInline && !failure ? (
-          <InlineVideoFrame
+          <InlineMediaFrame
             slotId={slotId}
             threadId={threadId}
             video={video}
@@ -252,22 +266,27 @@ export function ThreadVideo({ threadId, source, alt, poster, isVideo = false }: 
   </Rise>
 }
 
-/** The playing video: one web view, over the card's box or, while `open`, over the viewer's. */
-function InlineVideoFrame({
+/** The playing media: one web view over the card's box or, for video while `open`, over the viewer's. Audio
+ *  reuses the same frame in its strip: the daemon page's native controls are the player, stopping destroys the
+ *  web view, and unmounting runs the same cleanup, so playback never outlives its row. */
+export function InlineMediaFrame({
   slotId,
   threadId,
   video,
   label,
-  open,
-  onOpenChange,
+  open = false,
+  onOpenChange = () => {},
+  media = 'video',
 }: {
   slotId: string
   threadId: string | null
   video: { kind: 'local' | 'remote'; value: string }
   label: string
-  open: boolean
-  onOpenChange: (open: boolean) => void
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  media?: 'video' | 'audio'
 }) {
+  const t = useTheme()
   const renderer = useGpuixRequired()
   const layer = useWebLayer()
   const slot = useId()
@@ -293,7 +312,7 @@ function InlineVideoFrame({
         if (event.id !== id || (event.generation !== undefined && event.generation !== generation)) return
         if (event.type === 'created') webDocumentEnter(id, webHost.present)
         if (event.type === 'created' || event.type === 'loaded') place.current()
-        if (event.type === 'failed' || event.type === 'terminated') setError('Video playback stopped.')
+        if (event.type === 'failed' || event.type === 'terminated') setError(media === 'audio' ? 'Audio playback stopped.' : 'Video playback stopped.')
       })
       generation = webHost.create(id, video.value, 'visual')
       setDoc(id)
@@ -306,7 +325,7 @@ function InlineVideoFrame({
 
     if (!threadId) return
     let client: ReturnType<typeof requireThreadClient>
-    try { client = requireThreadClient(threadId) } catch (e) { setError(problemSentence(e, { action: 'play the video' })); return }
+    try { client = requireThreadClient(threadId) } catch (e) { setError(problemSentence(e, { action: media === 'audio' ? 'play the audio' : 'play the video' })); return }
     void client.call('threads.videos.get', { thread_id: threadId, path: video.value, play: true }).then(async result => {
       if (!alive || !result.ticket) return
       ticket = result.ticket
@@ -329,11 +348,11 @@ function InlineVideoFrame({
         if (event.type === 'message' && event.data?.kind === 'koko-video-full-screen') view.current.onOpenChange(event.data.on === true && !view.current.open)
         // An Escape the page left alone (not full screen's own) while it held the keyboard: one press closes the viewer.
         if (event.type === 'escape' && view.current.open && !kitOverlayOpen()) view.current.onOpenChange(false)
-        if (event.type === 'failed' || event.type === 'terminated') setError('Video playback stopped.')
+        if (event.type === 'failed' || event.type === 'terminated') setError(media === 'audio' ? 'Audio playback stopped.' : 'Video playback stopped.')
       })
       generation = webHost.create(id, opened.url, 'visual')
       setDoc(id)
-    }).catch(failure => { if (alive) setError(videoFailure(failure)?.reason ?? 'Unable to play video inline.') })
+    }).catch(failure => { if (alive) setError((media === 'audio' ? audioFailure(failure) : videoFailure(failure))?.reason ?? (media === 'audio' ? 'Unable to play audio inline.' : 'Unable to play video inline.')) })
 
     return () => {
       alive = false
@@ -342,7 +361,7 @@ function InlineVideoFrame({
       page?.close()
       if (ticket) void client.call('previews.close', { ticket }).catch(() => {})
     }
-  }, [slotId, threadId, video.kind, video.value, attempt])
+  }, [slotId, threadId, video.kind, video.value, attempt, media])
 
   useEffect(() => {
     if (!doc || open || !box.current) return
@@ -363,10 +382,10 @@ function InlineVideoFrame({
     return () => { stop(); place.current = () => {} }
   }, [renderer, doc, layer, slot, slotId, open])
 
-  return <div testId="thread-video-inline" ref={box} tabIndex={-1} style={{ width: '100%', height: '100%', backgroundColor: '#000', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, ...WEB_SURFACE_HOST }}>
+  return <div testId={media === 'audio' ? 'thread-audio-inline' : 'thread-video-inline'} ref={box} tabIndex={-1} style={{ width: '100%', height: '100%', backgroundColor: media === 'audio' ? 'transparent' : '#000', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, ...WEB_SURFACE_HOST }}>
     {doc && !error && <WebSurface id={doc} slot={slot} />}
-    {error && <Label color="rgba(255, 255, 255, 0.8)" size={12} lineHeight={16} style={{ textAlign: 'center', paddingLeft: 20, paddingRight: 20 }}>{error}</Label>}
-    {error && <Button size="sm" testId="thread-video-inline-retry" onClick={() => { setDoc(null); setAttempt(attempt + 1) }}>Retry</Button>}
+    {error && <Label color={media === 'audio' ? muted(t) : 'rgba(255, 255, 255, 0.8)'} size={12} lineHeight={16} style={{ textAlign: 'center', paddingLeft: 20, paddingRight: 20 }}>{error}</Label>}
+    {error && <Button size="sm" testId={media === 'audio' ? 'thread-audio-inline-retry' : 'thread-video-inline-retry'} onClick={() => { setDoc(null); setAttempt(attempt + 1) }}>Retry</Button>}
     {open && threadId && <VideoViewer threadId={threadId} path={video.value} label={label} doc={doc} error={error} place={place} onClose={() => onOpenChange(false)} finalFocus={() => { if (box.current) renderer.focusElement?.(box.current.id) }} />}
   </div>
 }

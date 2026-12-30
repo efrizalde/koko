@@ -116,6 +116,12 @@ test("the body splits into a description and acceptance criteria", () => {
   assert.equal(parts.description, "Start new sessions on the SDK.\n\n```\n- [ ] not a criterion\n```");
 });
 
+test("a shorter or different fence inside a code block does not end it", () => {
+  const body = "Intro\n````md\n```\n- [ ] example only\n~~~\n````\n  ```\n- [ ] also an example\n  ```\n- [ ] real\n";
+  assert.deepEqual(model.splitTaskBody(body).criteria, [{ checked: false, text: "real" }]);
+  assert.equal(model.toggleCriterion(body, 0), body.replace("- [ ] real", "- [x] real"));
+});
+
 test("toggling a criterion changes only that checkbox", () => {
   const body = "Intro\n- [ ] one\n```\n- [ ] fenced\n```\n* [X] two [ADE-3](koko://task/abc)\n";
   assert.equal(model.toggleCriterion(body, 0), "Intro\n- [x] one\n```\n- [ ] fenced\n```\n* [X] two [ADE-3](koko://task/abc)\n");
@@ -136,6 +142,12 @@ test("the prompt reads as title, description, Done when and the saved follow-up"
   assert.equal(model.buildTaskPrompt({ title: "Ship it?", body: "" }), "Ship it?");
   assert.equal(model.formatTokens(model.approxTokens(7200)), "1.8k");
   assert.equal(model.formatTokens(0), "0k");
+  // The unit follows the rounded value at each boundary.
+  assert.equal(model.formatTokens(9_949), "9.9k");
+  assert.equal(model.formatTokens(9_950), "10k");
+  assert.equal(model.formatTokens(999_499), "999k");
+  assert.equal(model.formatTokens(999_500), "1.0M");
+  assert.equal(model.formatTokens(9_950_000), "10M");
 });
 
 test("task links are recognized and keys sort naturally", () => {

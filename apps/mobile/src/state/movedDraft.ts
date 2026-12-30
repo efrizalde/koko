@@ -10,7 +10,13 @@
 import { draftCarryTarget } from "../../../../packages/koko-client/src/continueOn";
 import { attachmentQueue } from "./attachmentUploads";
 import { transferAsset } from "./machineRequests";
-import { holdStaleMovedAttachments } from "./movedDraftModel";
+import {
+  adoptedDraftOperation,
+  carryMovedDraft,
+  draftSnapshotHasContent,
+  holdStaleMovedAttachments,
+  type DraftSnapshot,
+} from "./movedDraftModel";
 import { carryQuoteChips } from "./quoteChipsModel";
 import { getState, subscribeApp } from "./runtime";
 
@@ -25,7 +31,7 @@ let scanned: unknown = null;
  * its bytes move across; when they cannot, the file is held for the
  * continued composer to name for re-attach instead of vanishing.
  */
-async function carryUploads(fromThreadId: string, toThreadId: string) {
+async function carryUploads(fromThreadId: string, toThreadId: string, sameMachine = false) {
   const source = attachmentQueue(`thread:${fromThreadId}`);
   const target = attachmentQueue(`thread:${toThreadId}`);
   for (const entry of [...source.entries()]) {
@@ -34,6 +40,12 @@ async function carryUploads(fromThreadId: string, toThreadId: string) {
     const meta = { ...detached.meta, owner: { threadId: toThreadId } };
     if (detached.state !== "done" || !detached.result) {
       target.add(detached.id, meta, detached.state === "failed" ? { failed: true } : undefined);
+      continue;
+    }
+    if (sameMachine) {
+      // The chat only changed id on the same machine: the finished upload is
+      // already where the continued composer sends, so it moves as-is.
+      target.add(detached.id, meta, { result: detached.result });
       continue;
     }
     const moved = await transferAsset(
@@ -81,4 +93,33 @@ export function ensureMovedDraftCarry() {
   started = true;
   subscribeApp(scan);
   scan();
+}
+
+/**
+ * An older daemon made a retried chat under its own id (#558): the whole
+ * unsent draft follows to that id on the same machine. The composer snapshot
+ * merges beside any draft already there through the moved-draft store, quote
+ * chips carry from their store, and staged uploads rekey whole. Once per
+ * adopted pair, so a remounted page cannot carry it twice.
+ */
+export function carryAdoptedDraft(
+  fromThreadId: string,
+  toThreadId: string,
+  snapshot: DraftSnapshot,
+): boolean {
+  if (fromThreadId === toThreadId) return false;
+  const carried =
+    !draftSnapshotHasContent(snapshot) ||
+    carryMovedDraft(toThreadId, adoptedDraftOperation(fromThreadId, toThreadId), {
+      fromThreadId,
+      ...snapshot,
+      staleAttachments: [],
+    });
+  if (!carried) return false;
+  carryQuoteChips(fromThreadId, toThreadId);
+  void carryUploads(fromThreadId, toThreadId, true).catch(() => {
+    // A file that cannot rekey stays named by its queue entry under the old
+    // id; the rest of the draft still carried, never duplicated.
+  });
+  return true;
 }

@@ -364,10 +364,11 @@ export function parseComposerChip(path: string): { kind: "secret"; key: string; 
 }
 
 /** Koko's own consent for computer use, asked by the daemon rather than a harness. */
-export function computerConsent(approval: ApprovalRequest): { app: string; foreground: boolean } | null {
+export function computerConsent(approval: ApprovalRequest): { app: string; foreground: boolean; clipboard: boolean } | null {
   if (approval.tool_name !== "koko_computer_use") return null
   const input = record(approval.input)
-  return { app: string(input.app) || "this app", foreground: string(input.mode) === "foreground" }
+  // A clipboard card approves one paste only. It never carries the content.
+  return { app: string(input.app) || "this app", foreground: string(input.mode) === "foreground", clipboard: input.clipboard === true }
 }
 
 /** The accept reply for a connector approval; `persist` asks the harness not to ask again in that scope. */

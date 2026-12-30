@@ -42,7 +42,8 @@ const MENTION_IDS_META_PREFIX: &str = "pal_mention_ids:";
 const OMITTED_MARKER: &str = "[Earlier conversation omitted.]";
 
 /// Tools denied on every `LinkRole::ThreadConsultation` lane.
-pub(super) const CONSULTATION_DENIED_TOOLS: &[&str] = &["koko_agent_delegate", "koko_thread_send", "koko_schedule_propose"];
+pub(super) const CONSULTATION_DENIED_TOOLS: &[&str] =
+    &["koko_agent_delegate", "koko_thread_send", "koko_schedule_propose", "koko_schedule_pause", "koko_schedule_delete"];
 
 type LaneLockMap = HashMap<(ThreadId, PalId), Arc<AsyncMutex<()>>>;
 

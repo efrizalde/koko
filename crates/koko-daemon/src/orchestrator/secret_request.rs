@@ -17,8 +17,6 @@ use uuid::Uuid;
 use super::{DaemonAnswer, LiveSession, Orchestrator};
 use crate::secrets::{self, SecretRequest, SecretTarget};
 
-/// Why a card was denied because its turn ended (see `resolve_finished_requests`).
-const TURN_ENDED: &str = "turn ended";
 /// Why a card was denied because nobody answered in time.
 const TIMED_OUT: &str = "timed out";
 
@@ -92,11 +90,9 @@ impl Orchestrator {
                     )),
                 }
             }
-            ApprovalDecision::Deny { reason } if reason.as_deref() == Some(TURN_ENDED) => {
-                Ok(outcome("cancelled", &request, &target, false))
+            ApprovalDecision::Deny { reason } => {
+                Ok(outcome(koko_drivers::approval_deny_status(reason.as_deref()), &request, &target, false))
             }
-            ApprovalDecision::Deny { reason } if reason.as_deref() == Some(TIMED_OUT) => Ok(outcome("timed_out", &request, &target, false)),
-            ApprovalDecision::Deny { .. } => Ok(outcome("declined", &request, &target, false)),
             _ => Err(anyhow!("The answer did not hold a value. Call koko_request_secret again.")),
         }
     }

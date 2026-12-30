@@ -4,7 +4,7 @@
 import { Working } from '../kit/Working.tsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { imageSource, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
+import { audioReference, imageSource, videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
@@ -92,7 +92,7 @@ function GalleryTile(props: TileProps) {
   const { threadId, image, index } = props
   const label = image.alt || 'Agent image'
   // Callers group only eligible images; a video keeps its own card if one ever slips through.
-  if (videoReference(image.source)) return <ThreadImage threadId={threadId} source={image.source} alt={image.alt} at={image.at} />
+  if (videoReference(image.source) || audioReference(image.source)) return <ThreadImage threadId={threadId} source={image.source} alt={image.alt} at={image.at} />
   const target = imageSource(reference(image.source))
   if (!target) return <TileCard index={index} label={label} reason="This image source cannot be shown." />
   if (target.kind === 'asset') return <AssetTile {...props} path={target.value} label={label} />
