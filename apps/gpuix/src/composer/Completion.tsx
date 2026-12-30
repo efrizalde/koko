@@ -435,16 +435,16 @@ export function useCompletion({
         void client
           // A thread searches its own workspace (its worktree), as the file explorer lists it.
           .call('files.search', { project_id: ownProject ?? projectId, query: term, limit: 12, panel: searchPanel.current, ...(currentThreadId ? { thread_id: currentThreadId } : {}) })
-          .then((r) => live && setFiles({ query: term, files: r.files, folders: r.folders ?? [] }))
+          .then((r) => live && setFiles({ query: term, files: r.files ?? [], folders: r.folders ?? [] }))
           .catch(() => live && setFiles({ query: term, files: [], folders: [] }))
       if (searchThreads) void client
         .call('threads.search', { project_id: ownProject ?? null, all_projects: true, query: term, limit: 12 })
-        .then((r) => live && setFound({ query: term, threads: r.threads }))
+        .then((r) => live && setFound({ query: term, threads: r.threads ?? [] }))
         .catch(() => live && setFound({ query: term, threads: [] }))
       // Titles and previews match locally at once; the daemon adds body matches.
       if (searchNotes) void client
         .call('notes.search', { query: term, limit: 8 })
-        .then((r) => live && setNoteHits({ query: term, hits: new Map(r.results.map((hit) => [hit.id, hit.snippet])) }))
+        .then((r) => live && setNoteHits({ query: term, hits: new Map((r.results ?? []).map((hit) => [hit.id, hit.snippet])) }))
         .catch(() => live && setNoteHits({ query: term, hits: NO_HITS }))
     }, term ? 30 : 0)
     return () => {

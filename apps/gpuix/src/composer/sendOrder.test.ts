@@ -1,4 +1,4 @@
-import { expect, mock, test } from 'bun:test'
+import { afterAll, expect, mock, test } from 'bun:test'
 
 // Review 2026-10-21: a second Enter while the first send was still unanswered went to the queue, and `queue.add` on a
 // thread that is not running yet starts its turn at once, so on a worktree thread (whose send takes seconds) it overtook
@@ -19,8 +19,9 @@ const client = {
     return Promise.resolve({})
   },
 }
-const real = await import('../state.ts')
+const real = { ...(await import('../state.ts')) }
 mock.module('../state.ts', () => ({ ...real, getClient: () => client, localClient: () => client, threadClient: () => client, projectClient: () => client }))
+afterAll(() => { mock.module('../state.ts', () => real) })
 const { getData, onComposerRestore, retryPending, sendToThread } = await import('./store.ts')
 const { pendingFor } = await import('./pending.ts')
 const message = (text: string) => ({ parts: [{ type: 'text' as const, text }] })

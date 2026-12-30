@@ -1,11 +1,23 @@
-import { expect, test } from 'bun:test'
+import { afterAll, expect, mock, test } from 'bun:test'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 import { useState } from 'react'
-import { useCompletion } from './Completion.tsx'
-import { ThemeProvider } from '../ui.tsx'
 import type { AttachmentReference } from '../../../../packages/koko-client/src/composerTokens.ts'
+
+// Isolate from sibling test files that leave a mock client installed on `../state.ts`.
+const realState = { ...(await import('../state.ts')) }
+mock.module('../state.ts', () => ({
+  ...realState,
+  localClient: () => null,
+  projectClient: () => null,
+  threadClient: () => null,
+  projectClientOrNull: () => null,
+  threadClientOrNull: () => null,
+}))
+const { useCompletion } = await import('./Completion.tsx')
+const { ThemeProvider } = await import('../ui.tsx')
+afterAll(() => { mock.module('../state.ts', () => realState) })
 
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
@@ -240,23 +252,29 @@ test('picking right before closing punctuation closes the picker', () => {
 
 test('pressing space after a zero-match query closes the picker', () => {
   const zero = harness()
-  zero.render(<Probe initial="look @zzzzz" />)
-  expect(zero.has('completion')).toBe(true)
-  flushSync(() => api!.setText('look @zzzzz '))
-  expect(zero.has('completion')).toBe(false)
-  flushSync(() => api!.setText('look @zzzzz what can you learn'))
-  expect(zero.has('completion')).toBe(false)
-  zero.root.unmount()
+  try {
+    zero.render(<Probe initial="look @zzzzz" />)
+    expect(zero.has('completion')).toBe(true)
+    flushSync(() => api!.setText('look @zzzzz '))
+    expect(zero.has('completion')).toBe(false)
+    flushSync(() => api!.setText('look @zzzzz what can you learn'))
+    expect(zero.has('completion')).toBe(false)
+  } finally {
+    zero.root.unmount()
+  }
 
   const second = harness()
-  second.render(<Probe initial="look @Pasted" />)
-  flushSync(() => api!.setText('look @Pasted '))
-  expect(second.has('completion-0')).toBe(true)
-  flushSync(() => api!.setText('look @Pasted nope'))
-  expect(second.has('completion')).toBe(true)
-  flushSync(() => api!.setText('look @Pasted nope '))
-  expect(second.has('completion')).toBe(false)
-  second.root.unmount()
+  try {
+    second.render(<Probe initial="look @Pasted" />)
+    flushSync(() => api!.setText('look @Pasted '))
+    expect(second.has('completion-0')).toBe(true)
+    flushSync(() => api!.setText('look @Pasted nope'))
+    expect(second.has('completion')).toBe(true)
+    flushSync(() => api!.setText('look @Pasted nope '))
+    expect(second.has('completion')).toBe(false)
+  } finally {
+    second.root.unmount()
+  }
 })
 
 test('moving the caret past the active mention closes the picker', () => {
