@@ -2,7 +2,7 @@
 
 ### Stable 0.5.6 · 2026-12-30
 
-Agents can pause or delete schedules, gateway servers answer roots for the calling thread only, and computer use asks before clipboard paste with a stop control in the live view. Browser activity, audio references, submitted question expansion, mobile MCP settings, and release protection attestation land, while a long run of fixes keeps sizes, counts, labels, drafts, and previews honest across 84 updates.
+Experimental shared project memory joins desktop and mobile, agents can pause or delete schedules, gateway servers answer roots for the calling thread only, and computer use asks before clipboard paste with a stop control in the live view. Browser activity, audio references, submitted question expansion, merged pull requests in purple, table image previews, faster account defaults, mobile MCP settings, and release protection attestation land, while a long run of fixes keeps sizes, counts, labels, drafts, and previews honest across 89 updates.
 
 - [[desktop] fix(pals): say Open Pal on Pal notification cards](https://github.com/efrizalde/koko/pull/2330)
 - [[desktop] fix(theme): floor contrast ratio in studio label](https://github.com/efrizalde/koko/pull/2338)
@@ -10,6 +10,7 @@ Agents can pause or delete schedules, gateway servers answer roots for the calli
 - [[daemon] fix(approval): keep the true cause on denied card results](https://github.com/efrizalde/koko/pull/2354)
 - [[mobile] fix(new-chat): carry the whole draft to an adopted chat id](https://github.com/efrizalde/koko/pull/2355)
 - [[daemon] fix(git-status): tell a deleted group member apart](https://github.com/efrizalde/koko/pull/2356)
+- [[daemon] feat(memory): add an experimental shared project memory](https://github.com/efrizalde/koko/pull/2357)
 - [[desktop] fix(browser): show cursor and loading activity and prompt for human checks](https://github.com/efrizalde/koko/pull/2358)
 - [[daemon] feat(mcp-gateway): answer roots for the calling thread only](https://github.com/efrizalde/koko/pull/2359)
 - [[release] feat(release): attest protection gate and check signing environments](https://github.com/efrizalde/koko/pull/2360)
@@ -88,6 +89,10 @@ Agents can pause or delete schedules, gateway servers answer roots for the calli
 - [[client] fix(work-run): say results unknown for two or more calls](https://github.com/efrizalde/koko/pull/2435)
 - [[mobile] fix(library): say 1 more thread in the show-more label](https://github.com/efrizalde/koko/pull/2436)
 - [[composer] fix(mention): close picker after pick, caret move, or dead-end space](https://github.com/efrizalde/koko/pull/2437)
+- [[pulls] fix(ui): show merged pull requests in purple](https://github.com/efrizalde/koko/pull/2439)
+- [[desktop] fix(environment): lighten the thread details glass tint](https://github.com/efrizalde/koko/pull/2440)
+- [[desktop] fix(markdown): preview images inside chat and PR tables](https://github.com/efrizalde/koko/pull/2441)
+- [[desktop] fix(accounts): apply saved defaults without re-probing CLIs](https://github.com/efrizalde/koko/pull/2442)
 
 ### Stable 0.5.5 · 2026-12-29
 
