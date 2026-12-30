@@ -20,12 +20,11 @@ import { StatusGlyph } from "../ui/TaskGlyphs";
 import { showToast } from "../ui/Toast";
 import { useTheme, type Colors } from "../ui/theme";
 
-/** Merged reads as the accent (GitHub's purple has no token); closed and drafts stay quiet. */
 export function prStateColor(kind: PrStateKind, colors: Colors) {
   return kind === "open"
     ? colors.positive
     : kind === "merged"
-      ? colors.accent
+      ? colors.prMerged
       : kind === "conflicts"
         ? colors.negative
         : colors.secondary;

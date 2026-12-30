@@ -188,7 +188,7 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
         {!gitlab && !bitbucket && approve.kind === 'you-approved' && <Tip label={approve.note} side="bottom"><div testId="pr-you-approved" tabIndex={0} role="status" aria-label={`You approved. ${approve.note}`} style={{ display: 'flex', borderRadius: 6 }}><StatusChip tone="neutral" icon={G.reviewOk}>You approved</StatusChip></div></Tip>}
         {approveFailed && review.actionError && <div testId="pr-approve-error"><Label color={t.red} size={12}>{actionFailure(review.actionError)}</Label></div>}
         <div style={{ position: 'relative', display: 'flex' }}>{approve.kind !== 'finish' && <Button label="Review" testId="pr-review" icon={REVIEW_ICON} motion="reviewPull" chevron={width >= 672} onClick={() => { setReviewOpen(!reviewOpen); setSendOpen(false) }}>{width < 672 ? undefined : review.draft.inline.length ? `Review ${review.draft.inline.length}` : 'Review'}</Button>}{reviewOpen && <ReviewPopover review={review} close={() => setReviewOpen(false)} onChanged={onChanged} />}</div>
-        {merged && <div testId="pr-merged" style={{ ...row, gap: 6, height: 28, paddingLeft: 10, paddingRight: 10 }}><SuccessCheck size={16} color={t.green} /><Label color={t.green} size={14}>Merged</Label></div>}
+        {merged && <div testId="pr-merged" style={{ ...row, gap: 6, height: 28, paddingLeft: 10, paddingRight: 10 }}><SuccessCheck size={16} color={t.prMerged} /><Label color={t.prMerged} size={14}>Merged</Label></div>}
       </>}
     </div>
     {error && <div style={{ padding: 24 }}><Problem error={error} projectId={project.id} noun="this pull request" refresh={review.refresh} /></div>}
