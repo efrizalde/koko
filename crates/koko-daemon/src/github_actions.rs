@@ -967,15 +967,16 @@ async fn download_artifact(gh: &str, cwd: &Path, artifact_id: u64) -> Result<Vec
     let read = stdout.take(MAX_REPORT_ZIP_BYTES + 1).read_to_end(&mut bytes).await;
     let status = child.wait().await?;
     let stderr = errors.await.unwrap_or_default();
-    if !status.success() {
-        return Err(anyhow!("{gh} api artifact {artifact_id} zip: {}", stderr.trim()));
-    }
-    read.context("read report download")?;
+    // Over the cap the read stops early and gh dies on the closed pipe: name the cap, not that exit.
     ensure!(
         bytes.len() as u64 <= MAX_REPORT_ZIP_BYTES,
         "That report is too large to open here (over {} MiB).",
         MAX_REPORT_ZIP_BYTES / 1024 / 1024
     );
+    if !status.success() {
+        return Err(anyhow!("{gh} api artifact {artifact_id} zip: {}", stderr.trim()));
+    }
+    read.context("read report download")?;
     Ok(bytes)
 }
 

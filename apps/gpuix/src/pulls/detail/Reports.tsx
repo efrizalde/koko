@@ -12,6 +12,7 @@ import { cachedMarkdownTheme as markdownTheme } from '../../transcript/kit.tsx'
 import { Label, useTheme } from '../../ui.tsx'
 import { column, row } from '../../usage/controls.tsx'
 import { prCall, usePullMachine } from '../client.ts'
+import { openUrl } from '../PrStates.tsx'
 import { GithubMarkdown } from '../markdown/GithubMarkdown.tsx'
 import { reportKindWord, reportSize } from './reportsModel.ts'
 
@@ -42,8 +43,8 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
   if (!artifacts?.length) return null
 
   const toggle = (artifact: ReportArtifact) => {
-    if (artifact.expired || busyId != null) return
     if (openId === artifact.id) { setOpenId(null); setOpenPath(null); return }
+    if (artifact.expired || busyId != null) return
     setOpenId(artifact.id)
     setOpenPath(null)
     setError(null)
@@ -55,6 +56,10 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
       .finally(() => setBusyId(null))
   }
 
+  const press = (act: () => void) => (e: { key?: string; preventDefault?: () => void }) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault?.(); act() }
+  }
+
   return <div testId="pr-reports" style={{ ...column, marginTop: 28, paddingTop: 22, borderTopWidth: 1, borderColor: t.surfaceDivider }}>
     <Label color={t.text} size={14} lineHeight={20} weight={600}>Reports</Label>
     <div style={{ ...column, marginTop: 6 }}>
@@ -62,7 +67,7 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
         const open = openId === artifact.id
         const shown = files[artifact.id]
         return <div key={artifact.id} style={column}>
-          <div testId={`pr-report-${artifact.id}`} role="button" aria-expanded={open} aria-label={`${artifact.name} report`}
+          <div testId={`pr-report-${artifact.id}`} {...(artifact.expired ? {} : { role: 'button' as const, tabIndex: 0, 'aria-expanded': open, 'aria-label': `${artifact.name} report`, onKeyDown: press(() => toggle(artifact)) })}
             onClick={() => toggle(artifact)}
             style={{ ...row, gap: 8, minHeight: 36, paddingLeft: 6, paddingRight: 6, marginLeft: -6, marginRight: -6, borderRadius: 7, cursor: artifact.expired ? 'default' : 'pointer', hover: artifact.expired ? undefined : { backgroundColor: t.hover } }}>
             <Icon source={open ? N.chevronDown : N.chevronRight} size={12} color={t.textTertiary} />
@@ -76,8 +81,8 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
             {shown?.map(file => {
               const fileOpen = openPath === file.path
               return <div key={file.path} style={column}>
-                <div testId="pr-report-file" role="button" aria-expanded={fileOpen} aria-label={`${file.path}, ${reportKindWord(file.kind)}`}
-                  onClick={() => setOpenPath(fileOpen ? null : file.path)}
+                <div testId="pr-report-file" role="button" tabIndex={0} aria-expanded={fileOpen} aria-label={`${file.path}, ${reportKindWord(file.kind)}`}
+                  onClick={() => setOpenPath(fileOpen ? null : file.path)} onKeyDown={press(() => setOpenPath(fileOpen ? null : file.path))}
                   style={{ ...row, gap: 8, minHeight: 32, paddingLeft: 6, paddingRight: 6, marginLeft: -6, marginRight: -6, borderRadius: 7, cursor: 'pointer', hover: { backgroundColor: t.hover } }}>
                   <Icon source={fileOpen ? N.chevronDown : N.chevronRight} size={12} color={t.textTertiary} />
                   <Label color={t.text} size={13} lineHeight={18} truncate style={{ flexGrow: 1, minWidth: 0 }}>{file.path}</Label>
@@ -87,10 +92,11 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
                   ? <Label color={t.textSecondary} size={13} lineHeight={18} style={{ paddingLeft: 20, paddingBottom: 8 }}>{`This report is ${reportSize(file.size_bytes)}, too large to open here.`}</Label>
                   : file.kind === 'html'
                     ? <div testId="pr-report-html-source" style={{ ...column, marginLeft: 20, marginBottom: 10, padding: 12, borderRadius: 8, backgroundColor: t.surface, borderWidth: 1, borderColor: t.surfaceDivider }}>
-                        {(file.content ?? '').split('\n').map((line, index) => <Label key={index} color={t.textSecondary} size={12} lineHeight={17} font={FONT_MONO} style={{ userSelect: 'text' }}>{line || ' '}</Label>)}
+                        {(file.content ?? '').split('\n').map((line, index) => <Label key={index} color={t.textSecondary} size={12} lineHeight={17} font={FONT_MONO} style={{ userSelect: 'text', minWidth: 0, overflowWrap: 'anywhere' } as never}>{line || ' '}</Label>)}
                       </div>
                     : <div testId="pr-report-markdown" style={{ paddingLeft: 20, paddingBottom: 10 }}>
-                        <GithubMarkdown source={file.content ?? ''} theme={theme} style={{ color: t.text, fontSize: 14, userSelect: 'text' }} />
+                        {/* Report Markdown is untrusted CI output: links open only as https, like the description, never app or file links. */}
+                        <GithubMarkdown source={file.content ?? ''} theme={theme} style={{ color: t.text, fontSize: 14, userSelect: 'text' }} onLinkClick={e => e.value && openUrl(e.value)} />
                       </div>)}
               </div>
             })}
