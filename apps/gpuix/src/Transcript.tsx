@@ -11,7 +11,9 @@ import { TRANSCRIPT_SCROLL_LAYOUT } from './transcript/scroll-layout.ts'
 import { TranscriptFocusRestoration, TranscriptSlot, TranscriptScrolling, TranscriptTail, useTranscriptWindow } from './transcript/Window.tsx'
 import { TranscriptRowStateScope } from './transcript/rowStateScope.ts'
 import { SubagentDivider } from './subagents/Page.tsx'
+import { HeartbeatCard } from './pals/Heartbeat.tsx'
 import { PalEmptyHero } from './pals/PalChatHero.tsx'
+import { hasExplicitPalModel } from './pals/PalModelControl.tsx'
 import { usePalForThread } from './pals/store.ts'
 import { WorkViewport } from './transcript/WorkWindow.tsx'
 import { observeElementBounds, type LayoutRect } from './native/layout.ts'
@@ -1027,8 +1029,10 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
       </div>
     )
 
+  const showHeartbeat = !!pal && !!hasComposer && thread?.status === 'idle' && !!threadId && hasExplicitPalModel(pal.profile.capabilities.model)
+
   if (turns.length === 0 && !marker) {
-    if (pal) return <PalEmptyHero key={pal.id} pal={pal} />
+    if (pal) return <PalEmptyHero key={pal.id} pal={pal} hasComposer={hasComposer} />
     return (
       <div testId="transcript-empty" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, alignItems: 'center', paddingTop: 16 }}>
         {thread?.subagent && <div style={{ width: '100%', maxWidth: 750, paddingLeft: 24, paddingRight: 24 }}><SubagentDivider thread={thread} /></div>}
@@ -1129,7 +1133,10 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
             if(cacheSlots) slotCache.set(row.key, {mounted, height, node, element})
             return element
           }),
-          <BottomSpace key="__bottom" nodeRef={bottomRef} testId={`transcript-bottom:${pane.id}`} />,
+          <div key="__bottom" style={{ display: 'flex', flexDirection: 'column' }}>
+            {showHeartbeat && <Row><HeartbeatCard pal={pal} threadId={threadId} /></Row>}
+            <BottomSpace nodeRef={bottomRef} testId={`transcript-bottom:${pane.id}`} />
+          </div>,
         ]}
       </virtual-list>
       </div>

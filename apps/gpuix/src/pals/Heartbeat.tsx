@@ -4,51 +4,248 @@ import { insertQuoteIntoComposer, sendToThread } from '../composer/store.ts'
 import { useState } from 'react'
 import type { Pal } from '../../../../packages/koko-client/src/types.ts'
 import { exploreHeartbeat, lessOften, heartbeatBudget, heartbeatCard, heartbeatConfig, heartbeatConsent, heartbeatHour, heartbeatPresets } from '../../../../packages/koko-client/src/palHeartbeat.ts'
-import { Label, useTheme } from '../ui.tsx'
+import { Icon } from '../icons.tsx'
+import { palHeartbeatMark } from '../icons/meanings.ts'
+import { Label, proseDirectionStyle, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
+import { IconButton } from '../kit/IconButton.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { Select } from '../kit/Select.tsx'
 import { Switch } from '../kit/Switch.tsx'
 import { TextField } from '../kit/Field.tsx'
-import { muted } from '../nav/overlay.tsx'
-import { changeHeartbeat } from './store.ts'
+import { EXIT, Presence } from '../motion/Presence.tsx'
+import { N } from '../nav/glyphs.ts'
+import { Menu, MenuItem, muted, Tip } from '../nav/overlay.tsx'
+import { toast } from '../shell/toasts.tsx'
+import { eventHint } from '../transcript/eventLines.ts'
+import { muted as transcriptMuted, TEXT } from '../transcript/kit.tsx'
+import { useFresh } from '../transcript/motion.tsx'
+import { useWaveArrival, WAVE_LABEL_HEIGHT, waveColor, WavyLine } from '../transcript/WavyLine.tsx'
+import { changeHeartbeat, openPalSettings } from './store.ts'
 
 const row = { display: 'flex', alignItems: 'center', gap: 8 } as const
 const HOURS = Array.from({ length: 24 }, (_, hour) => ({ value: String(hour), label: heartbeatHour(hour) }))
 const presetLabel = (minutes: number) => minutes >= 60 ? `${minutes / 60}h` : `${minutes}m`
+
+export function formatHeartbeatInterval(minutes: number): string {
+  if (minutes >= 60 && minutes % 60 === 0) return `${minutes / 60}h`
+  if (minutes > 60) return `${Math.floor(minutes / 60)}h ${minutes % 60}m`
+  return `${minutes}m`
+}
+
 export function HeartbeatCard({ pal, threadId }: { pal: Pal; threadId: string }) {
   const t = useTheme()
-  const [why, setWhy] = useState(false)
-  const [sending, setSending] = useState(false)
+  const [busy, setBusy] = useState<'explore' | 'later' | 'dismiss' | 'less' | null>(null)
   const m = heartbeatCard(pal, threadId)
-  if (!m) return null
-  return <div testId="pal-heartbeat-message" style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 12, width: '100%' }}>
-    <Label size={12} color={t.link}>{`${pal.profile.name} · Heartbeat`}</Label>
-    <Label size={14} lineHeight={20} color={t.text}>{m.text}</Label>
-    {why && <Label size={12} color={muted(t, 0.8)}>{m.reason}</Label>}
-    <div style={{ ...row, flexWrap: 'wrap' }}>
-      <Button size="sm" variant="primary" onClick={() => {
-        const quote = makeQuote(m.id, m.text, threadId, 0)
-        if (quote) insertQuoteIntoComposer('thread:' + threadId, quote)
-      }}>Reply</Button>
-      <Button size="sm" variant="secondary" disabled={sending} onClick={async () => {
-        setSending(true)
-        try {
-          await sendToThread(threadId, { parts: [{ type: 'text', text: exploreHeartbeat(m.text) }] }, 'send')
-          await changeHeartbeat(pal, { action: 'dismiss', id: m.id })
-        } catch (error) {
-          toastProblem(error, { action: 'explore this idea' })
-        } finally {
-          setSending(false)
-        }
-      }}>Explore this</Button>
-      <Button size="sm" variant="ghost" onClick={() => setWhy(!why)}>Why this?</Button>
-      <Button size="sm" variant="ghost" onClick={() => void changeHeartbeat(pal, { action: 'later', id: m.id })}>Later</Button>
-      <Button size="sm" variant="ghost" onClick={() => void changeHeartbeat(pal, { action: 'dismiss', id: m.id })}>Dismiss</Button>
-      {heartbeatConfig(pal).interval_minutes < 1440 &&
-        <Button size="sm" variant="ghost" onClick={() => void changeHeartbeat(pal, lessOften(pal))}>Less often</Button>}
+  const fresh = useFresh(m?.at)
+  const arrival = useWaveArrival(fresh)
+  const config = heartbeatConfig(pal)
+  const canLessOften = config.interval_minutes < 1440
+  const nextInterval = lessOften(pal)
+  const reason = m?.reason.trim() ?? ''
+  const hint = m ? eventHint(m.at, pal.profile.name) : undefined
+
+  const handleReply = () => {
+    if (!m) return
+    const quote = makeQuote(m.id, m.text, threadId, 0)
+    if (quote) insertQuoteIntoComposer('thread:' + threadId, quote)
+  }
+
+  const handleExplore = async () => {
+    if (!m || busy !== null) return
+    setBusy('explore')
+    try {
+      await sendToThread(threadId, { parts: [{ type: 'text', text: exploreHeartbeat(m.text) }] }, 'send')
+      await changeHeartbeat(pal, { action: 'dismiss', id: m.id })
+    } catch (error) {
+      toastProblem(error, { action: 'explore this idea' })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleLater = async () => {
+    if (!m || busy !== null) return
+    setBusy('later')
+    try {
+      await changeHeartbeat(pal, { action: 'later', id: m.id })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleDismiss = async () => {
+    if (!m || busy !== null) return
+    setBusy('dismiss')
+    try {
+      await changeHeartbeat(pal, { action: 'dismiss', id: m.id })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const handleLessOften = async () => {
+    if (!m || busy !== null) return
+    setBusy('less')
+    try {
+      if (await changeHeartbeat(pal, nextInterval)) {
+        toast(`${pal.profile.name} will check every ${formatHeartbeatInterval(nextInterval.interval_minutes)}`)
+      }
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const labelContent = (
+    <div
+      paintTransform={arrival?.label}
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 6,
+        height: WAVE_LABEL_HEIGHT,
+        paddingLeft: 8,
+        paddingRight: 8,
+        flexShrink: 1,
+        minWidth: 0,
+      }}
+    >
+      <Icon source={palHeartbeatMark} size={12} color={waveColor(t, 'mark')} style={{ flexShrink: 0, pointerEvents: 'none' }} />
+      <Label color={transcriptMuted(t)} size={12} lineHeight={16} weight={500} style={{ flexShrink: 0, pointerEvents: 'none' }}>
+        {reason ? 'Heartbeat' : `${pal.profile.name} · Heartbeat`}
+      </Label>
+      {reason && (
+        <>
+          <Label color={transcriptMuted(t, 0.45)} size={12} lineHeight={16} style={{ flexShrink: 0, pointerEvents: 'none' }}>·</Label>
+          <div testId="pal-heartbeat-reason" style={{ display: 'flex', minWidth: 0, flexShrink: 1, pointerEvents: 'none' }}>
+            <Label color={transcriptMuted(t, 0.65)} size={12} lineHeight={16} truncate style={{ pointerEvents: 'none' }}>
+              {reason}
+            </Label>
+          </div>
+        </>
+      )}
     </div>
-  </div>
+  )
+
+  return (
+    <Presence show={!!m} exit={EXIT.row} style={{ width: '100%' }}>
+      {m && (
+        <div
+          testId="pal-heartbeat-message"
+          role="region"
+          aria-label={`${pal.profile.name} heartbeat suggestion`}
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            width: '100%',
+            minWidth: 0,
+            paddingTop: 20,
+            paddingBottom: 8,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingBottom: 12, minWidth: 0 }}>
+            <WavyLine side="left" transform={arrival?.left} />
+            {hint ? (
+              <Tip label={hint} side="top" rootStyle={{ flexShrink: 1, minWidth: 0 }}>
+                {labelContent}
+              </Tip>
+            ) : (
+              labelContent
+            )}
+            <WavyLine side="right" transform={arrival?.right} />
+          </div>
+          <text
+            style={{
+              color: t.text,
+              fontSize: TEXT.size,
+              lineHeight: TEXT.lineHeight,
+              fontFamily: '.SystemUIFont',
+              userSelect: 'text',
+              minWidth: 0,
+              ...proseDirectionStyle(m.text),
+            }}
+          >
+            {m.text}
+          </text>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 10, minWidth: 0 }}>
+            <Button size="sm" variant="primary" testId="pal-heartbeat-reply" disabled={busy !== null} onClick={handleReply}>
+              Reply
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              testId="pal-heartbeat-explore"
+              busy={busy === 'explore'}
+              disabled={busy !== null && busy !== 'explore'}
+              onClick={() => void handleExplore()}
+            >
+              Explore this
+            </Button>
+            <div style={{ flexGrow: 1 }} />
+            <Button
+              size="sm"
+              variant="ghost"
+              testId="pal-heartbeat-later"
+              label="Remind me later"
+              busy={busy === 'later'}
+              disabled={busy !== null && busy !== 'later'}
+              onClick={() => void handleLater()}
+            >
+              Later
+            </Button>
+            <Menu
+              side="top"
+              align="end"
+              sideOffset={6}
+              minWidth={210}
+              testId="pal-heartbeat-more-menu"
+              trigger={() => (
+                <IconButton
+                  icon={N.ellipsis}
+                  label="More heartbeat options"
+                  size="sm"
+                  glyph={14}
+                  tabIndex={-1}
+                  disabled={busy !== null}
+                  testId="pal-heartbeat-more"
+                />
+              )}
+            >
+              {canLessOften && (
+                <MenuItem
+                  id="less-often"
+                  testId="pal-heartbeat-less-often"
+                  icon={N.clock}
+                  label="Check less often"
+                  detail={`Every ${formatHeartbeatInterval(nextInterval.interval_minutes)}`}
+                  disabled={busy !== null}
+                  onSelect={() => void handleLessOften()}
+                />
+              )}
+              <MenuItem
+                id="settings"
+                testId="pal-heartbeat-settings"
+                icon={N.settings}
+                label="Heartbeat settings…"
+                onSelect={() => openPalSettings(pal.id, 'heartbeat')}
+              />
+            </Menu>
+            <Tip label="Dismiss" side="top">
+              <IconButton
+                icon={N.x}
+                label="Dismiss"
+                size="sm"
+                glyph={14}
+                disabled={busy !== null}
+                testId="pal-heartbeat-dismiss"
+                onClick={() => void handleDismiss()}
+              />
+            </Tip>
+          </div>
+        </div>
+      )}
+    </Presence>
+  )
 }
 
 export function HeartbeatSettings({ pal }: { pal: Pal }) {
