@@ -7129,8 +7129,16 @@ impl Orchestrator {
         request: crate::computer::ConsentRequest,
     ) -> Result<crate::computer::ConsentAnswer> {
         use crate::computer::{ConsentAnswer, Mode};
-        let key = format!("{}:{:?}", request.app_id.as_deref().unwrap_or(&request.app.to_lowercase()), request.mode);
+        // A clipboard read numbers its card (#219): a retry while it is open
+        // reuses it, and the next read, numbered higher, asks afresh. Control
+        // cards keep their per app and mode key.
+        let key = match request.clipboard_read {
+            Some(ask) => format!("clipboard:{}:{ask}", request.app_id.as_deref().unwrap_or(&request.app.to_lowercase())),
+            None => format!("{}:{:?}", request.app_id.as_deref().unwrap_or(&request.app.to_lowercase()), request.mode),
+        };
         let foreground = request.mode == Mode::Foreground;
+        // The card names the app and the act only. Clipboard content is never
+        // put in the input, the summary, or any log.
         let input = serde_json::json!({
             "app": request.app,
             // `bundle_id` is the older name for the same value.
@@ -7138,8 +7146,11 @@ impl Orchestrator {
             "app_id": request.app_id,
             "mode": if foreground { "foreground" } else { "background" },
             "action": request.first_action,
+            "clipboard": request.clipboard_read.is_some(),
         });
-        let summary = if foreground {
+        let summary = if request.clipboard_read.is_some() {
+            format!("Let this chat paste from your clipboard into {}", request.app)
+        } else if foreground {
             format!("Let this chat use your cursor and keyboard in {}", request.app)
         } else {
             format!("Let this chat control {} in the background", request.app)
@@ -13474,6 +13485,7 @@ mod tests {
             app_id: Some("com.apple.Notes".into()),
             mode: Mode::Background,
             first_action: "press @1".into(),
+            clipboard_read: None,
         };
         let asking = {
             let (orchestrator, live, thread_id) = (fixture.orchestrator.clone(), live.clone(), thread.id);
@@ -13519,7 +13531,13 @@ mod tests {
         let asking = {
             let (orchestrator, live, thread_id) = (fixture.orchestrator.clone(), live.clone(), thread.id);
             tokio::spawn(async move {
-                let request = ConsentRequest { app: "Notes".into(), app_id: None, mode: Mode::Foreground, first_action: "click @2".into() };
+                let request = ConsentRequest {
+                    app: "Notes".into(),
+                    app_id: None,
+                    mode: Mode::Foreground,
+                    first_action: "click @2".into(),
+                    clipboard_read: None,
+                };
                 orchestrator.ask_computer_consent(thread_id, turn_id, &live, request).await
             })
         };
