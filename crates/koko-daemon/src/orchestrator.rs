@@ -6818,6 +6818,18 @@ impl Orchestrator {
     }
 
     pub async fn respond_approval(&self, approval_id: ApprovalId, decision: ApprovalDecision) -> Result<ApprovalOutcome> {
+        self.respond_approval_from(approval_id, decision, true).await
+    }
+
+    /// Answer a card from a surface. `local` says the answer comes from this computer's own desktop
+    /// app; a card that must be confirmed locally (#746) refuses an approval from anywhere else.
+    pub async fn respond_approval_from(&self, approval_id: ApprovalId, decision: ApprovalDecision, local: bool) -> Result<ApprovalOutcome> {
+        if !local
+            && let Some((approval, false)) = self.inner.store.approval_get(approval_id)?
+            && let Some(refusal) = Self::local_confirm_refusal(&approval, &decision, false)
+        {
+            return Err(anyhow!(refusal));
+        }
         self.respond_approval_as(approval_id, decision, None).await
     }
 
@@ -6872,6 +6884,12 @@ impl Orchestrator {
             return Ok(ApprovalOutcome::AlreadySettled);
         }
         self.check_answer_floor(&approval)?;
+        // An agent answering for the person is never this computer's person (#746).
+        if answered_by.is_some()
+            && let Some(refusal) = Self::local_confirm_refusal(&approval, &decision, false)
+        {
+            return Err(anyhow!(refusal));
+        }
         let live =
             self.inner.sessions.lock().await.get(&approval.thread_id).cloned().ok_or_else(|| anyhow!("thread has no live session"))?;
         if self.approval_claimed_elsewhere(&live, approval_id).await {
@@ -10426,21 +10444,41 @@ impl Orchestrator {
                 // without a card. The refusal is recorded like any resolved
                 // approval, with the reason the agent reads.
                 // A recursive delete of a root, system, home or workspace folder (#746) always asks: the card names
-                // the resolved target, and Full access never answers it for the person.
-                let catastrophic =
-                    (!asks_user(&tool_name)).then(|| self.catastrophic_target(&thread, tool_call_id.as_deref(), &input)).flatten();
-                let summary = match &catastrophic {
-                    Some(target) => koko_drivers::catastrophic::confirmation_reason(target),
-                    None => summary,
+                // the resolved target, and Full access never answers it for the person. An ambiguous
+                // spelling of one is refused outright below, in every mode: there is no resolved
+                // target to confirm, and guessing one is the mistake the guard exists for.
+                let verdict = (!asks_user(&tool_name)).then(|| self.delete_verdict(&thread, tool_call_id.as_deref(), &input)).flatten();
+                let (catastrophic, rejected) = match verdict {
+                    Some(koko_drivers::catastrophic::DeleteVerdict::Hold(target)) => (Some(target), None),
+                    Some(koko_drivers::catastrophic::DeleteVerdict::Reject(spelling)) => (None, Some(spelling)),
+                    None => (None, None),
+                };
+                let summary = match (&catastrophic, &rejected) {
+                    (Some(target), _) => koko_drivers::catastrophic::confirmation_reason(target),
+                    (_, Some(spelling)) => koko_drivers::catastrophic::rejection_reason(spelling),
+                    _ => summary,
                 };
                 // Work a Plan turn left behind is still that turn's.
                 let plan_turn = turn_id
                     .or(last_turn_id)
                     .filter(|turn| !asks_user(&tool_name) && !self.turn_interaction_mode(*turn, &thread).allows_mutation());
-                let plan_read = plan_turn.is_some() && plan_read_only(thread.provider.kind, &tool_name, &input);
-                if let Some(turn_id) = plan_turn
-                    && !plan_read
-                {
+                // A read-shaped request carrying a recursive delete is no Plan read: the verdict
+                // proves it mutates, so the Plan gate refuses it below like any other command
+                // instead of carding it for a local approval the mode never allows.
+                let plan_read = plan_turn.is_some()
+                    && catastrophic.is_none()
+                    && rejected.is_none()
+                    && plan_read_only(thread.provider.kind, &tool_name, &input);
+                // An ambiguous delete is refused on its own turn, or on the Plan turn it was
+                // left behind by; a Plan mutation is refused on that Plan turn.
+                let refusal_turn = if rejected.is_some() {
+                    turn_id.or(plan_turn)
+                } else if plan_read {
+                    None
+                } else {
+                    plan_turn
+                };
+                if let Some(turn_id) = refusal_turn {
                     let approval = ApprovalRequest {
                         id: Uuid::now_v7(),
                         thread_id,
@@ -10455,16 +10493,19 @@ impl Orchestrator {
                     }
                     .with_questions();
                     let decision = ApprovalDecision::Deny {
-                        reason: Some(format!(
-                            "Plan mode: {} is refused. This turn only inspects and proposes a plan; do not mutate, finish with the proposed plan instead.",
-                            approval.tool_name
-                        )),
+                        reason: Some(match &rejected {
+                            Some(spelling) => koko_drivers::catastrophic::rejection_reason(spelling),
+                            None => format!(
+                                "Plan mode: {} is refused. This turn only inspects and proposes a plan; do not mutate, finish with the proposed plan instead.",
+                                approval.tool_name
+                            ),
+                        }),
                     };
                     drop(turn_guard);
                     self.inner.store.approval_insert(&approval)?;
                     self.emit(thread_id, Some(turn_id), EventPayload::ApprovalRequested { approval: approval.clone() })?;
                     if let Err(error) = live.session.respond_permission(&request_id, &decision).await {
-                        tracing::warn!(%thread_id, %error, "could not refuse a Plan mode permission request");
+                        tracing::warn!(%thread_id, %error, "could not refuse a permission request");
                     }
                     if self.inner.store.approval_resolve(approval.id, &decision)? {
                         self.emit(
@@ -10477,7 +10518,12 @@ impl Orchestrator {
                 }
                 // A Plan read asks even in Full access: approving it is a
                 // one-time choice, never the mode answering for the person.
-                if !asks_user(&tool_name) && !plan_read && catastrophic.is_none() && self.allows_without_asking(&thread)? {
+                if !asks_user(&tool_name)
+                    && !plan_read
+                    && catastrophic.is_none()
+                    && rejected.is_none()
+                    && self.allows_without_asking(&thread)?
+                {
                     let anchor = match turn_id {
                         Some(turn_id) => Some(turn_id),
                         None => *live.last_turn_id.lock().await,
@@ -10523,7 +10569,31 @@ impl Orchestrator {
                 // permission suggestions are dropped, its allow-always
                 // options are not presented, and the marker tells clients
                 // (and `respond_approval_as`) this card approves once only.
-                let (input, suggestions) = if plan_read { (plan_read_once_input(input), Vec::new()) } else { (input, suggestions) };
+                // A recursive delete of a root, system, home or workspace folder (#746) approves once too, and
+                // only on this computer: the marker drops the remembered grant and tells `respond_approval_from`
+                // to refuse an approval from a phone, another machine or an agent answering for the person.
+                let (input, suggestions) = if plan_read || catastrophic.is_some() {
+                    // Only a catastrophic card may carry a non-object input (a bare command string,
+                    // an argv array): wrap that one so the markers land. A Plan read's input is
+                    // always an object (`plan_read_only` requires it), so its payload shape is
+                    // unchanged for clients.
+                    let input = if catastrophic.is_some() && !input.is_object() {
+                        let mut object = serde_json::Map::new();
+                        object.insert("input".into(), input);
+                        serde_json::Value::Object(object)
+                    } else {
+                        input
+                    };
+                    let mut input = plan_read_once_input(input);
+                    if catastrophic.is_some()
+                        && let Some(object) = input.as_object_mut()
+                    {
+                        object.insert(accounts::LOCAL_CONFIRM.into(), serde_json::Value::Bool(true));
+                    }
+                    (input, Vec::new())
+                } else {
+                    (input, suggestions)
+                };
                 let approval = ApprovalRequest {
                     id: Uuid::now_v7(),
                     thread_id,

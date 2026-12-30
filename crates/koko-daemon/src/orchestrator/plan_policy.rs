@@ -126,6 +126,9 @@ pub(super) fn option_kind_is(option: &serde_json::Value, wanted: &str) -> bool {
 /// harness's allow-always options removed so no client offers a grant the
 /// daemon would not honor.
 pub(super) fn plan_read_once_input(mut input: serde_json::Value) -> serde_json::Value {
+    // Object inputs only: a Plan read's input is always an object (`plan_read_only` requires
+    // it), and the caller wraps a catastrophic card's non-object input before stamping, so a
+    // Plan read payload never changes shape for clients.
     if let Some(object) = input.as_object_mut() {
         object.insert(PLAN_READ_ONCE.into(), serde_json::Value::Bool(true));
         if let Some(serde_json::Value::Array(options)) = object.get_mut("options") {

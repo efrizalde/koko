@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use super::accounts::LOCAL_CONFIRM;
+use super::plan_policy::plan_read_once_input;
 use super::{LiveSession, Orchestrator};
 use crate::requests::RequestAct;
 
@@ -935,13 +937,33 @@ impl Orchestrator {
             bail!("command must be 1 to 2000 characters and reason 1 to 300.");
         }
         let wait = Duration::from_secs(raw.timeout_seconds.unwrap_or(TERMINAL_DEFAULT_SECONDS).clamp(10, TERMINAL_MAX_SECONDS));
+        // A recursive delete of a root, system, home or workspace folder asks
+        // here too, in every mode (#746): this tool runs the command itself,
+        // so no harness permission request would ever hold it. An ambiguous
+        // spelling is refused with the same reason a harness request gets.
+        let verdict = self.delete_verdict(thread, None, &json!({ "command": command }));
+        let catastrophic = match verdict {
+            Some(koko_drivers::catastrophic::DeleteVerdict::Hold(target)) => Some(target),
+            Some(koko_drivers::catastrophic::DeleteVerdict::Reject(spelling)) => {
+                return Ok(json!({ "status": "declined", "reason": koko_drivers::catastrophic::rejection_reason(&spelling) }));
+            }
+            None => None,
+        };
         // The agent chooses the command, so any mode that would ask before
         // running a shell command asks here too, with the usual command card.
-        if thread.permission_mode != PermissionMode::FullAccess {
-            let input = json!({ "command": command, "description": reason });
+        if thread.permission_mode != PermissionMode::FullAccess || catastrophic.is_some() {
+            let mut input = json!({ "command": command, "description": reason });
+            let summary = match &catastrophic {
+                Some(target) => {
+                    // Approves once, and only on this computer, like the harness card.
+                    input = plan_read_once_input(input);
+                    input[LOCAL_CONFIRM] = json!(true);
+                    koko_drivers::catastrophic::confirmation_reason(target)
+                }
+                None => format!("Run in a terminal: {command}"),
+            };
             let key = format!("terminal:{}", Uuid::now_v7());
-            let (card, mut decision) =
-                self.open_daemon_card(thread.id, turn_id, &live, key, "Bash", input, format!("Run in a terminal: {command}"), None).await?;
+            let (card, mut decision) = self.open_daemon_card(thread.id, turn_id, &live, key, "Bash", input, summary, None).await?;
             let decided = tokio::time::timeout(Duration::from_secs(10 * 60), wait_decision(&mut decision)).await;
             match decided {
                 Ok(Some(ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways)) => {}

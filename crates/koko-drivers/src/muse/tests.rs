@@ -147,6 +147,10 @@ fn allowed_for_this_session_covers_that_exact_request_until_the_mode_changes() {
     assert!(!answers(&mut state, "a7", "rm -rf ~"));
     state.decide("a7", true, true, None).unwrap();
     assert!(!answers(&mut state, "a8", "rm -rf ~"));
+    // An ambiguous delete the daemon refuses is never remembered either.
+    assert!(!answers(&mut state, "a9", "rm -rf /mnt/c/"));
+    state.decide("a9", true, true, None).unwrap();
+    assert!(!answers(&mut state, "a10", "rm -rf /mnt/c/"));
 }
 
 #[test]
