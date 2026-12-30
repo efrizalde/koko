@@ -912,10 +912,7 @@ fn report_files(zip: &[u8]) -> Result<Vec<ReportFile>> {
         ) else {
             break;
         };
-        let name = zip
-            .get(at + 46..at + 46 + name_len)
-            .map(|n| String::from_utf8_lossy(n).into_owned())
-            .unwrap_or_default();
+        let name = zip.get(at + 46..at + 46 + name_len).map(|n| String::from_utf8_lossy(n).into_owned()).unwrap_or_default();
         at += 46 + name_len + extra_len + comment_len;
         let Some(kind) = report_kind(&name) else { continue };
         if files.len() >= MAX_REPORT_FILES {
@@ -938,11 +935,7 @@ fn report_files(zip: &[u8]) -> Result<Vec<ReportFile>> {
             8 => {
                 use std::io::Read as _;
                 let mut out = Vec::new();
-                if flate2::read::DeflateDecoder::new(data)
-                    .take(MAX_REPORT_FILE_BYTES + 1)
-                    .read_to_end(&mut out)
-                    .is_err()
-                {
+                if flate2::read::DeflateDecoder::new(data).take(MAX_REPORT_FILE_BYTES + 1).read_to_end(&mut out).is_err() {
                     continue;
                 }
                 out
@@ -988,14 +981,9 @@ async fn download_artifact(gh: &str, cwd: &Path, artifact_id: u64) -> Result<Vec
 
 pub async fn artifacts(gh: &str, cwd: &Path, p: &ActionsArtifactsParams) -> Result<ActionsArtifactsResult> {
     let sha = p.head_sha.trim();
-    ensure!(
-        (7..=64).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit()),
-        "Choose a commit to list reports for."
-    );
+    ensure!((7..=64).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit()), "Choose a commit to list reports for.");
     // The runs that built this commit, then each run's artifacts: bounded, and only on request.
-    let runs = api(gh, cwd, &format!("repos/{{owner}}/{{repo}}/actions/runs?head_sha={sha}&per_page=20"))
-        .await
-        .map_err(friendly)?;
+    let runs = api(gh, cwd, &format!("repos/{{owner}}/{{repo}}/actions/runs?head_sha={sha}&per_page=20")).await.map_err(friendly)?;
     let run_ids: Vec<u64> = runs
         .get("workflow_runs")
         .and_then(Value::as_array)
@@ -1019,10 +1007,7 @@ pub async fn artifacts(gh: &str, cwd: &Path, p: &ActionsArtifactsParams) -> Resu
     if p.artifact_id == 0 {
         return Ok(ActionsArtifactsResult { artifacts, files: Vec::new() });
     }
-    let artifact = artifacts
-        .iter()
-        .find(|a| a.id == p.artifact_id)
-        .ok_or_else(|| anyhow!("That report is not from this commit."))?;
+    let artifact = artifacts.iter().find(|a| a.id == p.artifact_id).ok_or_else(|| anyhow!("That report is not from this commit."))?;
     ensure!(!artifact.expired, "That report has expired on GitHub.");
     ensure!(
         artifact.size_bytes <= MAX_REPORT_ZIP_BYTES,
@@ -1353,6 +1338,84 @@ jobs:
         assert_eq!((reread.total_lines, reread.error_lines.clone(), reread.checkpoints.clone()), (1300, vec![1200], index.checkpoints));
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// A zip with the given entries: method 0 stored, method 8 deflated.
+    fn zip_of(entries: &[(&str, u16, &[u8])]) -> Vec<u8> {
+        use std::io::Write as _;
+        let mut zip = Vec::new();
+        let mut central = Vec::new();
+        for (name, method, body) in entries {
+            let data: Vec<u8> = if *method == 8 {
+                let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+                encoder.write_all(body).unwrap();
+                encoder.finish().unwrap()
+            } else {
+                body.to_vec()
+            };
+            let local = zip.len() as u32;
+            let mut header = Vec::new();
+            header.extend_from_slice(b"PK\x03\x04");
+            header.extend_from_slice(&[20, 0, 0, 0]);
+            header.extend_from_slice(&method.to_le_bytes());
+            header.extend_from_slice(&[0; 8]);
+            header.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            header.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            header.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            header.extend_from_slice(&[0, 0]);
+            header.extend_from_slice(name.as_bytes());
+            zip.extend_from_slice(&header);
+            zip.extend_from_slice(&data);
+            let mut entry = Vec::new();
+            entry.extend_from_slice(b"PK\x01\x02");
+            entry.extend_from_slice(&[0; 6]);
+            entry.extend_from_slice(&method.to_le_bytes());
+            entry.extend_from_slice(&[0; 8]);
+            entry.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            entry.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            entry.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            entry.extend_from_slice(&[0; 12]);
+            entry.extend_from_slice(&local.to_le_bytes());
+            entry.extend_from_slice(name.as_bytes());
+            central.extend_from_slice(&entry);
+        }
+        let central_at = zip.len() as u32;
+        zip.extend_from_slice(&central);
+        zip.extend_from_slice(b"PK\x05\x06");
+        zip.extend_from_slice(&[0; 4]);
+        zip.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        zip.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        zip.extend_from_slice(&(central.len() as u32).to_le_bytes());
+        zip.extend_from_slice(&central_at.to_le_bytes());
+        zip.extend_from_slice(&[0, 0]);
+        zip
+    }
+
+    #[test]
+    fn report_artifacts_and_files_are_read_with_caps() {
+        let listed = json!({"artifacts": [
+            {"id": 7, "name": "coverage", "size_in_bytes": 1234, "expired": false},
+            {"id": 8, "name": "old", "size_in_bytes": 5, "expired": true},
+            {"name": "no id"},
+        ]});
+        let artifacts = parse_run_artifacts(&listed, 42);
+        assert_eq!(artifacts.len(), 2);
+        assert_eq!((artifacts[0].id, artifacts[0].run_id, artifacts[0].size_bytes), (7, 42, 1234));
+        assert!(artifacts[1].expired);
+
+        let big = vec![b'x'; (MAX_REPORT_FILE_BYTES + 1) as usize];
+        let zip = zip_of(&[
+            ("coverage/summary.md", 8, b"# Coverage\n92%"),
+            ("index.html", 0, b"<p>hi</p>"),
+            ("data.json", 0, b"{}"),
+            ("big.md", 8, &big),
+        ]);
+        let files = report_files(&zip).unwrap();
+        assert_eq!(files.len(), 3, "only Markdown and HTML reports are listed");
+        assert_eq!((files[0].kind.as_str(), files[0].content.as_str()), ("markdown", "# Coverage\n92%"));
+        assert_eq!((files[1].kind.as_str(), files[1].content.as_str()), ("html", "<p>hi</p>"));
+        assert!(files[2].too_large && files[2].content.is_empty(), "an oversized report is named, not read");
+        assert!(report_files(b"not a zip").is_err());
+    }
 }
 
 // The fake `gh` is a shell script.
@@ -1472,83 +1535,5 @@ esac
         assert_eq!(calls.matches("actions/jobs/9/logs").count(), 1, "the second read comes from the cache");
         assert_eq!(calls.matches("contents/.github/workflows/ci.yml?ref=abc").count(), 1, "a commit's workflow file is read once");
         let _ = std::fs::remove_dir_all(root);
-    }
-
-    /// A zip with the given entries: method 0 stored, method 8 deflated.
-    fn zip_of(entries: &[(&str, u16, &[u8])]) -> Vec<u8> {
-        use std::io::Write as _;
-        let mut zip = Vec::new();
-        let mut central = Vec::new();
-        for (name, method, body) in entries {
-            let data: Vec<u8> = if *method == 8 {
-                let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-                encoder.write_all(body).unwrap();
-                encoder.finish().unwrap()
-            } else {
-                body.to_vec()
-            };
-            let local = zip.len() as u32;
-            let mut header = Vec::new();
-            header.extend_from_slice(b"PK\x03\x04");
-            header.extend_from_slice(&[20, 0, 0, 0]);
-            header.extend_from_slice(&method.to_le_bytes());
-            header.extend_from_slice(&[0; 8]);
-            header.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            header.extend_from_slice(&(body.len() as u32).to_le_bytes());
-            header.extend_from_slice(&(name.len() as u16).to_le_bytes());
-            header.extend_from_slice(&[0, 0]);
-            header.extend_from_slice(name.as_bytes());
-            zip.extend_from_slice(&header);
-            zip.extend_from_slice(&data);
-            let mut entry = Vec::new();
-            entry.extend_from_slice(b"PK\x01\x02");
-            entry.extend_from_slice(&[0; 6]);
-            entry.extend_from_slice(&method.to_le_bytes());
-            entry.extend_from_slice(&[0; 8]);
-            entry.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            entry.extend_from_slice(&(body.len() as u32).to_le_bytes());
-            entry.extend_from_slice(&(name.len() as u16).to_le_bytes());
-            entry.extend_from_slice(&[0; 12]);
-            entry.extend_from_slice(&local.to_le_bytes());
-            entry.extend_from_slice(name.as_bytes());
-            central.extend_from_slice(&entry);
-        }
-        let central_at = zip.len() as u32;
-        zip.extend_from_slice(&central);
-        zip.extend_from_slice(b"PK\x05\x06");
-        zip.extend_from_slice(&[0; 4]);
-        zip.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-        zip.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-        zip.extend_from_slice(&(central.len() as u32).to_le_bytes());
-        zip.extend_from_slice(&central_at.to_le_bytes());
-        zip.extend_from_slice(&[0, 0]);
-        zip
-    }
-
-    #[test]
-    fn report_artifacts_and_files_are_read_with_caps() {
-        let listed = json!({"artifacts": [
-            {"id": 7, "name": "coverage", "size_in_bytes": 1234, "expired": false},
-            {"id": 8, "name": "old", "size_in_bytes": 5, "expired": true},
-            {"name": "no id"},
-        ]});
-        let artifacts = parse_run_artifacts(&listed, 42);
-        assert_eq!(artifacts.len(), 2);
-        assert_eq!((artifacts[0].id, artifacts[0].run_id, artifacts[0].size_bytes), (7, 42, 1234));
-        assert!(artifacts[1].expired);
-
-        let big = vec![b'x'; (MAX_REPORT_FILE_BYTES + 1) as usize];
-        let zip = zip_of(&[
-            ("coverage/summary.md", 8, b"# Coverage\n92%"),
-            ("index.html", 0, b"<p>hi</p>"),
-            ("data.json", 0, b"{}"),
-            ("big.md", 8, &big),
-        ]);
-        let files = report_files(&zip).unwrap();
-        assert_eq!(files.len(), 3, "only Markdown and HTML reports are listed");
-        assert_eq!((files[0].kind.as_str(), files[0].content.as_str()), ("markdown", "# Coverage\n92%"));
-        assert_eq!((files[1].kind.as_str(), files[1].content.as_str()), ("html", "<p>hi</p>"));
-        assert!(files[2].too_large && files[2].content.is_empty(), "an oversized report is named, not read");
-        assert!(report_files(b"not a zip").is_err());
     }
 }
