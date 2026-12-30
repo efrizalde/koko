@@ -47,6 +47,7 @@ test('a binary file names its kind and size instead of a bare placeholder', () =
   expect(binaryFileNote('bundle.zip', 1024 * 1024 - 1).body).toContain('1 MB.')
   expect(binaryFileNote('bundle.zip', 1024 * 1024 * 1024 - 1).body).toContain('1 GB.')
   expect(binaryFileNote('book.xlsb', 42).title).toBe('Office document')
+  expect(binaryFileNote('bundle.zip', 3 * 1024 ** 4).body).toContain('3 TB.')
 })
 
 test('CSV parsing keeps quoted delimiters, quotes and newlines', () => {

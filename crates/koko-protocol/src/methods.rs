@@ -7738,8 +7738,9 @@ pub struct FilesReadParams {
 fn default_files_read_max() -> u64 {
     512 * 1024
 }
-/// One entry in a ZIP archive listing (#48). The name is shown exactly as
-/// stored, traversal segments included; nothing is extracted or opened.
+/// One entry in a ZIP archive listing (#48). The name is shown as stored,
+/// traversal segments included, except control and text-direction
+/// characters, which the daemon replaces; nothing is extracted or opened.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ArchiveEntry {
     pub name: String,

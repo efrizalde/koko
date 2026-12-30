@@ -1578,10 +1578,50 @@ fn zip_u32(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes([*bytes.get(at)?, *bytes.get(at + 1)?, *bytes.get(at + 2)?, *bytes.get(at + 3)?]))
 }
 
+fn zip_u64(bytes: &[u8], at: usize) -> Option<u64> {
+    let mut raw = [0u8; 8];
+    raw.copy_from_slice(bytes.get(at..at + 8)?);
+    Some(u64::from_le_bytes(raw))
+}
+
+/// Entry sizes, resolving the ZIP64 extra field when a size carries the
+/// 0xffffffff sentinel. A sentinel with no readable extra value is malformed:
+/// showing the sentinel itself would read as a plain 4 GiB entry.
+fn zip_entry_sizes(extra: &[u8], size: u32, compressed: u32) -> Option<(u64, u64)> {
+    if size != 0xffff_ffff && compressed != 0xffff_ffff {
+        return Some((size as u64, compressed as u64));
+    }
+    let mut at = 0usize;
+    while at + 4 <= extra.len() {
+        let field = zip_u16(extra, at)?;
+        let len = zip_u16(extra, at + 2)? as usize;
+        let value = extra.get(at + 4..at + 4 + len)?;
+        if field == 0x0001 {
+            // Values appear only for the fields carrying the sentinel, in
+            // uncompressed then compressed order.
+            let mut read = 0usize;
+            let mut take = |needed: bool, fallback: u32| -> Option<u64> {
+                if !needed {
+                    return Some(fallback as u64);
+                }
+                let resolved = zip_u64(value, read)?;
+                read += 8;
+                Some(resolved)
+            };
+            return Some((take(size == 0xffff_ffff, size)?, take(compressed == 0xffff_ffff, compressed)?));
+        }
+        at += 4 + len;
+    }
+    None
+}
+
 /// List a ZIP container from its central directory, or `None` when the file is
-/// not a readable single-disk ZIP (ZIP64 and multi-disk included: the pane
-/// keeps its archive note for those). Names are returned as stored and never
-/// resolved against the filesystem; no entry is extracted.
+/// not a readable single-disk ZIP (a ZIP64 end record and multi-disk included:
+/// the pane keeps its archive note for those; a ZIP64 entry size still
+/// resolves from its extra field). Names are returned as stored, except
+/// control and text-direction characters, which would let a name fake rows or
+/// reorder its own spelling in the pane. Names are never resolved against the
+/// filesystem; no entry is extracted.
 fn zip_listing(file: &mut std::fs::File, size: u64) -> Option<koko_protocol::methods::ArchiveListing> {
     use std::io::{Read, Seek, SeekFrom};
     // The end record sits in the last 22 bytes plus a comment of up to 64 KiB.
@@ -1617,6 +1657,9 @@ fn zip_listing(file: &mut std::fs::File, size: u64) -> Option<koko_protocol::met
     if directory_bytes == 0xffff_ffff || directory_offset == 0xffff_ffff {
         return None;
     }
+    if (total == 0) != (directory_bytes == 0) {
+        return None;
+    }
     let end_at = size - tail_len + end as u64;
     // A prepended stub shifts every stored offset by the same amount.
     let shift = end_at.checked_sub(directory_bytes)?.checked_sub(directory_offset)?;
@@ -1645,15 +1688,33 @@ fn zip_listing(file: &mut std::fs::File, size: u64) -> Option<koko_protocol::met
             break;
         }
         let name_bytes = &directory[at + 46..at + 46 + name_len];
-        let mut name: String = String::from_utf8_lossy(name_bytes).chars().take(MAX_ARCHIVE_NAME_CHARS).collect();
+        let extra = &directory[at + 46 + name_len..at + 46 + name_len + extra_len];
+        let Some((entry_size, compressed_size)) = zip_entry_sizes(
+            extra,
+            zip_u32(&directory, at + 24).unwrap_or(0),
+            zip_u32(&directory, at + 20).unwrap_or(0),
+        ) else {
+            malformed = true;
+            break;
+        };
+        let shown = |ch: char| {
+            if ch.is_control()
+                || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+            {
+                '\u{fffd}'
+            } else {
+                ch
+            }
+        };
+        let mut name: String = String::from_utf8_lossy(name_bytes).chars().map(shown).take(MAX_ARCHIVE_NAME_CHARS).collect();
         if name.chars().count() == MAX_ARCHIVE_NAME_CHARS && String::from_utf8_lossy(name_bytes).chars().count() > MAX_ARCHIVE_NAME_CHARS {
             name.push('\u{2026}');
         }
         entries.push(koko_protocol::methods::ArchiveEntry {
-            directory: name_bytes.last() == Some(&b'/'),
+            directory: matches!(name_bytes.last(), Some(b'/') | Some(b'\\')),
             encrypted: zip_u16(&directory, at + 8).unwrap_or(0) & 1 != 0,
-            size: zip_u32(&directory, at + 24).unwrap_or(0) as u64,
-            compressed_size: zip_u32(&directory, at + 20).unwrap_or(0) as u64,
+            size: entry_size,
+            compressed_size,
             name,
         });
         at += record_len;
@@ -2826,6 +2887,60 @@ mod tests {
         assert_eq!(listing.entries.len(), super::MAX_ARCHIVE_ENTRIES_SHOWN);
         assert_eq!(listing.total_entries, 600);
         assert!(listing.truncated);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn zip_listing_resolves_zip64_entry_sizes_and_rejects_a_bare_sentinel() {
+        let base = std::env::temp_dir().join(format!("koko-zip-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let mut extra = Vec::new();
+        extra.extend_from_slice(&0x0001u16.to_le_bytes());
+        extra.extend_from_slice(&16u16.to_le_bytes());
+        extra.extend_from_slice(&5_000_000_000u64.to_le_bytes());
+        extra.extend_from_slice(&123u64.to_le_bytes());
+        let mut record = vec![0u8; 46];
+        record[0..4].copy_from_slice(&0x0201_4b50u32.to_le_bytes());
+        record[20..24].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
+        record[24..28].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
+        record[28..30].copy_from_slice(&7u16.to_le_bytes());
+        record[30..32].copy_from_slice(&(extra.len() as u16).to_le_bytes());
+        let mut directory = record;
+        directory.extend_from_slice(b"big.bin");
+        directory.extend_from_slice(&extra);
+        let mut bytes = vec![0u8; 8];
+        bytes.extend_from_slice(&directory);
+        let mut end = vec![0u8; 22];
+        end[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+        end[8..10].copy_from_slice(&1u16.to_le_bytes());
+        end[10..12].copy_from_slice(&1u16.to_le_bytes());
+        end[12..16].copy_from_slice(&(directory.len() as u32).to_le_bytes());
+        end[16..20].copy_from_slice(&8u32.to_le_bytes());
+        bytes.extend_from_slice(&end);
+        let path = base.join("big.zip");
+        std::fs::write(&path, &bytes).unwrap();
+        let mut file = std::fs::File::open(&path).unwrap();
+        let listing = super::zip_listing(&mut file, std::fs::metadata(&path).unwrap().len()).unwrap();
+        assert_eq!(listing.entries[0].size, 5_000_000_000);
+        assert_eq!(listing.entries[0].compressed_size, 123);
+        // The same sentinel with no extra field is malformed, not 4 GiB.
+        let bare = base.join("bare.zip");
+        std::fs::write(&bare, zip_bytes(&[("big.bin", 0xffff_ffff, 1, 0)])).unwrap();
+        let mut file = std::fs::File::open(&bare).unwrap();
+        assert!(super::zip_listing(&mut file, std::fs::metadata(&bare).unwrap().len()).is_none());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn zip_listing_neutralizes_control_and_direction_characters_in_names() {
+        let base = std::env::temp_dir().join(format!("koko-zip-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let path = base.join("odd.zip");
+        std::fs::write(&path, zip_bytes(&[("bad\nname\u{202e}txt", 1, 1, 0), ("docs\\", 0, 0, 0)])).unwrap();
+        let mut file = std::fs::File::open(&path).unwrap();
+        let listing = super::zip_listing(&mut file, std::fs::metadata(&path).unwrap().len()).unwrap();
+        assert_eq!(listing.entries[0].name, "bad\u{fffd}name\u{fffd}txt");
+        assert!(listing.entries[1].directory);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -40,7 +40,7 @@ export function opensOutsideOnOpen(path: string): boolean {
 
 export function fileSizeLabel(size: number): string {
   if (size < 1024) return `${size} B`
-  const units = ['KB', 'MB', 'GB']
+  const units = ['KB', 'MB', 'GB', 'TB', 'PB']
   let value = size / 1024
   let unit = units[0]!
   for (const next of units.slice(1)) {

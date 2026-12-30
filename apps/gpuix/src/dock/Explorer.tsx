@@ -703,10 +703,11 @@ function ArchiveListingView({ listing, size, action }: { listing: ArchiveListing
     </div>
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, overflowY: 'scroll', overflowX: 'hidden', paddingTop: 4, paddingBottom: 8 }}>
       {listing.entries.map((entry, index) => {
-        const name = <Label color={entry.directory ? t.textSecondary : t.text} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{entry.name}</Label>
+        const shownName = entry.name || 'Unnamed entry'
+        const name = <Label color={entry.directory ? t.textSecondary : t.text} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{shownName}</Label>
         return <div key={`${index}-${entry.name}`} style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', minHeight: 24, paddingLeft: 12, paddingRight: 12, minWidth: 0 }}>
-          {entry.name.length > 32
-            ? <Tip label={entry.name} rootStyle={{ flexGrow: 1, minWidth: 0, flexShrink: 1 }}><div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}>{name}</div></Tip>
+          {shownName.length > 32
+            ? <Tip label={shownName} rootStyle={{ flexGrow: 1, minWidth: 0, flexShrink: 1 }}><div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}>{name}</div></Tip>
             : name}
           <Label color={t.textSecondary} size={12} style={{ flexShrink: 0, paddingLeft: 12 }}>{entry.directory ? entry.encrypted ? 'locked' : '' : `${fileSizeLabel(entry.size)}${entry.encrypted ? ' · locked' : ''}`}</Label>
         </div>
