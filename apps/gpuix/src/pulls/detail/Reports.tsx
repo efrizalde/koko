@@ -77,8 +77,8 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
         const blocked = busyId != null && busyId !== artifact.id
         const rowError = error?.id === artifact.id ? error.message : null
         return <div key={artifact.id} style={column}>
-          <div testId={`pr-report-${artifact.id}`} aria-label={reportArtifactLabel(artifact.name, artifact.size_bytes, artifact.expired)} aria-busy={busyId === artifact.id || undefined}
-            {...(artifact.expired ? {} : { role: 'button' as const, tabIndex: blocked ? -1 : 0, 'aria-expanded': open, 'aria-disabled': blocked || undefined, onKeyDown: press(() => toggle(artifact)) })}
+          <div testId={`pr-report-${artifact.id}`} aria-label={reportArtifactLabel(artifact.name, artifact.size_bytes, artifact.expired)} aria-busy={busyId === artifact.id}
+            {...(artifact.expired ? {} : { role: 'button' as const, tabIndex: blocked ? -1 : 0, 'aria-expanded': open, 'aria-disabled': blocked, onKeyDown: press(() => toggle(artifact)) })}
             onClick={() => toggle(artifact)}
             style={{ ...row, gap: 8, minHeight: 36, paddingLeft: 6, paddingRight: 6, marginLeft: -6, marginRight: -6, borderRadius: 7, opacity: blocked ? 0.55 : 1, cursor: artifact.expired || blocked ? 'default' : 'pointer', ...(artifact.expired || blocked ? {} : { hover: { backgroundColor: t.hover }, focusVisible: { boxShadow: highlightRing(t) } }) }}>
             {artifact.expired
