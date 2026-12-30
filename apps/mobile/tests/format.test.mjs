@@ -58,6 +58,17 @@ test("the folded paste notice says 1 line, not 1 lines", () => {
   assert.doesNotMatch(composer, /pasteNotice\.lines\.toLocaleString\(\)\} lines/);
 });
 
+test("sidebar thread counts say 1 thread, not 1 threads", () => {
+  assert.equal(count(1, "thread"), "1 thread");
+  assert.equal(count(2, "thread"), "2 threads");
+  assert.equal(count(1, "more thread"), "1 more thread");
+  assert.equal(count(4, "more thread"), "4 more threads");
+  const sidebar = readFileSync(new URL("../src/features/Sidebar.tsx", import.meta.url), "utf8");
+  assert.match(sidebar, /countLabel\(count, "thread"\)/);
+  assert.match(sidebar, /countLabel\(hidden, "more thread"\)/);
+  assert.doesNotMatch(sidebar, /\$\{(?:count|hidden)\} (?:more )?threads/);
+});
+
 test("count phrases say 1 token and group larger counts", () => {
   assert.equal(count(1, "token"), "1 token");
   assert.equal(count(0, "token"), "0 tokens");
