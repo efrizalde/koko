@@ -21,8 +21,10 @@ export type PairingFailure =
   | "mismatch"
   /** The host's answer was missing what a device needs. */
   | "incomplete"
-  /** The person stopped waiting. */
+  /** The person stopped waiting, after the code was sent. */
   | "aborted"
+  /** Stopped before the code was sent, so the code stays usable. */
+  | "not_sent"
   /** Any other HTTP failure; `status` says which. */
   | "failed";
 
@@ -119,7 +121,7 @@ export async function pairWithCode(input: PairWithCodeInput): Promise<PairRespon
 
   // A wait stopped before it starts never sends the code, so the code
   // stays usable for a fresh attempt.
-  if (input.signal?.aborted) throw stopped();
+  if (input.signal?.aborted) throw new PairingError("not_sent", "Pairing stopped before the code was sent.");
   const response = await post("/pair", { code: input.code.trim(), device_name: input.deviceName });
   if (response.status === 200) return paired(response);
   if (response.status !== 202) throw failure(response.status);

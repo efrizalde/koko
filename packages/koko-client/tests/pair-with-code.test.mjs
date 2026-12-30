@@ -83,7 +83,10 @@ test("rejection, a lapsed request and stopping the wait each end with their own 
   const controller = new AbortController();
   controller.abort();
   const stopped = held([]);
-  await assert.rejects(run(stopped, { signal: controller.signal }), (e) => e.reason === "aborted");
+  await assert.rejects(
+    run(stopped, { signal: controller.signal }),
+    (e) => e.reason === "not_sent" && /before the code was sent/.test(e.message),
+  );
   assert.equal(stopped.requests.length, 0, "a stopped wait never sends the pairing code");
   // The host never answers 200: the wait ends a little after the request's own deadline.
   let clock = Date.now();
