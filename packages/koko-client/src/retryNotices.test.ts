@@ -53,3 +53,32 @@ test("live repeats merge and a recovered stream clears its reconnect row", () =>
   const cleared = applyEvent(merged, event(4, "", { kind: "stream_reconnect_cleared" }));
   expect(cleared.blocks).toHaveLength(0);
 });
+
+test("a recovered retry clears live and on reload, a failed turn keeps its row", () => {
+  const base = {
+    blocks: [notice(2, "Rate limited. Retrying in 13 s (attempt 1 of 10).", "provider_retry", "rate_limit")],
+    lastSeq: 2,
+  } as unknown as ThreadState;
+  const delta = {
+    seq: 3,
+    thread_id: "thread-1",
+    turn_id: "turn-1",
+    at: "2026-12-17T00:00:01Z",
+    kind: "assistant_text_delta",
+    message_id: "message-1",
+    delta: "Back.",
+  } as never;
+  const recovered = applyEvent(base, delta);
+  expect(recovered.blocks.map((block) => block.kind)).toEqual(["assistant"]);
+
+  const assistant = { kind: "assistant", id: "message-1#0", turnId: "turn-1", seq: 3, origin: { kind: "root" } } as unknown as Block;
+  const cleanEnd = { kind: "turn_end", id: "end:turn-1:4", turnId: "turn-1", seq: 4, error: null } as unknown as Block;
+  const failedEnd = { kind: "turn_end", id: "end:turn-1:4", turnId: "turn-1", seq: 4, error: "Rate limited." } as unknown as Block;
+  const row = notice(2, "Rate limited. Retrying in 13 s (attempt 1 of 10).", "provider_retry", "rate_limit");
+  expect(foldRetryNotices([row, assistant]).map((block) => block.kind)).toEqual(["assistant"]);
+  expect(foldRetryNotices([row, cleanEnd]).map((block) => block.kind)).toEqual(["turn_end"]);
+  expect(foldRetryNotices([row, failedEnd]).map((block) => block.kind)).toEqual(["notice", "turn_end"]);
+  // Output in another turn does not clear this turn's row.
+  const other = { kind: "assistant", id: "message-2#0", turnId: "turn-2", seq: 3, origin: { kind: "root" } } as unknown as Block;
+  expect(foldRetryNotices([row, other]).map((block) => block.kind)).toEqual(["notice", "assistant"]);
+});
