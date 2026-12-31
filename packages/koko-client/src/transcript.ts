@@ -504,15 +504,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
   // matched and is left as is.
   let removed: ReadonlySet<TurnId> | undefined
   if (
-    (isAssistantEvent(ev) || ev.kind === "async_questions_requested" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered" || ev.kind === "image_received") &&
-  // was still in flight when the rewind committed. Skip only that text, those
-  // visuals, and those completions (the cursor still advances): a rolled-back reply
-  // must not reappear, and a late completion must not empty a replacement
-  // reply that reused its message id. Output with no turn attribution once
-  // a replacement turn has started cannot be matched and is left as is.
-  let removed: ReadonlySet<TurnId> | undefined
-  if (
-    (isAssistantEvent(ev) || ev.kind === "html_published" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered" || ev.kind === "image_received") &&
+    (isAssistantEvent(ev) || ev.kind === "async_questions_requested" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered" || ev.kind === "image_received" || ev.kind === "html_published" || ev.kind === "browser_open_requested") &&
     (!("origin" in ev) || !ev.origin || ev.origin.kind === "root")
   ) {
     removed = removedByHistory.get(blocks) ?? removedTurnIdSet(blocks)
