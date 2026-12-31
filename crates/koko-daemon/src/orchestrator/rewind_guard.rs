@@ -83,6 +83,9 @@ pub(super) fn removed_turn_ids(events: &[ThreadEvent]) -> HashSet<TurnId> {
     removed
 }
 
+/// Assistant text, completions, and async questions: the output a rewind
+/// makes obsolete. Tools, notices, and task settlement still fold and
+/// still settle.
 /// Assistant text, images, and completions: the output a rewind makes obsolete.
 /// Tools, notices, and task settlement still fold and still settle.
 pub(super) fn is_obsolete_assistant_event(event: &DriverEvent) -> bool {
@@ -92,6 +95,7 @@ pub(super) fn is_obsolete_assistant_event(event: &DriverEvent) -> bool {
         | DriverEvent::ThinkingDelta { origin, .. }
         | DriverEvent::ThinkingCompleted { origin, .. }
         | DriverEvent::MessageCompleted { origin, .. } => origin.is_root(),
+        DriverEvent::AsyncQuestions(_) => true,
         _ => false,
     }
 }

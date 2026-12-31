@@ -496,18 +496,15 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
   const turnId = ev.turn_id ?? (isAssistantEvent(ev) || ev.kind === "tool_call_started" ? latestTurnId(blocks) : "")
   // Assistant output recorded after a rewind for a turn the rewind removed
   // was still in flight when the rewind committed. Skip only that text,
-  // those approval requests, and those completions (the cursor still
-  // advances): a rolled-back reply must not reappear, and a late
-  // completion must not empty a replacement
-  // was still in flight when the rewind committed. Skip only that text, those
-  // page requests, and those completions (the cursor still advances): a rolled-back reply
-  // visuals, and those completions (the cursor still advances): a rolled-back reply
-  // must not reappear, and a late completion must not empty a replacement
-  // reply that reused its message id. Output with no turn attribution once
-  // a replacement turn has started cannot be matched and is left as is.
+  // those completions, and those async questions (the cursor still
+  // advances): a rolled-back reply must not reappear, a late completion
+  // must not empty a replacement reply that reused its message id, and a
+  // late question must not return as a card the person can answer. Output
+  // with no turn attribution once a replacement turn has started cannot be
+  // matched and is left as is.
   let removed: ReadonlySet<TurnId> | undefined
   if (
-    (isAssistantEvent(ev) || ev.kind === "approval_requested" || ev.kind === "user_input_requested" || ev.kind === "approval_auto_allowed" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered" || ev.kind === "image_received" || ev.kind === "html_published" || ev.kind === "browser_open_requested") &&
+    (isAssistantEvent(ev) || ev.kind === "async_questions_requested" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered" || ev.kind === "image_received" || ev.kind === "html_published" || ev.kind === "browser_open_requested" || ev.kind === "approval_requested" || ev.kind === "user_input_requested" || ev.kind === "approval_auto_allowed") &&
     (!("origin" in ev) || !ev.origin || ev.origin.kind === "root")
   ) {
     removed = removedByHistory.get(blocks) ?? removedTurnIdSet(blocks)

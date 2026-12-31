@@ -10285,6 +10285,14 @@ impl Orchestrator {
                 }
             }
             DriverEvent::AsyncQuestions(request) => {
+                // A question still in flight when its turn was rewound must
+                // not return as a card the person can answer (#556). The
+                // gate serializes this check against recording a removal,
+                // like assistant text.
+                let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if self.turn_was_removed(thread_id, turn_id.or(last_turn_id)) {
+                    return Ok(());
+                }
                 let events = self.inner.store.events_for_thread(thread_id)?;
                 if !events.iter().any(|event| matches!(&event.payload, EventPayload::AsyncQuestionsRequested { request: previous } if previous.id == request.id)) {
                     self.emit(thread_id, turn_id, EventPayload::AsyncQuestionsRequested { request })?;

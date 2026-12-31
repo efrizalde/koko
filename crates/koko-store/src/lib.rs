@@ -446,7 +446,7 @@ const PROVIDER_USAGE_THROUGH_SQL: &str = "SELECT seq, thread_id, turn_id, at, pa
      WHERE thread_id = ?1 AND seq <= ?2 AND kind IN ('provider_usage_updated', 'session_transitioned', 'context_rotated')
      ORDER BY seq";
 const PENDING_QUESTIONS_THROUGH_SQL: &str = "SELECT seq, thread_id, turn_id, at, payload FROM events
-     WHERE thread_id = ?1 AND seq <= ?2 AND kind IN ('async_questions_requested', 'async_questions_answered')
+     WHERE thread_id = ?1 AND seq <= ?2 AND kind IN ('async_questions_requested', 'async_questions_answered', 'turn_started', 'workspace_reverted')
      ORDER BY seq";
 const PROVIDER_COMMANDS_THROUGH_SQL: &str = "SELECT payload FROM events
      WHERE thread_id = ?1 AND seq <= ?2 AND kind = 'provider_commands_updated'
@@ -6249,11 +6249,29 @@ mod orchestration_tests {
                 (Some(t3), visual(replacement_visual, "replacement")),
                 (
                     Some(t2),
+                    EventPayload::AsyncQuestionsRequested {
+                        request: AsyncQuestionRequest {
+                            id: "late-question".into(),
+                            questions: vec![AsyncQuestion { title: "Continue?".into(), options: vec!["Yes".into()] }],
+                        },
+                    },
+                ),
+                (
+                    Some(t2),
                     EventPayload::ImageReceived {
                         id: "late-image".into(),
                         origin: EventOrigin::Root,
                         source: "data:image/png;base64,AA==".into(),
                         media: None,
+                    },
+                ),
+                (
+                    Some(t3),
+                    EventPayload::AsyncQuestionsRequested {
+                        request: AsyncQuestionRequest {
+                            id: "replacement-question".into(),
+                            questions: vec![AsyncQuestion { title: "Continue?".into(), options: vec!["Yes".into()] }],
+                        },
                     },
                 ),
                 (
@@ -6315,6 +6333,9 @@ mod orchestration_tests {
             })
             .collect();
         assert_eq!(texts, [(t1, "kept".into()), (t2, "rolled back".into()), (t3, "replacement".into())]);
+        let questions: Vec<String> =
+            store.pending_questions_through(thread_id, last_seq).unwrap().into_iter().map(|request| request.id).collect();
+        assert_eq!(questions, ["replacement-question"], "a late async question for the removed turn does not return");
         assert_eq!(store.removed_turn_ids_for_thread(thread_id).unwrap(), [t2]);
     }
 
