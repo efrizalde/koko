@@ -9,6 +9,8 @@
 import { useEffect, useState } from 'react'
 import { branchMismatch, branchNoticeEligible, branchNoticeText, type BranchMismatch } from '../../../../packages/koko-client/src/branchNotice.ts'
 import { isFreeChatProject } from '../../../../packages/koko-client/src/types.ts'
+import { branchMissKey, permanentMissKind, sharedNegativeCache } from '../../../../packages/koko-client/src/negativeCache.ts'
+import { activeEnvironment } from '../shell/environment.ts'
 import { Icon } from '../icons.tsx'
 import { Tip } from '../nav/overlay.tsx'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
@@ -25,15 +27,32 @@ const inflight = new Map<string, Promise<string | null>>()
 function readCurrentBranch(thread: StateThread, force: boolean): Promise<string | null> {
   const projectId = ownProjectId(thread)
   const hit = cache.get(projectId)
+  // A denied or gone checkout is remembered for the miss window (#479): the
+  // visibility refresh and the slow tick share that one deadline instead of
+  // re-probing every 15 seconds, and no stale branch is shown for it. Hits
+  // never renew the window, so restored access is picked up on the first
+  // read after it expires. There is no explicit refresh here to bypass it.
+  const account = activeEnvironment().id
+  const missKey = branchMissKey(projectId)
+  if (sharedNegativeCache.lookup(account, missKey)) return Promise.resolve(null)
   if (!force && hit && Date.now() - hit.at < CACHE_MS) return Promise.resolve(hit.branch)
   const pending = inflight.get(projectId)
   if (pending) return pending
   const client = threadClientOrNull(thread.id, thread.machineId)
   if (!client) return Promise.resolve(hit?.branch ?? null)
+  const probe = sharedNegativeCache.begin(account)
   const read = client
     .call('git.branches', { project_id: projectId })
-    .then((result) => result.current ?? null)
-    .catch(() => hit?.branch ?? null)
+    .then((result) => {
+      if (activeEnvironment().id === account) sharedNegativeCache.forget(account, missKey)
+      return result.current ?? null
+    })
+    .catch((error) => {
+      const miss = permanentMissKind(error)
+      if (!miss) return hit?.branch ?? null
+      sharedNegativeCache.record(probe, missKey, miss)
+      return null
+    })
     .then((branch) => {
       cache.set(projectId, { branch, at: Date.now() })
       inflight.delete(projectId)
