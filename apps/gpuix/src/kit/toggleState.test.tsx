@@ -20,6 +20,7 @@ test('checkbox and switch expose mixed, disabled and invalid state', async () =>
     </ThemeProvider>,
   )
   const mixed = h.props(h.find('mixed')!)
+  console.log('toggle props', JSON.stringify(mixed), JSON.stringify(h.props(h.find('plain')!)), JSON.stringify(h.props(h.find('off-switch')!)))
   expect(mixed['aria-checked']).toBeUndefined()
   expect(mixed['aria-valuetext']).toBe('mixed')
   expect(mixed['aria-disabled']).toBe(true)
