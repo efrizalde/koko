@@ -18,7 +18,9 @@ pub const MESSAGE_PINS_MAX: usize = 100;
 
 impl Store {
     /// The thread's pins in transcript order, each marked when its turn was
-    /// rewound away. A reverted pin is kept, never silently dropped.
+    /// rewound away. A reverted pin is kept, never silently dropped. One pin
+    /// record that no longer decodes is logged by message id and skipped, so
+    /// it cannot hide every other pin; database errors still surface.
     pub fn message_pins(&self, thread_id: ThreadId) -> Result<Vec<MessagePin>> {
         self.with(|c| {
             let rewound = rewound_turn_ids(c, thread_id)?;
@@ -26,22 +28,19 @@ impl Store {
                 "SELECT message_id, turn_id, seq, role, preview, pinned_at
                  FROM thread_message_pins WHERE thread_id = ?1 ORDER BY seq, pinned_at",
             )?;
-            let pins = stmt
-                .query_map([thread_id.to_string()], |r| {
-                    Ok(MessagePin {
-                        message_id: parse_uuid(r.get(0)?)?,
-                        turn_id: parse_uuid(r.get(1)?)?,
-                        seq: r.get(2)?,
-                        role: match r.get::<_, String>(3)?.as_str() {
-                            "assistant" => MessagePinRole::Assistant,
-                            _ => MessagePinRole::User,
-                        },
-                        preview: r.get(4)?,
-                        pinned_at: parse_time(r.get(5)?)?,
-                        reverted: false,
-                    })
-                })?
+            let rows = stmt
+                .query_map([thread_id.to_string()], |r| Ok((r.get::<_, String>(0)?, row_to_pin(r))))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut pins = Vec::with_capacity(rows.len());
+            for (id, row) in rows {
+                match row {
+                    Ok(pin) => pins.push(pin),
+                    Err(rusqlite::Error::FromSqlConversionFailure(_, _, error)) => {
+                        tracing::warn!(target: "koko::store", id = %id, %error, "skipped a message pin record that could not be read");
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
             Ok(pins
                 .into_iter()
                 .map(|mut pin| {
@@ -80,7 +79,15 @@ impl Store {
         let mut found: Option<MessagePin> = None;
         for (seq, turn_id, payload) in events {
             let Some(turn_id) = turn_id.and_then(|id| id.parse::<TurnId>().ok()) else { continue };
-            let payload: EventPayload = serde_json::from_str(&payload)?;
+            let payload: EventPayload = match serde_json::from_str(&payload) {
+                Ok(payload) => payload,
+                Err(error) => {
+                    // One damaged segment must not stop a later segment of
+                    // the same message from resolving as the pin target.
+                    tracing::warn!(target: "koko::store", %message_id, %error, "skipped a message segment that could not be read while resolving a pin");
+                    continue;
+                }
+            };
             let (role, text) = match &payload {
                 EventPayload::TurnStarted { message, .. }
                 | EventPayload::MessageSteered { message, .. }
@@ -110,6 +117,21 @@ impl Store {
         }
         Ok(found)
     }
+}
+
+fn row_to_pin(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessagePin> {
+    Ok(MessagePin {
+        message_id: parse_uuid(r.get(0)?)?,
+        turn_id: parse_uuid(r.get(1)?)?,
+        seq: r.get(2)?,
+        role: match r.get::<_, String>(3)?.as_str() {
+            "assistant" => MessagePinRole::Assistant,
+            _ => MessagePinRole::User,
+        },
+        preview: r.get(4)?,
+        pinned_at: parse_time(r.get(5)?)?,
+        reverted: false,
+    })
 }
 
 /// Turns a rewind took away, mirroring the client's `rewoundTurnIds`: a
@@ -350,6 +372,26 @@ mod tests {
         assert_eq!(pins.len(), 2, "the reverted pin stays listed");
         assert!(!pins[0].reverted);
         assert!(pins[1].reverted, "the rewound turn's pin is marked");
+    }
+
+    #[test]
+    fn one_damaged_pin_record_does_not_block_the_rest() {
+        let store = Store::open_in_memory().unwrap();
+        let project = project(&store);
+        let thread = thread(&store, &project);
+        let turn = Uuid::now_v7();
+        let kept = Uuid::now_v7();
+        let damaged = Uuid::now_v7();
+        for pin in [pin(kept, turn, 1), pin(damaged, turn, 2)] {
+            store
+                .event_append(thread.id, None, EventPayload::MessagePinUpdated { message_id: pin.message_id, pinned: true, pin: Some(pin) })
+                .unwrap();
+        }
+        store
+            .with(|c| Ok(c.execute("UPDATE thread_message_pins SET pinned_at = 'bogus' WHERE message_id = ?1", [damaged.to_string()])?))
+            .unwrap();
+        let pins = store.message_pins(thread.id).unwrap();
+        assert_eq!(pins.iter().map(|p| p.message_id).collect::<Vec<_>>(), vec![kept], "the readable pin still lists");
     }
 
     #[test]
