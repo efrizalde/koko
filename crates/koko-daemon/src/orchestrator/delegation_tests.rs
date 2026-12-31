@@ -882,6 +882,9 @@ fn background_process(id: &str) -> DriverRuntimeTask {
 }
 
 /// The task is still running, in the store and on the live session.
+}
+
+#[tokio::test]
 async fn still_running(fixture: &Fixture, thread: &Thread, live: &LiveSession, id: &str) {
     let stored = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
     assert!(stored.iter().any(|task| task.id == id && task.status.is_active()), "the background task stays listed: {stored:?}");
@@ -2026,6 +2029,9 @@ async fn a_child_out_of_limit_waits_for_its_own_reset_and_says_so() {
 
 
 /// A delegated Codex child held by a quota recovery wait, with its wait armed.
+}
+
+#[tokio::test]
 async fn held_quota_child(task: &str) -> (Delegating, Thread, serde_json::Value) {
     let t = Delegating::new().await;
     add_named_account(&t, ProviderKind::Codex, "spare", "Spare");
@@ -2504,6 +2510,9 @@ async fn a_full_model_window_holds_only_that_model_family() {
     let spawned = t.spawned.lock().unwrap().clone();
     for agent in spawned {
         assert!(!agent.transcript().await.contains("held opus job"), "the held brief was sent early");
+}
+
+#[tokio::test]
 async fn a_limit_in_a_provider_exit_pauses_the_next_delegate_launch() {
     let t = Delegating::new().await;
     let first = t.delegate(json!({"task": "exits on a limit"})).await;
