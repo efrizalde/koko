@@ -14,8 +14,8 @@ use chrono::Utc;
 use koko_protocol::{MemberStatus, Project, ProjectId, ProjectRoot, ProjectRootId, RootAccess};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::groups::status_str;
 use crate::Store;
+use crate::groups::status_str;
 
 /// Why a [`Store::project_roots_apply`] saved nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,9 +272,7 @@ mod tests {
         let kept = root("api", "/srv/api");
         let damaged = root("specs", "/design/specs");
         store.project_roots_apply(project.id, 0, &[kept.clone(), damaged.clone()]).unwrap().unwrap();
-        store
-            .with(|c| Ok(c.execute("UPDATE project_roots SET id = 'bogus' WHERE id = ?1", [damaged.id.to_string()])?))
-            .unwrap();
+        store.with(|c| Ok(c.execute("UPDATE project_roots SET id = 'bogus' WHERE id = ?1", [damaged.id.to_string()])?)).unwrap();
         let read = store.project_get(project.id).unwrap().unwrap();
         assert_eq!(read.roots, vec![kept], "the readable folder still lists");
         assert_eq!(store.projects_list().unwrap().iter().find(|p| p.id == project.id).unwrap().roots.len(), 1);
