@@ -6171,6 +6171,18 @@ mod orchestration_tests {
             text: text.into(),
             thinking: None,
         };
+        let (late_page, replacement_page) = (Uuid::now_v7(), Uuid::now_v7());
+        let page = |id, url: &str| EventPayload::BrowserOpenRequested {
+            request: BrowserOpenRequest {
+                id,
+                url: url.into(),
+                host: "example.com".into(),
+                machine_id: None,
+                machine_name: None,
+                opener: None,
+                callback: None,
+            },
+        };
         let last_seq = {
             let store = Store::open(&path).unwrap();
             let now = Utc::now();
@@ -6205,9 +6217,11 @@ mod orchestration_tests {
                     },
                 ),
                 (Some(t2), delta(m2, " resurrect")),
+                (Some(t2), page(late_page, "https://example.com/late")),
                 (None, delta(m2, " unscoped")),
                 (Some(t3), started("two, edited")),
                 (Some(t3), delta(m2, "replacement")),
+                (Some(t3), page(replacement_page, "https://example.com/replacement")),
                 (Some(t2), completed(m2, "")),
                 (Some(t3), completed(m2, "replacement")),
             ] {
@@ -6217,9 +6231,16 @@ mod orchestration_tests {
         };
         // Reopen (a daemon restart) and fold the whole log again.
         let store = Store::open(&path).unwrap();
-        let texts: Vec<(TurnId, String)> = store
-            .project_transcript_through(thread_id, last_seq)
-            .unwrap()
+        let entries = store.project_transcript_through(thread_id, last_seq).unwrap();
+        let pages: Vec<(TurnId, Uuid)> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                TranscriptEntry::BrowserOpen { turn_id, request, .. } => Some((*turn_id, request.id)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pages, [(t3, replacement_page)], "a late page request for the removed turn does not return");
+        let texts: Vec<(TurnId, String)> = entries
             .into_iter()
             .filter_map(|entry| match entry {
                 TranscriptEntry::Assistant { turn_id, text, .. } => Some((turn_id, text)),
