@@ -497,12 +497,14 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
   // Assistant output recorded after a rewind for a turn the rewind removed
   // was still in flight when the rewind committed. Skip only that text, those
   // page requests, and those completions (the cursor still advances): a rolled-back reply
+  // visuals, and those completions (the cursor still advances): a rolled-back reply
   // must not reappear, and a late completion must not empty a replacement
   // reply that reused its message id. Output with no turn attribution once
   // a replacement turn has started cannot be matched and is left as is.
   let removed: ReadonlySet<TurnId> | undefined
   if (
     (isAssistantEvent(ev) || ev.kind === "browser_open_requested" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered" || ev.kind === "image_received") &&
+    (isAssistantEvent(ev) || ev.kind === "html_published" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered" || ev.kind === "image_received") &&
     (!("origin" in ev) || !ev.origin || ev.origin.kind === "root")
   ) {
     removed = removedByHistory.get(blocks) ?? removedTurnIdSet(blocks)
