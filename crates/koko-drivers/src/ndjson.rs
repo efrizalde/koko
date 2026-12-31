@@ -81,6 +81,29 @@ pub fn signal_name(signal: i32) -> String {
     name.to_string()
 }
 
+/// Next line from a provider pipe, decoded lossily. A provider that prints
+/// one invalid UTF-8 byte (a legacy-encoded path, binary progress) must not
+/// end the reader: on stdout that reads as the process exiting, and on
+/// stderr the undrained pipe can block the provider once it fills.
+async fn next_lossy_line<R>(reader: &mut BufReader<R>, buf: &mut Vec<u8>) -> Option<String>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    buf.clear();
+    match reader.read_until(b'\n', buf).await {
+        Ok(0) | Err(_) => None,
+        Ok(_) => {
+            if buf.last() == Some(&b'\n') {
+                buf.pop();
+                if buf.last() == Some(&b'\r') {
+                    buf.pop();
+                }
+            }
+            Some(String::from_utf8_lossy(buf).into_owned())
+        }
+    }
+}
+
 impl NdjsonChild {
     pub fn spawn(cmd: Command) -> Result<Self> {
         Self::spawn_with_output_logging(cmd, true)
@@ -106,8 +129,9 @@ impl NdjsonChild {
         let (line_tx, line_rx) = mpsc::channel::<Value>(1024);
         let stdout_lines = output_lines.clone();
         tokio::spawn(async move {
-            let mut reader = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
+            let mut reader = BufReader::new(stdout);
+            let mut buf = Vec::new();
+            while let Some(line) = next_lossy_line(&mut reader, &mut buf).await {
                 stdout_lines.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let line = line.trim();
                 if line.is_empty() {
@@ -132,8 +156,9 @@ impl NdjsonChild {
         let stderr_tail = Arc::new(StderrTail::default());
         let tail = stderr_tail.clone();
         tokio::spawn(async move {
-            let mut reader = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
+            let mut reader = BufReader::new(stderr);
+            let mut buf = Vec::new();
+            while let Some(line) = next_lossy_line(&mut reader, &mut buf).await {
                 stderr_lines.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if log_output {
                     tracing::debug!(target: "provider.stderr", "{line}");
@@ -375,6 +400,20 @@ mod lifecycle_tests {
         tokio::time::sleep(Duration::from_millis(40)).await;
         tokio::time::timeout(Duration::from_secs(2), child.kill()).await.expect("kill must not wait on the exit waiter");
         tokio::time::timeout(Duration::from_secs(2), waiter).await.unwrap().unwrap();
+    }
+
+    /// One invalid UTF-8 byte must not end either reader: later JSON still
+    /// arrives, and stderr keeps draining so the provider cannot block on
+    /// a full pipe.
+    #[tokio::test]
+    async fn invalid_utf8_does_not_end_stdout_or_stderr_readers() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "printf '\\377bad\\n{\"ready\":true}'; printf '\\377bad\\nlast words\\n' >&2"]);
+        let child = NdjsonChild::spawn(cmd).unwrap();
+        let value = tokio::time::timeout(Duration::from_secs(2), async { child.lines.lock().await.recv().await }).await.unwrap();
+        assert_eq!(value, Some(serde_json::json!({"ready": true})));
+        assert_eq!(tokio::time::timeout(Duration::from_secs(2), child.wait()).await.unwrap(), Some(0));
+        assert!(child.stderr_tail().await.contains("last words"));
     }
 
     async fn ready(child: &NdjsonChild) {
