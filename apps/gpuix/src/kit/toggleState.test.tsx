@@ -1,0 +1,31 @@
+// The kit toggles speak their state: a mixed checkbox is `aria-checked="mixed"` (not a value text a
+// checkbox does not carry), and a disabled or invalid toggle says so, matching the other kit controls.
+import { expect, test } from 'bun:test'
+import { harness } from '../dialogs/gpuixHarness.tsx'
+import { Checkbox } from './Checkbox.tsx'
+import { Switch } from './Switch.tsx'
+import { ThemeProvider } from '../ui.tsx'
+
+test('checkbox and switch expose mixed, disabled and invalid state', () => {
+  const h = harness()
+  h.render(
+    <ThemeProvider>
+      <Checkbox testId="mixed" aria-label="Some" indeterminate disabled invalid />
+      <Checkbox testId="plain" aria-label="Plain" checked />
+      <Switch testId="off-switch" aria-label="Off switch" disabled />
+    </ThemeProvider>,
+  )
+  const mixed = h.props(h.find('mixed')!)
+  expect(mixed['aria-checked']).toBe('mixed')
+  expect(mixed['aria-valuetext']).toBeUndefined()
+  expect(mixed['aria-disabled']).toBe(true)
+  expect(mixed['aria-invalid']).toBe(true)
+  const plain = h.props(h.find('plain')!)
+  expect(plain['aria-checked']).toBe(true)
+  expect(plain['aria-disabled']).toBeUndefined()
+  expect(plain['aria-invalid']).toBeUndefined()
+  const sw = h.props(h.find('off-switch')!)
+  expect(sw['aria-checked']).toBe(false)
+  expect(sw['aria-disabled']).toBe(true)
+  h.close()
+})
