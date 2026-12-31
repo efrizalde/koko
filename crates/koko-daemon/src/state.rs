@@ -47,6 +47,8 @@ pub struct Inner {
     pub harness_updates: crate::harness_updates::HarnessUpdates,
     /// Manual "mark unread" marks, shared by every client of this machine (#50).
     pub manual_unread: crate::manual_unread::ManualUnread,
+    /// Guided review reading orders, kept per pull request (#426).
+    pub review_guides: crate::review_guide::ReviewGuides,
     /// Mutating requests running now, so a resend waits for the first outcome.
     pub commands_in_flight: Arc<crate::command_ledger::InFlight>,
     pub daemon_updates: crate::self_update::DaemonUpdates,
@@ -233,6 +235,7 @@ impl AppState {
         // A device revoked while this daemon was down, but already in its operation set, stays revoked.
         network.revoke_revoked_devices();
         let manual_unread = crate::manual_unread::ManualUnread::new(store.clone());
+        let review_guides = crate::review_guide::ReviewGuides::new(store.clone());
         Ok(Self {
             inner: Arc::new(Inner {
                 paths: paths.clone(),
@@ -252,6 +255,7 @@ impl AppState {
                 thread_projections: crate::thread_projection::ThreadProjectionCache::default(),
                 harness_updates,
                 manual_unread,
+                review_guides,
                 commands_in_flight: Arc::default(),
                 daemon_updates,
                 app_updates: Default::default(),
