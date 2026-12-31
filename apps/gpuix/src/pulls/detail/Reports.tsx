@@ -81,12 +81,10 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
           <div testId={`pr-report-${artifact.id}`} aria-label={reportArtifactLabel(artifact.name, artifact.size_bytes, artifact.expired === true)} aria-busy={busyId === artifact.id}
             {...(artifact.expired ? {} : { role: 'button' as const, tabIndex: blocked ? -1 : 0, 'aria-expanded': open, 'aria-disabled': blocked, onKeyDown: press(() => toggle(artifact)) })}
             onClick={() => toggle(artifact)}
-            style={{ ...row, gap: 8, minHeight: 36, paddingLeft: 6, paddingRight: 6, marginLeft: -6, marginRight: -6, borderRadius: 7, opacity: blocked ? 0.55 : 1, cursor: artifact.expired || blocked ? 'default' : 'pointer', ...(artifact.expired || blocked ? {} : { hover: { backgroundColor: t.hover }, focusVisible: { boxShadow: highlightRing(t) } }) }}>
-            {/* An expired row keeps the chevron box, invisible, so every name shares one left edge. An empty spacer collapses. */}
-            <div aria-hidden style={{ display: 'flex', flexShrink: 0, opacity: artifact.expired ? 0 : 1 }}>
-              <Icon source={open ? N.chevronDown : N.chevronRight} size={12} color={t.textTertiary} />
-            </div>
-            <Tip label={artifact.name} rootStyle={{ flexGrow: 1, minWidth: 0 }}>
+            // An expired row pads past the chevron width and gap, so every name shares one left edge. A spacer collapses.
+            style={{ ...row, gap: 8, minHeight: 36, paddingLeft: artifact.expired ? 26 : 6, paddingRight: 6, marginLeft: -6, marginRight: -6, borderRadius: 7, opacity: blocked ? 0.55 : 1, cursor: artifact.expired || blocked ? 'default' : 'pointer', ...(artifact.expired || blocked ? {} : { hover: { backgroundColor: t.hover }, focusVisible: { boxShadow: highlightRing(t) } }) }}>
+            {!artifact.expired && <Icon source={open ? N.chevronDown : N.chevronRight} size={12} color={t.textTertiary} />}
+            <Tip label={artifact.name} rootStyle={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
               <div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}>
                 <Label color={artifact.expired ? t.textTertiary : t.text} size={13.5} lineHeight={18} truncate style={{ flexGrow: 1, minWidth: 0 }}>{artifact.name}</Label>
               </div>
@@ -107,7 +105,7 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
                   onClick={() => setOpenPath(fileOpen ? null : file.path)} onKeyDown={press(() => setOpenPath(fileOpen ? null : file.path))}
                   style={{ ...row, gap: 8, minHeight: 32, paddingLeft: 6, paddingRight: 6, marginLeft: -6, marginRight: -6, borderRadius: 7, cursor: 'pointer', hover: { backgroundColor: t.hover }, focusVisible: { boxShadow: highlightRing(t) } }}>
                   <Icon source={fileOpen ? N.chevronDown : N.chevronRight} size={12} color={t.textTertiary} />
-                  <Tip label={file.path} rootStyle={{ flexGrow: 1, minWidth: 0 }}>
+                  <Tip label={file.path} rootStyle={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
                     <div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}>
                       <Label color={t.text} size={13} lineHeight={18} truncate style={{ flexGrow: 1, minWidth: 0 }}>{file.path}</Label>
                     </div>
