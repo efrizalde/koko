@@ -2763,8 +2763,7 @@ async fn list_skills_uncached(
             },
             _ => crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?,
         };
-        // One plugin skill that is also installed standalone, with the same contents, is one row.
-        tokio::task::spawn_blocking(move || crate::skills::merge_plugin_copies(skills)).await.map_err(internal)
+        Ok(skills)
     };
     let (mut skills, others) = tokio::try_join!(own_skills, other_agents)?;
     if p.include_other_agents {
@@ -2772,6 +2771,9 @@ async fn list_skills_uncached(
         let own: std::collections::HashSet<String> = skills.iter().map(|skill| skill.name.to_ascii_lowercase()).collect();
         skills.extend(others.into_iter().filter(|skill| !own.contains(&skill.name.to_ascii_lowercase())));
     }
+    // One row per skill, the plugin row. This runs after other agents' skills are added, so a standalone copy in
+    // another agent's folder folds into the plugin row too.
+    let mut skills = tokio::task::spawn_blocking(move || crate::skills::merge_plugin_copies(skills)).await.map_err(internal)?;
     if !p.skills_only && state.orchestrator.computer().offered_to(p.provider) {
         skills.insert(0, crate::computer::ComputerUse::mention_skill());
     }
