@@ -113,6 +113,10 @@ fn valid_steps(steps: &[PrGuideStep]) -> Result<Vec<PrGuideStep>> {
         if let Some(start) = step.start_line {
             ensure!(start > 0, "A step line range starts at line 1 or later.");
         }
+        if let Some(end) = step.end_line {
+            ensure!(end > 0, "A step line range ends at line 1 or later.");
+            ensure!(step.start_line.is_some(), "A step line range needs a start line.");
+        }
         if let (Some(start), Some(end)) = (step.start_line, step.end_line) {
             ensure!(end >= start, "A step line range ends before it starts.");
         }
@@ -213,6 +217,13 @@ mod tests {
         bad = set_params(project_id, vec![step("core", false)]);
         bad.steps[0].end_line = Some(0);
         assert!(guides.set(&bad).is_err(), "range ends before it starts");
+        bad = set_params(project_id, vec![step("core", false)]);
+        bad.steps[0].start_line = None;
+        bad.steps[0].end_line = Some(0);
+        assert!(guides.set(&bad).is_err(), "range ends at line zero without a start");
+        bad = set_params(project_id, vec![step("core", false)]);
+        bad.steps[0].start_line = None;
+        assert!(guides.set(&bad).is_err(), "range end without a start");
         bad = set_params(project_id, vec![step("core", false)]);
         bad.steps[0].look_closely = true;
         bad.steps[0].mechanical = true;
