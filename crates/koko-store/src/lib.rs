@@ -6238,7 +6238,7 @@ mod orchestration_tests {
                     },
                 ),
                 (
-                    Some(t2),
+                    Some(t3),
                     EventPayload::ImageReceived {
                         id: "replacement-image".into(),
                         origin: EventOrigin::Root,
