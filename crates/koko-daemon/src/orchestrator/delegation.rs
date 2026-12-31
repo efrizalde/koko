@@ -87,7 +87,9 @@ pub(super) fn delivery_retry_delay(base: Duration, failures: u32) -> Duration {
 
 /// One provider account and model whose delegate launches are paused (#918).
 /// The account instance is part of the key: a limit on one account or model
-/// must not stall another. Foreground turns never read this map.
+/// must not stall another. The model is the exact model a limit named, a
+/// model family a usage window covers (`Opus`), or `*` for a window that
+/// covers every model on the account. Foreground turns never read this map.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct LaunchPauseKey {
     kind: ProviderKind,
@@ -102,6 +104,34 @@ impl LaunchPauseKey {
             instance: provider.instance.clone(),
             model: model.map(str::trim).filter(|model| !model.is_empty()).map(str::to_owned),
         }
+    }
+}
+
+/// Model key for a pause that holds every model on the account, such as a
+/// full all-models usage window. Never a real model id.
+const LAUNCH_PAUSE_ALL_MODELS: &str = "*";
+
+/// Whether a pause keyed on `paused` holds a launch on `model`. An exact
+/// model holds only itself. A family or alias (`opus`) also holds the
+/// canonical ids that name it (`claude-opus-5-5`), and a canonical pause
+/// holds a launch asked for by that alias, since both run the same model.
+fn launch_pause_model_matches(paused: Option<&str>, model: Option<&str>) -> bool {
+    fn family_in(family: &str, model: &str) -> bool {
+        family.len() >= 3
+            && !family.contains(['-', '_', '.', ' '])
+            && model.split(['-', '_', '.']).any(|part| part.eq_ignore_ascii_case(family))
+    }
+    match (paused, model) {
+        (Some(LAUNCH_PAUSE_ALL_MODELS), _) => true,
+        (None, None) => true,
+        (Some(paused), Some(model)) => paused.eq_ignore_ascii_case(model) || family_in(paused, model) || family_in(model, paused),
+        _ => false,
+    }
+}
+
+impl LaunchPauseKey {
+    fn matches(&self, provider: &ProviderInstance, model: Option<&str>) -> bool {
+        self.kind == provider.kind && self.instance == provider.instance && launch_pause_model_matches(self.model.as_deref(), model)
     }
 }
 
@@ -819,7 +849,15 @@ impl Orchestrator {
             })
             .unwrap_or(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_DEFAULT_SECONDS))
             .min(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_MAX_SECONDS));
-        self.pause_delegate_launches(&thread.provider, thread.model.as_deref(), until);
+        for limit in full {
+            match crate::quota_forecast::model_scope(thread.provider.kind, &limit.name) {
+                Some(family) if thread.provider.kind != ProviderKind::Cursor => {
+                    self.pause_delegate_launches(&thread.provider, Some(&family), until);
+                }
+                Some(_) => self.pause_delegate_launches(&thread.provider, thread.model.as_deref(), until),
+                None => self.pause_delegate_launches(&thread.provider, Some(LAUNCH_PAUSE_ALL_MODELS), until),
+            }
+        }
     }
 
     fn pause_delegate_launches(&self, provider: &ProviderInstance, model: Option<&str>, until: DateTime<Utc>) {
@@ -840,13 +878,37 @@ impl Orchestrator {
     /// limit hit finishing during the pause proves nothing and clears
     /// nothing.
     pub(super) fn clear_limit_pause(&self, thread: &Thread) {
-        let key = LaunchPauseKey::new(&thread.provider, thread.model.as_deref());
+        let now = Utc::now();
         let mut pauses = self.inner.delegation.launch_pauses.lock().unwrap_or_else(|error| error.into_inner());
-        let cleared = pauses.get(&key).is_some_and(|pause| pause.until <= Utc::now()) && pauses.remove(&key).is_some();
+        let before = pauses.len();
+        pauses.retain(|key, pause| !(key.matches(&thread.provider, thread.model.as_deref()) && pause.until <= now));
+        let cleared = pauses.len() != before;
         drop(pauses);
         if cleared {
             self.inner.delegation.changed.notify_waiters();
         }
+    }
+
+    /// The latest time a matching pause holds launches for this account and
+    /// model until, while a pause still holds. `None` once it has lifted,
+    /// even if the entry stays for the stagger ramp.
+    fn launch_pause_until(&self, provider: &ProviderInstance, model: Option<&str>) -> Option<DateTime<Utc>> {
+        let now = Utc::now();
+        self.inner
+            .delegation
+            .launch_pauses
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .filter(|(key, pause)| key.matches(provider, model) && pause.until > now)
+            .map(|(_, pause)| pause.until)
+            .max()
+    }
+
+    /// Whether any pause entry still matches this account and model,
+    /// including one that has lifted and only staggers launches now.
+    fn has_launch_pause(&self, provider: &ProviderInstance, model: Option<&str>) -> bool {
+        self.inner.delegation.launch_pauses.lock().unwrap_or_else(|error| error.into_inner()).keys().any(|key| key.matches(provider, model))
     }
 
     /// Claim this delegate's launch time: `None` to start now, or the time
@@ -854,20 +916,25 @@ impl Orchestrator {
     /// staggered slot after it lifts, in claim order.
     pub(super) fn claim_delegate_launch(&self, provider: &ProviderInstance, model: Option<&str>) -> Option<DateTime<Utc>> {
         let now = Utc::now();
-        let key = LaunchPauseKey::new(provider, model);
         let mut pauses = self.inner.delegation.launch_pauses.lock().unwrap_or_else(|error| error.into_inner());
-        let pause = pauses.get_mut(&key)?;
-        if pause.until <= now - chrono::TimeDelta::seconds(LAUNCH_RAMP_KEEP_SECONDS) {
-            pauses.remove(&key);
-            return None;
+        // Every matching pause claims a slot: an account-wide window and a
+        // model limit can hold the same launch, and the later slot wins.
+        let mut slot: Option<DateTime<Utc>> = None;
+        for (key, pause) in pauses.iter_mut() {
+            if !key.matches(provider, model) {
+                continue;
+            }
+            if pause.until <= now - chrono::TimeDelta::seconds(LAUNCH_RAMP_KEEP_SECONDS) {
+                continue;
+            }
+            let claimed = pause.next_slot.unwrap_or(pause.until).max(pause.until).max(now);
+            pause.next_slot = Some(claimed + chrono::TimeDelta::seconds(LAUNCH_RAMP_GAP_SECONDS));
+            slot = Some(slot.map_or(claimed, |slot| slot.max(claimed)));
         }
-        // Floor the slot at now: a pause that lifted a while ago with no
-        // claims since would otherwise hand out slots in the past, and a
-        // burst of new delegates would all launch at once instead of
-        // staggering through the ramp window.
-        let slot = pause.next_slot.unwrap_or(pause.until).max(pause.until).max(now);
-        pause.next_slot = Some(slot + chrono::TimeDelta::seconds(LAUNCH_RAMP_GAP_SECONDS));
-        (slot > now).then_some(slot)
+        pauses.retain(|key, pause| {
+            !(key.matches(provider, model) && pause.until <= now - chrono::TimeDelta::seconds(LAUNCH_RAMP_KEEP_SECONDS))
+        });
+        slot.filter(|slot| *slot > now)
     }
 
     /// The account and model a delegate will actually run on. An unpinned
@@ -911,15 +978,7 @@ impl Orchestrator {
                     // The ramp slots of other delegates do not move this one:
                     // it already claimed its place in line.
                     let (provider, model) = this.delegate_launch_target(&child);
-                    let pushed = this
-                        .inner
-                        .delegation
-                        .launch_pauses
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .get(&LaunchPauseKey::new(&provider, model.as_deref()))
-                        .map(|pause| pause.until)
-                        .filter(|until| *until > now);
+                    let pushed = this.launch_pause_until(&provider, model.as_deref());
                     match pushed {
                         Some(until) => {
                             launch_at = this.claim_delegate_launch(&provider, model.as_deref()).unwrap_or(until);
@@ -935,13 +994,7 @@ impl Orchestrator {
                 let _ = tokio::time::timeout(wait, &mut changed).await;
                 if this.inner.store.thread_get(child_id).ok().flatten().is_some_and(|child| {
                     let (provider, model) = this.delegate_launch_target(&child);
-                    !this
-                        .inner
-                        .delegation
-                        .launch_pauses
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .contains_key(&LaunchPauseKey::new(&provider, model.as_deref()))
+                    !this.has_launch_pause(&provider, model.as_deref())
                 }) {
                     launch_at = Utc::now();
                 }
@@ -1747,14 +1800,7 @@ impl Orchestrator {
             let waiting_until = (thread.status == ThreadStatus::Idle)
                 .then(|| {
                     let (provider, model) = self.delegate_launch_target(&thread);
-                    self.inner
-                        .delegation
-                        .launch_pauses
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .get(&LaunchPauseKey::new(&provider, model.as_deref()))
-                        .map(|pause| pause.until)
-                        .filter(|until| *until > Utc::now())
+                    self.launch_pause_until(&provider, model.as_deref())
                 })
                 .flatten();
             if let Some(until) = waiting_until {
