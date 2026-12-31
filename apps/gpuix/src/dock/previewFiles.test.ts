@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { binaryFileNote, HTML_BLOCK_CAP, opensOutsideOnOpen, parseHtmlPreview, parseRtfPreview, parseTable, previewKind, RTF_PARAGRAPH_CAP, sanitizeSvgFile, selectedCellsTsv, sortTableRows, TABLE_COLUMN_CAP } from './previewFiles.ts'
+import { binaryFileNote, breakablePath, HTML_BLOCK_CAP, middleTruncateName, opensOutsideOnOpen, parseHtmlPreview, parseRtfPreview, parseTable, previewKind, RTF_PARAGRAPH_CAP, sanitizeSvgFile, selectedCellsTsv, sortTableRows, TABLE_COLUMN_CAP } from './previewFiles.ts'
 
 const table = (source: string, path = 'data.csv') => {
   const result = parseTable(source, path)
@@ -48,6 +48,19 @@ test('a binary file names its kind and size instead of a bare placeholder', () =
   expect(binaryFileNote('bundle.zip', 1024 * 1024 * 1024 - 1).body).toContain('1 GB.')
   expect(binaryFileNote('book.xlsb', 42).title).toBe('Office document')
   expect(binaryFileNote('bundle.zip', 3 * 1024 ** 4).body).toContain('3 TB.')
+})
+
+test('a long entry name truncates from the middle, keeping its file name and extension', () => {
+  const path = 'documentation/user-guide/advanced-configuration/workspaces-and-folders/deeply-nested-entry-name-for-truncation-check.md'
+  const cut = middleTruncateName(path, 72)
+  expect([...cut]).toHaveLength(72)
+  expect(cut.startsWith('documentation/user')).toBe(true)
+  expect(cut.endsWith('deeply-nested-entry-name-for-truncation-check.md')).toBe(true)
+  const single = middleTruncateName('a-very-long-single-file-name-without-any-directory-separators-that-keeps-going-past-the-pane-edge-for-the-tooltip-check.txt', 72)
+  expect([...single]).toHaveLength(72)
+  expect(single.endsWith('tooltip-check.txt')).toBe(true)
+  expect(middleTruncateName('short.txt', 72)).toBe('short.txt')
+  expect(breakablePath('a/b-c')).toBe('a/\u200bb-\u200bc')
 })
 
 test('CSV parsing keeps quoted delimiters, quotes and newlines', () => {

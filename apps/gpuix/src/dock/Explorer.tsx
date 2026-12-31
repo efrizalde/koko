@@ -3,7 +3,8 @@ import { isPdfFile } from '../../../../packages/koko-client/src/mediaTypes.ts'
 import { PdfPreview } from './PdfPreview.tsx'
 import { MarkdownPreview } from './MarkdownPreview.tsx'
 import { HtmlPreview, RtfPreview, SvgFilePreview, TablePreview } from './FilePreview.tsx'
-import { binaryFileNote, fileSizeLabel, isZipContainer, opensOutsideOnOpen, previewKind } from './previewFiles.ts'
+import { binaryFileNote, breakablePath, fileSizeLabel, isZipContainer, middleTruncateName, opensOutsideOnOpen, previewKind } from './previewFiles.ts'
+import { useBoxWidth } from '../usage/useBoxWidth.ts'
 import { VirtualCode, type SyntaxDocument } from '../native/syntax.tsx'
 import { acquireSyntax, cachedRead, forgetRead, peekSyntax, rememberRead } from './fileCache.ts'
 import { adoptRead, bufferKey, discardBuffer, EDITABLE_BYTES, getBuffer, noteFileReloading, noteGone, openBuffer, overwriteBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
@@ -694,26 +695,31 @@ function SendToMenu({ thread, path, separated = false }: { thread?: { id: string
 /** ZIP contents as a plain list (#48): names and sizes only, nothing unpacked or opened. */
 function ArchiveListingView({ listing, size }: { listing: ArchiveListing; size: number }) {
   const t = useTheme()
+  const [box, paneWidth] = useBoxWidth()
   const shown = listing.entries.length
   const total = listing.total_entries
-  // The capped count leads, so a narrow pane truncates the rest, not the cap.
   const summary = listing.truncated
     ? `Showing first ${shown.toLocaleString()} of ${total.toLocaleString()} entries · ${fileSizeLabel(size)} · nothing has been unpacked`
     : `${total.toLocaleString()} ${total === 1 ? 'entry' : 'entries'} · ${fileSizeLabel(size)} · nothing has been unpacked`
-  return <div testId="dock-archive-listing" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
-    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 32, paddingLeft: 12, paddingRight: 12, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
-      <Tip label={summary} rootStyle={{ flexGrow: 1, minWidth: 0, flexShrink: 1 }}><div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}><Label color={t.textSecondary} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{summary}</Label></div></Tip>
+  // Characters that fit beside the size at 12px, so a long name can cut from the
+  // middle and keep its file name. Until the pane measures, a mid width stands in.
+  const nameBudget = Math.max(24, Math.floor(((paneWidth || 480) - 24 - 72) / 6.4))
+  return <div ref={box} testId="dock-archive-listing" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
+    {/* The summary wraps in a narrow pane instead of truncating the safety phrase mid word. */}
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 32, paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
+      <Label color={t.textSecondary} size={12} lineHeight={16} style={{ flexGrow: 1, minWidth: 0 }}>{summary}</Label>
     </div>
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, overflowY: 'scroll', overflowX: 'hidden', paddingTop: 4, paddingBottom: 8 }}>
       {listing.entries.map((entry, index) => {
         const shownName = entry.name || 'Unnamed entry'
         const meta = entry.directory ? entry.encrypted ? 'locked' : '' : `${fileSizeLabel(entry.size)}${entry.encrypted ? ' · locked' : ''}`
         return <div key={`${index}-${entry.name}`} style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', minHeight: 24, paddingLeft: 12, paddingRight: 12, minWidth: 0 }}>
-          <Tip label={shownName} rootStyle={{ flexGrow: 1, minWidth: 0, flexShrink: 1 }}><div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}><Label color={entry.directory ? t.textSecondary : t.text} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{shownName}</Label></div></Tip>
+          <Tip label={breakablePath(shownName)} align="start" rootStyle={{ flexGrow: 1, minWidth: 0, flexShrink: 1 }}><div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}><Label color={entry.directory ? t.textSecondary : t.text} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{middleTruncateName(shownName, nameBudget)}</Label></div></Tip>
           {meta && <Label color={t.textSecondary} size={12} style={{ flexShrink: 0, paddingLeft: 12 }}>{meta}</Label>}
         </div>
       })}
-      {shown === 0 && <DockEmpty icon={N.file} title="This archive is empty" />}
+      {/* An empty archive takes the archive glyph; the document glyph stays for a file Koko could not list. */}
+      {shown === 0 && <DockEmpty icon={N.archive} title="This archive is empty" />}
     </div>
   </div>
 }

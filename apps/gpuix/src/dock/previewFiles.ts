@@ -69,6 +69,31 @@ export function binaryFileNote(path: string, size: number): { title: string; bod
   return { title: 'Binary file', body: 'Open this file in your editor to view it.' }
 }
 
+/**
+ * A long archive entry name cut from the middle to `budget` characters, so the
+ * final segment and its extension stay readable instead of tail-truncating away.
+ * The tail keeps at least the last segment when it fits the tail share; a single
+ * segment longer than that keeps its ending, extension included.
+ */
+export function middleTruncateName(name: string, budget: number): string {
+  const chars = [...name]
+  if (chars.length <= budget || budget < 8) return name
+  // Keep the whole final segment when it fits beside a readable head; otherwise
+  // the tail takes the larger share so the ending and extension survive.
+  const trimmed = name.endsWith('/') ? name.slice(0, -1) : name
+  const finalSegment = trimmed.length - trimmed.lastIndexOf('/') - 1 + (name.endsWith('/') ? 1 : 0)
+  const tailBudget = finalSegment > 0 && finalSegment <= budget - 9
+    ? finalSegment
+    : Math.max(4, Math.floor((budget - 1) * 0.6))
+  const headBudget = Math.max(1, budget - 1 - tailBudget)
+  return `${chars.slice(0, headBudget).join('')}…${chars.slice(-tailBudget).join('')}`
+}
+
+/** Break chances after each slash and hyphen, so a wrapped tooltip breaks there before mid-word. */
+export function breakablePath(name: string): string {
+  return name.replaceAll('/', '/\u200b').replaceAll('-', '-\u200b')
+}
+
 /** Columns drawn at once; wider tables say so and keep the rest in Raw. */
 export const TABLE_COLUMN_CAP = 32
 /** Rows drawn per page; sorting still covers every parsed row. */
