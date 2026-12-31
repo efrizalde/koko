@@ -13,7 +13,7 @@ import { Collapse } from '../motion/kit.tsx'
 import { brandAccent, Chevron, muted } from './kit.tsx'
 
 /** Space above and below an event row; the label line sits between. */
-export const WAVE_ROW_GAP = 16
+export const WAVE_ROW_GAP = 12
 /** Height of the label line (a 16px label with 3px of hover padding each way). */
 export const WAVE_LABEL_HEIGHT = 22
 /** What the virtual list should expect for one event row. */
@@ -22,7 +22,7 @@ export const WAVE_ROW_ESTIMATE = WAVE_ROW_GAP * 2 + WAVE_LABEL_HEIGHT
 const HEIGHT = 8
 const HALF = 10 // half a wavelength, in px: a gentle swell, one crest every 20px
 const AMPLITUDE = 1.75 // px either side of the centre line: 3.5px crest to trough
-const STROKE = 1.5
+const STROKE = 1.25
 const WIDTH = 1600 // wider than any transcript column; a multiple of 2 × HALF so both ends are in phase
 
 export type WaveTone = 'event' | 'mark'
@@ -79,7 +79,7 @@ export function TicketTop({ open }: { open: boolean }) {
   const fade = useMemo(() => fadeTransform(), [])
   if (!open) return null
   return (
-    <div paintTransform={fade} style={{ position: 'absolute', left: 0, right: 0, top: WAVE_LABEL_HEIGHT / 2, bottom: 0, borderLeftWidth: 1, borderRightWidth: 1, borderColor: t.border, pointerEvents: 'none' }} />
+    <div paintTransform={fade} style={{ position: 'absolute', left: 0, right: 0, top: WAVE_LABEL_HEIGHT / 2, bottom: 0, borderLeftWidth: 1, borderRightWidth: 1, borderColor: t.borderLight, pointerEvents: 'none' }} />
   )
 }
 
@@ -88,9 +88,9 @@ export function useTicketBody() {
   const t = useTheme()
   return useMemo(() => ({
     display: 'flex', flexDirection: 'column', padding: 12, paddingTop: 10,
-    borderColor: t.border, borderTopWidth: 0, borderLeftWidth: 1, borderRightWidth: 1, borderBottomWidth: 1,
+    borderColor: t.borderLight, borderTopWidth: 0, borderLeftWidth: 1, borderRightWidth: 1, borderBottomWidth: 1,
     borderTopLeftRadius: 0, borderTopRightRadius: 0, borderBottomLeftRadius: TICKET_RADIUS, borderBottomRightRadius: TICKET_RADIUS,
-  } as const), [t.border])
+  } as const), [t.borderLight])
 }
 
 /** The label slot, with the hover hint (when and who, `eventLines.ts` `eventHint`) when there is one. */
@@ -107,7 +107,7 @@ function LabelSlot({ hint, transform, children }: { hint?: string; transform?: P
 export function WavyRow({ testId, ariaLabel, role = 'separator', fresh, tone, hint, children }: { testId: string; ariaLabel: string; role?: 'separator' | 'status'; fresh: boolean; tone?: WaveTone; hint?: string; children: ReactNode }) {
   const arrival = useWaveArrival(fresh)
   return (
-    <div testId={testId} role={role} aria-label={ariaLabel} style={{ display: 'flex', alignItems: 'center', gap: 12, paddingTop: WAVE_ROW_GAP, paddingBottom: WAVE_ROW_GAP, minWidth: 0 }}>
+    <div testId={testId} role={role} aria-label={ariaLabel} style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: WAVE_ROW_GAP, paddingBottom: WAVE_ROW_GAP, minWidth: 0 }}>
       <WavyLine side="left" transform={arrival?.left} tone={tone} />
       <LabelSlot hint={hint} transform={arrival?.label}>{children}</LabelSlot>
       <WavyLine side="right" transform={arrival?.right} tone={tone} />
@@ -139,16 +139,16 @@ export function WavyTicket({ testId, ariaLabel, fresh, hint, open, onToggle, ico
       aria-expanded={open}
       onClick={onToggle}
       onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onToggle() }}
-      style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 3, paddingBottom: 3, borderRadius: 7, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: t.hover } }}
+      style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 3, paddingBottom: 3, borderRadius: 6, focusVisible: { outlineColor: t.link, outlineWidth: 2, outlineOffset: 1 }, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: t.hover } }}
     >
       {icon}
-      <Label color={muted(t)} size={12} lineHeight={16} truncate style={{ flexShrink: 1, minWidth: 0, hover: { color: t.text } }}>{text}</Label>
+      <Label color={open ? t.text : t.textSecondary} size={12} lineHeight={16} truncate style={{ flexShrink: 1, minWidth: 0, hover: { color: t.text } }}>{text}</Label>
       <Chevron open={open} size={12} color={muted(t, 0.7)} />
     </div>
   )
   return (
     <div testId={testId} style={{ display: 'flex', flexDirection: 'column', paddingTop: WAVE_ROW_GAP, paddingBottom: WAVE_ROW_GAP }}>
-      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 12, height: WAVE_LABEL_HEIGHT }}>
+      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 8, height: WAVE_LABEL_HEIGHT }}>
         <TicketTop open={open} />
         <WavyLine side="left" transform={arrival?.left} />
         <div paintTransform={arrival?.label} style={{ display: 'flex', alignItems: 'center', flexShrink: 1, minWidth: 0 }}>

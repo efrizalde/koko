@@ -325,10 +325,12 @@ async fn late_output_for_a_rewound_turn_is_skipped_and_the_replacement_keeps_its
     );
     let revert_seq = revert.seq;
 
-    // A delta and an empty completion for the removed turn, reusing the
-    // provider item id every reply uses, arrive after the rewind.
+    // A delta, an image, and an empty completion for the removed turn,
+    // reusing the provider item id every reply uses, arrive after the
+    // rewind. The image must not resume the rewound turn either.
     for event in [
         DriverEvent::TextDelta { message_id: "reply".into(), origin: EventOrigin::Root, delta: "resurrect".into() },
+        DriverEvent::ImageReceived { id: "late-image".into(), origin: EventOrigin::Root, source: "data:image/png;base64,AA==".into() },
         DriverEvent::MessageCompleted { message_id: "reply".into(), origin: EventOrigin::Root, text: String::new(), thinking: None },
     ] {
         fixture.orchestrator.handle_driver_event(thread.id, &old_live, event).await.unwrap();
@@ -336,7 +338,13 @@ async fn late_output_for_a_rewound_turn_is_skipped_and_the_replacement_keeps_its
     let events = fixture.store.events_for_thread(thread.id).unwrap();
     assert!(
         !events.iter().any(|event| event.seq > revert_seq
-            && matches!(event.payload, EventPayload::AssistantTextDelta { .. } | EventPayload::AssistantMessageCompleted { .. })),
+            && matches!(
+                event.payload,
+                EventPayload::AssistantTextDelta { .. }
+                    | EventPayload::ImageReceived { .. }
+                    | EventPayload::AssistantMessageCompleted { .. }
+                    | EventPayload::TurnResumed
+            )),
         "obsolete output is skipped, not written after the rewind"
     );
 

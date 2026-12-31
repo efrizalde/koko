@@ -8,7 +8,7 @@ import { fitAttachmentName } from './attachmentName.ts'
 import { G } from './glyphs.ts'
 import { pasteInk } from './token-icons.ts'
 
-const SIDE = 48, GAP = 6
+const SIDE = 54, GAP = 6
 const extent = (count: number) => count * (SIDE + GAP) - GAP
 
 type AttachmentSquare = {
@@ -27,7 +27,7 @@ function StoredThumbnail({ path }: { path: string }) {
 }
 
 function Thumbnail({ src }: { src: string }) {
-  return <img src={src} objectFit="cover" style={{ width: SIDE - 2, height: SIDE - 2, borderRadius: 9, pointerEvents: 'none' }} />
+  return <img src={src} objectFit="cover" style={{ width: SIDE - 2, height: SIDE - 2, borderRadius: 11, pointerEvents: 'none' }} />
 }
 
 /** A file name in a narrow place: the stem truncates, the extension stays whole. */
@@ -57,13 +57,13 @@ function Square({ item }: { item: AttachmentSquare }) {
         aria-label={'@' + item.label + ' · ' + item.name} onClick={item.open}
         onKeyDown={event => { if (event.key === 'enter' || event.key === 'space') item.open?.() }}
         style={{ width: SIDE, height: SIDE, flexShrink: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3,
-          borderRadius: 10, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.buttonSecondary, overflow: 'hidden',
+          borderRadius: 12, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.buttonSecondary, overflow: 'hidden',
           ...(item.open ? { cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover, borderColor: t.textTertiary } } : {}) }}>
         {item.assetPath ? <StoredThumbnail path={item.assetPath} /> : item.image ? <Thumbnail src={item.image} /> : <>
-          <Icon source={G.file} color={paste ? pasteInk(t) : t.textSecondary} size={17} />
+          <Icon source={paste && item.remove ? G.pencil : G.file} color={paste ? pasteInk(t) : t.textSecondary} size={17} />
           {paste
             ? <Label size={10} lineHeight={13} weight={500} color={t.textSecondary} truncate style={{ maxWidth: 44 }}>{caption}</Label>
-            : <AttachmentName name={caption} size={10} lineHeight={13} weight={500} color={t.textSecondary} maxWidth={44} />}
+            : <AttachmentName name={caption} size={11} lineHeight={14} weight={500} color={t.textSecondary} maxWidth={SIDE - 6} />}
         </>}
       </div>
       {hover && item.remove && <div role="button" tabIndex={0} testId={'remove-attachment-' + item.label}
@@ -97,7 +97,7 @@ export function AttachmentStrip({ items, sent = false }: { items: AttachmentSqua
         aria-label={expanded ? 'Collapse attachments' : 'Show ' + (items.length - limit) + ' more attachments'}
         aria-expanded={expanded} onClick={() => setExpanded(value => !value)}
         onKeyDown={event => { if (event.key === 'enter' || event.key === 'space') setExpanded(value => !value) }}
-        style={{ width: SIDE, height: SIDE, flexShrink: 0, borderRadius: 10, cursor: 'pointer', display: 'flex',
+        style={{ width: SIDE, height: SIDE, flexShrink: 0, borderRadius: 12, cursor: 'pointer', display: 'flex',
           alignItems: 'center', justifyContent: 'center', backgroundColor: t.buttonSecondary, borderWidth: 1,
           borderColor: t.borderLight, hover: { backgroundColor: t.buttonSecondaryHover, borderColor: t.textTertiary } }}>
         {expanded ? <Icon source={N.arrowUp} size={16} color={t.textSecondary} />

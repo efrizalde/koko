@@ -65,11 +65,11 @@ function ClampedMarkdown({ id, text, fade }: { id: string; text: string; fade: s
 /** `DetailSection`: an 11px quiet label over its content. */
 function DetailSection({ label, children }: { label: string; children: ReactNode }) {
   const t = useTheme()
-  return <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}><Label color={fg(t, 0.45)} size={11} lineHeight={16} weight={500}>{label}</Label>{children}</div>
+  return <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}><Label color={t.textSecondary} size={12} lineHeight={16} weight={500}>{label}</Label>{children}</div>
 }
 const card = (t: ReturnType<typeof useTheme>) => t.v('--color-background-elevated-secondary')
 /** A raised card on whole-window glass (tint, hairline rim, top highlight); the desktop's elevated surface otherwise. */
-const cardStyle = (t: ReturnType<typeof useTheme>, g: ReturnType<typeof useGlass>) => ({ position: 'relative' as const, padding: g.on ? 11 : 12, borderRadius: 12, ...(g.on ? { borderWidth: 1, borderColor: raisedRim(g, 'transparent') } : {}), backgroundColor: raisedFill(g, card(t)) })
+const cardStyle = (t: ReturnType<typeof useTheme>, g: ReturnType<typeof useGlass>) => ({ position: 'relative' as const, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: raisedRim(g, t.borderLight), backgroundColor: raisedFill(g, card(t)) })
 function purposeIcon(purpose: string) { return purpose === 'question' ? T.question : purpose === 'warning' ? T.alert : purpose === 'task' ? T.listChecks : purpose === 'reply' ? T.undo : T.chatBubble }
 export const InboundMessage = memo(function InboundMessage({ part, at }: { part: ThreadMessagePart; at: string }) {
   const t = useTheme()
@@ -110,9 +110,9 @@ export function WorkspaceFacts({ item }: { item: Pick<AgentResultItem, 'workspac
 function ResultRow({ item, first = false }: { item: AgentResultItem; first?: boolean }) {
   const t = useTheme(), phase = delegationState(item.status)
   const [expanded, setExpanded] = useRowState(`result:${item.task_id}`, false)
-  return <div style={{ display: 'flex', flexDirection: 'column', paddingTop: first ? 0 : 8, paddingBottom: 8, borderTopWidth: first ? 0 : 1, borderColor: t.border }}>
-    <div testId={`result-toggle-${item.task_id}`} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') { keyboardAnswer(); setExpanded(!expanded) } }} onClick={() => setExpanded(!expanded)} style={{ display: 'flex', gap: 8, alignItems: 'center', minHeight: 28, cursor: 'pointer' }}>
-      <ProviderMark kind={item.provider} size={14} /><Label color={t.text} size={13} truncate style={{ flexGrow: 1 }}>{item.title}</Label><SwapOnChange active={phase.word} style={{ flexShrink: 0 }}><Label color={item.status === 'failed' ? t.red : muted(t)} size={12}>{phase.word}</Label></SwapOnChange><Chevron open={expanded} color={muted(t)} />
+  return <div style={{ display: 'flex', flexDirection: 'column', paddingTop: first ? 0 : 8, paddingBottom: 8, borderTopWidth: first ? 0 : 1, borderColor: t.borderLight }}>
+    <div testId={`result-toggle-${item.task_id}`} role="button" tabIndex={0} aria-expanded={expanded} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') { keyboardAnswer(); setExpanded(!expanded) } }} onClick={() => setExpanded(!expanded)} style={{ display: 'flex', gap: 8, alignItems: 'center', minHeight: 32, cursor: 'pointer', borderRadius: 6, hover: { backgroundColor: t.hover }, focusVisible: { outlineWidth: 2, outlineColor: t.link } }}>
+      <ProviderMark kind={item.provider} size={14} /><Label color={t.text} size={13} weight={500} truncate style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>{item.title}</Label><SwapOnChange active={phase.word} style={{ flexShrink: 0 }}><Label color={item.status === 'failed' ? t.red : muted(t)} size={12}>{phase.word}</Label></SwapOnChange><Chevron open={expanded} color={muted(t)} />
     </div>
     <Para color={muted(t)} size={11}>{[item.role, item.model, terminalReasonLabel(item.terminal_reason), item.workspace === 'worktree' ? 'Worktree' : 'Shared workspace', item.conflicts?.length ? `${item.conflicts.length} ${item.conflicts.length === 1 ? 'conflict' : 'conflicts'}` : ''].filter(Boolean).join(' · ')}</Para>
     {!expanded && <Para color={muted(t)} size={12} style={{ lineClamp: 2 }}>{resultPreview(item)}</Para>}
@@ -149,7 +149,7 @@ export function SentToRow({ block, threadId }: { block: ToolBlock; threadId: str
   const avatar = palAvatar(input.threadId)
   const tree = useTreeSlot()
   return <div testId="sent-to-row" paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingTop: 4, paddingBottom: 4 }}>
-    <div testId={`sent-toggle-${block.id}`} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') { keyboardAnswer(); setExpanded(!expanded) } }} onClick={() => setExpanded(!expanded)} style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 28, cursor: 'pointer' }}><SwapOnChange kind="icon" active={avatar ? 'pal' : harness ?? 'unknown'} style={{ width: 14, height: 14, flexShrink: 0 }}>{avatar ?? (harness ? <ProviderMark kind={harness} size={14} /> : <Icon source={purposeIcon(input.purpose)} size={14} color={muted(t)} />)}</SwapOnChange><Label color={muted(t)} truncate style={{ flexGrow: 1 }}>{`${block.complete ? 'Sent to' : 'Sending to'} ${title} · ${purposeLabel(input.purpose)}`}</Label><SwapOnChange active={live.word} style={{ flexShrink: 0 }}><Label color={block.isError || live.state === 'failed' ? t.red : muted(t)} size={12}>{live.word}</Label></SwapOnChange><Chevron open={expanded} color={muted(t)} /></div>
+    <div testId={`sent-toggle-${block.id}`} role="button" tabIndex={0} aria-expanded={expanded} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') { keyboardAnswer(); setExpanded(!expanded) } }} onClick={() => setExpanded(!expanded)} style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 32, cursor: 'pointer', borderRadius: 6, hover: { backgroundColor: t.hover }, focusVisible: { outlineWidth: 2, outlineColor: t.link } }}><SwapOnChange kind="icon" active={avatar ? 'pal' : harness ?? 'unknown'} style={{ width: 14, height: 14, flexShrink: 0 }}>{avatar ?? (harness ? <ProviderMark kind={harness} size={14} /> : <Icon source={purposeIcon(input.purpose)} size={14} color={muted(t)} />)}</SwapOnChange><Label color={muted(t)} truncate style={{ flexGrow: 1 }}>{`${block.complete ? 'Sent to' : 'Sending to'} ${title} · ${purposeLabel(input.purpose)}`}</Label><SwapOnChange active={live.word} style={{ flexShrink: 0 }}><Label color={block.isError || live.state === 'failed' ? t.red : muted(t)} size={12}>{live.word}</Label></SwapOnChange><Chevron open={expanded} color={muted(t)} /></div>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginLeft: 22 }}>
       <Para color={muted(t)} size={12} style={{ lineClamp: 1 }}>{`“${plainLine(input.body, 160)}”`}</Para>
       {live.reply && <Para color={muted(t)} size={12} style={{ lineClamp: 1 }}>{`Reply: “${plainLine(live.reply.body, 160)}”`}</Para>}

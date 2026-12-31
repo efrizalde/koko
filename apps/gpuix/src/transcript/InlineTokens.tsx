@@ -213,14 +213,14 @@ function Token({ segment, threadId, onOpenAttachment }: { segment: Extract<Segme
     return <div testId="inline-token-attachment" role={open ? 'button' : undefined} tabIndex={open ? 0 : undefined} aria-label={open ? 'Preview ' + (segment.attachment?.name ?? segment.token) : undefined}
       onClick={open} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') open?.() }}
       onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
-      style={{ display: 'flex', alignItems: 'center', paddingLeft: 5, paddingRight: 5, borderRadius: 5, backgroundColor: alpha(ink, hover && open ? 0.24 : 0.14), cursor: open ? 'pointer' : 'default' }}>
+      style={{ display: 'flex', alignItems: 'center', paddingLeft: 6, paddingRight: 6, borderRadius: 6, focusVisible: { outlineWidth: 2, outlineColor: ink }, backgroundColor: alpha(ink, hover && open ? 0.22 : 0.12), cursor: open ? 'pointer' : 'default' }}>
       <Word text={segment.token} color={ink} weight={500} />
     </div>
   }
   const color = hover && open ? t.link : accent
   return <>
-    <div role={open ? 'link' : undefined} aria-label={segment.attachment ? `Preview ${segment.attachment.name}` : undefined} testId={`inline-token-${segment.kind}`} onClick={open} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
-      style={{ display: 'flex', alignItems: 'center', gap: 3.5, cursor: open ? 'pointer' : 'default', flexShrink: 0 }}>
+    <div role={open ? 'link' : undefined} tabIndex={open ? 0 : undefined} onKeyDown={e => { if (open && (e.key === 'enter' || e.key === 'space')) { e.preventDefault(); open() } }} aria-label={segment.attachment ? `Preview ${segment.attachment.name}` : undefined} testId={`inline-token-${segment.kind}`} onClick={open} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
+      style={{ display: 'flex', alignItems: 'center', gap: 4, borderRadius: 5, focusVisible: { outlineWidth: 2, outlineColor: t.link }, cursor: open ? 'pointer' : 'default', flexShrink: 0 }}>
       <Icon source={tokenIcon(segment.kind, segment.token)} size={13.3} color={accent} />
       <Word text={first} color={color} weight={500} />
     </div>
@@ -251,7 +251,7 @@ function SkillToken({ segment, target, threadId }: { segment: Extract<Segment, {
       } : undefined}
       onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
       onFocus={() => setHover(true)} onBlur={() => setHover(false)}
-      style={{ display: 'flex', alignItems: 'center', gap: 3.5, cursor: openable ? 'pointer' : 'default', flexShrink: 1, minWidth: 0 }}>
+      style={{ display: 'flex', alignItems: 'center', gap: 4, borderRadius: 5, focusVisible: { outlineWidth: 2, outlineColor: t.link }, cursor: openable ? 'pointer' : 'default', flexShrink: 1, minWidth: 0 }}>
       <Icon source={tokenIcon(segment.kind, segment.token)} size={13.3} color={accent} />
       <Word text={segment.label} color={hover && openable ? t.link : accent} weight={500} truncate />
     </div>

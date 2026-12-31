@@ -86,6 +86,17 @@ export function newFiles(attached: readonly { path?: string }[], paths: readonly
 /** A pasted or dropped image's identity: the digest of its bytes. */
 export const contentHash = (bytes: ArrayBuffer | Uint8Array): string => createHash('sha1').update(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)).digest('hex')
 
+/** Only offer a lossless edit. A preview may end mid-character, and a decoder normally strips a leading BOM. */
+export function editableAttachmentText(bytes: Uint8Array, expectedSize: number): string {
+  if (expectedSize && bytes.length !== expectedSize) throw new Error('The full file could not be loaded. Try again.')
+  if (bytes.includes(0)) throw new Error("This file doesn't look like text.")
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  } catch {
+    throw new Error('Only UTF-8 text can be edited.')
+  }
+}
+
 /**
  * How the @ list shows an attachment: a pasted image or text (its path is a data URI) is "Pasted image N" / "Pasted text N",
  * numbered by its label (`image3`, `pasted2`), because every paste would otherwise be called `clipboard.png` /
@@ -96,7 +107,7 @@ export function attachmentView(a: { label: string; name: string; media_type: str
   const pasted = a.path.startsWith('data:')
   const kind = a.media_type.startsWith('image/') ? 'image' : a.media_type.startsWith('audio/') ? 'audio' : 'text'
   const n = a.label.replace(/^\D+/, '') || a.label
-  return { title: pasted ? `Pasted ${kind} ${n}` : a.name, preview: a.media_type.startsWith('image/') ? a.path : null }
+  return { title: pasted && (kind !== 'text' || a.label.startsWith('pasted')) ? `Pasted ${kind} ${n}` : a.name, preview: a.media_type.startsWith('image/') ? a.path : null }
 }
 
 export const alreadyAttachedText = (names: readonly string[]) => names.length === 1 ? `${names[0]} is already attached.` : `${names.length} files are already attached.`
