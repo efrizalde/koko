@@ -13,13 +13,12 @@ const SCOPE_LABELS: Record<string, string> = {
 };
 
 /**
- * Where a skill comes from, as the slash menu says it. A plugin's own skill (scope "app" with `plugin` set) is "Plugin";
- * a standalone skill the plugin also ships an identical copy of is "Plugin · Personal" (its own label after the dot).
+ * Where a skill comes from, as the slash menu says it. A plugin skill (with `plugin` set) is "Plugin". The daemon
+ * lists one row per skill, the plugin row, so there is no combined label for a standalone copy.
  */
 export function skillSourceLabel(skill: SkillSourceFields): string {
-  const own = Object.hasOwn(SCOPE_LABELS, skill.scope) ? SCOPE_LABELS[skill.scope] : 'Provider';
-  if (!skill.plugin) return own;
-  return skill.scope === 'app' ? 'Plugin' : `Plugin · ${own}`;
+  if (skill.plugin) return 'Plugin';
+  return Object.hasOwn(SCOPE_LABELS, skill.scope) ? SCOPE_LABELS[skill.scope] : 'Provider';
 }
 
 /**
