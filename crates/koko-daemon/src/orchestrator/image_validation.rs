@@ -51,7 +51,7 @@ impl ImageProblem {
         match self {
             Self::Empty => "the file is empty",
             Self::Pointer => "it is a large-file-storage pointer, not the image itself; fetch the real file first, then attach it again",
-            Self::NotImage => "it does not contain a supported image (PNG, JPEG, GIF, WebP, AVIF or HEIC)",
+            Self::NotImage => "it does not contain a supported image (PNG, JPEG, GIF, WebP, AVIF, HEIC, BMP or TIFF)",
             Self::Corrupt => "it is corrupt or truncated and could not be decoded",
             Self::TooLarge => "it is too large to send as an image",
         }
@@ -91,23 +91,29 @@ fn file_label(name: &str) -> String {
 }
 
 /// Whether an attachment claims to be an image the model path would inline:
-/// a supported image media type, or a name whose extension is one. SVG is
-/// deliberately absent: it is not an attachment type clients send to models,
-/// and it keeps travelling as a file the agent can read.
+/// a supported image media type, or a name whose extension is one. Legacy
+/// names for the same formats (`.dib`, `image/x-ms-bmp`, `image/x-png`,
+/// `image/pjpeg`) claim too, so an empty or pointer file under one reaches
+/// validation instead of being stored unclassified. SVG is deliberately
+/// absent: it is not an attachment type clients send to models, and it keeps
+/// travelling as a file the agent can read.
 pub(crate) fn claims_image(name: &str, media_type: &str) -> bool {
     let base = media_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     if matches!(
         base.as_str(),
         "image/png"
+            | "image/x-png"
             | "image/apng"
             | "image/jpeg"
             | "image/jpg"
+            | "image/pjpeg"
             | "image/gif"
             | "image/webp"
             | "image/avif"
             | "image/heic"
             | "image/heif"
             | "image/bmp"
+            | "image/x-ms-bmp"
             | "image/tiff"
     ) {
         return true;
@@ -115,7 +121,7 @@ pub(crate) fn claims_image(name: &str, media_type: &str) -> bool {
     let extension = std::path::Path::new(name).extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
     matches!(
         extension.as_str(),
-        "png" | "apng" | "jpg" | "jpeg" | "jpe" | "jfif" | "gif" | "webp" | "avif" | "heic" | "heif" | "bmp" | "tif" | "tiff"
+        "png" | "apng" | "jpg" | "jpeg" | "jpe" | "jfif" | "gif" | "webp" | "avif" | "heic" | "heif" | "bmp" | "dib" | "tif" | "tiff"
     )
 }
 
@@ -434,6 +440,10 @@ mod tests {
         assert_eq!(validate(b"version https://git-lfs.github.com/spec/v1 notes\n"), Err(ImageProblem::NotImage));
         assert!(error_text(Some("empty.png"), ImageProblem::Empty).contains("empty.png"));
         assert!(error_text(Some("shot.png"), ImageProblem::Pointer).contains("fetch the real file first"));
+        // The not-an-image error names every supported format, BMP and TIFF
+        // included, so a rejected bitmap does not read as unsupported.
+        let text = error_text(Some("drawing.bmp"), ImageProblem::NotImage);
+        assert!(text.contains("BMP") && text.contains("TIFF"), "{text}");
         // Filename only, never a path.
         let text = error_text(Some("/home/me/private/shot.png"), ImageProblem::Corrupt);
         assert!(text.contains("shot.png") && !text.contains("/home/me"), "{text}");
@@ -601,6 +611,11 @@ mod tests {
         assert!(claims_image("photo.png", "application/octet-stream"));
         assert!(claims_image("photo", "image/jpeg"));
         assert!(claims_image("scan.jfif", "application/octet-stream"));
+        // Legacy names for supported formats claim the same byte check.
+        assert!(claims_image("drawing.dib", "application/octet-stream"));
+        assert!(claims_image("drawing", "image/x-ms-bmp"));
+        assert!(claims_image("photo", "image/x-png"));
+        assert!(claims_image("photo", "image/pjpeg"));
         // Animated PNG and the short JPEG name claim their real formats too,
         // so their bytes are checked like any other image (#535).
         assert!(claims_image("sticker.apng", "application/octet-stream"));
