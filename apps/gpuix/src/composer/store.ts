@@ -23,11 +23,13 @@ import { uploadMediaType } from '../../../../packages/koko-client/src/mediaTypes
 import { TEXT_PREVIEW_BYTES, textPreviewRange } from '../../../../packages/koko-client/src/textPreview.ts'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { NO_REFUSALS } from '../../../../packages/koko-client/src/pickerRefusals.ts'
-import { PAL_QUEUE_JOIN_FEATURE, QUEUE_PAUSE_FEATURE, type PickerRefusals } from '../../../../packages/koko-client/src/types.ts'
+import { PAL_QUEUE_JOIN_FEATURE, QUEUE_EDIT_LOCK_FEATURE, QUEUE_PAUSE_FEATURE, type PickerRefusals } from '../../../../packages/koko-client/src/types.ts'
 import { extractPalMentions } from '../../../../packages/koko-client/src/composerTokens.ts'
 import { palMentionPart } from '../../../../packages/koko-client/src/userInput.ts'
 import { recordPalMentions } from '../pals/store.ts'
 import { focusThreadComposer } from './focus.ts'
+import { QueuedEditHolds } from './queuedEditHold.ts'
+import { fingerprintQueuedParts } from './queuedEdit.ts'
 // Composer data and actions: the agent catalog, settings and accounts, the open
 // thread's next-message target, queued follow-ups, and the home screen's draft
 // choices. Every RPC here is the one the desktop uses (`state/rpc.ts`,
@@ -1105,11 +1107,56 @@ export function setQueuedEditing(threadId: ThreadId, id: string | null) {
   patch({ queuedEditing })
 }
 
+// The daemon edit hold behind an open queued edit (`queuedEditHold.ts`): it
+// outlives the composer, so switching threads or unmounting the composer
+// never lets the row dispatch half-edited. Only the edit ending releases it.
+const queuedEditHolds = new QueuedEditHolds({
+  lock: (threadId, id, sessionId) => rpc(threadId).call('queue.edit_lock', { thread_id: threadId, id, session_id: sessionId }),
+  unlock: (receipt) => rpc(receipt.thread_id).call('queue.edit_unlock', receipt),
+})
+// A window closing releases its holds on the way out; the daemon lease is
+// the backstop when the process cannot finish the unlock.
+if (typeof process !== 'undefined' && typeof process.on === 'function') {
+  process.on('beforeExit', () => queuedEditHolds.releaseAll())
+}
+
+/** True when the daemon running this thread holds a queued follow-up while it is edited (`queue.edit_lock.v1`). */
+export function supportsQueueEditLock(threadId: ThreadId): boolean {
+  try { return !!rpc(threadId).info?.features?.includes(QUEUE_EDIT_LOCK_FEATURE) } catch { return false }
+}
+
+/**
+ * Take the daemon hold for a queued edit. False when an older daemon has no
+ * hold and the edit opens unlocked, as before; rejects when the row cannot
+ * be held (already sending, removed, or unreachable), so a fresh edit never
+ * opens unheld. A restored edit that rejects keeps retrying in the
+ * background until it lands or the edit ends.
+ */
+export async function holdQueuedEdit(threadId: ThreadId, id: string, fingerprint?: string): Promise<boolean> {
+  if (!supportsQueueEditLock(threadId)) return false
+  await queuedEditHolds.acquire(threadId, id, fingerprint)
+  return true
+}
+
+/** End the hold for one queued edit (save, cancel, or the row leaving or changing). */
+export function releaseQueuedEditHold(threadId: ThreadId, id: string) {
+  queuedEditHolds.release(threadId, id)
+}
+
 // Another client's queue change (or this one's, echoed back) re-reads the
 // queue of any thread whose queue is on screen, so reorders converge live.
 // A turn starting or resuming re-reads it too: a manual send elsewhere
 // clears the pause, and the tray must not keep showing it.
 onThreadEvent((threadId, event) => {
+  // A held row that leaves, merges away, dispatches, or changes elsewhere
+  // ends its edit hold here, even while its composer is switched away; the
+  // edited text then stays a plain draft, as the composer reports on return.
+  if (event.kind === 'message_removed') queuedEditHolds.release(threadId, event.message_id)
+  else if (event.kind === 'message_queue_merged') queuedEditHolds.release(threadId, event.merged_id)
+  else if (event.kind === 'turn_started') queuedEditHolds.release(threadId, event.message_id)
+  else if (event.kind === 'message_queue_updated') {
+    queuedEditHolds.noteRowChanged(threadId, event.message.id, fingerprintQueuedParts(event.message.parts))
+  } else if (event.kind === 'thread_archived') queuedEditHolds.releaseThread(threadId)
   if (!queueHoldMayChange(event.kind) && event.kind !== 'message_queue_updated' && event.kind !== 'message_queue_moved' && event.kind !== 'message_queue_merged') return
   if (!(threadId in data.queued) && getState().selectedId !== threadId) return
   void loadQueue(threadId)
