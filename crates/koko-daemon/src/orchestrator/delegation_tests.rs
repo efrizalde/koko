@@ -2381,6 +2381,26 @@ async fn a_limit_pause_holds_delegate_launches_but_not_other_providers() {
 }
 
 #[tokio::test]
+async fn launches_stagger_after_a_pause_lifts_with_no_claims_since() {
+    let t = Delegating::new().await;
+    // The pause lifted five minutes ago, inside the ramp window, and no
+    // delegate claimed a slot while it held.
+    t.fixture.orchestrator.pause_delegate_launches_for_test(
+        &t.parent.provider,
+        t.parent.model.as_deref(),
+        chrono::Utc::now() - chrono::TimeDelta::minutes(5),
+    );
+    let claim = || t.fixture.orchestrator.claim_delegate_launch(&t.parent.provider, t.parent.model.as_deref());
+    // The first launch goes now, the next ones stagger instead of every
+    // slot landing in the past and the whole burst firing at once.
+    assert_eq!(claim(), None, "the first launch after the lift starts now");
+    let second = claim().expect("the second launch waits for its slot");
+    let third = claim().expect("the third launch waits for its slot");
+    assert!(second > chrono::Utc::now(), "the second slot is in the future: {second}");
+    assert_eq!((third - second).num_seconds(), 2, "slots keep the ramp gap");
+}
+
+#[tokio::test]
 async fn a_limit_pause_keys_on_the_account_the_delegate_will_run_on() {
     let t = Delegating::new().await;
     add_named_account(&t, ProviderKind::ClaudeCode, "work", "Work");
@@ -2460,6 +2480,31 @@ async fn a_full_usage_window_without_a_reset_time_still_holds_launches() {
     }
     let cancelled = t.tool("koko_agent_cancel", json!({"task_id": held["task_id"]})).await.unwrap();
     assert_eq!(cancelled["status"], "cancelled");
+async fn status_and_wait_name_a_waiting_delegate_until_it_is_cancelled() {
+    let t = Delegating::new().await;
+    t.fixture.orchestrator.pause_delegate_launches_for_test(
+        &t.parent.provider,
+        t.parent.model.as_deref(),
+        chrono::Utc::now() + chrono::TimeDelta::seconds(3600),
+    );
+    let held = t.delegate(json!({"task": "waits in status"})).await;
+    assert!(held.get("waiting_until").is_some(), "the delegate call names the wait: {held}");
+
+    // Status and a timed out wait say the same, instead of reading as
+    // plain running work the parent might cancel as stuck (#918).
+    let status = t.tool("koko_agent_status", json!({"task_ids": [held["task_id"]]})).await.unwrap();
+    let agent = &status["agents"][0];
+    assert_eq!(agent["waiting_until"], held["waiting_until"], "{agent}");
+    assert!(agent["note"].as_str().is_some_and(|note| note.contains("waiting to start")), "{agent}");
+    let wait = t.tool("koko_agent_wait", json!({"task_ids": [held["task_id"]], "timeout_ms": 100})).await.unwrap();
+    assert_eq!(wait["agents"][0]["waiting_until"], held["waiting_until"], "{wait}");
+
+    // Once cancelled it no longer waits, and the view drops the claim.
+    let cancelled = t.tool("koko_agent_cancel", json!({"task_id": held["task_id"]})).await.unwrap();
+    assert_eq!(cancelled["status"], "cancelled");
+    assert!(cancelled.get("waiting_until").is_none(), "{cancelled}");
+    let status = t.tool("koko_agent_status", json!({"task_ids": [held["task_id"]]})).await.unwrap();
+    assert!(status["agents"][0].get("waiting_until").is_none(), "{status}");
 }
 
 #[test]
