@@ -40,6 +40,30 @@ test("status line names the fix and where to do it", () => {
   assert.equal(mcpStatusLine(view("a", { state: "off" }, { enabled: false }), true, "Studio Mac"), "Turned off.");
   assert.equal(mcpStatusLine(view("a", { state: "connected", tools: ["x", "y"] }), true, "Studio Mac"), "Running, 2 tools.");
   assert.equal(mcpStatusLine(view("a", { state: "failed", problem: "It exited." }), true, "Studio Mac"), "It exited.");
+  assert.equal(mcpStatusLine(view("a"), true, "Studio Mac"), "Starts when a thread that may use it begins a turn.");
+  assert.equal(
+    mcpStatusLine(view("a", { state: "not_running", stopped_idle: true }), true, "Studio Mac"),
+    "Stopped because no thread used it for a while. It starts again when a thread needs it.",
+  );
+  // Unknown is the state before a check, not configured and waiting. A state
+  // from a newer machine reads the same way, and a blank problem keeps the
+  // plain fallback instead of an empty line.
+  assert.equal(
+    mcpStatusLine(view("a", { state: "unknown" }), true, "Studio Mac"),
+    "Status unknown. Check the connection to see where it stands.",
+  );
+  assert.equal(
+    mcpStatusLine(view("a", { state: "starting" }), true, "Studio Mac"),
+    "Status unknown. Check the connection to see where it stands.",
+  );
+  assert.equal(
+    mcpStatusLine(view("a", { state: "failed", problem: "   " }), true, "Studio Mac"),
+    "It did not start. Check the connection to try again.",
+  );
+  assert.equal(
+    mcpStatusLine(view("a", { state: "needs_sign_in", problem: "" }), true, "Studio Mac"),
+    "The server refused the sign-in. Fix it on Studio Mac.",
+  );
 });
 
 test("only an on server under an on gateway can be checked", () => {
