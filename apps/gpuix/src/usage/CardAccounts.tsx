@@ -45,12 +45,18 @@ export function CardAccounts({ kind }: { kind: ProviderKind }) {
   const outdated = outdatedMachines(view.machines)
   const updateRun = useUpdateRun()
   const [changed, setChanged] = useState(false)
+  const [pending, setPending] = useState<{ kind: ProviderKind; id: string } | null>(null)
   const changedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => () => clearTimeout(changedTimer.current), [])
   const name = PROVIDER_NAMES[kind] ?? kind
   const choose = async (account: UnifiedAccount) => {
-    if (account.isDefault) return
-    if (!await makeDefault(view, account)) return
+    if (account.isDefault || pending?.kind === kind) return
+    setPending({ kind, id: account.id })
+    try {
+      if (!await makeDefault(view, account)) return
+    } finally {
+      setPending((cur) => (cur?.kind === kind && cur.id === account.id ? null : cur))
+    }
     setChanged(true)
     clearTimeout(changedTimer.current)
     changedTimer.current = setTimeout(() => setChanged(false), 2000)
@@ -58,7 +64,7 @@ export function CardAccounts({ kind }: { kind: ProviderKind }) {
   if (accounts.length < 2 && view.machines.length < 2 && outdated.length === 0) return null
   return <>
     {accounts.length > 0 && <div testId={`rail-accounts-${kind}`} role="radiogroup" aria-label={`Default ${name} account`} style={{ display: 'flex', flexDirection: 'column', gap: 1, marginLeft: -6, marginRight: -6 }}>
-      {accounts.map((account) => <CardAccountRow key={account.id} account={account} view={view} onChoose={() => void choose(account)} />)}
+      {accounts.map((account) => <CardAccountRow key={account.id} account={account} selected={pending?.kind === kind ? account.id === pending.id : account.isDefault} view={view} onChoose={() => void choose(account)} />)}
     </div>}
     {outdated.length > 0 && <div testId={`rail-accounts-outdated-${kind}`} style={{ display: 'flex', flexDirection: 'column', gap: 1, marginLeft: -6, marginRight: -6 }}>
       {outdated.map((machine) => {
@@ -74,7 +80,7 @@ export function CardAccounts({ kind }: { kind: ProviderKind }) {
   </>
 }
 
-function CardAccountRow({ account, view, onChoose }: { account: UnifiedAccount; view: UnifiedView; onChoose: () => void }) {
+function CardAccountRow({ account, selected, view, onChoose }: { account: UnifiedAccount; selected: boolean; view: UnifiedView; onChoose: () => void }) {
   const t = useTheme()
   const left = leftOf(account, Date.now())
   const machines = usableMachines(account)
@@ -87,11 +93,11 @@ function CardAccountRow({ account, view, onChoose }: { account: UnifiedAccount; 
   const body = <>
     <AccountMarkStack kind={account.kind} color={account.color} size={14} />
     <div style={{ display: 'flex', alignItems: 'baseline', gap: 6, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
-      <Label color={t.text} size={13} lineHeight={18} weight={account.isDefault ? 500 : undefined} truncate style={{ flexShrink: 0, maxWidth: '60%' }}>{account.name}</Label>
+      <Label color={t.text} size={13} lineHeight={18} weight={selected ? 500 : undefined} truncate style={{ flexShrink: 0, maxWidth: '60%' }}>{account.name}</Label>
       {detail && <Label color={t.textSecondary} size={12} lineHeight={18} truncate style={{ flexShrink: 1, minWidth: 0 }}>{detail}</Label>}
     </div>
   </>
-  const row = { display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 6, paddingRight: 6, paddingTop: 5, paddingBottom: 5, borderRadius: 8, ...(account.isDefault ? { backgroundColor: t.buttonSecondary } : {}) } as const
+  const row = { display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 6, paddingRight: 6, paddingTop: 5, paddingBottom: 5, borderRadius: 8, ...(selected ? { backgroundColor: t.buttonSecondary } : {}) } as const
   if (!usable) {
     const here = missing.find((chip) => chip.machineId === view.primaryId) ?? missing[0]
     return <div testId={`rail-account-${account.id}`} style={row}>
@@ -99,11 +105,11 @@ function CardAccountRow({ account, view, onChoose }: { account: UnifiedAccount; 
       {here && <Button testId={`rail-account-signin-${account.id}`} size="sm" onClick={() => signIn([planOnMachine(account, { machineId: here.machineId, name: here.machine })])}>Sign in</Button>}
     </div>
   }
-  return <div testId={`rail-account-${account.id}`} style={{ display: 'flex', alignItems: 'center', gap: 2, borderRadius: 8, ...(account.isDefault ? { backgroundColor: t.buttonSecondary } : {}) }}>
-    <div testId={`rail-account-choose-${account.id}`} role="radio" aria-checked={account.isDefault} aria-label={account.name} tabIndex={0} onClick={onChoose} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onChoose() }} style={{ ...row, flexGrow: 1, flexShrink: 1, minWidth: 0, backgroundColor: 'transparent', cursor: 'pointer', ...(account.isDefault ? {} : { hover: { backgroundColor: t.buttonSecondaryHover } }) }}>
+  return <div testId={`rail-account-${account.id}`} style={{ display: 'flex', alignItems: 'center', gap: 2, borderRadius: 8, ...(selected ? { backgroundColor: t.buttonSecondary } : {}) }}>
+    <div testId={`rail-account-choose-${account.id}`} role="radio" aria-checked={selected} aria-label={account.name} tabIndex={0} onClick={onChoose} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onChoose() }} style={{ ...row, flexGrow: 1, flexShrink: 1, minWidth: 0, backgroundColor: 'transparent', cursor: 'pointer', ...(selected ? {} : { hover: { backgroundColor: t.buttonSecondaryHover } }) }}>
       {body}
       {left !== null && <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}><AccountUsageRing left={left} size={14} /><Label color={t.textSecondary} size={12} lineHeight={18} style={{ fontVariantNumeric: 'tabular-nums' } as never}>{`${Math.round(left)}% left`}</Label></div>}
-      <div style={{ display: 'flex', width: 14, height: 14, flexShrink: 0 }}>{account.isDefault && <Icon source={N.check} size={14} color={t.text} />}</div>
+      <div style={{ display: 'flex', width: 14, height: 14, flexShrink: 0 }}>{selected && <Icon source={N.check} size={14} color={t.text} />}</div>
     </div>
   </div>
 }

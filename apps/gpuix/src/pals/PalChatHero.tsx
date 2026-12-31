@@ -7,6 +7,7 @@
 //   warm proactive welcome with clickable starter prompts and unlocks the chat-only composer.
 import { useEffect, useState } from 'react'
 import type { Pal, PalModel } from '../../../../packages/koko-client/src/types.ts'
+import { heartbeatCard } from '../../../../packages/koko-client/src/palHeartbeat.ts'
 import { toggleDock } from '../dock/store.ts'
 import { Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
@@ -20,6 +21,7 @@ import { toastProblem } from '../problems/toast.ts'
 import { focusPane, requireThreadClient, useApp, usePaneAccess } from '../state.ts'
 import { ink, Label, ProviderMark, useTheme } from '../ui.tsx'
 import { pickPalActivityPhrase, resolvePalActivityCategory } from './activityPhrases.ts'
+import { HeartbeatCard } from './Heartbeat.tsx'
 import { usePalMark } from './marks.tsx'
 import { PalAvatar, palStateColor } from './PalAvatar.tsx'
 import { hasExplicitPalModel, PalModelControl, palModelLabel } from './PalModelControl.tsx'
@@ -296,17 +298,19 @@ function proactiveWelcomeCopy(pal: Pal, modelLabel: string): string {
 }
 
 /** Centered empty-chat hero: guides first-open model selection, then proactively welcomes the user once a model is picked. */
-export function PalEmptyHero({ pal }: { pal: Pal }) {
+export function PalEmptyHero({ pal, hasComposer = true }: { pal: Pal; hasComposer?: boolean }) {
   const t = useTheme()
   const g = useGlass()
   const pane = usePaneAccess()
   const dark = t.variant === 'dark'
   const threadId = useApp((s) => s.selectedId)
   const machineId = useApp((s) => s.selectedMachineId)
+  const idle = useApp((s) => s.open.thread?.status === 'idle')
   const { ring, status } = useSmartStatus(pal)
   const name = pal.profile.name || 'Untitled Pal'
   const intro = pal.profile.description.trim()
   const modelReady = hasExplicitPalModel(pal.profile.capabilities.model)
+  const showHeartbeat = hasComposer && idle && !!threadId && !!heartbeatCard(pal, threadId)
   const [justConfiguredModel, setJustConfiguredModel] = useState<string | null>(null)
   const [sendingStarter, setSendingStarter] = useState<string | null>(null)
 
@@ -437,40 +441,46 @@ export function PalEmptyHero({ pal }: { pal: Pal }) {
             </Label>
           </div></>}
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
-            {starterPrompts(pal).map((prompt) => {
-              const busy = sendingStarter === prompt
-              return (
-                <div
-                  key={prompt}
-                  role="button"
-                  tabIndex={0}
-                  aria-label={prompt}
-                  testId="pal-starter-prompt"
-                  onClick={() => void sendStarter(prompt)}
-                  onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') void sendStarter(prompt) }}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 6,
-                    height: 30,
-                    paddingLeft: 12,
-                    paddingRight: 12,
-                    borderRadius: 999,
-                    borderWidth: 1,
-                    borderColor: raisedRim(g, ink(t, dark ? 0.11 : 0.1)),
-                    backgroundColor: raisedFill(g, ink(t, dark ? 0.04 : 0.03)),
-                    cursor: sendingStarter ? 'default' : 'pointer',
-                    opacity: sendingStarter && !busy ? 0.5 : 1,
-                    hover: { backgroundColor: raisedFill(g, ink(t, dark ? 0.08 : 0.06), true) },
-                  }}
-                >
-                  <Label color={t.text} size={12} lineHeight={16} weight={500}>{busy ? 'Sending…' : prompt}</Label>
-                  <Icon source={N.arrowRight} size={11} color={t.textTertiary} style={{ pointerEvents: 'none' }} />
-                </div>
-              )
-            })}
-          </div>
+          {showHeartbeat && threadId ? (
+            <div style={{ width: '100%', maxWidth: 560 }}>
+              <HeartbeatCard pal={pal} threadId={threadId} />
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
+              {starterPrompts(pal).map((prompt) => {
+                const busy = sendingStarter === prompt
+                return (
+                  <div
+                    key={prompt}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={prompt}
+                    testId="pal-starter-prompt"
+                    onClick={() => void sendStarter(prompt)}
+                    onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') void sendStarter(prompt) }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      height: 30,
+                      paddingLeft: 12,
+                      paddingRight: 12,
+                      borderRadius: 999,
+                      borderWidth: 1,
+                      borderColor: raisedRim(g, ink(t, dark ? 0.11 : 0.1)),
+                      backgroundColor: raisedFill(g, ink(t, dark ? 0.04 : 0.03)),
+                      cursor: sendingStarter ? 'default' : 'pointer',
+                      opacity: sendingStarter && !busy ? 0.5 : 1,
+                      hover: { backgroundColor: raisedFill(g, ink(t, dark ? 0.08 : 0.06), true) },
+                    }}
+                  >
+                    <Label color={t.text} size={12} lineHeight={16} weight={500}>{busy ? 'Sending…' : prompt}</Label>
+                    <Icon source={N.arrowRight} size={11} color={t.textTertiary} style={{ pointerEvents: 'none' }} />
+                  </div>
+                )
+              })}
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -180,6 +180,7 @@ pub const READ_METHODS: &[&str] = &[
     "github.issue.detail",
     "github.issue.list",
     "github.pr.detail",
+    "github.pr.guide.get",
     "github.pr.list",
     "github.pr.page",
     "github.starred",

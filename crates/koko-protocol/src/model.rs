@@ -2060,9 +2060,9 @@ pub struct SkillInfo {
     /// lives in. Absent on the selected agent's own skills.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<crate::SkillHome>,
-    /// The provider plugin this skill comes from or is also installed as (`interfaces` for `interfaces:better-colors`).
-    /// On a plugin's own row the scope stays `app`; on a standalone skill whose `SKILL.md` is identical to a plugin's,
-    /// `skills.list` lists that one row and sets this. Clients say "Plugin" for it; the skill is still run as a skill.
+    /// The provider plugin this skill comes from (`interfaces` for `interfaces:better-colors`). On a plugin's own row
+    /// the scope stays `app`. When the same skill is also installed standalone, `skills.list` lists the plugin row
+    /// only. Clients say "Plugin" for it; the skill is still run as a skill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<String>,
 }
@@ -2798,6 +2798,7 @@ impl ApprovalRequest {
                 let mut ids = std::collections::HashSet::new();
                 let mut labels = std::collections::HashSet::new();
                 let mut approve_label = None;
+                let mut approve_id_is_label = false;
                 for option in options {
                     let (Some(id), Some(label)) = (option.get("id").and_then(Value::as_str), option.get("label").and_then(Value::as_str))
                     else {
@@ -2808,6 +2809,8 @@ impl ApprovalRequest {
                     }
                     if id == approve_id {
                         approve_label = Some(label);
+                    } else if label == approve_id {
+                        approve_id_is_label = true;
                     }
                 }
                 let Some(approve_label) = approve_label else { return false };
@@ -2828,13 +2831,14 @@ impl ApprovalRequest {
                 if shown != presented {
                     return false;
                 }
-                // The answer is the approval option alone, by label or id.
+                // The answer is the approval option alone, by label or id. An
+                // id that is also another option's label names that option
+                // on the card, so it never counts as the approval by id.
+                let approves = |answer: &str| answer == approve_label || (answer == approve_id && !approve_id_is_label);
                 let answer = response.get("answers").and_then(|answers| answers.get(text));
                 match answer {
-                    Some(Value::String(answer)) => answer == approve_label || answer == approve_id,
-                    Some(Value::Array(answers)) => {
-                        answers.len() == 1 && answers[0].as_str().is_some_and(|answer| answer == approve_label || answer == approve_id)
-                    }
+                    Some(Value::String(answer)) => approves(answer),
+                    Some(Value::Array(answers)) => answers.len() == 1 && answers[0].as_str().is_some_and(approves),
                     _ => false,
                 }
             }
@@ -6819,6 +6823,20 @@ mod compaction_settings_tests {
         assert!(!good.is_plan_approval(&ApprovalDecision::Deny { reason: None }), "cancelling keeps Plan");
         let duplicate = exit(serde_json::json!([{ "id": "proceed", "label": "Proceed" }, { "id": "proceed", "label": "Refine" }]));
         assert!(!duplicate.is_plan_approval(&answer("Proceed")), "duplicate option ids are malformed, never guessed");
+        // Another option labelled with the approval id: picking that label
+        // is refining, never approval by id.
+        let crossed = card(
+            "AskUserQuestion",
+            serde_json::json!({
+                "questions": [{ "question": "Proceed?", "options": [{ "label": "Start now" }, { "label": "proceed" }] }],
+                "koko_plan_exit": {
+                    "approve_option_id": "proceed",
+                    "options": [{ "id": "proceed", "label": "Start now" }, { "id": "keep_planning", "label": "proceed" }]
+                }
+            }),
+        );
+        assert!(!crossed.is_plan_approval(&answer("proceed")), "the label proceed is the refine option");
+        assert!(crossed.is_plan_approval(&answer("Start now")));
         let unmarked = card("AskUserQuestion", serde_json::json!({ "questions": [] }));
         assert!(!unmarked.is_plan_approval(&answer("Proceed")), "an ordinary question never flips Plan");
         let plan_card = card("ExitPlanMode", serde_json::json!({ "plan": "1. Do it" }));

@@ -166,7 +166,7 @@ describe('searchSettings', () => {
     'Compaction.tsx': 2, 'Computer.tsx': 21, 'Diagnostics.tsx': 4,
     'FactoryReset.tsx': 1, 'HelperHealth.tsx': 1, 'ImageSupport.tsx': 2,
     'InstalledAgents.tsx': 3, 'Keyboard.tsx': 7, 'Machines.tsx': 20, 'Memory.tsx': 1,
-    'Notifications.tsx': 3, 'PairedDevices.tsx': 3, 'Projects.tsx': 9, 'RemoteControl.tsx': 10,
+    'Notifications.tsx': 3, 'PairedDevices.tsx': 3, 'Projects.tsx': 27, 'RemoteControl.tsx': 10,
     'Storage.tsx': 5, 'StorageWorktrees.tsx': 3, 'Tools.tsx': 6, 'Updates.tsx': 2, 'primary.tsx': 24,
     'secondary.tsx': 4,
   }
@@ -184,6 +184,8 @@ describe('searchSettings', () => {
     expect(top('hide secrets')).toMatchObject({ kind: 'control', control: 'mask-sensitive', section: 'privacy', tab: 'appearance' })
     expect(top('background sync')).toMatchObject({ kind: 'section', section: 'machines-background-sync', tab: 'machines' })
     expect(top('terminal notifications')).toMatchObject({ kind: 'section', section: 'terminal-activity', tab: 'notifications' })
+    expect(top('extra folders')).toMatchObject({ kind: 'control', control: 'project-folders', section: 'project-list', tab: 'projects' })
+    expect(top('seed worktree')).toMatchObject({ kind: 'control', control: 'project-worktree-seed', section: 'project-list', tab: 'projects' })
   })
 
   test('appearance sections map to their sub-pages and merged window material keywords work', () => {

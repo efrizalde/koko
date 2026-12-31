@@ -34,7 +34,7 @@ import { useApp, usePaneAccess } from '../state.ts'
 import { FONT_MONO, over, type Theme } from '../theme.ts'
 import { openTabFromPane } from '../tabs/open.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
-import { alpha, fg, muted, TEXT } from './kit.tsx'
+import { alpha, CODE, fg, muted, TEXT } from './kit.tsx'
 
 const EXTERNAL = glyph('link-square-02')
 const BRANCH = glyph('git-branch')
@@ -182,14 +182,14 @@ export const PrCard = memo(function PrCard({ link }: { link: PullRequestLink }) 
   const method: MergeMethod = picked && (allowed.length === 0 || allowed.includes(picked)) ? picked : assessment?.primary.method ?? 'squash'
   const pick = (m: MergeMethod) => { setPicked(m); setConfirming(true) }
   const kind = pr ? resolvePrStateKind(pr, detail?.merge_state_status ?? pr.merge_state_status) : null
-  const border = t.variant === 'dark' ? alpha(t.borderLight, 0.55) : t.borderLight
-  const radius = 10.4
+  const border = t.borderLight
+  const radius = CODE.radius
   const title = pr?.title ?? `${link.owner}/${link.repo}`
   const loading = !pr && !entry?.error
   return (
     <div testId="pr-card" style={{ position: 'relative', display: 'flex', flexDirection: 'column', marginTop: 8, marginBottom: 4, borderRadius: radius, overflow: 'hidden', borderWidth: 1, borderColor: raisedRim(g, border), backgroundColor: g.on ? g.raised : undefined }}>
       <GlassEdge radius={radius} color={g.highlight} />
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 10, paddingRight: 8, paddingTop: 9, paddingBottom: 9, backgroundColor: g.on ? g.band : over(alpha(t.codeSurface, 0.4), t.surface) }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 12, paddingRight: 10, paddingTop: 10, paddingBottom: 10, backgroundColor: g.on ? g.band : over(alpha(t.codeSurface, 0.4), t.surface) }}>
         <StateTile kind={kind} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 3, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
           <div role="link" testId={`pr-card-title-${keyOf(link)}`} onClick={e => {

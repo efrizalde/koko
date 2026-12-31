@@ -3,14 +3,15 @@
 // A sent message carries a `.srt`, a long `.jsonl`, and a misnamed binary `.srt`, all with the non-text media
 // types platforms report. Their chips open a bounded read-only text preview: the subtitle reads, the
 // transcript says it shows only the first part, the binary says it does not look like text. A dropped `.srt`
-// previews from the composer tray, and its × removes without opening. The workspace `subs.srt` opens in the
+// can be edited as a private copy, a saved paste reopens under its chip, and cancelling leaves the last save intact.
+// The workspace `subs.srt` opens in the
 // file pane as text. `TEXT_PREVIEW_BEFORE=1` captures the same scenes on a build without the preview: the
 // chips paint, and clicking one opens nothing.
 //
 //   KOKOD=<kokod binary> TEXT_PREVIEW_SCRATCH=<dir> KOKO_VERIFY_OUTPUT=<screenshot dir> bun src/composer/text-preview.verify.ts
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { Database } from 'bun:sqlite'
 import { KokoClient } from '../../../../packages/koko-client/src/client.ts'
@@ -50,7 +51,7 @@ function startDaemon(): ChildProcess {
   mkdirSync(dir, { recursive: true }); mkdirSync(path.join(SCRATCH, 'home'), { recursive: true })
   return spawn(KOKOD, ['--data-dir', dir, '--port', String(PORT)], {
     env: { HOME: path.join(SCRATCH, 'home'), PATH: process.env.PATH ?? '', KOKO_HEADLESS: '1' },
-    stdio: ['ignore', 'ignore', openSync(path.join(SCRATCH, 'daemon.log'), 'a')],
+    stdio: ['ignore', 'ignore', 'inherit'],
   })
 }
 
@@ -65,7 +66,10 @@ async function run(theme: 'dark' | 'light') {
   execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-q', '-m', 'Fixture'])
 
   const daemon = startDaemon()
-  const closers: (() => Promise<void> | void)[] = [() => { daemon.kill() }]
+  const closers: (() => Promise<void> | void)[] = [async () => {
+    daemon.kill()
+    await until(() => daemon.exitCode !== null || daemon.signalCode !== null, 'daemon exits')
+  }]
   try {
     await until(() => existsSync(path.join(SCRATCH, 'data', 'daemon.token')), 'daemon token', 30000)
     const token = readFileSync(path.join(SCRATCH, 'data', 'daemon.token'), 'utf8').trim()
@@ -96,10 +100,14 @@ async function run(theme: 'dark' | 'light') {
 
     const project = await client.call('projects.add', { path: repo, name: 'Text preview fixture' })
     const thread = await client.call('threads.create', { project_id: project.id, provider: { kind: 'claude-code', instance: 'default' }, permission_mode: 'supervised', title: 'Subtitle review' })
+    const paste = Array.from({ length: 36 }, (_, i) => SRT.replace(/^\d+$/gm, n => String(Number(n) + 3 * i))).join('\n')
+    const pasted = await upload('pasted-text.txt', 'text/plain', paste)
+    const draft = { text: 'Check the timing in @pasted1 ', attachments: [{ ...pasted, label: 'pasted1', path: 'data:text/plain;base64,' + Buffer.from(paste).toString('base64') }] }
+    writeFileSync(path.join(SCRATCH, 'data', 'gpuix-ui.json'), JSON.stringify({ 'koko.composer.drafts': [[`main:thread:${thread.id}`, draft]] }))
     const turn = crypto.randomUUID()
     const messageId = crypto.randomUUID()
     const parts = [
-      { type: 'text', text: 'Here are the subtitles and the transcript. @file1 @file2 @file3' },
+      { type: 'text', text: 'Here are the subtitles and the transcript.' },
       { type: 'attachment', asset_id: srt.id, name: 'subs.srt', media_type: 'application/x-subrip', size: srt.size },
       { type: 'attachment', asset_id: jsonl.id, name: 'transcript.jsonl', media_type: 'application/x-ndjson', size: jsonl.size },
       { type: 'attachment', asset_id: fake.id, name: 'fake.srt', media_type: 'application/x-subrip', size: fake.size },
@@ -161,6 +169,26 @@ async function run(theme: 'dark' | 'light') {
       await until(async () => (await app.getByTestId('attachment-text-preview').count()) === 0, 'preview closes')
     }
 
+    await app.getByTestId('square-pasted1').click()
+    await until(async () => (await painted()).includes('morning tide'), 'pasted text opens')
+    await app.clock.fastForward(500)
+    let previous: Buffer | undefined
+    await until(async () => {
+      await painted()
+      const current = readFileSync(path.join(SCRATCH, '.flush.png'))
+      const settled = previous?.equals(current) ?? false
+      previous = current
+      return settled
+    }, 'paste dialog settles')
+    await shot(`after-paste-${theme}`)
+    const pastedEditor = app.getByTestId('attachment-text-editor')
+    await pastedEditor.fill('Edited paste')
+    await app.getByTestId('attachment-text-save').click()
+    await until(async () => (await app.getByTestId('attachment-text-preview').count()) === 0, 'saving closes the paste')
+    await app.getByTestId('square-pasted1').click()
+    await until(async () => (await painted()).includes('Edited paste'), 'saved text reopens on the same paste chip')
+    await closePreview()
+
     await openPreview(srt.id, 'subtitle preview opens')
     await until(async () => (await painted()).includes('morning tide'), 'subtitle text loads', 20000)
     const srtText = await painted()
@@ -202,6 +230,22 @@ async function run(theme: 'dark' | 'light') {
     await until(async () => (await painted()).includes('morning tide'), 'tray preview text loads', 20000)
     assert.ok((await painted()).includes('morning tide'), 'the tray preview reads the dropped subtitle')
     await shot(`after-tray-preview-${theme}`)
+    await app.getByTestId('attachment-text-edit').click()
+    const editor = app.getByTestId('attachment-text-editor')
+    await editor.waitFor()
+    await editor.fill('A revised subtitle.')
+    await app.getByTestId('attachment-text-save').click()
+    await until(async () => (await app.getByTestId('attachment-text-preview').count()) === 0, 'saving closes the draft copy')
+    assert.equal(readFileSync(dropFile, 'utf8'), SRT, 'editing a draft leaves the source file untouched')
+    await app.getByTestId('attachment-file1').click()
+    await editor.waitFor()
+    await until(async () => (await painted()).includes('A revised subtitle.'), 'saved text reopens on the same chip')
+    await editor.fill('Discard this.')
+    await app.getByTestId('attachment-text-cancel').click()
+    await until(async () => (await app.getByTestId('attachment-text-preview').count()) === 0, 'cancelling closes the draft copy')
+    await app.getByTestId('attachment-file1').click()
+    await editor.waitFor()
+    await until(async () => (await painted()).includes('A revised subtitle.'), 'cancel keeps the saved copy')
     await closePreview()
     await app.mouse.click(await app.getByTestId('remove-attachment-file1').center())
     await until(async () => (await app.getByTestId('attachment-file1').count()) === 0, 'the × removes the card')
@@ -223,7 +267,12 @@ async function run(theme: 'dark' | 'light') {
     await app.getByTestId('environment-toggle').click()
     await Bun.sleep(500)
     await shot(`after-filepane-${theme}`)
-    console.log(`PASS ${theme}: subtitle, transcript, binary, tray, and file pane previews read as text`)
+    await openPreview(srt.id, 'sent subtitle reopens')
+    await app.getByTestId('attachment-text-edit').waitFor()
+    await app.getByTestId('attachment-text-edit').click()
+    await until(async () => (await app.getByTestId('attachment-text-preview').count()) === 0, 'edit as draft closes the preview')
+    await until(async () => (await painted()).includes('morning tide') && (await painted()).includes('Check the timing'), 'edit as draft keeps the existing prompt')
+    console.log(`PASS ${theme}: text previews, pasted text edits, draft copies, cancel and edit as draft`)
   } finally {
     for (const close of closers.reverse()) await close()
   }

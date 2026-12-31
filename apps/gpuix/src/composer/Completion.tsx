@@ -1026,7 +1026,7 @@ export function useCompletion({
 
   /** `width` is the composer card's width from a layout observer; unmeasured, the list sizes to its content (never wider than the window). */
   const menu = (width: number | null) =>
-    <PopupPresence instant={instantClose}>{open && <CompletionList
+    <PopupPresence instant={instantClose || deadSpacedMention || !trigger}>{open && <CompletionList
       width={width}
       items={items}
       index={index}

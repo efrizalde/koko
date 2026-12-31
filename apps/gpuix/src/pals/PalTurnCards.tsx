@@ -98,7 +98,7 @@ export const PalThinkingRow = memo(function PalThinkingRow({ pal, group }: { pal
   return (
     <div
       testId="pal-thinking-row"
-      style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 2, paddingBottom: 4 }}
+      style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 4, paddingBottom: 4 }}
     >
       <div style={{ display: 'flex', width: 16, justifyContent: 'center', flexShrink: 0 }}>
         <WorkingGlyph size={14} color={muted(t, 0.72)} />
@@ -142,16 +142,14 @@ function OpenPillButton({
         height: 24,
         paddingLeft: 9,
         paddingRight: showArrow ? 7 : 9,
-        borderRadius: 999,
+        borderRadius: 7,
         cursor: 'pointer',
         flexShrink: 0,
-        backgroundColor: ink(t, 0.04),
-        borderWidth: 1,
-        borderColor: ink(t, 0.08),
-        hover: { backgroundColor: ink(t, 0.085) },
+        hover: { backgroundColor: t.hover },
+        focusVisible: { outlineWidth: 2, outlineColor: t.link, outlineOffset: 0 },
       }}
     >
-      <Label color={muted(t, 0.9)} size={11.5} weight={500} lineHeight={16}>
+      <Label color={t.textSecondary} size={12} weight={500} lineHeight={16}>
         {label}
       </Label>
       {showArrow && <Icon source={N.arrowRight} size={11} color={muted(t, 0.72)} />}
@@ -181,6 +179,7 @@ function PalRelayCard({ selfPal, action }: { selfPal: Pal; action: PalRelayActio
       testId={`pal-relay-card:${action.callId}`}
       style={{
         ...settingsCardStyle(t, g),
+        ...(!g.on ? { borderColor: t.borderLight, backgroundColor: 'transparent' } : {}),
         maxWidth: 520,
         paddingTop: 10,
         paddingBottom: 10,
@@ -250,14 +249,9 @@ function PalRelayCard({ selfPal, action }: { selfPal: Pal; action: PalRelayActio
             display: 'flex',
             alignItems: 'center',
             gap: 6,
-            paddingLeft: 10,
-            paddingRight: 10,
-            paddingTop: 6,
-            paddingBottom: 6,
-            borderRadius: 8,
-            borderWidth: 1,
-            borderColor: ink(t, 0.06),
-            backgroundColor: ink(t, t.variant === 'dark' ? 0.045 : 0.035),
+            paddingTop: 8,
+            borderTopWidth: 1,
+            borderColor: t.borderLight,
           }}
         >
           <Label color={muted(t, 0.6)} size={11.5} weight={600} lineHeight={16} style={{ flexShrink: 0 }}>
@@ -351,6 +345,7 @@ function PalThreadActionCard({
       }
       style={{
         ...settingsCardStyle(t, g),
+        ...(!g.on ? { borderColor: t.borderLight, backgroundColor: 'transparent' } : {}),
         maxWidth: 520,
         paddingTop: 10,
         paddingBottom: 10,

@@ -18,9 +18,9 @@ export function OutsideChange({ repos }: { repos: OutsideRepoChange[] }) {
     if (local && paths.length) openManyQuietly(paths)
   }
   return (
-    <div testId="outside-change" role="status" style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, minHeight: 28 }}>
+    <div testId="outside-change" role="status" style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderColor: t.borderLight, minHeight: 28 }}>
       <Icon source={N.alert} size={14} color={t.warning} />
-      <Label color={t.textSecondary} size={13} lineHeight={19} style={{ flexShrink: 1, minWidth: 0 }}>{outsideChangeText(repos.map((r) => r.name))}</Label>
+      <Label color={t.textSecondary} size={13} lineHeight={19} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>{outsideChangeText(repos.map((r) => r.name))}</Label>
       {local && <Button testId="outside-change-open" variant="ghost" size="sm" onClick={open}>{GROUP_COPY.outsideChangeOpen}</Button>}
     </div>
   )
@@ -36,9 +36,9 @@ export function OutsideChange({ repos }: { repos: OutsideRepoChange[] }) {
 export function OutsideEditsNotice({ edits }: { edits: OutsideEdits }) {
   const t = useTheme()
   return (
-    <div testId="outside-edits" role="status" style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, minHeight: 28 }}>
+    <div testId="outside-edits" role="status" style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderColor: t.borderLight, minHeight: 28 }}>
       <Icon source={N.alert} size={14} color={t.warning} />
-      <Label color={t.textSecondary} size={13} lineHeight={19} style={{ flexShrink: 1, minWidth: 0 }}>{outsideEditsText(edits)}</Label>
+      <Label color={t.textSecondary} size={13} lineHeight={19} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>{outsideEditsText(edits)}</Label>
     </div>
   )
 }

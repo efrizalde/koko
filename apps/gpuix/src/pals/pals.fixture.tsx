@@ -158,7 +158,7 @@ const page = (process.env.PALS_FIXTURE_PAGE || undefined) as PalSettingsPage | u
 
 if (page === 'heartbeat' || process.env.PALS_FIXTURE_PAGE === 'heartbeat-chat') PALS[0]!.heartbeat = {
   enabled: true, interval_minutes: 60, quiet_start: 0, quiet_end: 8, revision: 1, next_at: null, message: process.env.PALS_FIXTURE_PAGE === 'heartbeat-chat' ? {
-    id: '1', thread_id: 'thread-riri', at: '', reason: 'A saved idea was due',
+    id: '1', thread_id: 'thread-riri', at: '2026-12-20T08:30:00Z', reason: 'A saved idea was due',
     text: 'You mentioned a release checklist. Want me to draft one that includes the Nightly flags and a Windows smoke test?',
   } : null,
   intentions: [{ id: 'idea', text: 'Revisit the release checklist', due: '', expires: '' }],
@@ -378,6 +378,54 @@ function Fixture() {
     )
   }
   if (mode === 'pal-chat') {
+    if (process.env.PALS_FIXTURE_PAGE === 'heartbeat-chat') {
+      return (
+        <div testId="fixture-ready" style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%', height: '100%', backgroundColor: t.surface, paddingLeft: 80, paddingRight: 80, overflow: 'hidden' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 112, paddingBottom: 96, flexGrow: 1 }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <div style={{ paddingLeft: 14, paddingRight: 14, paddingTop: 9, paddingBottom: 9, borderRadius: 16, backgroundColor: ink(t, 0.07), maxWidth: 440 }}>
+                <Label color={t.text} size={14} lineHeight={20}>Hey Riri, ask Scout about the Nightly flags and kick off the smoke suite.</Label>
+              </div>
+            </div>
+            <PalTurnActionCards pal={PALS[0]!} group={SAMPLE_TURN} threadId="thread-riri" />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 620 }}>
+              <Label color={t.text} size={14} lineHeight={22.75}>Done! Scout confirmed the Nightly packaging flags are clean, and I kicked off the Windows smoke suite in the background. I will ping you as soon as it finishes.</Label>
+              <PalMemoryReceipts group={SAMPLE_TURN} threadId="thread-riri" />
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxWidth: 620 }}>
+              <Label color={t.text} size={14} lineHeight={22.75}>
+                All three were idle, so they will read the notes on their next turn with no replies owed unless they choose to. Also noted: only Riri has heartbeat enabled (hourly, quiet 01 to 08, last runs "Nothing to revisit") and 3 disabled chat-app channels (Telegram, Slack, Discord).
+              </Label>
+              <Label color={t.textTertiary} size={12} lineHeight={16}>3:06 PM</Label>
+            </div>
+            <HeartbeatCard pal={PALS[0]!} threadId="thread-riri" />
+          </div>
+          <div style={{ position: 'absolute', left: 80, right: 80, bottom: 0, display: 'flex', flexDirection: 'column', paddingBottom: 16 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                height: 46,
+                paddingLeft: 14,
+                paddingRight: 8,
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: t.border,
+                backgroundColor: t.surface,
+              }}
+            >
+              <Label color={t.textSecondary} size={18} lineHeight={20}>+</Label>
+              <Label color={t.textSecondary} size={14} lineHeight={20} style={{ flexGrow: 1 }}>Message Riri…</Label>
+              <div style={{ width: 30, height: 30, borderRadius: 15, backgroundColor: ink(t, 0.08), display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <Label color={t.textSecondary} size={14} lineHeight={16}>↑</Label>
+              </div>
+            </div>
+          </div>
+          <PalFloatingHeader pal={PALS[0]!} />
+        </div>
+      )
+    }
     return (
       <div testId="fixture-ready" style={{ position: 'relative', display: 'flex', flexDirection: 'column', width: '100%', height: '100%', backgroundColor: t.surface, paddingLeft: 80, paddingRight: 80 }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingTop: 120, flexGrow: 1 }}>

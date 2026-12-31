@@ -586,8 +586,9 @@ async fn depth_and_active_children_limits_come_from_settings_and_explain_the_nex
     assert_eq!(grandchild.delegation.unwrap().depth, 2);
     assert_eq!(grandchild.parent_thread_id, Some(child.id));
 
-    // Finished agents free their slot.
-    t.agent("one").await.finish("done one").await;
+    // Finished agents free their slot. "one" stays running while its own
+    // agent "nested" runs, so "two" is the one that frees a slot here.
+    t.agent("two").await.finish("done two").await;
     eventually(|| async { (t.fixture.store.delegation_active_count(t.parent.id).unwrap() == 1).then_some(()) }).await;
     t.delegate(json!({"task": "three"})).await;
 }
@@ -916,6 +917,94 @@ async fn results_start_the_next_turn_while_a_background_process_keeps_running() 
     assert_eq!(t.fixture.store.thread_get(t.parent.id).unwrap().unwrap().status, ThreadStatus::Running);
     assert!(Arc::ptr_eq(&t.fixture.orchestrator.inner.sessions.lock().await[&t.parent.id], &t.live), "the same session runs the turn");
     still_running(&t.fixture, &t.parent, &t.live, "metro").await;
+}
+
+#[tokio::test]
+async fn an_interrupted_turn_settles_at_once_even_with_a_native_agent_running() {
+    let t = Delegating::new().await;
+    let result = t.delegate(json!({"task": "mid job"})).await;
+    let child = t.delegation(&result["task_id"]);
+    let child_live = t.child_session(&child).await;
+    let agent = t.agent("mid job").await;
+    // A native subagent the child launched is still running when its turn is
+    // interrupted: the delegation ends now, not when that agent reports.
+    let mut native = background_process("native-helper");
+    native.kind = RuntimeTaskKind::Agent;
+    t.fixture
+        .orchestrator
+        .process_driver_event(child.id, &child_live, DriverEvent::RuntimeTaskStarted(native), false)
+        .await
+        .unwrap();
+    t.end_parent_turn().await;
+    agent.tx.send(completed_response(StopReason::Interrupted)).await.unwrap();
+
+    let items = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!(items[0].status, DelegationStatus::Interrupted);
+    assert_eq!(t.delegation(&result["task_id"]).delegation.unwrap().status, DelegationStatus::Interrupted);
+}
+
+#[tokio::test]
+async fn a_child_waiting_on_its_own_agent_stays_running_until_it_settles() {
+    let t = Delegating::new().await;
+    let result = t.delegate(json!({"task": "mid job"})).await;
+    let child = t.delegation(&result["task_id"]);
+    let child_live = t.child_session(&child).await;
+    t.fixture.tool(&child, &child_live, "nested", "koko_agent_delegate", json!({"task": "leaf job"})).await.unwrap();
+    let mid_agent = t.agent("mid job").await;
+    let leaf_agent = t.agent("leaf job").await;
+    t.end_parent_turn().await;
+
+    // The child ends its turn while its own agent still runs: the parent
+    // hears nothing yet and the delegation stays running.
+    mid_agent.finish("waiting for the leaf").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(t.delegation(&result["task_id"]).delegation.unwrap().status, DelegationStatus::Running);
+    assert!(t.queued_results().is_empty(), "no holding text reaches the parent");
+
+    // The leaf result reaches the child and starts its next turn; that
+    // turn's text is the result the parent gets.
+    leaf_agent.finish("leaf done").await;
+    eventually(|| async {
+        let _ = t.fixture.orchestrator.drain_queues().await;
+        mid_agent.transcript().await.contains("leaf done").then_some(())
+    })
+    .await;
+    mid_agent.finish("final answer").await;
+    let items = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!((items[0].status, items[0].result.as_deref()), (DelegationStatus::Completed, Some("final answer")));
+}
+
+#[tokio::test]
+async fn a_queued_follow_up_holds_the_delegation_until_that_turn_settles() {
+    let t = Delegating::new().await;
+    let result = t.delegate(json!({"task": "queued job"})).await;
+    let child = t.delegation(&result["task_id"]);
+    let agent = t.agent("queued job").await;
+    t.end_parent_turn().await;
+    // A follow-up is queued before the child's turn ends, so the turn that
+    // follows it is the one that reports.
+    t.fixture
+        .orchestrator
+        .enqueue(methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: child.id,
+            message: UserMessage::text("one more thing"),
+            paused: false,
+        })
+        .unwrap();
+    agent.finish("first answer").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(t.delegation(&result["task_id"]).delegation.unwrap().status, DelegationStatus::Running);
+    assert!(t.queued_results().is_empty(), "no early result reaches the parent");
+
+    eventually(|| async {
+        let _ = t.fixture.orchestrator.drain_queues().await;
+        agent.transcript().await.contains("one more thing").then_some(())
+    })
+    .await;
+    agent.finish("second answer").await;
+    let items = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!((items[0].status, items[0].result.as_deref()), (DelegationStatus::Completed, Some("second answer")));
 }
 
 #[tokio::test]
@@ -2231,9 +2320,26 @@ fn limit_signals_name_their_retry_time() {
         super::delegation::limit_retry_at("rate limit will reset at 2027-01-15T12:30:00Z", now).map(|at| at.to_rfc3339()),
         Some("2027-01-15T12:30:00+00:00".to_string())
     );
+    assert_eq!(at("You've hit your usage limit. Upgrade to Pro or try again in 4 days."), Some(4 * 86_400));
+    assert_eq!(
+        super::delegation::limit_retry_at("Claude AI usage limit reached|1800003600", now).map(|at| at.timestamp() - now.timestamp()),
+        Some(3600)
+    );
     assert_eq!(at("usage limit reached, no time named"), None);
     assert!(super::delegation::is_limit_signal("API overloaded, retrying", None));
+    // Warning retry notices carry no classified problem, so their wording
+    // alone must pause delegate launches.
+    for text in [
+        "quota exhausted, try again in 5 minutes",
+        "You've hit your limit, resets in 2 hours",
+        "weekly limit reached, retrying",
+        "API Error: 429, retrying in 30 seconds",
+        "insufficient_quota, retry after 60 seconds",
+    ] {
+        assert!(super::delegation::is_limit_signal(text, None), "{text}");
+    }
     assert!(!super::delegation::is_limit_signal("the parser failed", None));
+    assert!(!super::delegation::is_limit_signal("quota at 80 percent for this week", None));
 }
 
 #[tokio::test]
@@ -2275,6 +2381,63 @@ async fn a_limit_pause_holds_delegate_launches_but_not_other_providers() {
 }
 
 #[tokio::test]
+async fn launches_stagger_after_a_pause_lifts_with_no_claims_since() {
+    let t = Delegating::new().await;
+    // The pause lifted five minutes ago, inside the ramp window, and no
+    // delegate claimed a slot while it held.
+    t.fixture.orchestrator.pause_delegate_launches_for_test(
+        &t.parent.provider,
+        t.parent.model.as_deref(),
+        chrono::Utc::now() - chrono::TimeDelta::minutes(5),
+    );
+    let claim = || t.fixture.orchestrator.claim_delegate_launch(&t.parent.provider, t.parent.model.as_deref());
+    // The first launch goes now, the next ones stagger instead of every
+    // slot landing in the past and the whole burst firing at once.
+    assert_eq!(claim(), None, "the first launch after the lift starts now");
+    let second = claim().expect("the second launch waits for its slot");
+    let third = claim().expect("the third launch waits for its slot");
+    assert!(second > chrono::Utc::now(), "the second slot is in the future: {second}");
+    assert_eq!((third - second).num_seconds(), 2, "slots keep the ramp gap");
+}
+
+#[tokio::test]
+async fn a_limit_pause_keys_on_the_account_the_delegate_will_run_on() {
+    let t = Delegating::new().await;
+    add_named_account(&t, ProviderKind::ClaudeCode, "work", "Work");
+    // Unpinned children follow the default account, here Work, while their
+    // rows store the parent's account. The pause must follow the account
+    // the child will run on, not the row (#918).
+    let mut settings = t.fixture.orchestrator.inner.settings.get();
+    settings.providers.entry(ProviderKind::ClaudeCode).or_default().default_account = Some("work".into());
+    t.fixture.orchestrator.inner.settings.set(settings).unwrap();
+    let work = ProviderInstance { kind: ProviderKind::ClaudeCode, instance: "work".into() };
+
+    // A limit on the parent's account does not hold a child running on Work.
+    t.fixture.orchestrator.pause_delegate_launches_for_test(
+        &t.parent.provider,
+        t.parent.model.as_deref(),
+        chrono::Utc::now() + chrono::TimeDelta::seconds(60),
+    );
+    let free = t.delegate(json!({"task": "runs on work"})).await;
+    assert!(free.get("waiting_until").is_none(), "held by the wrong account: {free}");
+    t.agent("runs on work").await;
+
+    // A limit on Work holds the next unpinned child until it lifts.
+    t.fixture.orchestrator.pause_delegate_launches_for_test(
+        &work,
+        t.parent.model.as_deref(),
+        chrono::Utc::now() + chrono::TimeDelta::milliseconds(1_200),
+    );
+    let held = t.delegate(json!({"task": "waits for work"})).await;
+    assert!(held.get("waiting_until").is_some(), "not held by its own account: {held}");
+    let spawned = t.spawned.lock().unwrap().clone();
+    for agent in spawned {
+        assert!(!agent.transcript().await.contains("waits for work"), "the held brief was sent early");
+    }
+    t.agent("waits for work").await;
+}
+
+#[tokio::test]
 async fn a_waiting_delegate_can_be_cancelled_before_it_starts() {
     let t = Delegating::new().await;
     t.fixture.orchestrator.pause_delegate_launches_for_test(
@@ -2291,4 +2454,155 @@ async fn a_waiting_delegate_can_be_cancelled_before_it_starts() {
     for agent in spawned {
         assert!(!agent.transcript().await.contains("never starts"), "a cancelled waiting delegate started");
     }
+}
+
+#[tokio::test]
+async fn a_full_all_models_window_holds_every_model_on_the_account() {
+    let t = Delegating::new().await;
+    // The reporting thread names no model, but the window covers the whole
+    // account, so a delegate on a named model waits too (#918).
+    t.fixture.orchestrator.note_usage_limit(
+        &t.parent,
+        &[UsageLimit {
+            name: "This week".into(),
+            used_percent: 100.0,
+            window_minutes: Some(10080),
+            resets_at: Some(chrono::Utc::now().timestamp() + 3600),
+            resets_text: None,
+        }],
+    );
+    let held = t.delegate(json!({"task": "held opus job", "model": "claude-opus-5-5"})).await;
+    assert!(held.get("waiting_until").is_some(), "the delegate waits for the reset: {held}");
+    let spawned = t.spawned.lock().unwrap().clone();
+    for agent in spawned {
+        assert!(!agent.transcript().await.contains("held opus job"), "the held brief was sent early");
+    }
+    let cancelled = t.tool("koko_agent_cancel", json!({"task_id": held["task_id"]})).await.unwrap();
+    assert_eq!(cancelled["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn a_full_model_window_holds_only_that_model_family() {
+    let t = Delegating::new().await;
+    t.fixture.orchestrator.note_usage_limit(
+        &t.parent,
+        &[UsageLimit {
+            name: "Opus this week".into(),
+            used_percent: 100.0,
+            window_minutes: None,
+            resets_at: Some(chrono::Utc::now().timestamp() + 3600),
+            resets_text: None,
+        }],
+    );
+    // Another family on the same account keeps running.
+    let sonnet = t.delegate(json!({"task": "sonnet job", "model": "claude-sonnet-4-5"})).await;
+    assert!(sonnet.get("waiting_until").is_none(), "sonnet is not held by the opus window: {sonnet}");
+    t.agent("sonnet job").await;
+    // The covered family waits, named by its canonical id or its alias.
+    let held = t.delegate(json!({"task": "held opus job", "model": "opus"})).await;
+    assert!(held.get("waiting_until").is_some(), "the opus delegate waits for the reset: {held}");
+    let spawned = t.spawned.lock().unwrap().clone();
+    for agent in spawned {
+        assert!(!agent.transcript().await.contains("held opus job"), "the held brief was sent early");
+    }
+}
+
+#[tokio::test]
+async fn a_full_usage_window_without_a_reset_time_still_holds_launches() {
+    let t = Delegating::new().await;
+    // The window is full, but its reset is only named in words, so no reset
+    // time is known. Launches still pause instead of piling into the full
+    // window (#918).
+    t.fixture.orchestrator.note_usage_limit(
+        &t.parent,
+        &[UsageLimit {
+            name: "weekly".into(),
+            used_percent: 100.0,
+            window_minutes: Some(10080),
+            resets_at: None,
+            resets_text: Some("Dec 25, 4pm".into()),
+        }],
+    );
+    let held = t.delegate(json!({"task": "held by a full window"})).await;
+    assert!(held.get("waiting_until").is_some(), "the delegate waits out the full window: {held}");
+    let spawned = t.spawned.lock().unwrap().clone();
+    for agent in spawned {
+        assert!(!agent.transcript().await.contains("held by a full window"), "the held brief was sent early");
+    }
+}
+
+#[tokio::test]
+async fn a_limit_in_a_provider_exit_pauses_the_next_delegate_launch() {
+    let t = Delegating::new().await;
+    let first = t.delegate(json!({"task": "exits on a limit"})).await;
+    let agent = t.agent("exits on a limit").await;
+    agent
+        .tx
+        .send(DriverEvent::Exited {
+            code: Some(1),
+            error: Some("API Error: 429 rate_limit_error, retry after 3600 seconds".into()),
+        })
+        .await
+        .unwrap();
+    // The exit fails the first delegate, and its limit words pause new
+    // launches for the same account and model (#918).
+    eventually(|| async {
+        (t.delegation(&first["task_id"]).delegation.unwrap().status == DelegationStatus::Failed).then_some(())
+    })
+    .await;
+    let held = t.delegate(json!({"task": "held after the exit"})).await;
+    assert!(held.get("waiting_until").is_some(), "the next delegate waits out the limit: {held}");
+    let spawned = t.spawned.lock().unwrap().clone();
+    for agent in spawned {
+        assert!(!agent.transcript().await.contains("held after the exit"), "the held brief was sent early");
+    }
+    let cancelled = t.tool("koko_agent_cancel", json!({"task_id": held["task_id"]})).await.unwrap();
+    assert_eq!(cancelled["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn status_and_wait_name_a_waiting_delegate_until_it_is_cancelled() {
+    let t = Delegating::new().await;
+    t.fixture.orchestrator.pause_delegate_launches_for_test(
+        &t.parent.provider,
+        t.parent.model.as_deref(),
+        chrono::Utc::now() + chrono::TimeDelta::seconds(3600),
+    );
+    let held = t.delegate(json!({"task": "waits in status"})).await;
+    assert!(held.get("waiting_until").is_some(), "the delegate call names the wait: {held}");
+
+    // Status and a timed out wait say the same, instead of reading as
+    // plain running work the parent might cancel as stuck (#918).
+    let status = t.tool("koko_agent_status", json!({"task_ids": [held["task_id"]]})).await.unwrap();
+    let agent = &status["agents"][0];
+    assert_eq!(agent["waiting_until"], held["waiting_until"], "{agent}");
+    assert!(agent["note"].as_str().is_some_and(|note| note.contains("waiting to start")), "{agent}");
+    let wait = t.tool("koko_agent_wait", json!({"task_ids": [held["task_id"]], "timeout_ms": 100})).await.unwrap();
+    assert_eq!(wait["agents"][0]["waiting_until"], held["waiting_until"], "{wait}");
+
+    // Once cancelled it no longer waits, and the view drops the claim.
+    let cancelled = t.tool("koko_agent_cancel", json!({"task_id": held["task_id"]})).await.unwrap();
+    assert_eq!(cancelled["status"], "cancelled");
+    assert!(cancelled.get("waiting_until").is_none(), "{cancelled}");
+    let status = t.tool("koko_agent_status", json!({"task_ids": [held["task_id"]]})).await.unwrap();
+    assert!(status["agents"][0].get("waiting_until").is_none(), "{status}");
+}
+
+#[test]
+fn a_limit_problem_hint_names_the_reset_time_once() {
+    let until = chrono::DateTime::from_timestamp(1_800_003_600, 0).unwrap();
+    let mut problem = koko_protocol::rpc::Problem::new(koko_protocol::rpc::ProblemKind::Permission, "429")
+        .with_subject("rate_limit")
+        .with_copy("Usage limit reached", "Wait for the limit to reset.");
+    super::delegation::name_limit_reset(&mut problem, until);
+    let hint = problem.hint.clone().unwrap();
+    assert!(hint.starts_with("Your limit resets at "), "{hint}");
+    // A hint already naming a reset, and a problem about something else,
+    // both stay untouched.
+    super::delegation::name_limit_reset(&mut problem, until + chrono::TimeDelta::hours(2));
+    assert_eq!(problem.hint.as_deref(), Some(hint.as_str()));
+    let mut other = koko_protocol::rpc::Problem::new(koko_protocol::rpc::ProblemKind::Offline, "down")
+        .with_copy("Offline", "Check the connection.");
+    super::delegation::name_limit_reset(&mut other, until);
+    assert_eq!(other.hint.as_deref(), Some("Check the connection."));
 }

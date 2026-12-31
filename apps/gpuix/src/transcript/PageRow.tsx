@@ -41,7 +41,7 @@ export function PageRow({ threadId, request, resolution }: { threadId: ThreadId;
   const settled = !!resolution
   const line = resolution ? pageRowDone(request, resolution) : pageRowTitle(request, remote)
   return (
-    <div testId={`page-row:${request.id}`} role="status" style={{ display: 'flex', flexDirection: 'column', marginTop: 8, marginBottom: 8, minWidth: 0 }}>
+    <div testId={`page-row:${request.id}`} role="status" style={{ display: 'flex', flexDirection: 'column', marginTop: 8, marginBottom: 8, minWidth: 0, ...(!settled || details ? { padding: 10, borderRadius: 12, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.codeSurface } : {}) }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 28, minWidth: 0 }}>
         <Icon source={settled && resolution?.outcome === 'opened' ? T.check : T.globe} size={14} color={settled ? t.textTertiary : t.textSecondary} />
         <div style={{ display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
@@ -52,8 +52,8 @@ export function PageRow({ threadId, request, resolution }: { threadId: ThreadId;
         {!settled && <Button testId="page-row-open" variant="primary" size="sm" busy={busy === 'open'} disabled={!!busy} onClick={() => void run('open')}>Open</Button>}
       </div>
       {details && (
-        <div testId="page-row-url" style={{ display: 'flex', paddingLeft: 22, paddingTop: 2, minWidth: 0 }}>
-          <Label color={t.textSecondary} size={12} lineHeight={17} font={FONT_MONO} style={{ flexShrink: 1, minWidth: 0, overflowWrap: 'anywhere' } as never}>{request.url}</Label>
+        <div testId="page-row-url" style={{ display: 'flex', marginTop: 8, borderTopWidth: 1, borderColor: t.borderLight, paddingLeft: 22, paddingTop: 8, minWidth: 0 }}>
+          <Label color={t.textSecondary} size={12} lineHeight={17} font={FONT_MONO} style={{ flexShrink: 1, minWidth: 0, overflowWrap: 'anywhere', userSelect: 'text' } as never}>{request.url}</Label>
         </div>
       )}
       {error && <div style={{ display: 'flex', paddingLeft: 22 }}><Label color={t.warning} size={12} lineHeight={17}>{error}</Label></div>}

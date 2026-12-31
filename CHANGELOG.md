@@ -1,8 +1,72 @@
 # Versions and what shipped
 
+### Stable 0.5.8 · 2026-12-31
+
+Projects settings and chat cards get a fresh pass, queued follow-ups hold while you edit them, and delegated launches wait out full usage windows on the model they cover. Rewound turns drop their late page, approval, and question requests, image formats read more names and brands honestly, and a long run of fixes keeps counts, labels, previews, and recovery notices true across 53 updates.
+
+- [[drivers] fix(acp): long agent answers sent in one piece keep their end](https://github.com/efrizalde/koko/pull/2449)
+- [[daemon] fix(skills): plugin skill wins over standalone copies](https://github.com/efrizalde/koko/pull/2450)
+- [[daemon] fix(attachments): AVIF and HEIC must declare a real image size](https://github.com/efrizalde/koko/pull/2451)
+- [[daemon] fix(store): one damaged subagent message record must not block restart recovery](https://github.com/efrizalde/koko/pull/2453)
+- [[daemon] fix(attachments): blank and pointer image stubs keep their specific errors](https://github.com/efrizalde/koko/pull/2454)
+- [[daemon] fix(spawn): bound best-effort spawn preludes so a hung one cannot hold the start](https://github.com/efrizalde/koko/pull/2455)
+- [[daemon] fix(attachments): APNG and JPE names claim their image formats](https://github.com/efrizalde/koko/pull/2456)
+- [[daemon] fix(spawn): bound the project memory warm so a hung index cannot hold the start](https://github.com/efrizalde/koko/pull/2457)
+- [[daemon] fix(attachments): decode every animated PNG frame before sending](https://github.com/efrizalde/koko/pull/2458)
+- [[daemon] fix(delegation): stay running while queued or delegated work will restart the agent](https://github.com/efrizalde/koko/pull/2459)
+- [[daemon] fix(checkpoint): bound the baseline wait behind a slow snapshot](https://github.com/efrizalde/koko/pull/2460)
+- [[drivers] feat(permission): let Auto run purely read-only inspection without a card](https://github.com/efrizalde/koko/pull/2461)
+- [[client] fix(negative-cache): remember denied Git status reads for the window](https://github.com/efrizalde/koko/pull/2462)
+- [[desktop] feat(pulls): show a pull request's published reports beside its description](https://github.com/efrizalde/koko/pull/2463)
+- [[daemon] feat(preview): list ZIP entries in the file pane without unpacking](https://github.com/efrizalde/koko/pull/2464)
+- [[daemon] fix(attachments): strip control and direction marks from image error names](https://github.com/efrizalde/koko/pull/2465)
+- [[daemon] fix(pull-links): bound the upstream baseline read so a hung repository cannot hold the turn start](https://github.com/efrizalde/koko/pull/2466)
+- [[daemon] feat(delegation): name the limit reset time in the thread](https://github.com/efrizalde/koko/pull/2469)
+- [[daemon] feat(attachments): resize oversized still images at attach time](https://github.com/efrizalde/koko/pull/2470)
+- [Store guided review reading orders per pull request](https://github.com/efrizalde/koko/pull/2471)
+- [[daemon] fix(attachments): sequence image names claim their formats](https://github.com/efrizalde/koko/pull/2472)
+- [[daemon] fix(rewind): drop subagent prose from rewound turns](https://github.com/efrizalde/koko/pull/2473)
+- [[desktop] fix(explorer): share the folder miss window with search refresh](https://github.com/efrizalde/koko/pull/2475)
+- [[daemon] fix(delegation): key the limit pause on the account a delegate will run on](https://github.com/efrizalde/koko/pull/2476)
+- [[desktop] fix(composer): hold a queued follow-up while it is edited](https://github.com/efrizalde/koko/pull/2477)
+- [[client] fix(transcript): clear a retry row once the retry lands](https://github.com/efrizalde/koko/pull/2478)
+- [[desktop] Revamp Projects settings with per-project accordions and global defaults](https://github.com/efrizalde/koko/pull/2479)
+- [[desktop] feat(chat): revamp chat cards and make pasted text editable](https://github.com/efrizalde/koko/pull/2480)
+- [[daemon] fix(delegation): pause launches on quota retry wording](https://github.com/efrizalde/koko/pull/2481)
+- [[drivers] fix(claude): leave stored credentials to Claude Code](https://github.com/efrizalde/koko/pull/2482)
+- [[daemon] fix(delegation): stagger launches after a limit pause lifts](https://github.com/efrizalde/koko/pull/2483)
+- [[daemon] fix(attachments): oversized still images say too large, not corrupt](https://github.com/efrizalde/koko/pull/2484)
+- [[daemon] fix(change-report): bound the branch reads so a hung repository cannot hold the turn start](https://github.com/efrizalde/koko/pull/2485)
+- [[daemon] fix(delegation): name a waiting delegate in status and wait views](https://github.com/efrizalde/koko/pull/2486)
+- [[drivers] fix(plan-exit): a label that spells another option id picks its own option](https://github.com/efrizalde/koko/pull/2487)
+- [[daemon] fix(checkpoint): keep the after snapshot when a turn is resent](https://github.com/efrizalde/koko/pull/2488)
+- [[desktop] fix(pdf): remember a permanently missing PDF attachment](https://github.com/efrizalde/koko/pull/2489)
+- [[daemon] fix(attachments): compatible brands name AVIF and HEIC files](https://github.com/efrizalde/koko/pull/2490)
+- [[daemon] fix(attachments): legacy image names claim their formats](https://github.com/efrizalde/koko/pull/2491)
+- [[mobile] fix(files): remember a deleted or denied folder for the miss window](https://github.com/efrizalde/koko/pull/2492)
+- [[daemon] fix(rewind): drop root images from rewound turns](https://github.com/efrizalde/koko/pull/2493)
+- [[store] fix(rewind): drop published visuals from rewound turns](https://github.com/efrizalde/koko/pull/2495)
+- [[daemon] fix(delegation): pause launches on limit exits and start failures](https://github.com/efrizalde/koko/pull/2496)
+- [[mobile] fix(pr-card): remember a deleted or denied pull request for the miss window](https://github.com/efrizalde/koko/pull/2497)
+- [[desktop] fix(branch-notice): remember a denied branch read for the miss window](https://github.com/efrizalde/koko/pull/2498)
+- [[daemon] fix(rewind): drop page requests from rewound turns](https://github.com/efrizalde/koko/pull/2499)
+- [[mobile] fix(branch-notice): remember a denied branch read for the miss window](https://github.com/efrizalde/koko/pull/2500)
+- [[daemon] fix(delegation): hold launches on a full usage window without a reset time](https://github.com/efrizalde/koko/pull/2501)
+- [[daemon] fix(rewind): drop approval requests from rewound turns](https://github.com/efrizalde/koko/pull/2502)
+- [[daemon] fix(rewind): drop async questions from rewound turns](https://github.com/efrizalde/koko/pull/2503)
+- [[desktop] fix(actions): remember a deleted or denied repository for the miss window](https://github.com/efrizalde/koko/pull/2504)
+- [[daemon] fix(delegation): pause launches for the models a full usage window covers](https://github.com/efrizalde/koko/pull/2506)
+- [[desktop] fix(issues): remember a deleted or denied repository for the miss window](https://github.com/efrizalde/koko/pull/2508)
+
+### Stable 0.5.7 · 2026-12-30
+
+Pal Heartbeat check-in moves in-flow with a wavy divider, and a dead mention picker closes at once when typing ends it, across 1 update.
+
+- [[desktop] fix(pals): move Heartbeat check-in in-flow with wavy divider](https://github.com/efrizalde/koko/pull/2447)
+
 ### Stable 0.5.6 · 2026-12-30
 
-Agents can pause or delete schedules, gateway servers answer roots for the calling thread only, and computer use asks before clipboard paste with a stop control in the live view. Browser activity, audio references, submitted question expansion, mobile MCP settings, and release protection attestation land, while a long run of fixes keeps sizes, counts, labels, drafts, and previews honest across 84 updates.
+Experimental shared project memory joins desktop and mobile, agents can pause or delete schedules, gateway servers answer roots for the calling thread only, and computer use asks before clipboard paste with a stop control in the live view. Browser activity, audio references, submitted question expansion, merged pull requests in purple, table image previews, faster account defaults, mobile MCP settings, and release protection attestation land, while a long run of fixes keeps sizes, counts, labels, drafts, and previews honest across 89 updates.
 
 - [[desktop] fix(pals): say Open Pal on Pal notification cards](https://github.com/efrizalde/koko/pull/2330)
 - [[desktop] fix(theme): floor contrast ratio in studio label](https://github.com/efrizalde/koko/pull/2338)
@@ -10,6 +74,7 @@ Agents can pause or delete schedules, gateway servers answer roots for the calli
 - [[daemon] fix(approval): keep the true cause on denied card results](https://github.com/efrizalde/koko/pull/2354)
 - [[mobile] fix(new-chat): carry the whole draft to an adopted chat id](https://github.com/efrizalde/koko/pull/2355)
 - [[daemon] fix(git-status): tell a deleted group member apart](https://github.com/efrizalde/koko/pull/2356)
+- [[daemon] feat(memory): add an experimental shared project memory](https://github.com/efrizalde/koko/pull/2357)
 - [[desktop] fix(browser): show cursor and loading activity and prompt for human checks](https://github.com/efrizalde/koko/pull/2358)
 - [[daemon] feat(mcp-gateway): answer roots for the calling thread only](https://github.com/efrizalde/koko/pull/2359)
 - [[release] feat(release): attest protection gate and check signing environments](https://github.com/efrizalde/koko/pull/2360)
@@ -88,6 +153,10 @@ Agents can pause or delete schedules, gateway servers answer roots for the calli
 - [[client] fix(work-run): say results unknown for two or more calls](https://github.com/efrizalde/koko/pull/2435)
 - [[mobile] fix(library): say 1 more thread in the show-more label](https://github.com/efrizalde/koko/pull/2436)
 - [[composer] fix(mention): close picker after pick, caret move, or dead-end space](https://github.com/efrizalde/koko/pull/2437)
+- [[pulls] fix(ui): show merged pull requests in purple](https://github.com/efrizalde/koko/pull/2439)
+- [[desktop] fix(environment): lighten the thread details glass tint](https://github.com/efrizalde/koko/pull/2440)
+- [[desktop] fix(markdown): preview images inside chat and PR tables](https://github.com/efrizalde/koko/pull/2441)
+- [[desktop] fix(accounts): apply saved defaults without re-probing CLIs](https://github.com/efrizalde/koko/pull/2442)
 
 ### Stable 0.5.5 · 2026-12-29
 

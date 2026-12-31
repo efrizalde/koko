@@ -2766,8 +2766,7 @@ async fn list_skills_uncached(
             },
             _ => crate::skills::list(cwd, p.provider, &provider_settings.env).await.map_err(internal)?,
         };
-        // One plugin skill that is also installed standalone, with the same contents, is one row.
-        tokio::task::spawn_blocking(move || crate::skills::merge_plugin_copies(skills)).await.map_err(internal)
+        Ok(skills)
     };
     let (mut skills, others) = tokio::try_join!(own_skills, other_agents)?;
     if p.include_other_agents {
@@ -2775,6 +2774,9 @@ async fn list_skills_uncached(
         let own: std::collections::HashSet<String> = skills.iter().map(|skill| skill.name.to_ascii_lowercase()).collect();
         skills.extend(others.into_iter().filter(|skill| !own.contains(&skill.name.to_ascii_lowercase())));
     }
+    // One row per skill, the plugin row. This runs after other agents' skills are added, so a standalone copy in
+    // another agent's folder folds into the plugin row too.
+    let mut skills = tokio::task::spawn_blocking(move || crate::skills::merge_plugin_copies(skills)).await.map_err(internal)?;
     if !p.skills_only && state.orchestrator.computer().offered_to(p.provider) {
         skills.insert(0, crate::computer::ComputerUse::mention_skill());
     }
@@ -3062,6 +3064,16 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 Forge::Github => crate::github_review::page(&dir, &p).await.map_err(gh_bad)?,
             })
         }
+        PrGuideGet::NAME => {
+            let p: PrGuideGetParams = parse(params)?;
+            require_project(&ctx.principal, p.project_id)?;
+            ok(state.review_guides.get(&p).map_err(bad)?)
+        }
+        PrGuideSet::NAME => {
+            let p: PrGuideSetParams = parse(params)?;
+            require_project(&ctx.principal, p.project_id)?;
+            ok(state.review_guides.set(&p).map_err(bad)?)
+        }
         PrAction::NAME => {
             let p: PrActionParams = parse(params)?;
             require_project(&ctx.principal, p.project_id)?;
@@ -3094,6 +3106,7 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         ActionsRuns::NAME
         | ActionsRun::NAME
         | ActionsLog::NAME
+        | ActionsArtifacts::NAME
         | ActionsWorkflows::NAME
         | ActionsWorkflow::NAME
         | ActionsAction::NAME
@@ -3551,6 +3564,15 @@ pub(crate) async fn actions_call(state: &AppState, gh: &str, method: &str, param
             }
             let cache = state.paths.root.join("cache").join("actions-logs");
             ok(actions::log(gh, &dir, &cache, &p).await.map_err(gh_bad)?)
+        }
+        ActionsArtifacts::NAME => {
+            let p: ActionsArtifactsParams = parse(params)?;
+            let dir = dir(state, p.project_id, p.repo.as_deref())?;
+            // Reports are read from GitHub Actions artifacts; other forges show no section yet.
+            if crate::bitbucket::repo(&dir).await.is_some() || crate::gitlab::is_remote(&dir).await {
+                return ok(ActionsArtifactsResult { artifacts: Vec::new(), files: Vec::new() });
+            }
+            ok(actions::artifacts(gh, &dir, &p).await.map_err(gh_bad)?)
         }
         ActionsWorkflows::NAME => {
             let p: ActionsWorkflowsParams = parse(params)?;

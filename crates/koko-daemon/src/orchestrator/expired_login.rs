@@ -1,8 +1,7 @@
 //! A turn whose own stored Claude Code login token expired (#107).
 //!
-//! The turn stays open while Claude Code refreshes its login through its own
-//! auth-status path (`koko_drivers::login_refresh`, under a lock shared by
-//! every recovery for the account). When the stored login is fresh again the
+//! Claude Code checks its own login and handles any rotation. If it
+//! confirms a signed-in subscription through native auth status, the
 //! same turn is re-prompted in place once, with a notice in the transcript;
 //! real input that arrived during the wait is sent instead of the synthetic
 //! continuation. The failed attempt's usage and cost ride in the turn's
@@ -21,8 +20,8 @@ use super::*;
 use koko_drivers::login_refresh::{LoginRefresh, has_direct_credential, is_recovery_candidate, refresh_claude_login};
 
 /// The continuation sent when no real input arrived during the wait.
-const CONTINUATION: &str = "Your previous request failed because the login token had expired, before any response arrived. \
-The login has been refreshed. Carry on from where you left off.";
+const CONTINUATION: &str =
+    "Your previous request failed during authentication. Claude Code reports you are signed in. Carry on from where you left off.";
 
 /// A turn waiting for its login to be refreshed. Held in `ActiveTurn` while
 /// the refresh runs; whoever takes it first (the refresh finishing, or Stop)
@@ -140,13 +139,20 @@ impl Orchestrator {
             }
         };
         let Some(wait) = wait else { return };
-        if outcome != LoginRefresh::Fresh {
+        if outcome != LoginRefresh::SignedIn {
             tracing::info!(%thread_id, %turn_id, ?outcome, "the login was not refreshed; the turn fails as it would have");
             self.fail_login_recovery(thread_id, live, wait).await;
             return;
         }
-        self.send_held_continuation(thread_id, live, turn_id, wait, CONTINUATION, Some("Login token had expired; refreshed and continued"))
-            .await;
+        self.send_held_continuation(
+            thread_id,
+            live,
+            turn_id,
+            wait,
+            CONTINUATION,
+            Some("Claude Code confirmed sign-in. Retrying the request."),
+        )
+        .await;
     }
 
     /// Send a held turn's continuation: real input that arrived during the

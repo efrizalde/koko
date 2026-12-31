@@ -42,7 +42,7 @@ export const IdleCompactionRow = memo(function IdleCompactionRow({ block }: { bl
   const toggle = () => { if (!pending) setOpen(!open) }
   return (
     <div testId={`idle-compaction-${block.turnId}`} style={{ display: 'flex', flexDirection: 'column', paddingTop: WAVE_ROW_GAP, paddingBottom: WAVE_ROW_GAP }}>
-      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 12, height: WAVE_LABEL_HEIGHT }}>
+      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 8, height: WAVE_LABEL_HEIGHT }}>
         <TicketTop open={open && !pending} />
         <WavyLine side="left" transform={arrival?.left} />
         <div paintTransform={arrival?.label} style={{ display: 'flex', alignItems: 'center', flexShrink: 1, minWidth: 0 }}>
@@ -54,13 +54,13 @@ export const IdleCompactionRow = memo(function IdleCompactionRow({ block }: { bl
             aria-expanded={open}
             onClick={toggle}
             onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') toggle() }}
-            style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 3, paddingBottom: 3, borderRadius: 7, minWidth: 0, cursor: pending ? 'default' : 'pointer', ...(pending ? {} : { hover: { backgroundColor: t.hover } }) }}
+            style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 3, paddingBottom: 3, borderRadius: 6, focusVisible: { outlineColor: t.link, outlineWidth: 2, outlineOffset: 1 }, minWidth: 0, cursor: pending ? 'default' : 'pointer', ...(pending ? {} : { hover: { backgroundColor: t.hover } }) }}
           >
             {pending ? <PixelMark kind="compact" /> : <RowIcon box={14} size={12} source={T.compact} color={block.failed ? muted(t, 0.8) : brandAccent(t, t.variant === 'dark' ? 0.8 : 0.9)} />}
             <SwapOnChange kind="state" active={pending ? 'pending' : 'settled'} style={{ justifyContent: 'flex-start', flexShrink: 1, minWidth: 0 }} innerStyle={{ minWidth: 0 }}>
               {pending
                 ? <Shimmer text={label} color={muted(t)} size={LABEL.size} lineHeight={LABEL.lineHeight} />
-                : <Label color={muted(t)} size={LABEL.size} lineHeight={LABEL.lineHeight} truncate style={{ hover: { color: t.text } }}>{label}</Label>}
+                : <Label color={open ? t.text : t.textSecondary} size={LABEL.size} lineHeight={LABEL.lineHeight} truncate style={{ hover: { color: t.text } }}>{label}</Label>}
             </SwapOnChange>
             {!pending && !block.failed && <SavingPill before={block.contextTokens} after={block.contextAfter} />}
             {!pending && <Chevron open={open} size={12} color={muted(t, 0.7)} />}

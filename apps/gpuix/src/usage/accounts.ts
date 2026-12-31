@@ -10,7 +10,7 @@ import {readAccounts} from '../requests/accounts.ts'
 import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { legacyAccounts } from '../shared/lib/accounts.ts'
-import { USAGE_LIMITS_CHANGED_NOTIFICATION, type AccountSummary, type ProviderInstance, type ProviderKind, type ProviderLimits, type ProviderSettings, type UnfollowedDefault, type UsageLimitsParams, type UsageLimitsResult } from '../../../../packages/koko-client/src/types.ts'
+import { USAGE_LIMITS_CHANGED_NOTIFICATION, type AccountSummary, type ProviderInstance, type ProviderKind, type ProviderLimits, type ProviderSettings, type Settings, type UnfollowedDefault, type UsageLimitsParams, type UsageLimitsResult } from '../../../../packages/koko-client/src/types.ts'
 import { useNav } from '../nav/store.ts'
 import { getClient, useApp } from '../state.ts'
 import { setSettings, useSettings } from '../settings/store.ts'
@@ -37,9 +37,36 @@ const emit = (patch: Partial<State>) => { state = { ...state, ...patch }; for (c
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
 const select = <T,>(pick: (s: State) => T) => useSyncExternalStore(subscribe, () => pick(state))
 let generation = 0
+let defaultsEpoch = 0
+let knownProviders: Settings['providers'] | null = null
 
 const isMethodNotFound = (error: unknown) => /method not found|-32601/i.test(errorMessage(error))
 const inflight = new Map<string, Promise<boolean>>()
+
+/** Project saved `default_account` values onto `accounts`, keeping the original reference when nothing changed. */
+export function withDefaultAccounts(accounts: readonly AccountSummary[], providers: Settings['providers'] | undefined): AccountSummary[] {
+  if (!providers) return accounts as AccountSummary[]
+  let changed = false
+  const next = accounts.map((account) => {
+    const chosen = providers[account.provider.kind]?.default_account || 'default'
+    const is_default = account.provider.instance === chosen
+    if (account.is_default === is_default) return account
+    changed = true
+    return { ...account, is_default }
+  })
+  return changed ? next : (accounts as AccountSummary[])
+}
+
+/** Apply saved `default_account` values to the cached account list immediately without re-probing. */
+export function applyLocalDefaults(settings: Pick<Settings, 'providers'> | null | undefined) {
+  if (!settings?.providers) return
+  defaultsEpoch++
+  knownProviders = settings.providers
+  const next = withDefaultAccounts(state.accounts, settings.providers)
+  if (next === state.accounts) return
+  emit({ accounts: next })
+  void refreshComposerAccounts(next)
+}
 
 /**
  * Read the account list. Resolves true when the list is current, false when the daemon
@@ -52,11 +79,13 @@ export function refreshAccounts({ probe = false }: { probe?: boolean } = {}): Pr
   const running = inflight.get(key)
   if (running) return running
   const at = generation
+  const atDefaults = defaultsEpoch
   const request = (async () => {
     try {
       const result = await readAccounts(client,probe)
       if (generation === at) {
-        const accounts = result.accounts ?? []
+        const raw = result.accounts ?? []
+        const accounts = defaultsEpoch !== atDefaults && knownProviders ? withDefaultAccounts(raw, knownProviders) : raw
         emit({ accounts, unfollowed: result.unfollowed_defaults ?? [], legacy: false, loaded: true })
         void refreshComposerAccounts(accounts)
       }

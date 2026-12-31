@@ -544,6 +544,10 @@ expression: scopes
   - "orchestration:read"
 - - github.pr.page
   - "orchestration:read"
+- - github.pr.guide.get
+  - "orchestration:read"
+- - github.pr.guide.set
+  - "orchestration:operate"
 - - github.pr.action
   - "orchestration:operate"
 - - github.issue.list
@@ -557,6 +561,8 @@ expression: scopes
 - - github.actions.run
   - "orchestration:read"
 - - github.actions.log
+  - "orchestration:read"
+- - github.actions.artifacts
   - "orchestration:read"
 - - github.actions.workflows
   - "orchestration:read"

@@ -365,6 +365,7 @@ fn main() {
     method::<ActionsRuns>(&mut methods);
     method::<ActionsRun>(&mut methods);
     method::<ActionsLog>(&mut methods);
+    method::<ActionsArtifacts>(&mut methods);
     method::<ActionsWorkflows>(&mut methods);
     method::<ActionsWorkflow>(&mut methods);
     method::<ActionsAction>(&mut methods);
