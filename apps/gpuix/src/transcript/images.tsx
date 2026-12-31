@@ -202,7 +202,7 @@ function LoadedResponseImage({ source, tabSource, label = 'Agent image', compact
       aria-label={`Preview ${label}`}
       onClick={() => viewer.show(true)}
       onKeyDown={event => { if (event.key === 'enter' || event.key === 'space') viewer.show(false) }}
-      style={{ display: 'flex', width, height, cursor: 'pointer', marginTop: compact || thumbnail ? 0 : 12, marginBottom: compact || thumbnail ? 0 : 12, flexShrink: 0, opacity: viewer.away ? 0 : 1 }}
+      style={{ display: 'flex', width, height, cursor: 'pointer', borderRadius: compact ? 8 : 12, focusVisible: { outlineWidth: 2, outlineColor: t.link, outlineOffset: 2 }, marginTop: compact || thumbnail ? 0 : 12, marginBottom: compact || thumbnail ? 0 : 12, flexShrink: 0, opacity: viewer.away ? 0 : 1 }}
     >
       {files && <img src={files.inline} alt={label} objectFit={thumbnail ? "cover" : "contain"} onLoad={decoded ? undefined : () => setDecoded(true)}
         style={{ width, height, borderRadius: compact ? 8 : 12, borderWidth: 1, borderColor: outline, pointerEvents: 'none' }} />}

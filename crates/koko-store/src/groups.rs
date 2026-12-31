@@ -311,9 +311,17 @@ mod tests {
         };
         store.checkpoint_upsert(&end).unwrap();
         let stored = store.checkpoint_get(thread.id, turn_id).unwrap().unwrap();
+        assert_eq!(stored.after.as_deref(), Some("a2"));
         assert_eq!(stored.repos, [repo("api", "a1", Some("a2")), repo("web", "w1", Some("w2"))]);
         assert!(stored.incomplete, "an incomplete snapshot stays incomplete");
         assert_eq!(store.checkpoints_for_thread(thread.id).unwrap()[0].repos.len(), 2);
+        // A resent turn reruns its start write with no `after`: the stored
+        // end snapshot and each member's end survive that later write.
+        store.checkpoint_upsert(&start).unwrap();
+        let stored = store.checkpoint_get(thread.id, turn_id).unwrap().unwrap();
+        assert_eq!(stored.before, "a1");
+        assert_eq!(stored.after.as_deref(), Some("a2"), "a start write must not erase the end snapshot");
+        assert_eq!(stored.repos, [repo("api", "a1", Some("a2")), repo("web", "w1", Some("w2"))]);
     }
 
     #[test]
