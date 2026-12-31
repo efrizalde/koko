@@ -945,7 +945,7 @@ async fn a_failed_child_is_started_directly_when_its_parent_messages_it() {
 }
 
 #[tokio::test]
-async fn a_follow_up_queued_to_a_running_child_reopens_its_delegation_when_it_is_consumed() {
+async fn a_follow_up_queued_to_a_running_child_holds_its_delegation_until_it_settles() {
     let t = Delegating::new().await;
     let started = t.delegate(json!({"task": "First round"})).await;
     let child = t.delegation(&started["task_id"]);
@@ -955,12 +955,19 @@ async fn a_follow_up_queued_to_a_running_child_reopens_its_delegation_when_it_is
     assert_eq!(sent["delivered_as"], "queued");
     assert_eq!(t.delegation(&started["task_id"]).delegation.unwrap().status, DelegationStatus::Running);
     agent.finish("round one").await;
-    eventually(|| async { (t.delegation(&started["task_id"]).delegation.unwrap().status == DelegationStatus::Completed).then_some(()) }).await;
+    // The queued follow-up will start the child again, so the delegation
+    // stays running and the parent is not told round one as a result.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(t.delegation(&started["task_id"]).delegation.unwrap().status, DelegationStatus::Running);
+    assert!(
+        !t.parent_messages.lock().await.iter().any(|m| matches!(m.parts.as_slice(), [ContentPart::AgentResults { .. }])),
+        "no early result reaches the parent"
+    );
 
     t.fixture.orchestrator.drain_queues().await.unwrap();
     eventually(|| async { agent.transcript().await.contains("Also check the docs").then_some(()) }).await;
     let info = t.delegation(&started["task_id"]).delegation.unwrap();
-    assert_eq!(info.status, DelegationStatus::Running, "consuming the parent's follow-up reopened it");
+    assert_eq!(info.status, DelegationStatus::Running, "the follow-up turn is the one that reports");
 
     agent.finish("round two").await;
     eventually(|| async {

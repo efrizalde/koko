@@ -684,9 +684,6 @@ pub(crate) fn keep_prompt_usage(message: &mut Value) {
     meta[PROMPT_USAGE] = usage;
 }
 
-/// The longest text a content block shows (T3 Code's `MAX_ACP_CONTENT_TEXT_LENGTH`).
-const MAX_TEXT: usize = 65_536;
-
 /// The first `max` characters of `text`.
 fn bounded(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
@@ -703,15 +700,15 @@ fn content_uri(block: &Value) -> String {
     if uri.to_lowercase().starts_with("data:") { String::new() } else { uri }
 }
 
-/// The text a content block shows in a message (T3 Code's `acpContentBlockDisplayText`): its text, an
-/// embedded resource's text, or a placeholder naming the image, link, audio or resource it is.
+/// The text a content block shows in a message: its text in full, an embedded resource's text
+/// in full, or a placeholder naming the image, link, audio or resource it is.
 pub(crate) fn display_text(block: &Value) -> String {
     let kind = block.get("type").and_then(Value::as_str).unwrap_or_default();
     let with_uri = |uri: String| if uri.is_empty() { String::new() } else { format!(": {uri}") };
     match kind {
-        "text" => bounded(block.get("text").and_then(Value::as_str).unwrap_or_default(), MAX_TEXT),
+        "text" => block.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
         // A refusal's explanation is prose, not an unsupported placeholder.
-        "refusal" => bounded(crate::refusal_block_text(block).unwrap_or_default(), MAX_TEXT),
+        "refusal" => crate::refusal_block_text(block).unwrap_or_default().to_owned(),
         "resource_link" => {
             let label = [metadata(block, "title", 512), metadata(block, "name", 512)]
                 .into_iter()
@@ -725,7 +722,7 @@ pub(crate) fn display_text(block: &Value) -> String {
         "resource" => {
             let resource = block.get("resource").unwrap_or(&Value::Null);
             if let Some(text) = resource.get("text").and_then(Value::as_str) {
-                return bounded(text, MAX_TEXT);
+                return text.to_owned();
             }
             let mime = metadata(resource, "mimeType", 256);
             let mime = if mime.is_empty() { String::new() } else { format!(" ({mime})") };
@@ -746,10 +743,10 @@ pub(crate) fn display_text(block: &Value) -> String {
     }
 }
 
-/// The text a streamed message or reasoning chunk shows ([`display_text`], as T3 Code's chunks do).
+/// The text a streamed message or reasoning chunk shows, in full ([`display_text`]).
 pub(crate) fn chunk_text(block: &agent_client_protocol::schema::v1::ContentBlock) -> String {
     match block {
-        agent_client_protocol::schema::v1::ContentBlock::Text(text) if text.text.len() <= MAX_TEXT => text.text.clone(),
+        agent_client_protocol::schema::v1::ContentBlock::Text(text) => text.text.clone(),
         other => serde_json::to_value(other).map(|block| display_text(&block)).unwrap_or_default(),
     }
 }
