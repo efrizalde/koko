@@ -234,21 +234,25 @@ impl ProjectMemory {
 
     // ---- what an agent reads ----
 
-    /// The index a chat's session starts with, or the one it already started with when it is `resumed`.
-    pub fn pack_for(&self, project_id: ProjectId, thread_id: ThreadId, resumed: bool) -> Result<String> {
+    /// The index a chat's session starts with, only if it is already built, or the one it
+    /// already started with when it is `resumed`. For a session start that must not wait on
+    /// the database or the rules: `None` while the index is still being built, so the
+    /// session starts without it and the tool can still search. A built index is recorded
+    /// as given, so a resume keeps the one it started with.
+    pub fn pack_ready_for(&self, project_id: ProjectId, thread_id: ThreadId, resumed: bool) -> Option<String> {
+        let mut packs = lock(&self.inner.packs);
         if resumed
-            && let Some((project, pack)) = lock(&self.inner.packs).given.get(&thread_id)
+            && let Some((project, pack)) = packs.given.get(&thread_id)
             && *project == project_id
         {
-            return Ok(pack.clone());
+            return Some(pack.clone());
         }
-        let pack = self.pack(project_id)?;
-        let mut packs = lock(&self.inner.packs);
+        let pack = packs.ready.get(&project_id)?.clone();
         if packs.given.len() >= GIVEN_MAX {
             packs.given.clear();
         }
         packs.given.insert(thread_id, (project_id, pack.clone()));
-        Ok(pack)
+        Some(pack)
     }
 
     /// The current index of a project; empty when nothing is saved.
