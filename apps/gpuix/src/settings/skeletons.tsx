@@ -13,6 +13,7 @@ import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import type { AgentPage } from './agentPages.ts'
+import type { ProjectPage } from './projectPages.ts'
 import { PageBlock } from './controls.tsx'
 import type { SettingsTabId } from './sections.ts'
 
@@ -415,7 +416,7 @@ function AgentPageSkeleton({ agentPage }: { agentPage: AgentPage }) {
   )
 }
 
-export function SettingsTabSkeleton({ tab, agentPage = 'agents' }: { tab: SettingsTabId; agentPage?: AgentPage }) {
+export function SettingsTabSkeleton({ tab, agentPage = 'agents', projectPage = 'projects' }: { tab: SettingsTabId; agentPage?: AgentPage; projectPage?: ProjectPage }) {
   switch (tab) {
     case 'general':
       return (
@@ -472,32 +473,43 @@ export function SettingsTabSkeleton({ tab, agentPage = 'agents' }: { tab: Settin
     case 'agents':
       return <AgentPageSkeleton agentPage={agentPage} />
     case 'projects':
-      return (
+      return projectPage === 'defaults' ? (
         <>
           <SkeletonSection
-            blockKey="settings-loading-projects-settle"
+            blockKey="settings-loading-projects-defaults-worktrees"
             testId="settings-loading-projects"
-            title="When a thread settles"
-            label="Loading project settings"
+            title="Worktrees"
+            label="Loading global project defaults"
             announce
             rows={[
-              { titleWidth: 108, descWidth: 296, control: 'select' },
+              { titleWidth: 204, descWidth: 296, control: 'switch' },
               { titleWidth: 236, descWidth: 268, control: 'switch' },
-              { titleWidth: 204, descWidth: 288, control: 'switch' },
-              { titleWidth: 140, descWidth: '88%', control: 'none' },
+              { titleWidth: 216, descWidth: 288, control: 'switch' },
             ]}
           />
           <SkeletonSection
-            blockKey="settings-loading-projects-worktrees"
-            title="Worktrees"
-            label="Loading worktrees"
-            announce
+            blockKey="settings-loading-projects-defaults-threads"
+            title="Settling and archiving"
+            label="Loading thread defaults"
             rows={[
-              { titleWidth: 168, descWidth: 132, control: 'none' },
-              { titleWidth: 142, descWidth: 112, control: 'button' },
+              { titleWidth: 184, descWidth: 296, control: 'select' },
+              { titleWidth: 156, descWidth: 268, control: 'select' },
             ]}
           />
         </>
+      ) : (
+        <SkeletonSection
+          blockKey="settings-loading-projects-list"
+          testId="settings-loading-projects"
+          title="Projects"
+          label="Loading project settings"
+          announce
+          rows={[
+            { titleWidth: 148, descWidth: 264, control: 'none' },
+            { titleWidth: 168, descWidth: 248, control: 'none' },
+            { titleWidth: 132, descWidth: 220, control: 'none' },
+          ]}
+        />
       )
     case 'computer':
       return (
