@@ -444,7 +444,13 @@ fn a_change_is_announced_and_the_index_follows() {
 #[test]
 fn a_resumed_chat_keeps_the_index_it_started_with_until_the_user_changes_a_memory() {
     let fixture = Fixture::new();
-    let pack = |resumed| fixture.memory.pack_for(fixture.project, fixture.thread, resumed).unwrap();
+    // As a start does: build the index, then read the ready one.
+    let pack = |resumed| {
+        fixture.memory.pack_ready_for(fixture.project, fixture.thread, resumed).unwrap_or_else(|| {
+            fixture.memory.pack(fixture.project).unwrap();
+            fixture.memory.pack_ready_for(fixture.project, fixture.thread, resumed).unwrap()
+        })
+    };
     fixture.say("never round before tax");
     let first = pack(false);
     fixture.say("always use tabs in this repo");
@@ -455,6 +461,19 @@ fn a_resumed_chat_keeps_the_index_it_started_with_until_the_user_changes_a_memor
     let round = fixture.memory.list(fixture.project).unwrap().into_iter().find(|entry| entry.title.contains("round")).unwrap();
     fixture.memory.delete(fixture.project, &round.name, None, false).unwrap();
     assert!(!pack(true).contains("round"), "a deleted memory is gone from every session");
+}
+
+#[test]
+fn an_unbuilt_index_is_not_built_on_the_start_path() {
+    let fixture = Fixture::new();
+    fixture.say("never round before tax");
+    // Nothing has built the index yet, so a start reads none instead of waiting.
+    assert_eq!(fixture.memory.pack_ready_for(fixture.project, fixture.thread, false), None);
+    assert!(fixture.memory.pack(fixture.project).unwrap().contains("round"));
+    let ready = fixture.memory.pack_ready_for(fixture.project, fixture.thread, false).unwrap();
+    assert!(ready.contains("round"), "{ready}");
+    // The ready read recorded it as given, so a resume keeps the same index.
+    assert_eq!(fixture.memory.pack_ready_for(fixture.project, fixture.thread, true), Some(ready));
 }
 
 #[test]
