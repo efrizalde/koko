@@ -18,11 +18,12 @@ import {
   type ReviewDraft,
 } from "../../../../packages/koko-client/src/prReview";
 import { problemOf } from "../../../../packages/koko-client/src/problem";
-import { linkedRepairThread } from "../../../../packages/koko-client/src/pullRequests";
+import { linkedRepairThread, parsePrLink } from "../../../../packages/koko-client/src/pullRequests";
 import { OfflineError } from "../../../../packages/koko-client/src/machines";
 import type { MachineId } from "../../../../packages/koko-client/src/types";
-import type { PrActionKind, PrDetailResult, PrPageKind, PrPageResult, PrReviewEntry } from "./protocol";
+import type { MergeMethod, PrActionKind, PrDetailResult, PrPageKind, PrPageResult, PrReviewEntry } from "./protocol";
 import { connectivitySignature, prProjectCandidates, readFromCandidates, type PrCheckout } from "./prCandidatesModel";
+import { invalidatePrCardRead, prCardKey } from "./prLinkCardModel";
 import { activeEnvironment, machineHub, problemFor, refresh, rpc, useApp, useMachineView } from "./runtime";
 import { useLists } from "./useLists";
 import type { ProblemModel } from "./problems";
@@ -157,8 +158,8 @@ export function usePullRequest(projectId: string, number: number, repo?: string,
     : { projectId, ...(repo ? { repo } : {}) };
   const member = target.repo ? { repo: target.repo } : {};
 
-  /** Review, comment, close: throws a message that says what to do next. */
-  async function act(action: PrActionKind, threadId?: string) {
+  /** Review, comment, close, merge, ready for review: throws a message that says what to do next. */
+  async function act(action: PrActionKind, threadId?: string, mergeMethod?: MergeMethod) {
     if (!detail) throw new Error("Refresh this pull request, then try again.");
     const submitted = drafts.get(key) ?? EMPTY;
     const review = action === "comment" || action === "approve" || action === "request_changes";
@@ -175,11 +176,17 @@ export function usePullRequest(projectId: string, number: number, repo?: string,
           body: review ? submitted.body : "",
           inline_comments: [],
           ...(threadId ? { thread_id: threadId } : {}),
+          ...(mergeMethod ? { merge_method: mergeMethod } : {}),
           ...member,
         },
         target.machineId,
       );
       if (review) saveDraft(key, afterReviewSubmission(drafts.get(key) ?? EMPTY, submitted));
+      // The in-thread card kept its first read; drop it so it settles to merged or ready.
+      if (action === "merge" || action === "mark_ready") {
+        const link = parsePrLink(detail.pull_request.url);
+        if (link) invalidatePrCardRead(prCardKey(link.slug, link.number));
+      }
       if (alive.current) reload();
     } finally {
       if (alive.current) setBusy(null);
