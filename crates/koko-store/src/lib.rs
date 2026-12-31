@@ -6171,6 +6171,22 @@ mod orchestration_tests {
             text: text.into(),
             thinking: None,
         };
+        let tool = |id: &str| EventPayload::ToolCallStarted {
+            call: ToolCall { id: id.into(), name: "app".into(), input: serde_json::Value::Null, parent_id: None },
+            origin: EventOrigin::Root,
+        };
+        let app = |tool_call_id: &str| EventPayload::McpAppAttached {
+            tool_call_id: tool_call_id.into(),
+            app: McpApp {
+                id: Uuid::now_v7(),
+                server: "demo".into(),
+                tool: "show".into(),
+                resource_uri: "ui://demo/show".into(),
+                csp: None,
+                permissions: None,
+                prefers_border: None,
+            },
+        };
         let last_seq = {
             let store = Store::open(&path).unwrap();
             let now = Utc::now();
@@ -6194,6 +6210,7 @@ mod orchestration_tests {
                 (Some(t1), completed(m1, "kept")),
                 (Some(t2), started("two")),
                 (Some(t2), delta(m2, "rolled back")),
+                (Some(t2), tool("late-app")),
                 (
                     Some(t2),
                     EventPayload::WorkspaceReverted {
@@ -6205,9 +6222,12 @@ mod orchestration_tests {
                     },
                 ),
                 (Some(t2), delta(m2, " resurrect")),
+                (Some(t2), app("late-app")),
                 (None, delta(m2, " unscoped")),
                 (Some(t3), started("two, edited")),
                 (Some(t3), delta(m2, "replacement")),
+                (Some(t3), tool("kept-app")),
+                (Some(t3), app("kept-app")),
                 (Some(t2), completed(m2, "")),
                 (Some(t3), completed(m2, "replacement")),
             ] {
@@ -6217,9 +6237,16 @@ mod orchestration_tests {
         };
         // Reopen (a daemon restart) and fold the whole log again.
         let store = Store::open(&path).unwrap();
-        let texts: Vec<(TurnId, String)> = store
-            .project_transcript_through(thread_id, last_seq)
-            .unwrap()
+        let entries = store.project_transcript_through(thread_id, last_seq).unwrap();
+        let apps: Vec<&str> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                TranscriptEntry::ToolCall { call, mcp_app: Some(_), .. } => Some(call.id.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(apps, ["kept-app"], "a late app attachment for the removed turn does not return");
+        let texts: Vec<(TurnId, String)> = entries
             .into_iter()
             .filter_map(|entry| match entry {
                 TranscriptEntry::Assistant { turn_id, text, .. } => Some((turn_id, text)),
