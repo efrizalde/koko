@@ -122,7 +122,20 @@ impl<T: Clone> Receiver<T> {
             return Err(TryRecvError::Lagged(missed));
         }
         if self.next < queue.next {
-            let value = queue.values[(self.next - first) as usize].2.clone();
+            // An oversized event is not retained, so the retained sequences
+            // can skip the one this receiver wants next while a slower
+            // receiver still holds the queue. That gap is a lag, not an
+            // index into the queue: report it and resume at the next
+            // retained sequence, or past the gap when none is retained yet.
+            let index = (self.next - first) as usize;
+            let Some(value) = queue.values.get(index).filter(|(sequence, _, _)| *sequence == self.next).map(|(_, _, value)| value.clone()) else {
+                let target = queue.values.iter().map(|(sequence, _, _)| *sequence).find(|sequence| *sequence > self.next).unwrap_or(queue.next);
+                let missed = target - self.next;
+                self.next = target;
+                queue.receivers.insert(self.id, self.next);
+                queue.release_consumed();
+                return Err(TryRecvError::Lagged(missed));
+            };
             self.next += 1;
             queue.receivers.insert(self.id, self.next);
             queue.release_consumed();
@@ -192,6 +205,29 @@ mod tests {
         assert_eq!(sender.queue.lock().unwrap().bytes, 0);
         drop(sender);
         assert!(matches!(slow.recv().await, Err(RecvError::Closed)));
+    }
+
+    #[tokio::test]
+    async fn an_oversized_gap_lags_a_fast_receiver_while_a_slow_one_holds_the_queue() {
+        let (sender, mut slow) = channel(100, 10);
+        let mut fast = sender.subscribe();
+        sender.send(vec![1; 4]).unwrap();
+        // Oversized: not retained, so its sequence is a gap in the queue the
+        // slow receiver is still holding open.
+        sender.send(vec![9; 11]).unwrap();
+        sender.send(vec![2; 4]).unwrap();
+        assert_eq!(fast.recv().await.unwrap(), vec![1; 4]);
+        assert!(matches!(fast.recv().await, Err(RecvError::Lagged(1))));
+        assert_eq!(fast.recv().await.unwrap(), vec![2; 4]);
+        assert!(matches!(fast.try_recv(), Err(TryRecvError::Empty)));
+        // A trailing oversized event lags the same way, with no retained
+        // sequence after it to resume at.
+        sender.send(vec![8; 11]).unwrap();
+        assert!(matches!(fast.recv().await, Err(RecvError::Lagged(1))));
+        assert_eq!(slow.recv().await.unwrap(), vec![1; 4]);
+        assert!(matches!(slow.recv().await, Err(RecvError::Lagged(1))));
+        assert_eq!(slow.recv().await.unwrap(), vec![2; 4]);
+        assert!(matches!(slow.recv().await, Err(RecvError::Lagged(1))));
     }
 
     #[tokio::test]
