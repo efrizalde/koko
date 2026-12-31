@@ -10204,6 +10204,12 @@ impl Orchestrator {
                 self.emit(thread_id, turn_id, EventPayload::ProviderSessionBound { session_id, model })?;
             }
             DriverEvent::ImageReceived { id, origin, source } => {
+                // Same serialized check as text: an image still in flight
+                // when its turn was rewound must not return after it.
+                let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if origin.is_root() && self.turn_was_removed(thread_id, turn_id.or(last_turn_id)) {
+                    return Ok(());
+                }
                 if source.len() <= 70_000_000 {
                     self.emit(thread_id, turn_id, EventPayload::ImageReceived { id, origin, source, media: None })?;
                 }
