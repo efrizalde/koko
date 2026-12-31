@@ -197,6 +197,20 @@ fn a_whole_message_keeps_a_refusals_explanation() {
 }
 
 #[test]
+fn a_long_agent_answer_keeps_its_end() {
+    // Past the old 65,536 character bound, streamed and whole alike.
+    let long = format!("{}the end", "x".repeat(65_536));
+    let block = agent_client_protocol::schema::v1::ContentBlock::Text(agent_client_protocol::schema::v1::TextContent::new(long.clone()));
+    assert_eq!(chunk_text(&block), long);
+    let wire = v2();
+    for kind in ["agent_message", "agent_thought"] {
+        let whole = wire.incoming(update(json!({ "sessionUpdate": kind, "messageId": "m6",
+            "content": [{ "type": "text", "text": long }] })));
+        assert_eq!(whole[0]["params"]["update"]["content"]["text"], long, "{kind}");
+    }
+}
+
+#[test]
 fn a_v1_prompt_answer_keeps_its_usage_in_meta() {
     let wire = negotiated(json!({ "protocolVersion": 1, "agentInfo": { "name": "glm", "version": "1" }, "agentCapabilities": {} }));
     let usage = json!({ "totalTokens": 150, "inputTokens": 120, "outputTokens": 30, "cachedReadTokens": 100 });
