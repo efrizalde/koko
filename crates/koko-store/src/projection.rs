@@ -1698,7 +1698,10 @@ pub fn project_pending_questions(events: &[ThreadEvent]) -> Vec<AsyncQuestionReq
                 let _ = rewind.record(*to_turn_id, removed_turn_ids);
             }
             EventPayload::AsyncQuestionsRequested { request } => {
-                if !rewind.is_removed(event.turn_id, last_turn_id) && !answered.contains(&request.id) && !requests.iter().any(|r| r.id == request.id) {
+                if !rewind.is_removed(event.turn_id, last_turn_id)
+                    && !answered.contains(&request.id)
+                    && !requests.iter().any(|r| r.id == request.id)
+                {
                     requests.push(request.clone());
                 }
             }
