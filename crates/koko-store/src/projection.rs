@@ -1674,14 +1674,34 @@ pub fn project_provider_usage(events: &[ThreadEvent]) -> ProviderUsage {
     result
 }
 
-/// Async questions survive turn completion, session release, and client reload.
+/// Async questions survive turn completion, session release, and client
+/// reload. One recorded after a rewind for a removed turn was still in
+/// flight when the rewind committed: it stays out, so a question from a
+/// turn the person undid never returns as a card they can answer. A
+/// question recorded before the rewind stays, like the rewound history.
 pub fn project_pending_questions(events: &[ThreadEvent]) -> Vec<AsyncQuestionRequest> {
     let mut requests = Vec::<AsyncQuestionRequest>::new();
     let mut answered = std::collections::HashSet::new();
+    let mut rewind = RewindState::default();
+    let mut last_turn_id = None;
     for event in events {
         match &event.payload {
+            EventPayload::TurnStarted { .. } => {
+                if let Some(turn_id) = event.turn_id {
+                    if !rewind.order.contains(&turn_id) {
+                        rewind.order.push(turn_id);
+                    }
+                    last_turn_id = Some(turn_id);
+                }
+            }
+            EventPayload::WorkspaceReverted { to_turn_id, removed_turn_ids, .. } => {
+                let _ = rewind.record(*to_turn_id, removed_turn_ids);
+            }
             EventPayload::AsyncQuestionsRequested { request } => {
-                if !answered.contains(&request.id) && !requests.iter().any(|r| r.id == request.id) {
+                if !rewind.is_removed(event.turn_id, last_turn_id)
+                    && !answered.contains(&request.id)
+                    && !requests.iter().any(|r| r.id == request.id)
+                {
                     requests.push(request.clone());
                 }
             }
