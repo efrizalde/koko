@@ -221,10 +221,17 @@ function ExplorerTree({ projectId, thread, rootKind = 'project', width, folder, 
           if (changed[''] && diskState.current.listings[''] === 'error') setError(null)
         }
         if (searching.trim() && found && ticks % DISK_POLL_SEARCH_TICKS === 0) {
-          try {
-            const result = await callThread(thread.id, 'files.search', { project_id: ownProjectId(thread), query: searching.trim(), limit: FILE_SEARCH_LIMIT, ...scope })
-            if (live.current && diskState.current.query === searching && !samePaths(diskState.current.results ?? [], result.files)) { setResults(result.files); setResultsQuery(searching.trim()) }
-          } catch { /* keep the old results */ }
+          // Search shares the root listing's miss window (#479): a deleted or denied folder is not
+          // re-probed by the search timer either. Typing a search stays an explicit action and asks.
+          const account = activeEnvironment().id
+          const root = folder ? `${ownProjectId(thread)}/${thread.id}/folder:${folder.root_id}` : rootKind === 'thread' ? `${ownProjectId(thread)}/${thread.id}` : ownProjectId(thread)
+          const missKey = directoryMissKey(machineOfThreadId(thread.id) ?? 'local', `${root}/`)
+          if (!sharedNegativeCache.lookup(account, missKey)) {
+            try {
+              const result = await callThread(thread.id, 'files.search', { project_id: ownProjectId(thread), query: searching.trim(), limit: FILE_SEARCH_LIMIT, ...scope })
+              if (live.current && diskState.current.query === searching && !samePaths(diskState.current.results ?? [], result.files)) { setResults(result.files); setResultsQuery(searching.trim()) }
+            } catch { /* keep the old results; the listing poll records a permanent miss */ }
+          }
         }
       })().finally(() => { busy = false })
     }, DISK_POLL_MS)
