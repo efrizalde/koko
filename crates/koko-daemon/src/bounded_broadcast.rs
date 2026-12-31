@@ -128,21 +128,15 @@ impl<T: Clone> Receiver<T> {
             // index into the queue: report it and resume at the next
             // retained sequence, or past the gap when none is retained yet.
             let index = (self.next - first) as usize;
-            let value = match queue.values.get(index) {
-                Some((sequence, _, value)) if *sequence == self.next => value.clone(),
-                _ => {
-                    let target = queue
-                        .values
-                        .iter()
-                        .map(|(sequence, _, _)| *sequence)
-                        .find(|sequence| *sequence > self.next)
-                        .unwrap_or(queue.next);
-                    let missed = target - self.next;
-                    self.next = target;
-                    queue.receivers.insert(self.id, self.next);
-                    queue.release_consumed();
-                    return Err(TryRecvError::Lagged(missed));
-                }
+            let Some(value) = queue.values.get(index).filter(|(sequence, _, _)| *sequence == self.next).map(|(_, _, value)| value.clone())
+            else {
+                let target =
+                    queue.values.iter().map(|(sequence, _, _)| *sequence).find(|sequence| *sequence > self.next).unwrap_or(queue.next);
+                let missed = target - self.next;
+                self.next = target;
+                queue.receivers.insert(self.id, self.next);
+                queue.release_consumed();
+                return Err(TryRecvError::Lagged(missed));
             };
             self.next += 1;
             queue.receivers.insert(self.id, self.next);
