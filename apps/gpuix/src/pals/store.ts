@@ -4,12 +4,13 @@
 // Pals methods answers "method not found": `supported` turns false and every Pals surface stays away, with no error shown.
 // The open dialogs (create, settings, delete, a memory entry opened from a receipt) are UI state kept here too, so the
 // sidebar, the title bar and the transcript can open them without owning them.
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { RpcCallError } from '../../../../packages/koko-client/src/client.ts'
 import {
   codes,
   MEMORY_CHANGED_NOTIFICATION,
   PALS_CHANGED_NOTIFICATION,
+  type ActivePalConsultation,
   type MemoryChangedNotification,
   type MemoryScope,
   type Pal,
@@ -33,10 +34,29 @@ export interface PalsState {
   supported: boolean | null
   pals: Pal[]
   presets: PalPreset[]
+  consultations: ActivePalConsultation[]
   /** Every thread a Pal owns, kept out of the ordinary thread lists. */
   threadIds: ReadonlySet<string>
   /** Recently mentioned Pal IDs in MRU order (index 0 is most recent). */
   recentMentionPalIds: PalId[]
+}
+
+export function useTaggedThreads(palId: PalId) {
+  const consultations = usePals(s => s.consultations)
+  return useMemo(() => {
+    const threads = new Map<string, ActivePalConsultation[]>()
+    for (const row of consultations) {
+      if (row.pal_id !== palId) continue
+      const group = threads.get(row.thread_id)
+      if (group) group.push(row)
+      else threads.set(row.thread_id, [row])
+    }
+    return threads
+  }, [palId, consultations])
+}
+
+export function workingIn(count: number) {
+  return `Working in ${count} ${count === 1 ? 'thread' : 'threads'}`
 }
 
 /** The settings drawer's pages, for deep links (a receipt opens Memory). */
@@ -64,7 +84,7 @@ function loadRecentMentions(): PalId[] {
   return saved.filter((id): id is PalId => typeof id === 'string' && id.length > 0).slice(0, MAX_RECENT_MENTIONS)
 }
 
-let state: PalsState = { supported: null, pals: [], presets: [], threadIds: EMPTY_IDS, recentMentionPalIds: loadRecentMentions() }
+let state: PalsState = { supported: null, pals: [], presets: [], consultations: [], threadIds: EMPTY_IDS, recentMentionPalIds: loadRecentMentions() }
 let ui: PalsUi = { creating: false, onboarding: false, settings: null, deleting: null, entry: null, showTechnicalSteps: false }
 const listeners = new Set<() => void>()
 const uiListeners = new Set<() => void>()
@@ -174,10 +194,10 @@ export async function loadPals(): Promise<void> {
   try {
     const result = await client.call('pals.list', {})
     if (getClient() !== client || generation !== readGeneration) return
-    publish({ supported: true, pals: Array.isArray(result.pals) ? result.pals : [], presets: Array.isArray(result.presets) ? result.presets : [] })
+    publish({ supported: true, consultations: result.active_consultations ?? [], pals: Array.isArray(result.pals) ? result.pals : [], presets: Array.isArray(result.presets) ? result.presets : [] })
   } catch (error) {
     if (getClient() !== client || generation !== readGeneration) return
-    if (isMethodNotFound(error)) publish({ supported: false, pals: [], presets: [] })
+    if (isMethodNotFound(error)) publish({ supported: false, pals: [], presets: [], consultations: [] })
   }
 }
 
@@ -199,7 +219,10 @@ export function usePalsFeed() {
   const status = useApp((s) => s.status)
   useEffect(() => {
     const client = getClient()
-    if (!client || status !== 'open') return
+    if (!client || status !== 'open') {
+      if (state.consultations.length) publish({ consultations: [] })
+      return
+    }
     void loadPals()
     for (const listener of memoryListeners) listener(null)
     const offPals = client.onNotification(PALS_CHANGED_NOTIFICATION, () => { if (getClient() === client) scheduleReload() })
@@ -208,7 +231,7 @@ export function usePalsFeed() {
       const event = params && typeof params === 'object' ? (params as MemoryChangedNotification) : null
       for (const listener of memoryListeners) listener(event)
     })
-    return () => { offPals(); offMemory(); clearTimeout(reloadTimer) }
+    return () => { readGeneration++; offPals(); offMemory(); clearTimeout(reloadTimer) }
   }, [status])
 }
 

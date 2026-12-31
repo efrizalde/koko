@@ -159,6 +159,84 @@ impl ThreadPalHarness {
 }
 
 #[tokio::test]
+async fn tagged_pal_question_uses_source_chat_and_one_lane_approval() {
+    let h = ThreadPalHarness::new();
+    let pal = h.pal("Writer");
+    let thread = h.regular_thread();
+    let agent = &h.fixture.orchestrator;
+    let source = Uuid::now_v7();
+    agent
+        .send_client_message(ThreadPalHarness::send_params(
+            thread.id,
+            "Draft a note",
+            Some(source),
+            vec![ThreadPalMention { pal_id: pal.id, display_name: "Writer".into() }],
+        ))
+        .await
+        .unwrap();
+    let (child, _) = h.wait_for_spawn_for_pal("Writer", 1).await;
+    let (lane, _) = agent.pals().thread_consultation_lane(thread.id, pal.id).unwrap().unwrap();
+    child_asks(&child, "q", "AskUserQuestion", json!({ "questions": [{ "question": "Which tone?", "options": [{"label": "Warm"}] }] })).await;
+    let card = eventually(|| async {
+        h.fixture.store.events_for_thread(thread.id).unwrap().into_iter().find_map(|e| match e.payload {
+            EventPayload::UserInputRequested { approval } if e.turn_id == Some(source) => Some(approval),
+            _ => None,
+        })
+    }).await;
+    assert_eq!(card.thread_id, lane);
+    assert_eq!(agent.conversation_approvals(thread.id).unwrap()[0].id, card.id);
+    assert!(h.fixture.store.approvals_pending(Some(thread.id)).unwrap().is_empty());
+    agent.respond_approval(card.id, ApprovalDecision::Submit { response: json!({"answers":{"Which tone?":"Warm"}}) }).await.unwrap();
+    assert!(agent.conversation_approvals(thread.id).unwrap().is_empty());
+    assert!(h.fixture.store.events_for_thread(thread.id).unwrap().iter().any(|e| {
+        matches!(e.payload, EventPayload::ApprovalResolved { approval_id, .. } if approval_id == card.id)
+    }));
+    child.finish("Done").await;
+}
+
+#[tokio::test]
+async fn tagged_pal_async_questions_steer_only_the_asking_pal_and_resume_after_completion() {
+    let h = ThreadPalHarness::new();
+    let pal = h.pal("Writer");
+    let thread = h.regular_thread();
+    let agent = &h.fixture.orchestrator;
+    let sent = agent
+        .send_client_message(ThreadPalHarness::send_params(
+            thread.id,
+            "Draft a note",
+            Some(Uuid::now_v7()),
+            vec![ThreadPalMention { pal_id: pal.id, display_name: "Writer".into() }],
+        ))
+        .await
+        .unwrap();
+    let (child, _) = h.wait_for_spawn_for_pal("Writer", 1).await;
+    for (id, answer) in [("q:1", "Warm"), ("q:2", "Friendly")] {
+        child.tx.send(DriverEvent::AsyncQuestions(koko_protocol::AsyncQuestionRequest {
+            id: id.into(),
+            questions: vec![koko_protocol::AsyncQuestion { title: "Which tone?".into(), options: vec![] }],
+        })).await.unwrap();
+        let request = eventually(|| async {
+            koko_store::project_pending_questions(&h.fixture.store.events_for_thread(thread.id).unwrap()).into_iter().next()
+        }).await;
+        if id == "q:2" {
+            child.finish("Done").await;
+            h.wait_for_consultation_completed(thread.id, sent.pal_consultation_ids[0]).await;
+        }
+        let params = methods::ThreadsAnswerParams { thread_id: thread.id, request_id: request.id, answers: vec![answer.into()] };
+        agent.answer_questions(params.clone()).await.unwrap();
+        agent.answer_questions(params).await.unwrap();
+        assert!(koko_store::project_pending_questions(&h.fixture.store.events_for_thread(thread.id).unwrap()).is_empty());
+        if id == "q:1" {
+            assert!(child.transcript().await.contains("Warm"));
+        }
+    }
+    let (resumed, prompt) = h.wait_for_spawn_for_pal("Writer", 2).await;
+    assert!(prompt.contains("Friendly"));
+    assert!(!h.fixture.store.events_for_thread(thread.id).unwrap().iter().any(|e| matches!(e.payload, EventPayload::TurnStarted { .. })));
+    resumed.finish("Updated").await;
+}
+
+#[tokio::test]
 async fn plain_text_at_mention_does_not_invoke_any_pal() {
     let h = ThreadPalHarness::new();
     let _reviewer = h.pal("Reviewer");
@@ -240,6 +318,27 @@ async fn single_structured_pal_mention_streams_deltas_and_tools_in_isolated_lane
     assert!(wire_pal.thread_ids.contains(&lane_id));
     assert!(wire_pal.last_activity_at.is_none(), "consultations do not count as direct Pal activity");
 
+    assert!(h.fixture.orchestrator.pals().consultation_ids().unwrap().contains(&lane_id));
+    let mut principal = crate::auth::Principal {
+        token_id: Uuid::now_v7(),
+        label: "desktop".into(),
+        scopes: vec![koko_protocol::Scope::OrchestrationRead],
+        kind: crate::auth::PrincipalKind::Device,
+        role: None,
+        expires_at: None,
+        allowed_machines: None,
+        allowed_projects: Some(vec![]),
+    };
+    assert!(h.fixture.orchestrator.active_pal_consultations(&principal).unwrap().is_empty());
+    principal.allowed_projects = Some(vec![thread.project_id.to_string()]);
+    let active = h.fixture.orchestrator.active_pal_consultations(&principal).unwrap();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].consultation_id, consult_id);
+    assert_eq!(active[0].thread_id, thread.id);
+    assert_eq!(active[0].pal_id, reviewer.id);
+    assert!(!active[0].queued);
+    assert!(active[0].source_seq > 0);
+
     // Stream deltas and a tool call.
     h.emit_tool(&child, "call-1", "read_file", "src/auth.rs", false).await;
     h.emit_delta(&child, "m1", "Looks ").await;
@@ -253,6 +352,7 @@ async fn single_structured_pal_mention_streams_deltas_and_tools_in_isolated_lane
     assert_eq!(tools.len(), 1);
     assert!(tools[0].completed && !tools[0].is_error);
     assert_eq!(tools[0].name, "read_file");
+    eventually(|| async { h.fixture.orchestrator.active_pal_consultations(&principal).unwrap().is_empty().then_some(()) }).await;
 
     let events = h.fixture.store.events_for_thread(thread.id).unwrap();
     assert!(!events.iter().any(|e| matches!(e.payload, EventPayload::TurnStarted { .. })), "primary agent not started");

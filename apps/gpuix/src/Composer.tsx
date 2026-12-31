@@ -1950,9 +1950,10 @@ export function ComposerView(input: ComposerViewProps) {
     // Last: off macOS the focus query waits on the UI thread, and this runs for every key typed anywhere.
     if (pane.frozen || !editor.current || renderer.getFocusedElementId?.() !== editor.current.id) return false
     // A summoned card (sign-in, permission) routes its own keys; the password prompt registers none, so typing stays typing.
-    const custom = approval.thread_id === props.currentThreadId ? cardKeyHandler(approval.id) : undefined
+    if (pane.get().open.thread?.id !== props.currentThreadId) return false
+    const custom = cardKeyHandler(approval.id)
     if (!custom && !isRowCard(approval)) return false
-    const route = (key: string) => custom ? custom(key) : handleCardKey(approval, props.currentThreadId!, key)
+    const route = (key: string) => custom ? custom(key) : handleCardKey(approval, approval.thread_id, key)
     // Return is never taken from the composer, so a stray Enter cannot approve anything; ↑ ↓ hand the keyboard to the card.
     if (e.key === 'up' || e.key === 'down') { focusCard(); return route(e.key) }
     keyboardAnswer()
@@ -1983,7 +1984,7 @@ export function ComposerView(input: ComposerViewProps) {
     // An open `@ $ /` menu takes Esc first: it closes the menu, not the composer.
     if (completionRef.current.open || pane.frozen || secretCatchRef.current.length || kitOverlayOpen() || !editor.current || renderer.getFocusedElementId?.() !== editor.current.id) return false
     const approval = pane.get().open.pendingApprovals[0]
-    if (approval) return approval.thread_id === props.currentThreadId && openHeldCard(approval)
+    if (approval) return pane.get().open.thread?.id === props.currentThreadId && openHeldCard(approval)
     const id = scheduleHoldId(pane.id, props.currentThreadId ?? '')
     if (!isCardHeld(id)) return false
     releaseCard(id)

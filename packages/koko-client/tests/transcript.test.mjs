@@ -53,6 +53,17 @@ function fold(payloads) {
 const start = { kind: "turn_started", message_id: "u1", message: { parts: [{ type: "text", text: "hi" }] } }
 const done = { kind: "turn_completed", stop_reason: "completed", usage: USAGE, cost_usd: null, duration_ms: 5 }
 
+test("stopping a tagged Pal clears only its own waiting card", () => {
+  const state = fold([
+    { kind: "pal_consultation_started", consultation_id: "writer", source_message_id: T, lane_thread_id: "lane1" },
+    { kind: "user_input_requested", approval: { id: "writer-q", thread_id: "lane1" } },
+    { kind: "user_input_requested", approval: { id: "reviewer-q", thread_id: "lane2" } },
+    { kind: "approval_requested", approval: { id: "main", thread_id: "source" } },
+    { kind: "pal_consultation_completed", consultation_id: "writer", status: "stopped", text: "" },
+  ])
+  assert.deepEqual(state.pendingApprovals.map(a => a.id), ["reviewer-q", "main"])
+})
+
 test("seeded tool rows preserve omitted outputs until a later fetch fills them", () => {
   const state = seedFromGet({
     thread: { id: "t", last_seq: 2 },

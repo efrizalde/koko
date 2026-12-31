@@ -676,7 +676,7 @@ function FormSecretField({ fieldKey, label, shown, busy, value, onToggle, onChan
 }
 
 /** A blocking request from the harness: questions, a form, or a confirmation. */
-export function UserInputPanel({ approval, count }: { approval: ApprovalRequest; count: number }) {
+export function UserInputPanel({ approval, count, displayThreadId = approval.thread_id }: { approval: ApprovalRequest; count: number; displayThreadId?: ThreadId }) {
   const k = useCardTokens()
   const input = record(approval.input)
   const questions = questionsFor(approval)
@@ -720,10 +720,10 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
         const lines = [...(declined ? draftRestoreLines(declined) : []), ...formLine]
         const returned = declined ? draftRestoreAttachments(declined) : []
         if (lines.length || returned.length) {
-          if (restoreAnswersToComposer(`thread:${approval.thread_id}`, lines, returned)) clearQuestionDraft(approval.id)
+          if (restoreAnswersToComposer(`thread:${displayThreadId}`, lines, returned)) clearQuestionDraft(approval.id)
           else if (declined) markQuestionDraftRestorePending(approval.id)
           else if (formLine.length) saveQuestionDraft({
-            key: approval.id, threadId: approval.thread_id, updatedAt: Date.now(), restorePending: true,
+            key: approval.id, threadId: displayThreadId, updatedAt: Date.now(), restorePending: true,
             answers: [{ id: 'form', title: approval.summary || 'Question', selected: [], custom: value.trim(), touched: true }],
           })
         } else clearQuestionDraft(approval.id)
@@ -740,7 +740,7 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
     return (
       <QuestionCard
         count={count} busy={busy} error={error} deadline={deadline ? { approvalId: approval.id, deadline } : undefined}
-        draftKey={approval.id} threadId={approval.thread_id}
+        draftKey={approval.id} threadId={displayThreadId}
         specs={questions.map((q): Spec => ({ id: q.id, title: q.title, header: q.header, options: q.options, multiple: q.multiple, custom: q.custom || !q.options.length, secret: q.secret, attachments: q.attachments }))}
         onDecline={() => void submit()}
         onSend={(answers, attachments) => {

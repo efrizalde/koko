@@ -6,6 +6,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { ApprovalRequest, HtmlVisual, JsonValue, UserMessage, VisualAnswerRecord } from '../../../../packages/koko-client/src/types.ts'
 import { ANSWER_COPY, answerAction, answerKind, answerReceipt, answerStubTitle, answerTitle, draftLabel, lateAnswerMessage, visualAnswerInput, type AnswerKind } from '../../../../packages/koko-client/src/visualAnswer.ts'
+import { palMentionPart } from '../../../../packages/koko-client/src/userInput.ts'
 import { getState, useApp } from '../state.ts'
 import { respondApproval } from '../transcript/store.ts'
 import { agentName } from './model.ts'
@@ -87,7 +88,15 @@ export function useVisualAnswer(visual: HtmlVisual, record: VisualAnswerRecord |
   useVersion()
   const approval = useApp(s => s.open.pendingApprovals.find(a => visualAnswerInput(a)?.visual_id === visual.id) ?? null)
   const provider = useApp(s => s.open.thread?.provider.kind)
-  const agent = agentName(provider)
+  const source = useApp(s => {
+    if (!visual.ask) return null
+    const card = s.open.blocks.find(b => b.kind === 'approval' && visualAnswerInput(b.approval)?.visual_id === visual.id)
+    if (card?.kind !== 'approval' || card.approval.thread_id === s.selectedId) return null
+    const pal = s.open.blocks.find(b => b.kind === 'pal_consultation' && b.turnId === card.turnId && b.laneThreadId === card.approval.thread_id)
+    return pal?.kind === 'pal_consultation' ? pal : null
+  })
+  const displayThread = useApp(s => s.selectedId)
+  const agent = source?.palName ?? agentName(provider)
   const kind = answerKind(visual.ask?.schema ?? null)
   const draft = drafts.get(visual.id) ?? null
   const state = visualAnswerPressState(identity)
@@ -102,7 +111,10 @@ export function useVisualAnswer(visual: HtmlVisual, record: VisualAnswerRecord |
       if (approval && !record) await respondApproval(approval.id, { decision: 'submit', response: { answer: current.value, label: current.label } })
       else {
         const { sendToThread } = await import('../composer/store.ts')
-        await sendToThread(approval?.thread_id ?? getState().open.thread!.id, { parts: [{ type: 'text', text: lateAnswerMessage(visual.title, current.label) }] }, 'send')
+        if (!displayThread) throw new Error('Reopen the thread to send your answer.')
+        const parts: UserMessage['parts'] = [{ type: 'text', text: lateAnswerMessage(visual.title, current.label) }]
+        if (source) parts.unshift(palMentionPart({ id: source.palId, name: source.palName }))
+        await sendToThread(displayThread, { parts }, 'send')
         drafts.delete(visual.id)
         offerVisualAnswerLine(identity, 'receipt', `Sent ${current.label} as a message in “${visual.title}”.`)
       }
@@ -240,7 +252,8 @@ export function VisualAnswerStub({ approval, count }: { approval: ApprovalReques
   const provider = useApp(s => s.open.thread?.provider.kind)
   const machine = useApp(s => s.selectedMachineId)
   const kind = answerKind(input.schema ?? null)
-  const identity = `${machine ?? 'local'}:${approval.thread_id}:${input.visual_id}`
+  const threadId = useApp(s => s.selectedId)
+  const identity = `${machine ?? 'local'}:${threadId ?? approval.thread_id}:${input.visual_id}`
   const agent = agentName(provider)
   useEffect(() => {
     offerVisualAnswerLine(identity, 'ask', `${answerTitle(kind, agent)} in “${input.title}”. ${answerStubHint(webHost.available, ANSWER_COPY.stubHint)}`)

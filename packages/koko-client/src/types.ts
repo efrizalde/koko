@@ -7889,7 +7889,18 @@ export interface Pal {
 }
 export interface PalPreset { id: string; name: string; description: string; avatar: PalAvatar; hue?: number | null; soul: string }
 export interface PalsChangedNotification { pal_id?: PalId | null; deleted?: boolean }
-export interface PalsListResult { pals: Pal[]; presets: PalPreset[] }
+export interface ActivePalConsultation {
+  pal_id: PalId;
+  consultation_id: string;
+  thread_id: ThreadId;
+  source_message_id: MessageId;
+  source_seq: number;
+  title: string;
+  queued: boolean;
+  pending_request?: PendingRequestKind | null;
+  tool?: PalConsultationToolActivity | null;
+}
+export interface PalsListResult { pals: Pal[]; presets: PalPreset[]; active_consultations?: ActivePalConsultation[] }
 export interface PalIdParams { pal_id: PalId }
 export interface PalsCreateParams {
   name: string;

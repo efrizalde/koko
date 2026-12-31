@@ -873,7 +873,7 @@ export function Transcript({ onOpenMain, hasComposer }: { onOpenMain?: () => voi
     expandCode: (partKey) => setCodeState((value) => ({ ...value, [partKey]: { ...(value[partKey] ?? { expanded: false, wrap: false }), expanded: true, collapsed: false } })),
     rowHeight: (item) => { const row = rows[item - lead]; return row ? mountWindow.height(row.key, row.estimate) : item < lead ? (hasEarlier ? 48 : 16) : 0 },
   })
-  usePinJumpLanding({ jump: pinJump, pane, threadId, rows, lead, list, renderer, mountWindow, setAtTail, paneHeight })
+  usePinJumpLanding({ jump: loaded ? pinJump : null, pane, threadId, rows, lead, list, renderer, mountWindow, setAtTail, paneHeight })
   // The event lines this pane shows, for the thread menu's jump list; a jump from it lands the row a third down.
   useEffect(() => {
     if (pane.frozen) return

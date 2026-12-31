@@ -26,7 +26,11 @@ pub(super) async fn dispatch_part_pals(
     }
     let pals = state.orchestrator.pals();
     match method {
-        PalsList::NAME => ok(pals.list().map_err(pal_err)?),
+        PalsList::NAME => {
+            let mut result = pals.list().map_err(pal_err)?;
+            result.active_consultations = state.orchestrator.active_pal_consultations(&ctx.principal).map_err(internal)?;
+            ok(result)
+        }
         PalsGet::NAME => {
             let p: PalIdParams = parse(params)?;
             ok(pals.get(p.pal_id).map_err(pal_err)?)

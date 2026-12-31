@@ -31,6 +31,7 @@ import { useChildThreads } from '../transcript/store.ts'
 import { ink, Label, ProviderMark, useTheme } from '../ui.tsx'
 import { PROVIDER_NAME, statusChip, type ChannelTone } from './channels/model.ts'
 import { useChannels, usePalChannelsFeed } from './channels/store.ts'
+import { TaggedRows } from './TaggedRows.tsx'
 import { usePalMark } from './marks.tsx'
 import { useMemoryEntries } from './memory.ts'
 import { PalAvatar } from './PalAvatar.tsx'
@@ -53,6 +54,8 @@ import {
   setPalBrowser,
   usePals,
   usePalsUi,
+  useTaggedThreads,
+  workingIn,
 } from './store.ts'
 
 export type PalDetailTab = 'activity' | 'approvals' | 'identity' | 'computer'
@@ -275,7 +278,8 @@ export function PalDetailPane({
   const allSchedules = useMemo(() => sortedSchedules(schedulesMap), [schedulesMap])
   const palSchedules = useMemo(() => matchPalSchedules(allSchedules, pal), [allSchedules, pal])
 
-  const runningCount = childThreads.filter((th) => th.status === 'running' || th.status === 'awaiting-approval').length
+  const tagged = useTaggedThreads(pal.id)
+  const runningCount = tagged.size + childThreads.filter((th) => th.status === 'running' || th.status === 'awaiting-approval').length
 
   const name = pal.profile.name || 'Untitled Pal'
   const tagline = pal.profile.description?.trim() || 'Companion workspace'
@@ -292,7 +296,7 @@ export function PalDetailPane({
   const statusText = paused
     ? 'Paused'
     : mark === 'working'
-      ? 'Working'
+      ? runningCount ? workingIn(runningCount) : 'Working'
       : mark === 'waiting'
         ? 'Needs approval'
         : mark === 'error'
@@ -768,7 +772,8 @@ function WorkTab({
   const [collapsedBuckets, setCollapsedBuckets] = useState<Record<string, boolean>>({})
 
   const buckets = useMemo(() => groupActivityThreads(childThreads), [childThreads])
-  const runningCount = childThreads.filter((th) => th.status === 'running' || th.status === 'awaiting-approval').length
+  const tagged = useTaggedThreads(pal.id)
+  const runningCount = tagged.size + childThreads.filter((th) => th.status === 'running' || th.status === 'awaiting-approval').length
 
   const amber = dark ? '#DFBD7C' : '#856014'
   const positive = dark ? '#40C977' : '#008A38'
@@ -824,6 +829,12 @@ function WorkTab({
         ))}
       </div>
 
+      {tagged.size > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: 16, paddingRight: 16, gap: 6 }}>
+          <Label size={12} color={t.textSecondary} weight={600}>Tagged in threads</Label>
+          <TaggedRows groups={tagged} />
+        </div>
+      )}
       <PinnedSection pal={pal} threadId={threadId} />
 
       <Hairline inset />

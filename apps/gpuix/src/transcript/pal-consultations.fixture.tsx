@@ -136,7 +136,7 @@ const streamingConsultation: PalConsultationBlock = {
   consultationId: 'c-2',
   sourceMessageId: 'u-2',
   turnId: 'u-2',
-  at: now,
+  at: new Date(Date.now() - 24000).toISOString(),
   seq: 4,
   palId: palPlanner.id,
   palName: 'Planner',

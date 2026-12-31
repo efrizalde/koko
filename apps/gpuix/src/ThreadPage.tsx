@@ -6,7 +6,7 @@ import { SettledWork } from './archive/SettledWork.tsx'
 import { Composer } from './Composer.tsx'
 import { ReadOnlyBar } from './composer/ReadOnlyBar.tsx'
 import { THREAD_PROBLEM_TITLE, threadHasProblem, threadProblemBody } from '../../../packages/koko-client/src/threadProblem.ts'
-import { ProblemRow } from './kit/Problem.tsx'
+import { ProblemRow, ProblemState } from './kit/Problem.tsx'
 import { useMeasureComposerOverlay } from './composer/height.ts'
 import { useLaunch, useLaunchMotion } from './draft/Morph.tsx'
 import { MoveBar } from './fork/MoveBar.tsx'
@@ -17,13 +17,14 @@ import { onFrame } from './native/frame.ts'
 import { useTranscriptReleased } from './platform/surface.ts'
 import { TranscriptReleased } from './platform/TranscriptReleased.tsx'
 import { ErrorBoundary } from './shell/ErrorBoundary.tsx'
-import { useApp, usePaneAccess, usePaneCompact } from './state.ts'
+import { selectPaneThread, useApp, usePaneAccess, usePaneCompact } from './state.ts'
 import { NativeSubagentComposer } from './subagents/Composer.tsx'
 import { SubagentBar } from './subagents/Page.tsx'
 import { PalFloatingHeader, PalModelCard } from './pals/PalChatHero.tsx'
 import { hasExplicitPalModel } from './pals/PalModelControl.tsx'
 import { PalDeskStrip } from './pals/PalDeskStrip.tsx'
-import { usePalForThread } from './pals/store.ts'
+import { clientOfComputer } from './pals/transfer/remote.ts'
+import { useMachinePals, usePalForThread } from './pals/store.ts'
 import { GUTTER, Transcript, useTranscriptBottomSpace } from './Transcript.tsx'
 import { useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { ThreadRequests, useBlockingRequest } from './transcript/Requests.tsx'
@@ -57,6 +58,11 @@ export function ThreadPage({ selectedId, onOpenMain, returning = false }: { sele
   const motion = useLaunchMotion(launch)
   const pal = usePalForThread(selectedId)
   const hasMessages = useApp((s) => s.open.blocks.length > 0)
+  // Restored tabs and old links can still name an internal consultation session.
+  // Never mount its transcript or composer while opening the direct chat.
+  const machine = useApp(s => s.selectedMachineId)
+  const owner = useMachinePals(machine).find(candidate => candidate.consultation_thread_ids?.includes(selectedId))
+  if (owner) return <OpenPalChat key={selectedId} palId={owner.id} directId={owner.canonical_thread_id} selectedId={selectedId} />
   const transcript = <Transcript onOpenMain={onOpenMain} hasComposer={hasComposer} />
   return (
     <>
@@ -97,6 +103,26 @@ export function ThreadPage({ selectedId, onOpenMain, returning = false }: { sele
       {motion.over}
     </>
   )
+}
+
+function OpenPalChat({ palId, directId, selectedId }: { palId: string; directId?: string | null; selectedId: string }) {
+  const pane = usePaneAccess()
+  const machine = useApp(s => s.selectedMachineId)
+  const available = useApp(s => !!directId && s.threads.some(th => th.id === directId && th.machineId === machine && th.status !== 'archived'))
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    if (pane.frozen || failed) return
+    let cancelled = false
+    async function redirect() {
+      const id = available && directId ? directId : (await clientOfComputer(machine ?? null).call('pals.open', { pal_id: palId })).thread_id
+      if (!cancelled && pane.get().selectedId === selectedId) await selectPaneThread(pane.id, id, false, machine)
+    }
+    void redirect().catch(() => { if (!cancelled) setFailed(true) })
+    return () => { cancelled = true }
+  }, [available, directId, palId, machine, selectedId, pane, failed])
+  return failed
+    ? <ProblemState title="Couldn’t open the Pal chat" primary={{ label: 'Try again', onClick: () => setFailed(false) }} />
+    : <div testId="opening-pal-chat" />
 }
 
 function TranscriptEntrance({ column, gutter, children }: { column: number; gutter: number; children: ReactNode }) {

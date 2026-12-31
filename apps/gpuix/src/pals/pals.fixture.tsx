@@ -186,7 +186,14 @@ const SAMPLE_GROUP_MESSAGES: PalGroupMessage[] = [
   { id: 'gm-4', group_id: 'group-release', seq: 4, kind: 'message', author: { kind: 'pal', pal_id: 'milo' }, text: 'Tightened the changelog copy down to 4 crisp bullets so it reads in ten seconds.', created_at: '2026-12-20T09:01:36Z' },
 ]
 
-setPalsState({ supported: true, pals: PALS, presets: PRESETS })
+const tagged = process.env.PALS_FIXTURE_PAGE === 'tagged'
+setPalsState({
+  supported: true, pals: PALS, presets: PRESETS,
+  consultations: tagged ? [
+    { pal_id: 'riri', thread_id: 'access', title: 'Review Care access', source_message_id: 'msg1', source_seq: 1, consultation_id: 'tag1', queued: false, tool: { id: 'grep1', name: 'grep', summary: 'Care roles' } },
+    { pal_id: 'riri', thread_id: 'notes', title: 'Release notes', source_message_id: 'msg2', source_seq: 2, consultation_id: 'tag2', queued: false },
+  ] : [],
+})
 setSettings({ browser_use: { enabled: true, allowed_sites: ['docs.rs'], blocked_sites: [] } } as unknown as Settings)
 setGroupsState({
   supported: true,
@@ -254,7 +261,7 @@ set({
   selectedId: 'thread-riri',
   threads: [
     ...(mode === 'floating-working' ? [{ id: 'thread-riri', status: 'running' } as never] : []),
-    ...CHILD_THREADS,
+    ...(tagged ? [] : CHILD_THREADS),
     {
       id: 'task-3',
       project_id: 'proj-koko',

@@ -629,6 +629,8 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       const idx = blocks.findIndex((block) => block.kind === "pal_consultation" && block.consultationId === ev.consultation_id)
       const current = idx >= 0 ? blocks[idx] : undefined
       if (current?.kind === "pal_consultation") {
+        // Stop can close a consultation before its lane reports the cancellation.
+        if (pending.some(a => a.thread_id === current.laneThreadId)) pending = pending.filter(a => a.thread_id !== current.laneThreadId)
         blocks = replaceAt(blocks, idx, {
           ...current,
           status: ev.status,

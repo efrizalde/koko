@@ -11,21 +11,25 @@ import { CopyAction } from './bubble.tsx'
 import { MessageAction } from './MessageAction.tsx'
 import { copyText, useRowState } from './store.ts'
 import { PalAvatar, PalAvatarView } from '../pals/PalAvatar.tsx'
-import { openPalSettings, usePalOnMachine } from '../pals/store.ts'
+import { openPalSettings, usePalOnMachine, usePals } from '../pals/store.ts'
 import { requestInsertPalMention, retryPalConsultation, stopPalConsultations } from '../composer/store.ts'
 import { machineOfThreadId } from '../state.ts'
 import { toastProblem } from '../problems/toast.ts'
-import { WorkingGlyph } from '../kit/Working.tsx'
+import { consultationLabel } from '../pals/activityPhrases.ts'
+import { useLoaderSecond } from '../MatrixLoader.tsx'
+import { useLoopVisibility } from '../native/loop-visibility.ts'
+import { elapsedSince } from '../shared/lib/format.ts'
+import { Shimmer } from './motion.tsx'
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { Icon } from '../icons.tsx'
 import { useControls } from '../kit/controls.ts'
-import { Collapse } from '../motion/kit.tsx'
+import { Collapse, SwapOnChange } from '../motion/kit.tsx'
 import { Menu, MenuItem, MenuSeparator } from '../nav/overlay.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 import { T } from './glyphs.ts'
 import { N } from '../nav/glyphs.ts'
-import { Label, useTheme } from '../ui.tsx'
+import { clockDuration, Label, useTheme } from '../ui.tsx'
 import { FONT_UI } from '../theme.ts'
 
 export { extractPalMentions }
@@ -41,11 +45,17 @@ function lastActiveTool(tools: PalConsultationBlock['tools']) {
   return undefined
 }
 
-function statusAnnouncement(name: string, block: PalConsultationBlock): string {
-  if (block.status === 'running') {
-    const active = lastActiveTool(block.tools)
-    return active?.summary ? `${name}, working: ${active.summary}` : `${name}, working`
-  }
+function Elapsed({ since }: { since: string }) {
+  const t = useTheme()
+  const loop = useLoopVisibility()
+  useLoaderSecond(loop.visible)
+  return <Label ref={loop.ref} color={muted(t)} size={META.size} lineHeight={META.lineHeight}>
+    {clockDuration(elapsedSince(since, Date.now()))}
+  </Label>
+}
+
+function statusAnnouncement(name: string, block: PalConsultationBlock, activity: string): string {
+  if (block.status === 'running') return `${name}, ${activity}`
   if (block.status === 'failed') return `${name}, could not respond${block.error ? `: ${block.error}` : ''}`
   if (block.status === 'stopped') return `${name}, stopped`
   return `${name}, replied`
@@ -72,7 +82,8 @@ export const PalConsultationRow = memo(function PalConsultationRow({
   const isStopped = block.status === 'stopped'
   const isCompleted = block.status === 'completed'
   const activeTool = isRunning ? lastActiveTool(block.tools) : undefined
-  const liveStatusText = activeTool?.summary || 'Working…'
+  const live = usePals(s => isRunning ? s.consultations.find(row => row.consultation_id === block.consultationId) : undefined)
+  const liveStatusText = live?.pending_request === 'question' ? 'Waiting for your answer' : live?.pending_request ? 'Needs approval' : live?.queued ? 'Queued' : !activeTool && block.text ? 'Writing a reply' : consultationLabel(activeTool)
   const openDetails = pal ? () => openPalSettings(pal.id) : undefined
   const markdownTheme = useMemo(() => cachedMarkdownTheme(t, 'bright'), [t])
 
@@ -100,7 +111,7 @@ export const PalConsultationRow = memo(function PalConsultationRow({
     <div
       testId={`pal-consultation:${block.consultationId}`}
       role="article"
-      aria-label={statusAnnouncement(displayName, block)}
+      aria-label={statusAnnouncement(displayName, block, liveStatusText)}
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -132,14 +143,14 @@ export const PalConsultationRow = memo(function PalConsultationRow({
           style={{ display: 'flex', alignItems: 'center', flexShrink: 0, cursor: openDetails ? 'pointer' : 'default' }}
         >
           {pal ? (
-            <PalAvatar pal={pal} machineId={machineId} size={22} />
+            <PalAvatar pal={pal} machineId={machineId} size={isRunning ? 16 : 22} ring={isRunning ? 'working' : undefined} />
           ) : (
             <PalAvatarView
               avatar={block.palAvatar ?? null}
               name={displayName}
               seed={block.palId}
               hue={block.palHue}
-              size={22}
+              size={isRunning ? 16 : 22} ring={isRunning ? 'working' : undefined}
             />
           )}
         </div>
@@ -172,7 +183,7 @@ export const PalConsultationRow = memo(function PalConsultationRow({
           </Label>
         </div>
 
-        {block.at && (
+        {!isRunning && block.at && (
           <Label color={muted(t, 0.55)} size={META.size} lineHeight={META.lineHeight} style={{ flexShrink: 0 }}>
             {clockTime(block.at)}
           </Label>
@@ -180,18 +191,14 @@ export const PalConsultationRow = memo(function PalConsultationRow({
 
         {isRunning && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexGrow: 1, minWidth: 0 }}>
-            <WorkingGlyph size={14} color={controls.accent} />
-            <div testId={`pal-consultation-status:${block.consultationId}`} style={{ display: 'flex', flexShrink: 1, minWidth: 0 }}>
-              <Label
-                color={muted(t, 0.8)}
-                size={META.size}
-                lineHeight={META.lineHeight}
-                truncate
-                style={{ flexShrink: 1, minWidth: 0 }}
-              >
-                {liveStatusText}
-              </Label>
+            <div testId={`pal-consultation-status:${block.consultationId}`} style={{ display: 'flex', flexShrink: 1, minWidth: 0, overflow: 'hidden' }}>
+              <SwapOnChange active={liveStatusText} style={{ minWidth: 0, flexShrink: 1 }}>
+                {live?.pending_request
+                  ? <Label size={META.size} color={t.link}>{liveStatusText}</Label>
+                  : <Shimmer text={liveStatusText} color={muted(t)} size={META.size} lineHeight={META.lineHeight} />}
+              </SwapOnChange>
             </div>
+            {block.at && <Elapsed since={block.at} />}
             <div style={{ flexGrow: 1 }} />
             <Button
               variant="ghost"

@@ -92,6 +92,8 @@ impl Orchestrator {
         };
         let message = reply.as_ref().map(|reply| UserMessage::text(reply.clone()));
         let message_id = message.as_ref().map(|_| Uuid::now_v7());
+        let (thread_id, turn_id) =
+            self.consultation_source(thread_id).map_or((thread_id, turn_id), |source| (source.thread_id, source.message_id));
         self.emit(
             thread_id,
             Some(turn_id),

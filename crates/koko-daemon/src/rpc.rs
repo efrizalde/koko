@@ -3172,7 +3172,10 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             if let Some(tid) = p.thread_id {
                 require_thread_project(state, &ctx.principal, tid)?;
             }
-            let mut approvals = state.store.approvals_pending(p.thread_id).map_err(internal)?;
+            let mut approvals = match p.thread_id {
+                Some(id) => state.orchestrator.conversation_approvals(id).map_err(internal)?,
+                None => state.store.approvals_pending(None).map_err(internal)?,
+            };
             // A request on an archived or deleted thread is no longer
             // answerable: it must not resurface as needing attention.
             approvals.retain(|a| {
@@ -3873,8 +3876,11 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
         });
     }
     let side = state.thread_projections.side_state(&projection, state.store.clone(), id, through_seq).await.map_err(internal)?;
-    let pending_approvals =
-        if thread.status == ThreadStatus::Archived { Vec::new() } else { state.store.approvals_pending(Some(id)).map_err(internal)? };
+    let pending_approvals = if thread.status == ThreadStatus::Archived {
+        Vec::new()
+    } else {
+        state.orchestrator.conversation_approvals(id).map_err(internal)?
+    };
     Ok(ThreadsGetResult {
         notes: state.store.thread_notes(thread.id).map_err(internal)?,
         pins: state.store.message_pins(thread.id).map_err(internal)?,

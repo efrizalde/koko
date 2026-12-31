@@ -9,8 +9,8 @@ import { useCardTokens } from './Card.tsx'
 import { RG } from './glyphs.ts'
 import { holdTitle, isSensitiveCard, releaseCard } from './typingGuard.ts'
 
-export function TypingHint({ approval, provider }: { approval: ApprovalRequest; provider: string | undefined }) {
-  return <HeldHint id={approval.id} title={holdTitle(approval, provider)} sensitive={isSensitiveCard(approval)} />
+export function TypingHint({ approval, provider, title }: { approval: ApprovalRequest; provider: string | undefined; title?: string }) {
+  return <HeldHint id={approval.id} title={title ?? holdTitle(approval, provider)} sensitive={isSensitiveCard(approval)} />
 }
 
 export function HeldHint({ id, title, sensitive }: { id: string; title: string; sensitive?: boolean }) {

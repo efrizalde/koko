@@ -4,7 +4,9 @@ import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import type { Pal, PalAvatar as Avatar } from '../../../../packages/koko-client/src/types.ts'
 import { palHue, palInitial, type PalMark } from '../../../../packages/koko-client/src/pals.ts'
-import { ink, Label, useTheme } from '../ui.tsx'
+import { NATIVE_PAINT_ANIMATIONS, useLoaderTime } from '../MatrixLoader.tsx'
+import { useLoopRunning } from '../native/loop-visibility.ts'
+import { ink, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { usePalAvatarFile } from './store.ts'
 
 export const RIRI_PORTRAIT = fileURLToPath(new URL('../assets/pals/riri.webp', import.meta.url))
@@ -129,16 +131,32 @@ export function PalAvatarView({ avatar, name, seed, hue, image, presetId, size =
         borderRadius: outerRadius,
         padding: pad,
         borderWidth: stroke,
-        borderColor: palStateColor(t, ring),
+        position: 'relative',
+        borderColor: ring === 'working' ? 'transparent' : palStateColor(t, ring),
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
         flexShrink: 0,
       }}
     >
+      {ring === 'working' && <WorkingRing size={outer} radius={outerRadius} color={palStateColor(t, ring)} stroke={stroke} />}
       {core}
     </div>
   )
+}
+
+function WorkingRing({ size, radius, color, stroke }: { size: number; radius: number; color: string; stroke: number }) {
+  const loop = useLoopRunning(!REDUCED_MOTION)
+  const time = useLoaderTime(!NATIVE_PAINT_ANIMATIONS && loop.running)
+  const opacity = !NATIVE_PAINT_ANIMATIONS && loop.running ? 0.73 + 0.27 * Math.cos(time * Math.PI / 1100) : 1
+  const center = size / 2
+  const path = radius === center
+    ? `<circle cx="${center}" cy="${center}" r="${center - stroke / 2}"/>`
+    : `<rect x="${stroke / 2}" y="${stroke / 2}" width="${size - stroke}" height="${size - stroke}" rx="${radius - stroke / 2}"/>`
+  const source = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" fill="none" stroke="currentColor" stroke-width="${stroke}">${path}</svg>`
+  return <div ref={loop.ref} style={{ position: 'absolute', left: -stroke, top: -stroke, width: size, height: size, pointerEvents: 'none' }}>
+    <svg source={source} {...(NATIVE_PAINT_ANIMATIONS && loop.running ? { paintAnimation: { kind: 'breathe', cycleMs: 2200 } } : {})} style={{ width: size, height: size, color, opacity }} />
+  </div>
 }
 
 /** A listed Pal's avatar; an uploaded picture is read once per revision, with Riri's bundled portrait as instant fallback. */

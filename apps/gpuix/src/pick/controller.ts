@@ -28,9 +28,8 @@ const NO_PAGE: Record<PickSource, string> = {
 }
 
 /** Row 1: draw the overlay in the Preview or every showing visual of the thread. `label` is the page's bar ("Click the element Claude means"). */
-export async function beginElementPick(approval: ApprovalRequest, source: PickSource, label: string) {
+export async function beginElementPick(approval: ApprovalRequest, source: PickSource, label: string, threadId = approval.thread_id) {
   endPick(approval.id)
-  const threadId = approval.thread_id
   if (source === 'preview') showPreview(threadId, false)
   const hosts = liveHosts(threadId, source)
   if (!hosts.length) { patchPickUi(approval.id, { phase: 'ask', error: NO_PAGE[source] }); return }

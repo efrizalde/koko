@@ -1,6 +1,4 @@
-// Live background tasks pill ("Pal's Desk") floating cleanly above the Pal composer:
-// invisible when no delegated background threads are running; expands inline to show up to 4
-// active/waiting threads with 1-click navigation via `openThread`.
+// Tagged replies and delegated work share the space above the Pal composer.
 import { useEffect, useMemo, useState } from 'react'
 import type { Pal, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
@@ -13,6 +11,8 @@ import { frostBackdrop, frostFill, raisedFill, raisedRim, useGlass } from '../pl
 import { getClient, useApp } from '../state.ts'
 import { useChildThreads } from '../transcript/store.ts'
 import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
+import { TaggedRows } from './TaggedRows.tsx'
+import { useTaggedThreads, workingIn } from './store.ts'
 import { palStateColor } from './PalAvatar.tsx'
 
 const MAX_ITEMS = 4
@@ -42,28 +42,35 @@ export function PalDeskStrip({ pal }: { pal: Pal }) {
     )
   }, [fetchedChildren, threads, parentId])
 
-  const hasActive = active.length > 0
-  const pillOccludeRef = useWebOcclusionRef(999, hasActive)
-  const listOccludeRef = useWebOcclusionRef(14, hasActive && expanded)
+  const tagged = useTaggedThreads(pal.id)
+  const count = active.length + tagged.size
+  const hasActive = count > 0
+  const singleTag = count === 1 && tagged.size === 1
+  const showList = singleTag || expanded
+  const pillOccludeRef = useWebOcclusionRef(999, hasActive && !singleTag)
+  const listOccludeRef = useWebOcclusionRef(14, hasActive && showList)
   useEffect(() => {
-    if (!hasActive) setExpanded(false)
-  }, [hasActive])
+    setExpanded(tagged.size > 0 && count > 1)
+  }, [tagged.size, count])
 
   useEffect(() => {
-    if (!hasActive || REDUCED_MOTION) return
+    if (!hasActive || singleTag || REDUCED_MOTION) return
     const timer = setInterval(() => setPulseOn((on) => !on), 1400)
     return () => clearInterval(timer)
-  }, [hasActive])
+  }, [hasActive, singleTag])
 
   if (!hasActive) return null
 
   const approvalCount = active.filter((th) => th.status === 'awaiting-approval').length
-  const hasApproval = approvalCount > 0
+  const pendingTags = Array.from(tagged.values()).filter(rows => rows.some(row => row.pending_request)).length
+  const hasApproval = approvalCount + pendingTags > 0
   const accent = hasApproval ? palStateColor(t, 'waiting') : t.link
   const visible = active.slice(0, MAX_ITEMS)
   const extra = active.length - visible.length
 
-  const summary = active.length === 1
+  const summary = tagged.size
+    ? workingIn(count) + (hasApproval ? ` · ${approvalCount + pendingTags} waiting for you` : '')
+    : active.length === 1
     ? hasApproval
       ? '1 background task · needs approval'
       : '1 background task running'
@@ -89,7 +96,7 @@ export function PalDeskStrip({ pal }: { pal: Pal }) {
         marginBottom: 8,
       }}
     >
-      {expanded && (
+      {showList && (
         <div
           ref={listOccludeRef}
           testId="pal-desk-list"
@@ -109,7 +116,8 @@ export function PalDeskStrip({ pal }: { pal: Pal }) {
             paddingLeft: 6,
             paddingRight: 6,
             gap: 2,
-            overflow: 'hidden',
+            maxHeight: 210,
+            overflowY: 'scroll',
             ...(g.on
               ? {}
               : {
@@ -120,6 +128,7 @@ export function PalDeskStrip({ pal }: { pal: Pal }) {
           }}
         >
           {g.on && <GlassEdge radius={14} color={g.highlight} />}
+          <TaggedRows groups={tagged} compact />
           {visible.map((th) => {
             const waiting = th.status === 'awaiting-approval'
             const rowAccent = waiting ? palStateColor(t, 'waiting') : t.link
@@ -131,7 +140,7 @@ export function PalDeskStrip({ pal }: { pal: Pal }) {
                 testId={`pal-desk-item-${th.id}`}
                 role="button"
                 tabIndex={0}
-                aria-label={`${title} — ${waiting ? 'Needs approval' : 'Running'}`}
+                aria-label={`${title}, ${waiting ? 'Needs approval' : 'Running'}`}
                 onMouseEnter={() => setHoveredId(th.id)}
                 onMouseLeave={() => setHoveredId((id) => (id === th.id ? null : id))}
                 onClick={() => openThread(th.id, (th as { machineId?: string }).machineId)}
@@ -189,12 +198,12 @@ export function PalDeskStrip({ pal }: { pal: Pal }) {
         </div>
       )}
 
-      <div
+      {!singleTag && <div
         ref={pillOccludeRef}
         testId="pal-desk-pill"
         role="button"
         tabIndex={0}
-        aria-label={`${summary} — ${expanded ? 'hide list' : 'view tasks'}`}
+        aria-label={`${summary}, ${expanded ? 'hide list' : 'view tasks'}`}
         aria-expanded={expanded}
         backdrop={frostBackdrop(g, 'menus', 999)}
         onMouseEnter={() => setPillHover(true)}
@@ -257,7 +266,7 @@ export function PalDeskStrip({ pal }: { pal: Pal }) {
           </Label>
           <Chevron open={expanded} source={N.chevronDown} turn={180} duration={0.2} size={11} color={pillHover ? t.text : t.textSecondary} />
         </div>
-      </div>
+      </div>}
     </div>
   )
 }

@@ -1,5 +1,6 @@
 // What a row, a digit or a key does to a pending approval. One path for the card's clicks, its own key handler and the
 // composer's, so the same choice sends the same RPC however it was made.
+import { getPals } from '../pals/store.ts'
 import type { ApprovalDecision, ApprovalRequest, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { isUserInput, connectorApproval } from '../../../../packages/koko-client/src/userInput.ts'
 import { pickRequestInput } from '../../../../packages/koko-client/src/pickRequest.ts'
@@ -39,6 +40,7 @@ export function threadProvider(threadId: ThreadId): string | undefined {
     if (thread?.id === threadId) return thread.provider.kind
   }
   return getState().threads.find((thread) => thread.id === threadId)?.provider.kind
+    ?? getPals().pals.find(p => p.consultation_thread_ids?.includes(threadId))?.profile.capabilities.model.provider?.kind
 }
 
 export function cardFor(approval: ApprovalRequest): CardModel | null {

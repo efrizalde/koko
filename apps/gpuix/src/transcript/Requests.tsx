@@ -45,7 +45,8 @@ import { CollapsedRequestBar, HideRequestControl } from '../requests/CollapsedBa
 import { focusCard } from '../requests/ui.ts'
 import { threadProvider } from '../requests/actions.ts'
 import { useApp, usePaneAccess } from '../state.ts'
-import { ThemeScope, useTheme } from '../ui.tsx'
+import { usePalForThread } from '../pals/store.ts'
+import { Label, ThemeScope, useTheme } from '../ui.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { frostBackdrop, frostFill, frostQuietTheme, useGlass } from '../platform/glass.ts'
 
@@ -176,7 +177,20 @@ function RequestStack({ threadId, machineId, holder }: { threadId: string; machi
   const closed = !!approval && takesComposer(approval, phase) && !collapsed
   // A waiting visual already folds to its stub; everything else can be hidden while reading.
   const collapsible = request && !(approval && isVisualAnswerCard(approval))
-  const barTitle = approval ? holdTitle(approval, threadProvider(threadId)) : proposal ? scheduleTitle : 'A question is waiting'
+  const t = useTheme()
+  const lane = arrived && arrived.thread_id !== threadId ? arrived.thread_id : null
+  const consultation = !arrived && questions[0]?.id.match(/^pal:([^:]+):/)?.[1]
+  const owner = usePalForThread(lane)
+  const palName = useApp(s => {
+    if (!lane && !consultation) return null
+    for (let i = s.open.blocks.length - 1; i >= 0; i--) {
+      const block = s.open.blocks[i]
+      if (block?.kind === 'pal_consultation' && (lane ? block.laneThreadId === lane : block.consultationId === consultation)) return block.palName
+    }
+    return owner?.profile.name ?? 'Pal'
+  })
+  const headline = palName && (arrived && !isUserInput(arrived) ? `${palName} needs approval` : `${palName} asked a question`)
+  const barTitle = headline || (approval ? holdTitle(approval, threadProvider(approval.thread_id)) : proposal ? scheduleTitle : 'A question is waiting')
   const expand = () => { if (currentId) { expandRequest(currentId); queueMicrotask(() => focusCard()) } }
   return (<>
     <HeldMessageAnnouncer threadId={threadId} data={activity} />
@@ -189,14 +203,15 @@ function RequestStack({ threadId, machineId, holder }: { threadId: string; machi
       <PanelPresence show={showTidy}>{projectId && tidy && <PanelEnter><TidyNotesCard projectId={projectId} machineId={machineId} offer={tidy} onOffer={setTidy} /></PanelEnter>}</PanelPresence>
       <PanelPresence show={showExpired}><PanelEnter><ExpiredAnswersNotice threadId={threadId} expiredKeys={expiredKeys} /></PanelEnter></PanelPresence>
       {waiting && scheduleId && <PanelEnter><HeldHint id={scheduleId} title={scheduleTitle} /></PanelEnter>}
-      {held && arrived && <PanelEnter key={`hint:${arrived.id}`}><TypingHint approval={arrived} provider={threadProvider(threadId)} /></PanelEnter>}
+      {held && arrived && <PanelEnter key={`hint:${arrived.id}`}><TypingHint approval={arrived} provider={threadProvider(arrived.thread_id)} title={headline ?? undefined} /></PanelEnter>}
       {collapsed && currentId && <PanelEnter key={`collapsed:${currentId}`}><CollapsedRequestBar title={barTitle} count={approval ? pending.length : proposal ? 1 : questions.length} onExpand={expand} /></PanelEnter>}
       {collapsible && approval && !collapsed && currentId && <HideRequestControl onHide={() => collapseRequest(currentId)} />}
       {/* A password prompt always rises in, even right after a keyboard answer: a private prompt must be seen arriving.
           Folded away, the card stays mounted but unseen, so a half-typed answer is still there when it returns. */}
       {request && <div style={{ display: 'flex', flexDirection: 'column', width: '100%', ...(collapsed ? { height: 0, overflow: 'hidden', pointerEvents: 'none' } as const : {}) }}><PanelEnter key={currentId} always={!!approval && !!promptRequestInput(approval)}>
+        {!held && headline && <div style={{ paddingLeft: 14, paddingRight: 14, paddingTop: 10 }}><Label size={13} weight={600} color={t.text}>{headline}</Label></div>}
         {proposal && scheduleId ? <ScheduleCard key={proposal.id} schedule={proposal} onHide={() => collapseRequest(scheduleId)} collapsed={collapsed} /> : approval ? (
-          <ApprovalRequestCard threadId={threadId} approval={approval} count={pending.length} />
+          <ApprovalRequestCard threadId={approval.thread_id} displayThreadId={threadId} approval={approval} count={pending.length} />
         ) : (
           <AsyncQuestionPanel threadId={threadId} request={questions[0]!} count={questions.length} onHide={() => collapseRequest(questions[0]!.id)} />
         )}
@@ -265,7 +280,7 @@ export function StackedPanel({ children, closed }: { children: ReactNode; closed
   )
 }
 
-function ApprovalRequestCard({ threadId, approval, count }: { threadId: ThreadId; approval: ApprovalRequest; count: number }) {
+function ApprovalRequestCard({ threadId, displayThreadId, approval, count }: { threadId: ThreadId; displayThreadId: ThreadId; approval: ApprovalRequest; count: number }) {
   if (isVisualAnswerCard(approval)) return <VisualAnswerStub approval={approval} count={count} />
   const pick = pickRequestInput(approval)
   if (pick) return <PickRequestPanel approval={approval} input={pick} count={count} />
@@ -281,5 +296,5 @@ function ApprovalRequestCard({ threadId, approval, count }: { threadId: ThreadId
   const permission = permissionRequestInput(approval)
   if (permission) return <PermissionRequestPanel approval={approval} input={permission} count={count} threadId={threadId} />
   if (isRowCard(approval)) return <ApprovalCard threadId={threadId} approval={approval} count={count} />
-  return <UserInputPanel approval={approval} count={count} />
+  return <UserInputPanel displayThreadId={displayThreadId} approval={approval} count={count} />
 }

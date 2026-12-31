@@ -252,7 +252,7 @@ export function machineOfThreadId(id: ThreadId, hint?: MachineId): MachineId | u
   const child = getNav().children[id] as StateThread | undefined
   if (child) return child.machineId
   // A new remote fork can open before its machine publishes the updated list.
-  for (const pane of panes.values()) if (pane.selectedId === id) return pane.machineId
+  for (const pane of panes.values()) if (pane.selectedId === id || pane.open.pendingApprovals.some(card => card.thread_id === id)) return pane.machineId
   const owner = hub.machineOfThread(id)
   return owner === hub.localMachineId ? undefined : owner
 }

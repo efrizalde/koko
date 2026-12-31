@@ -101,6 +101,8 @@ impl Orchestrator {
         let Some((url, host)) = crate::browser_open::page(&url) else {
             return BrowserOpenReply::Refused("Koko only shows http and https pages. Open this one yourself.".into());
         };
+        let source = self.consultation_source(thread_id);
+        let thread_id = source.map_or(thread_id, |s| s.thread_id);
         match self.inner.store.thread_get(thread_id) {
             Ok(Some(thread)) if thread.status != ThreadStatus::Archived => {}
             _ => return BrowserOpenReply::Refused("This chat no longer exists.".into()),
@@ -136,6 +138,7 @@ impl Orchestrator {
         let request =
             BrowserOpenRequest { id, url, host, machine_id, machine_name, opener: opener.filter(|name| !name.is_empty()), callback };
         let turn_id = live.turn.lock().await.as_ref().filter(|turn| !turn.completed && turn.internal.is_none()).map(|turn| turn.id);
+        let turn_id = source.map(|s| s.message_id).or(turn_id);
         if self.emit(thread_id, turn_id, EventPayload::BrowserOpenRequested { request }).is_err() {
             lock().entry(thread_id).or_default().retain(|(pending, _)| *pending != id);
             return BrowserOpenReply::Refused("Koko could not show the page. Open it yourself.".into());
