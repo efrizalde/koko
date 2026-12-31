@@ -2504,6 +2504,29 @@ async fn a_full_model_window_holds_only_that_model_family() {
     let spawned = t.spawned.lock().unwrap().clone();
     for agent in spawned {
         assert!(!agent.transcript().await.contains("held opus job"), "the held brief was sent early");
+async fn a_limit_in_a_provider_exit_pauses_the_next_delegate_launch() {
+    let t = Delegating::new().await;
+    let first = t.delegate(json!({"task": "exits on a limit"})).await;
+    let agent = t.agent("exits on a limit").await;
+    agent
+        .tx
+        .send(DriverEvent::Exited {
+            code: Some(1),
+            error: Some("API Error: 429 rate_limit_error, retry after 3600 seconds".into()),
+        })
+        .await
+        .unwrap();
+    // The exit fails the first delegate, and its limit words pause new
+    // launches for the same account and model (#918).
+    eventually(|| async {
+        (t.delegation(&first["task_id"]).delegation.unwrap().status == DelegationStatus::Failed).then_some(())
+    })
+    .await;
+    let held = t.delegate(json!({"task": "held after the exit"})).await;
+    assert!(held.get("waiting_until").is_some(), "the next delegate waits out the limit: {held}");
+    let spawned = t.spawned.lock().unwrap().clone();
+    for agent in spawned {
+        assert!(!agent.transcript().await.contains("held after the exit"), "the held brief was sent early");
     }
     let cancelled = t.tool("koko_agent_cancel", json!({"task_id": held["task_id"]})).await.unwrap();
     assert_eq!(cancelled["status"], "cancelled");
