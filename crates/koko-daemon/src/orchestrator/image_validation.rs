@@ -234,7 +234,7 @@ fn iso_bmff_image(bytes: &[u8]) -> Option<&'static str> {
         1 => 16,
         size => size.min(bytes.len()),
     };
-    for brand in bytes.get(16..end).unwrap_or(&[]).chunks_exact(4) {
+    for brand in bytes.get(16..end).unwrap_or(&[]).as_chunks::<4>().0 {
         match brand {
             b"avif" | b"avis" | b"avio" => return Some("image/avif"),
             b"heic" | b"heix" | b"hevc" => return Some("image/heic"),
