@@ -2462,6 +2462,8 @@ async fn status_and_wait_name_a_waiting_delegate_until_it_is_cancelled() {
     assert!(cancelled.get("waiting_until").is_none(), "{cancelled}");
     let status = t.tool("koko_agent_status", json!({"task_ids": [held["task_id"]]})).await.unwrap();
     assert!(status["agents"][0].get("waiting_until").is_none(), "{status}");
+}
+
 #[test]
 fn a_limit_problem_hint_names_the_reset_time_once() {
     let until = chrono::DateTime::from_timestamp(1_800_003_600, 0).unwrap();
