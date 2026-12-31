@@ -179,9 +179,7 @@ pub(crate) fn attach_roots(c: &Connection, projects: &mut [Project]) -> Result<(
         "SELECT project_id, id, alias, path, is_git, git_top_level, access, status FROM project_roots
          WHERE removed_at IS NULL ORDER BY project_id, position",
     )?;
-    let rows = st
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, row_to_root(r, 1))))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, row_to_root(r, 1))))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for (project, id, row) in rows {
         match row {
             Ok(root) => by_project.entry(project).or_default().push(root),
