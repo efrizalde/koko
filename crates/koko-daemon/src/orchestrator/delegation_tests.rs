@@ -2292,3 +2292,31 @@ async fn a_waiting_delegate_can_be_cancelled_before_it_starts() {
         assert!(!agent.transcript().await.contains("never starts"), "a cancelled waiting delegate started");
     }
 }
+
+#[tokio::test]
+async fn status_and_wait_name_a_waiting_delegate_until_it_is_cancelled() {
+    let t = Delegating::new().await;
+    t.fixture.orchestrator.pause_delegate_launches_for_test(
+        &t.parent.provider,
+        t.parent.model.as_deref(),
+        chrono::Utc::now() + chrono::TimeDelta::seconds(3600),
+    );
+    let held = t.delegate(json!({"task": "waits in status"})).await;
+    assert!(held.get("waiting_until").is_some(), "the delegate call names the wait: {held}");
+
+    // Status and a timed out wait say the same, instead of reading as
+    // plain running work the parent might cancel as stuck (#918).
+    let status = t.tool("koko_agent_status", json!({"task_ids": [held["task_id"]]})).await.unwrap();
+    let agent = &status["agents"][0];
+    assert_eq!(agent["waiting_until"], held["waiting_until"], "{agent}");
+    assert!(agent["note"].as_str().is_some_and(|note| note.contains("waiting to start")), "{agent}");
+    let wait = t.tool("koko_agent_wait", json!({"task_ids": [held["task_id"]], "timeout_ms": 100})).await.unwrap();
+    assert_eq!(wait["agents"][0]["waiting_until"], held["waiting_until"], "{wait}");
+
+    // Once cancelled it no longer waits, and the view drops the claim.
+    let cancelled = t.tool("koko_agent_cancel", json!({"task_id": held["task_id"]})).await.unwrap();
+    assert_eq!(cancelled["status"], "cancelled");
+    assert!(cancelled.get("waiting_until").is_none(), "{cancelled}");
+    let status = t.tool("koko_agent_status", json!({"task_ids": [held["task_id"]]})).await.unwrap();
+    assert!(status["agents"][0].get("waiting_until").is_none(), "{status}");
+}
