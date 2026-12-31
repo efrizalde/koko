@@ -210,16 +210,41 @@ fn decode_frames(frames: image::Frames<'_>) -> Result<(), ImageProblem> {
 }
 
 /// The media type an ISO-BMFF image brand claims, if the bytes start with
-/// an `ftyp` box naming one.
+/// an `ftyp` box naming one. A specific major brand decides. A generic
+/// major brand (`mif1`, `miaf`, and kin) names only the container family,
+/// so the compatible brands in the same box decide instead: an AVIF file
+/// from an encoder that leads with `mif1` is AVIF, not the HEIC the
+/// generic brand alone would report, and the real format wins (#535).
 fn iso_bmff_image(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() < 16 || &bytes[4..8] != b"ftyp" {
         return None;
     }
     match &bytes[8..12] {
-        b"avif" | b"avis" | b"avio" => Some("image/avif"),
-        b"heic" | b"heix" | b"hevc" | b"heim" | b"heis" | b"hevm" | b"hevs" | b"mif1" | b"mif2" | b"msf1" => Some("image/heic"),
-        _ => None,
+        b"avif" | b"avis" | b"avio" => return Some("image/avif"),
+        b"heic" | b"heix" | b"hevc" => return Some("image/heic"),
+        _ => {}
     }
+    // Compatible brands follow the major brand and minor version, inside
+    // the `ftyp` box only. A declared size of 0 runs to the end of the
+    // file and the container walk rejects that shape; the large-size
+    // form (1) puts no brands where this scan reads.
+    let declared = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+    let end = match declared {
+        0 => bytes.len(),
+        1 => 16,
+        size => size.min(bytes.len()),
+    };
+    for brand in bytes.get(16..end).unwrap_or(&[]).chunks_exact(4) {
+        match brand {
+            b"avif" | b"avis" | b"avio" => return Some("image/avif"),
+            b"heic" | b"heix" | b"hevc" => return Some("image/heic"),
+            _ => {}
+        }
+    }
+    // A generic major brand with no specific one beside it keeps the HEIC
+    // reading it has today. A major brand naming no image family at all
+    // is not an image here, however the later boxes look.
+    matches!(&bytes[8..12], b"heim" | b"heis" | b"hevm" | b"hevs" | b"mif1" | b"mif2" | b"msf1").then_some("image/heic")
 }
 
 /// Walk the top-level boxes of an AVIF/HEIC file: they must tile the file
@@ -357,5 +382,46 @@ mod tests {
         assert!(!claims_image("diagram.svg", "image/svg+xml"));
         assert!(!claims_image("notes.md", "text/markdown"));
         assert!(!claims_image("clip.mp4", "video/mp4"));
+    }
+
+    fn bmff_compat(major: &[u8; 4], compatible: &[&[u8; 4]], meta_payload: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut push = |kind: &[u8; 4], payload: &[u8]| {
+            bytes.extend_from_slice(&((payload.len() + 8) as u32).to_be_bytes());
+            bytes.extend_from_slice(kind);
+            bytes.extend_from_slice(payload);
+        };
+        let mut ftyp = major.to_vec();
+        ftyp.extend_from_slice(&[0, 0, 0, 0]);
+        for brand in compatible {
+            ftyp.extend_from_slice(*brand);
+        }
+        push(b"ftyp", &ftyp);
+        push(b"meta", meta_payload);
+        push(b"mdat", &[1; 32]);
+        bytes
+    }
+
+    #[test]
+    fn a_generic_major_brand_lets_the_compatible_brands_name_the_format() {
+        // An AVIF encoder leading with the generic HEIF brand: the file is
+        // AVIF, not the HEIC the major brand alone reports.
+        let avif = bmff_compat(b"mif1", &[b"avif", b"mif1", b"miaf"], &[0; 16]);
+        assert_eq!(validate(&avif), Ok("image/avif"));
+        // A generic MIAF lead with a HEIC compatible brand is a HEIC image.
+        let heic = bmff_compat(b"miaf", &[b"mif1", b"heic"], &[0; 16]);
+        assert_eq!(validate(&heic), Ok("image/heic"));
+        // Generic brands alone name no codec, so nothing is claimed.
+        let generic = bmff_compat(b"miaf", &[b"mif1", b"miaf"], &[0; 16]);
+        assert_eq!(validate(&generic), Err(ImageProblem::NotImage));
+        // A specific major brand decides over the compatible list.
+        let specific = bmff_compat(b"avif", &[b"heic"], &[0; 16]);
+        assert_eq!(validate(&specific), Ok("image/avif"));
+        // Brands are read inside the ftyp box only: the same four bytes in
+        // the next box are payload, not a claim.
+        let mut meta = b"avif".to_vec();
+        meta.extend_from_slice(&[0; 12]);
+        let payload = bmff_compat(b"miaf", &[b"mif1"], &meta);
+        assert_eq!(validate(&payload), Err(ImageProblem::NotImage));
     }
 }
