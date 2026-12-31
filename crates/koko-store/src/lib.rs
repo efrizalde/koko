@@ -6214,6 +6214,10 @@ mod orchestration_tests {
                             id: "late-question".into(),
                             questions: vec![AsyncQuestion { title: "Continue?".into(), options: vec!["Yes".into()] }],
                         },
+                    },
+                ),
+                (
+                    Some(t2),
                     EventPayload::ImageReceived {
                         id: "late-image".into(),
                         origin: EventOrigin::Root,
@@ -6231,6 +6235,10 @@ mod orchestration_tests {
                             id: "replacement-question".into(),
                             questions: vec![AsyncQuestion { title: "Continue?".into(), options: vec!["Yes".into()] }],
                         },
+                    },
+                ),
+                (
+                    Some(t2),
                     EventPayload::ImageReceived {
                         id: "replacement-image".into(),
                         origin: EventOrigin::Root,
