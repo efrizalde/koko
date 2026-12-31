@@ -7449,14 +7449,21 @@ impl Orchestrator {
     ///
     /// The "before" snapshot holds up the turn's start, so it runs under the baseline budget: past it the snapshot is
     /// dropped (stopping git and removing its temporary index), nothing is recorded for the turn, and the thread says
-    /// so. The budget starts once the lock is held, so waiting for the previous turn's "after" snapshot is not counted.
+    /// so. The budget covers the whole wait, queueing for the checkpoint lock included: a previous turn's "after"
+    /// snapshot that hangs in git holds that lock without a budget of its own, and it must not hold this turn's start
+    /// past the budget either. The snapshot holding the lock is left to finish; only this baseline is skipped.
     async fn checkpoint(&self, thread: &Thread, turn_id: TurnId, which: &str) {
-        let _checkpoint = self.checkpoint_lock(thread.id).lock_owned().await;
         if which != "before" {
+            let _checkpoint = self.checkpoint_lock(thread.id).lock_owned().await;
             return self.checkpoint_locked(thread, turn_id, which).await;
         }
         let budget = Duration::from_millis(self.inner.checkpoint_baseline_budget_ms.load(Ordering::Relaxed));
-        if tokio::time::timeout(budget, self.checkpoint_locked(thread, turn_id, which)).await.is_err() {
+        let lock = self.checkpoint_lock(thread.id);
+        let baseline = async {
+            let _checkpoint = lock.lock_owned().await;
+            self.checkpoint_locked(thread, turn_id, which).await;
+        };
+        if tokio::time::timeout(budget, baseline).await.is_err() {
             tracing::warn!(thread_id = %thread.id, %turn_id, budget_ms = budget.as_millis() as u64, "checkpoint baseline over budget, skipped");
             self.announce_baseline_over_budget(thread.id, turn_id, budget);
         }
@@ -14922,6 +14929,47 @@ mod tests {
         fixture.orchestrator.checkpoint(&thread, next, "before").await;
         assert!(fixture.store.checkpoint_get(thread.id, next).unwrap().is_some());
         assert_eq!(notices().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_baseline_queued_behind_a_slow_snapshot_is_skipped_at_its_budget() {
+        let fixture = Fixture::new();
+        let git =
+            |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&fixture.root).args(args).status().unwrap().success());
+        git(&["init", "-q"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+        let thread = fixture.thread(ThreadStatus::Idle);
+        // The previous turn's "after" snapshot still holds the lock, as a
+        // git that never answers would: it has no budget of its own.
+        let slow = fixture.orchestrator.checkpoint_lock(thread.id).lock_owned().await;
+        fixture.orchestrator.inner.checkpoint_baseline_budget_ms.store(50, Ordering::Relaxed);
+        let turn = Uuid::now_v7();
+        tokio::time::timeout(Duration::from_secs(2), fixture.orchestrator.checkpoint(&thread, turn, "before"))
+            .await
+            .expect("the baseline wait ends at its budget, lock or no lock");
+        assert!(fixture.store.checkpoint_get(thread.id, turn).unwrap().is_none(), "no baseline is recorded for the turn");
+        let said = fixture
+            .store
+            .events_for_thread(thread.id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match event.payload {
+                EventPayload::ProviderNotice { level: NoticeLevel::Warning, text, .. } if text.starts_with("No checkpoint") => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("The next turn tries again."), "{said:?}");
+        // Once the slow snapshot lets go, the next turn gets its baseline.
+        drop(slow);
+        fixture
+            .orchestrator
+            .inner
+            .checkpoint_baseline_budget_ms
+            .store(super::CHECKPOINT_BASELINE_BUDGET.as_millis() as u64, Ordering::Relaxed);
+        let next = Uuid::now_v7();
+        fixture.orchestrator.checkpoint(&thread, next, "before").await;
+        assert!(fixture.store.checkpoint_get(thread.id, next).unwrap().is_some());
     }
 
     #[tokio::test]
