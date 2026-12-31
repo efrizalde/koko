@@ -24,7 +24,7 @@ import { copyText } from './store.ts'
 import { rasterizeSvg } from './shareImage.ts'
 import { IconButton } from '../kit/IconButton.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
-import { CODE, muted } from './kit.tsx'
+import { CODE, codeBar, muted } from './kit.tsx'
 import { CodeChunk, lineChunks } from './markdown.tsx'
 import { T } from './glyphs.ts'
 import { usePaneAccess } from '../state.ts'
@@ -102,7 +102,7 @@ export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource 
   const outline = ink(t, 0.1)
   const chunks = lineChunks(code)
   return <div onLayout={e => { if (e.width && e.width > 0) setWidth(e.width) }} testId="mermaid-block" data-state={diagram.status} style={{ display: 'flex', flexDirection: 'column', borderRadius: CODE.radius, overflow: 'hidden', backgroundColor: t.codeSurface }}>
-    <div testId="code-header" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, paddingTop: 6, paddingBottom: 6, paddingLeft: 8, paddingRight: 8 }}>
+    <div testId="code-header" style={codeBar(t)}>
       <div style={{ display: 'flex', flexGrow: 1, minWidth: 0, alignItems: 'center' }}>
         {image ? <Segment source={source} onChange={onSource} /> : <Label color={muted(t)} style={{ paddingLeft: 4 }}>{diagramLabel(diagram.status)}</Label>}
       </div>

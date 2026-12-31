@@ -15,8 +15,7 @@
 //!
 //! A catalog read is a full Claude Code startup, which refreshes an expiring
 //! login and rotates its OAuth tokens. The read therefore lets the process
-//! exit on its own, and a stale entry waits for the next session rather than
-//! spending the login's refresh on a background probe.
+//! exit on its own and shares a per-account permit with usage and status.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -224,7 +223,7 @@ impl ModelCatalog {
             (cached, stand_in(&state.entries, &key))
         };
         if let Some((models, age)) = cached {
-            if age >= REVALIDATE_AFTER && !crate::claude_config::login_needs_refresh(context).await {
+            if age >= REVALIDATE_AFTER {
                 let _ = self.read(key, binary, context);
             }
             return Some(models);
@@ -348,6 +347,7 @@ fn stand_in(entries: &[Entry], key: &CatalogKey) -> Option<Vec<CatalogModel>> {
 /// No model request is made and no session is written. MCP servers stay off:
 /// they never change the list, and starting one can open its app on screen.
 async fn read_catalog(binary: &Path, context: &ProbeContext) -> Option<Vec<CatalogModel>> {
+    let permit = crate::login_refresh::probe_permit(context).await?;
     let mut command = crate::claude::contextual_command(binary, context);
     command.args(["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--no-session-persistence"]);
     command.arg("--strict-mcp-config");
@@ -377,7 +377,10 @@ async fn read_catalog(binary: &Path, context: &ProbeContext) -> Option<Vec<Catal
     // Claude Code may still be saving a login it refreshed during startup.
     // End of input lets it finish and exit; killing it first can leave a
     // retired refresh token on disk and sign the user out.
-    tokio::spawn(async move { child.close().await });
+    tokio::spawn(async move {
+        child.close().await;
+        drop(permit);
+    });
     models
 }
 
@@ -622,32 +625,19 @@ mod tests {
         .expect("the probe stopped Claude Code before it saved the refreshed login");
     }
 
-    /// A stale entry is still usable, so it is not worth a background Claude
-    /// Code startup that would rotate an expiring login. The next session or
-    /// a later probe with a fresh login refreshes it.
     #[cfg(unix)]
     #[tokio::test]
-    async fn stale_entries_are_not_refreshed_while_the_login_is_due_for_a_refresh() {
+    async fn stale_entries_are_served_while_another_probe_owns_the_account() {
         let temp = tempfile::tempdir().unwrap();
         let (binary, context, launches) = fake_cli(temp.path(), true);
-        let config = temp.path().join("config");
-        std::fs::create_dir_all(&config).unwrap();
-        let login = |expires_at: u128| {
-            let credentials = json!({ "claudeAiOauth": { "accessToken": "a", "refreshToken": "r", "expiresAt": expires_at } });
-            std::fs::write(config.join(".credentials.json"), credentials.to_string()).unwrap();
-        };
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
+        let permit = crate::login_refresh::probe_permit(&context).await.unwrap();
         let catalog = Arc::new(ModelCatalog::default());
         catalog.record(CatalogKey::new(&binary, &context).unwrap(), vec![model("cached")]);
         catalog.lock().entries[0].fetched_at = 0;
 
-        login(now - 1000);
         assert_eq!(catalog.models(&binary, &context).await.unwrap()[0].value, "cached");
-        tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(launch_count(&launches), 0);
-
-        login(now + 8 * 60 * 60 * 1000);
-        assert_eq!(catalog.models(&binary, &context).await.unwrap()[0].value, "cached");
+        drop(permit);
         tokio::time::timeout(Duration::from_secs(3), async {
             while catalog.lock().entries[0].models[0].value != "opus" {
                 tokio::time::sleep(Duration::from_millis(20)).await;

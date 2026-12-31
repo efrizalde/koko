@@ -66,7 +66,7 @@ export const RotationRow = memo(function RotationRow({ block, threadId, latest: 
   const toggle = () => { if (!block.pending) setOpen(!open) }
   return (
     <div testId={`rotation-${block.rotationId}`} style={{ display: 'flex', flexDirection: 'column', paddingTop: WAVE_ROW_GAP, paddingBottom: WAVE_ROW_GAP }}>
-      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 12, height: WAVE_LABEL_HEIGHT }}>
+      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 8, height: WAVE_LABEL_HEIGHT }}>
         <TicketTop open={open && !block.pending} />
         <WavyLine side="left" transform={arrival?.left} />
         <div paintTransform={arrival?.label} style={{ display: 'flex', alignItems: 'center', flexShrink: 1, minWidth: 0 }}>
@@ -78,13 +78,13 @@ export const RotationRow = memo(function RotationRow({ block, threadId, latest: 
             aria-expanded={open}
             onClick={toggle}
             onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') toggle() }}
-            style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 3, paddingBottom: 3, borderRadius: 7, minWidth: 0, cursor: block.pending ? 'default' : 'pointer', ...(block.pending ? {} : { hover: { backgroundColor: t.hover } }) }}
+            style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 3, paddingBottom: 3, borderRadius: 6, focusVisible: { outlineColor: t.link, outlineWidth: 2, outlineOffset: 1 }, minWidth: 0, cursor: block.pending ? 'default' : 'pointer', ...(block.pending ? {} : { hover: { backgroundColor: t.hover } }) }}
           >
             {block.reason === 'harness_switch' && block.to && <ProviderMark kind={block.to.kind} size={11} />}
             <SwapOnChange kind="state" active={block.pending ? 'pending' : 'settled'} style={{ justifyContent: 'flex-start', flexShrink: 1, minWidth: 0 }} innerStyle={{ minWidth: 0 }}>
               {block.pending
                 ? <Shimmer text={label} color={muted(t)} size={LABEL.size} lineHeight={LABEL.lineHeight} />
-                : <Label color={muted(t)} size={LABEL.size} lineHeight={LABEL.lineHeight} truncate style={{ hover: { color: t.text } }}>{label}</Label>}
+                : <Label color={open ? t.text : t.textSecondary} size={LABEL.size} lineHeight={LABEL.lineHeight} truncate style={{ hover: { color: t.text } }}>{label}</Label>}
             </SwapOnChange>
             {!block.pending && <Chevron open={open} size={12} color={muted(t, 0.7)} />}
           </div>

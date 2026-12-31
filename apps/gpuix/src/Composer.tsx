@@ -4,6 +4,7 @@ import { clipboardAttachments, EMPTY_IMAGE_NOTICE, emptyImageFileNotice, type Cl
 import { onComposerImage } from './composer/imageTarget.ts'
 import { useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { AttachmentTextPreview } from './composer/AttachmentTextPreview.tsx'
+import { formatBytes } from '../../../packages/koko-client/src/textPreview.ts'
 import { isPdfAttachment, isTextAttachment } from '../../../packages/koko-client/src/mediaTypes.ts'
 import { BorrowedPins } from '../../../packages/koko-client/src/borrowedPin.ts'
 import { openTab } from './tabs/open.ts'
@@ -76,7 +77,7 @@ import { withOwnerMachine } from './composer/threadMachine.ts'
 import { useCurrentSpaceId } from './spaces/current.ts'
 import { FONT_UI } from './theme.ts'
 import { ink, Label, REDUCED_MOTION, useTheme } from './ui.tsx'
-import { raisedFill, useGlass } from './platform/glass.ts'
+import { useGlass } from './platform/glass.ts'
 import { isPrimaryChord, isPrimaryNotAltGr, shortcutLabel } from './platform/keys.ts'
 import { observePrimaryModifier } from './native/primaryModifier.ts'
 import { useChatHidden } from './tabs/hidden.ts'
@@ -229,6 +230,8 @@ import {
   patch,
   patchDraft,
   removeQueued,
+  holdQueuedEdit,
+  releaseQueuedEditHold,
   sendToThread,
   setQueuedEditing,
   steerQueued,
@@ -1405,11 +1408,27 @@ export function ComposerView(input: ComposerViewProps) {
   // save-in-place behavior return before the queue loads, and the validation
   // effect below settles it once the rows arrive. Restoring touches neither
   // focus nor scroll; the saved text is already the composer's text.
-  const [editingQueued, setEditingQueued] = useState<QueuedEditRef | null>(() =>
+  const [editingQueued, setEditingQueuedState] = useState<QueuedEditRef | null>(() =>
     props.currentThreadId && saved?.queuedEdit ? saved.queuedEdit : null)
   const [stashOpen, setStashOpen] = useState(false)
   const editingQueuedRef = useRef(editingQueued)
   editingQueuedRef.current = editingQueued
+  // Ending the edit, however it ends, releases the daemon hold on the row
+  // (`composer/store.ts`); unmounting this composer does not, so switching
+  // threads keeps the row from dispatching while the edit is still open.
+  const setEditingQueued = (next: QueuedEditRef | null) => {
+    const previous = editingQueuedRef.current
+    if (previous && previous.id !== next?.id && props.currentThreadId) {
+      releaseQueuedEditHold(props.currentThreadId, previous.id)
+    }
+    editingQueuedRef.current = next
+    setEditingQueuedState(next)
+  }
+  const composerMounted = useRef(true)
+  useEffect(() => {
+    composerMounted.current = true
+    return () => { composerMounted.current = false }
+  }, [])
   const stashEntries = useStashes()
   const stashChord = useCommandChord('stash-draft')
   const steerChord = useCommandChord('steer-or-send-and-advance')
@@ -1875,9 +1894,15 @@ export function ComposerView(input: ComposerViewProps) {
     return true
   }
 
-  /** Loads a queued follow-up for editing; submitting saves it back in place (`queue.update`). */
+  /**
+   * Loads a queued follow-up for editing; submitting saves it back in place
+   * (`queue.update`). The daemon hold is confirmed first, so the row cannot
+   * dispatch half-edited, including after switching threads; an older
+   * daemon without the hold opens the edit unlocked, as before.
+   */
+  const startingQueuedEdit = useRef(false)
   const editQueuedItem = (item: QueuedMessage) => {
-    if (props.readOnly) return
+    if (props.readOnly || startingQueuedEdit.current) return
     // Already editing this row (including a remembered edit restored after a
     // restart): Edit again must not reload the queued copy over the saved text.
     if (editingQueuedRef.current?.id === item.id) {
@@ -1885,13 +1910,55 @@ export function ComposerView(input: ComposerViewProps) {
       focusEditor()
       return
     }
-    if (!empty && !stashCurrent()) return
-    const draft = partsToDraft(item.message.parts)
-    setEditingQueued(queuedEditRef(item))
-    setRecall(idleRecall())
-    loadPromptDraft(draft, seedAttachments(draft.attachments))
-    setFeedback('Editing queued follow-up: Enter saves it in place, Esc cancels')
+    const threadId = props.currentThreadId
+    if (!threadId) return
+    startingQueuedEdit.current = true
+    const draftToken = drafts.token(props.draftKey)
+    void (async () => {
+      try {
+        await holdQueuedEdit(threadId, item.id, queuedEditRef(item).fingerprint)
+      } catch (e) {
+        // The row is already sending, removed, or unreachable: no edit opens
+        // unheld, and the tray re-reads so it shows the row as it stands.
+        releaseQueuedEditHold(threadId, item.id)
+        void loadQueue(threadId)
+        if (composerMounted.current) setError(problemLine(e, { action: 'edit the queued follow-up' }))
+        return
+      } finally {
+        startingQueuedEdit.current = false
+      }
+      if (!composerMounted.current) {
+        // Left before the hold landed and no draft remembers this edit yet:
+        // release it instead of wedging the queue on an edit nobody opened.
+        releaseQueuedEditHold(threadId, item.id)
+        return
+      }
+      if (drafts.token(props.draftKey) !== draftToken) {
+        // Words typed while the hold landed are a newer draft; stashing the
+        // stale copy would lose them, so the edit waits for another click.
+        releaseQueuedEditHold(threadId, item.id)
+        setFeedback('Draft changed, edit the follow-up again')
+        return
+      }
+      if (!empty && !stashCurrent()) {
+        releaseQueuedEditHold(threadId, item.id)
+        return
+      }
+      const draft = partsToDraft(item.message.parts)
+      setEditingQueued(queuedEditRef(item))
+      setRecall(idleRecall())
+      loadPromptDraft(draft, seedAttachments(draft.attachments))
+      setFeedback('Editing queued follow-up: Enter saves it in place, Esc cancels')
+    })()
   }
+  // A remembered edit restored after a restart (or a remount) takes the hold
+  // again; the row stays held while the edit is open, wherever the person
+  // goes in the window. A failure here keeps retrying behind the scenes and
+  // the validation below still converts a gone or changed row to a draft.
+  useEffect(() => {
+    if (!props.currentThreadId || !editingQueued) return
+    void holdQueuedEdit(props.currentThreadId, editingQueued.id, editingQueued.fingerprint).catch(() => {})
+  }, [props.currentThreadId, editingQueued])
   // The tray holds merges touching the row being edited; removal stays
   // available, and cancelling (or the row sending or merging away) clears
   // the edit lock so later queued messages proceed in order.
@@ -2955,6 +3022,31 @@ export function ComposerView(input: ComposerViewProps) {
     setText(current => withoutAttachment(current, a.label))
     stableFocusEditor()
   }, [stableFocusEditor])
+  // Keep the chip and its position. Upload a new asset, so a borrowed upload or the file on disk never changes.
+  const saveAttachmentText = useCallback(async (source: Attachment, value: string) => {
+    const bytes = new TextEncoder().encode(value)
+    const hash = contentHash(bytes)
+    const validate = () => {
+      const current = attachmentsNow.current
+      if (!current.includes(source) || source.stale || movingNow.current.has(source.id)) throw new Error('The attachment changed. Open it again to edit.')
+      const others = current.filter(a => a !== source)
+      if (others.some(a => a.hash === hash) || pendingUploads.current.has(hash)) throw new Error('This text is already attached.')
+      const budget = checkBudget(budgetUsage([...others, ...pendingUploads.current.values()]), { count: 1, bytes: bytes.length })
+      if (!budget.ok) throw new Error(budget.reason)
+    }
+    validate()
+    setUploading(n => n + 1)
+    try {
+      const info = await uploadBytes(source.name, source.media_type, bytes, props.currentThreadId, props.uploadMachine)
+      validate()
+      const path = `data:${source.media_type};base64,${Buffer.from(bytes).toString('base64')}`
+      const updated = { ...source, id: info.id, asset: info.id, machine: info.uploadedTo ?? uploadTo, size: info.size, hash, path, borrowed: false }
+      setAttachments(list => list.map(a => a === source ? updated : a))
+      // Paste inline must restore the saved version, including repeated mentions of the same chip.
+      if (source.hash) setPasteNotices(list => list.map(n => n.hash === source.hash
+        ? { ...n, hash, paste: { ...n.paste, text: value, end: n.paste.start + value.length, bytes: bytes.length } } : n))
+    } finally { setUploading(n => n - 1) }
+  }, [props.currentThreadId, props.uploadMachine, uploadTo])
   const attachmentTray = useMemo(() => (
     <Attachments
       items={attachments}
@@ -2963,6 +3055,7 @@ export function ComposerView(input: ComposerViewProps) {
       uploading={uploading}
       moving={moving}
       onRemove={removeAttachment}
+      onSaveText={props.readOnly || sending ? undefined : saveAttachmentText}
       onReattach={reattach}
       onPreviewClose={stableFocusEditor}
       tileNodes={tileNodes.current}
@@ -2970,7 +3063,7 @@ export function ComposerView(input: ComposerViewProps) {
       onTextPreviewId={setTextPreviewId}
       onPreviewPdf={props.currentThreadId ? openPdfAttachment : undefined}
     />
-  ), [attachments, uploading, moving, reattach, stableFocusEditor, textPreviewId, noticeIds, details, removeAttachment, props.currentThreadId, openPdfAttachment])
+  ), [attachments, uploading, moving, reattach, stableFocusEditor, textPreviewId, noticeIds, details, removeAttachment, props.currentThreadId, openPdfAttachment, props.readOnly, sending, saveAttachmentText])
 
   // The compact strip in prompt order: ordering scans the draft, so it recomputes only when
   // the text or the attachments move, not on selection, hover or streaming renders.
@@ -3077,7 +3170,7 @@ export function ComposerView(input: ComposerViewProps) {
         <PanelEnter>
           <TrayFrame testId="stash-list">
             <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, paddingTop: 4, paddingBottom: 4 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 4, paddingRight: 2, minHeight: 28 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 6, paddingRight: 2, minHeight: 32, borderBottomWidth: 1, borderColor: t.borderLight }}>
                 <Icon source={G.stash} size={14} color={t.textSecondary} />
                 <Label color={t.text} size={13} lineHeight={18} weight={500}>Stashed prompts</Label>
                 <Label color={t.textTertiary} size={12} lineHeight={16}>{`${stashEntries.length} of 100`}</Label>
@@ -3086,7 +3179,7 @@ export function ComposerView(input: ComposerViewProps) {
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 220, overflowY: 'scroll' }}>
                 <StashRows>{() => stashEntries.map((entry) => (
-                  <div key={entry.id} testId={`stash-entry-${entry.id}`} style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 34, paddingLeft: 4, paddingRight: 2, minWidth: 0 }}>
+                  <div key={entry.id} testId={`stash-entry-${entry.id}`} style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 44, paddingLeft: 6, paddingRight: 2, minWidth: 0, borderRadius: 8, hover: { backgroundColor: t.buttonSecondaryHover } }}>
                     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
                       <Label color={t.text} size={13} lineHeight={17} truncate>{stashPreview(entry)}</Label>
                       <Label color={t.textTertiary} size={11} lineHeight={14} truncate>
@@ -3349,9 +3442,9 @@ export function ComposerView(input: ComposerViewProps) {
               {(!legacy || props.chatOnly) && submitControl}
             </div>
             {editingQueued && (
-              <div testId="queued-editing" style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 6 }}>
+              <div testId="queued-editing" style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderColor: t.borderLight }}>
                 <Icon source={G.pencil} size={13} color={t.textSecondary} />
-                <Label color={t.textSecondary} size={12}>Editing queued follow-up: Enter saves it in place</Label>
+                <Label color={t.textSecondary} size={12} truncate style={{ flexShrink: 1 }}>Editing queued follow-up · Enter to save</Label>
                 <div style={{ flexGrow: 1 }} />
                 <Button variant="ghost" size="sm" testId="queued-edit-cancel" onClick={() => { setEditingQueued(null); setFeedback('Edit cancelled, the text stays as a draft'); focusEditor() }}>Cancel</Button>
                 <Button variant="primary" size="sm" testId="queued-edit-save" disabled={!canSend} onClick={() => void submit()}>Save</Button>
@@ -3834,9 +3927,8 @@ function RoundButton({ children, tone, fill, motion, disabled, onClick, onMouseE
 }
 
 /** Image tiles and file cards above the editor (`Composer.tsx:1143-1171`). */
-export function Attachments({ items, collapsed, noticeIds, uploading, moving, onRemove, onPreviewClose, tileNodes, onReattach, textPreviewId, onTextPreviewId, onPreviewPdf }: { items: Attachment[]; collapsed?: boolean; noticeIds?: ReadonlySet<string>; uploading: number; moving?: ReadonlySet<string>; onRemove: (a: Attachment) => void; onPreviewClose?: () => void; tileNodes?: Map<string, PublicInstance>; onReattach?: (a: Attachment) => void; textPreviewId?: string | null; onTextPreviewId?: (id: string | null) => void; onPreviewPdf?: (a: Attachment) => void }) {
+export function Attachments({ items, collapsed, noticeIds, uploading, moving, onRemove, onSaveText, onPreviewClose, tileNodes, onReattach, textPreviewId, onTextPreviewId, onPreviewPdf }: { items: Attachment[]; collapsed?: boolean; noticeIds?: ReadonlySet<string>; uploading: number; moving?: ReadonlySet<string>; onRemove: (a: Attachment) => void; onSaveText?: (attachment: Attachment, text: string) => Promise<void>; onPreviewClose?: () => void; tileNodes?: Map<string, PublicInstance>; onReattach?: (a: Attachment) => void; textPreviewId?: string | null; onTextPreviewId?: (id: string | null) => void; onPreviewPdf?: (a: Attachment) => void }) {
   const t = useTheme()
-  const g = useGlass()
   const renderer = useGpuixRequired()
   // A clicked image tile morphs into the shared preview out of the tile's rect (`motion/ImageMorph.tsx`); the tile hides while its
   // image is away.
@@ -3866,6 +3958,8 @@ export function Attachments({ items, collapsed, noticeIds, uploading, moving, on
   const previewId = textPreviewId !== undefined ? textPreviewId : ownTextPreviewId
   const setPreviewId = onTextPreviewId ?? setOwnTextPreviewId
   const textPreview = previewId ? items.find(a => a.id === previewId) : undefined
+  const editable = textPreview && !textPreview.stale && !moving?.has(textPreview.id) && onSaveText
+  const closePreview = () => { setPreviewId(null); onPreviewClose?.() }
   useEffect(() => { if (previewId && !textPreview) setPreviewId(null) }, [previewId, textPreview, setPreviewId])
   const away = expanded?.from && PATCHED_NATIVE && !REDUCED_MOTION ? expanded.id : null
   const elevated = t.v('--color-background-elevated-secondary')
@@ -3924,24 +4018,23 @@ export function Attachments({ items, collapsed, noticeIds, uploading, moving, on
                 borderRadius: 12,
                 borderWidth: 1,
                 borderColor: a.stale ? t.red : t.borderLight,
-                backgroundColor: raisedFill(g, t.variant === 'dark' ? t.composer : '#ffffff'),
+                backgroundColor: t.buttonSecondary,
+                hover: { borderColor: a.stale ? t.red : t.textTertiary, backgroundColor: t.buttonSecondaryHover },
                 cursor: !a.stale && (isTextAttachment(a.name, a.media_type) || (!!onPreviewPdf && isPdfAttachment(a.name, a.media_type) && (!!a.asset || (!!a.path && !a.path.startsWith('data:'))))) ? 'pointer' : undefined,
                 // Dimmed while it uploads again to the machine the chat moved to, beside "Uploading…".
                 opacity: moving?.has(a.id) ? 0.5 : 1,
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 40, height: 40, flexShrink: 0, borderRadius: 8, backgroundColor: elevated }}>
-                <Icon name="file" size={16} color={t.textSecondary} />
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, flexShrink: 0 }}>
+                <Icon source={a.stale ? G.refresh : G.file} size={18} color={a.stale ? t.red : t.textSecondary} />
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: 2, minWidth: 0, flexGrow: 1 }}>
                 <Label color={t.text} size={13} weight={500} lineHeight={16} truncate>
-                  {a.name}
+                  {attachmentView(a).title}
                 </Label>
                 <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                   <Label color={t.textSecondary} size={11} weight={500} lineHeight={14}>{`@${a.label}`}</Label>
-                  <Label color={t.textSecondary} size={11} weight={500} lineHeight={14}>
-                    {(a.name.split('.').pop() ?? '').toUpperCase()}
-                  </Label>
+                  {!a.stale && <Label color={t.textSecondary} size={11} lineHeight={14} truncate>{formatBytes(a.size)}</Label>}
                   {a.stale && <Label color={t.red} size={11} weight={500} lineHeight={14}>Upload expired</Label>}
                 </div>
                 {a.stale && onReattach && <Button variant="ghost" size="sm" testId={`reattach-${a.label}`} onClick={() => onReattach(a)}>Re-attach</Button>}
@@ -3953,13 +4046,20 @@ export function Attachments({ items, collapsed, noticeIds, uploading, moving, on
         </Presence>
       ))}
       {uploading > 0 && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 4, paddingRight: 4, height: 24 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, height: 40, borderWidth: 1, borderColor: t.borderLight, borderRadius: 12 }}>
           <Working mark="upload" size={12} label="Uploading" />
         </div>
       )}
       {open && expanded && <ImageViewer key={open.id} testId="attachment-lightbox" src={open.path} label={open.name} from={expanded.from} source={() => tileSource(open.id)} onClose={() => { setExpanded(null); onPreviewClose?.() }} />}
     </div>}
-      {textPreview?.media_type.startsWith('image/') ? <ImageViewer testId="attachment-lightbox" src={textPreview.path} label={textPreview.name} from={null} source={() => tileSource(textPreview.id)} onClose={() => { setPreviewId(null); onPreviewClose?.() }} /> : textPreview && <AttachmentTextPreview key={textPreview.id} assetId={textPreview.asset ?? textPreview.id} name={textPreview.name} size={textPreview.size} machineId={textPreview.machine || undefined} onClose={() => { setPreviewId(null); onPreviewClose?.() }} />}
+      {textPreview?.media_type.startsWith('image/') ? (
+        <ImageViewer testId="attachment-lightbox" src={textPreview.path} label={textPreview.name} from={null} source={() => tileSource(textPreview.id)} onClose={closePreview} />
+      ) : textPreview && (
+        <AttachmentTextPreview key={textPreview.id} assetId={textPreview.asset ?? textPreview.id}
+          name={attachmentView(textPreview).title} size={textPreview.size} machineId={textPreview.machine || undefined}
+          paste={editable ? textPreview.path : undefined}
+          onSave={editable ? text => editable(textPreview, text) : undefined} onClose={closePreview} />
+      )}
     </>
   )
 }
