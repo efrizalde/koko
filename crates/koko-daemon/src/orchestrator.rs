@@ -5869,6 +5869,9 @@ impl Orchestrator {
                 }
                 // The whole chain: "start claude: program not found", not just the outermost context.
                 let (text, problem) = (crate::problem::detail(&error), crate::problem::turn_problem(thread.provider.kind, &error));
+                // A limit that stops the session starting pauses new
+                // delegate launches like any other limit signal (#918).
+                self.note_limit_signal(&thread, &text, problem.as_ref());
                 self.emit(
                     thread.id,
                     Some(turn_id),
@@ -6238,6 +6241,9 @@ impl Orchestrator {
             if model_catalog::is_catalog_failure(thread.provider.kind, &text, problem.as_ref()) {
                 self.retire_catalog_broken(thread.id, &live).await;
             }
+            // A limit that stops delivery pauses new delegate launches
+            // like any other limit signal (#918).
+            self.note_limit_signal(&thread, &text, problem.as_ref());
             self.emit(thread.id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem, usage: None, cost_usd: None })?;
             let thread_id = thread.id;
             let mut t = thread;
@@ -9874,6 +9880,11 @@ impl Orchestrator {
             });
         }
         let problem = Some(problem);
+        // A limit in the exit words pauses new delegate launches like
+        // any other limit signal (#918).
+        if let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) {
+            self.note_limit_signal(&thread, &text, problem.as_ref());
+        }
         // Figures an earlier attempt of this turn reported settle here,
         // on the row and on the failure alike.
         let (usage, cost_usd) = self.record_failed_accounting(thread_id, turn_id, carried, None);
@@ -11146,6 +11157,11 @@ impl Orchestrator {
                     // The headline says what happened; the harness's own words
                     // (a stderr tail) and the exit code are only its details.
                     let problem = self.exited_problem(thread_id, Some(&exit_detail(code, &error)), false);
+                    // A limit in the exit words pauses new delegate
+                    // launches like any other limit signal (#918).
+                    if let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) {
+                        self.note_limit_signal(&thread, &error, Some(&problem));
+                    }
                     self.emit(
                         thread_id,
                         turn_id,

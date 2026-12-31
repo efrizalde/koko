@@ -6186,6 +6186,16 @@ mod orchestration_tests {
                 suggestions: vec![],
                 created_at: Utc::now(),
                 questions: Vec::new(),
+        let (late_page, replacement_page) = (Uuid::now_v7(), Uuid::now_v7());
+        let page = |id, url: &str| EventPayload::BrowserOpenRequested {
+            request: BrowserOpenRequest {
+                id,
+                url: url.into(),
+                host: "example.com".into(),
+                machine_id: None,
+                machine_name: None,
+                opener: None,
+                callback: None,
             },
         };
         let (late_visual, replacement_visual) = (Uuid::now_v7(), Uuid::now_v7());
@@ -6231,6 +6241,11 @@ mod orchestration_tests {
                 (Some(t3), started("two, edited")),
                 (Some(t3), delta(m2, "replacement")),
                 (Some(t3), approval(replacement_approval, t3)),
+                (Some(t2), page(late_page, "https://example.com/late")),
+                (None, delta(m2, " unscoped")),
+                (Some(t3), started("two, edited")),
+                (Some(t3), delta(m2, "replacement")),
+                (Some(t3), page(replacement_page, "https://example.com/replacement")),
                 (Some(t2), visual(late_visual, "late")),
                 (Some(t3), visual(replacement_visual, "replacement")),
                 (
@@ -6269,6 +6284,14 @@ mod orchestration_tests {
             })
             .collect();
         assert_eq!(approvals, [(t3, replacement_approval)], "a late approval request for the removed turn does not return");
+        let pages: Vec<(TurnId, Uuid)> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                TranscriptEntry::BrowserOpen { turn_id, request, .. } => Some((*turn_id, request.id)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pages, [(t3, replacement_page)], "a late page request for the removed turn does not return");
         let visuals: Vec<(TurnId, Uuid)> = entries
             .iter()
             .filter_map(|entry| match entry {
