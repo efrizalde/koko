@@ -6187,6 +6187,7 @@ mod orchestration_tests {
                 created_at: Utc::now(),
                 questions: Vec::new(),
             },
+        };
         let (late_visual, replacement_visual) = (Uuid::now_v7(), Uuid::now_v7());
         let visual = |id, title: &str| EventPayload::HtmlPublished {
             visual: HtmlVisual { id, title: title.into(), height: 300, heights: Vec::new(), ask: None },
