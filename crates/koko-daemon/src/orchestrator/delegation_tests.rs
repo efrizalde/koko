@@ -2310,7 +2310,8 @@ async fn a_full_all_models_window_holds_every_model_on_the_account() {
     );
     let held = t.delegate(json!({"task": "held opus job", "model": "claude-opus-5-5"})).await;
     assert!(held.get("waiting_until").is_some(), "the delegate waits for the reset: {held}");
-    for agent in t.spawned.lock().unwrap().clone() {
+    let spawned = t.spawned.lock().unwrap().clone();
+    for agent in spawned {
         assert!(!agent.transcript().await.contains("held opus job"), "the held brief was sent early");
     }
     let cancelled = t.tool("koko_agent_cancel", json!({"task_id": held["task_id"]})).await.unwrap();
@@ -2337,7 +2338,8 @@ async fn a_full_model_window_holds_only_that_model_family() {
     // The covered family waits, named by its canonical id or its alias.
     let held = t.delegate(json!({"task": "held opus job", "model": "opus"})).await;
     assert!(held.get("waiting_until").is_some(), "the opus delegate waits for the reset: {held}");
-    for agent in t.spawned.lock().unwrap().clone() {
+    let spawned = t.spawned.lock().unwrap().clone();
+    for agent in spawned {
         assert!(!agent.transcript().await.contains("held opus job"), "the held brief was sent early");
     }
     let cancelled = t.tool("koko_agent_cancel", json!({"task_id": held["task_id"]})).await.unwrap();

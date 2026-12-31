@@ -124,18 +124,14 @@ fn launch_pause_model_matches(paused: Option<&str>, model: Option<&str>) -> bool
     match (paused, model) {
         (Some(LAUNCH_PAUSE_ALL_MODELS), _) => true,
         (None, None) => true,
-        (Some(paused), Some(model)) => {
-            paused.eq_ignore_ascii_case(model) || family_in(paused, model) || family_in(model, paused)
-        }
+        (Some(paused), Some(model)) => paused.eq_ignore_ascii_case(model) || family_in(paused, model) || family_in(model, paused),
         _ => false,
     }
 }
 
 impl LaunchPauseKey {
     fn matches(&self, provider: &ProviderInstance, model: Option<&str>) -> bool {
-        self.kind == provider.kind
-            && self.instance == provider.instance
-            && launch_pause_model_matches(self.model.as_deref(), model)
+        self.kind == provider.kind && self.instance == provider.instance && launch_pause_model_matches(self.model.as_deref(), model)
     }
 }
 
@@ -758,11 +754,7 @@ impl Orchestrator {
     pub(super) fn note_usage_limit(&self, thread: &Thread, limits: &[UsageLimit]) {
         let now = Utc::now();
         for limit in limits.iter().filter(|limit| limit.used_percent >= 100.0) {
-            let Some(until) = limit
-                .resets_at
-                .and_then(|reset| DateTime::from_timestamp(reset, 0))
-                .filter(|at| *at > now)
-            else {
+            let Some(until) = limit.resets_at.and_then(|reset| DateTime::from_timestamp(reset, 0)).filter(|at| *at > now) else {
                 continue;
             };
             // A minute past the reset, so the provider has counted it.
@@ -825,13 +817,7 @@ impl Orchestrator {
     /// Whether any pause entry still matches this account and model,
     /// including one that has lifted and only staggers launches now.
     fn has_launch_pause(&self, provider: &ProviderInstance, model: Option<&str>) -> bool {
-        self.inner
-            .delegation
-            .launch_pauses
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .keys()
-            .any(|key| key.matches(provider, model))
+        self.inner.delegation.launch_pauses.lock().unwrap_or_else(|error| error.into_inner()).keys().any(|key| key.matches(provider, model))
     }
 
     /// Claim this delegate's launch time: `None` to start now, or the time
@@ -1709,9 +1695,8 @@ impl Orchestrator {
         } else if info.status == DelegationStatus::Running {
             // A delegate held by a limit pause has not started yet; say so
             // instead of claiming it is working (#918).
-            let waiting_until = (thread.status == ThreadStatus::Idle)
-                .then(|| self.launch_pause_until(&thread.provider, thread.model.as_deref()))
-                .flatten();
+            let waiting_until =
+                (thread.status == ThreadStatus::Idle).then(|| self.launch_pause_until(&thread.provider, thread.model.as_deref())).flatten();
             if let Some(until) = waiting_until {
                 object.insert("waiting_until".into(), json!(until.to_rfc3339()));
                 object.insert(
