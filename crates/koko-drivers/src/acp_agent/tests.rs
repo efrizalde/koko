@@ -50,6 +50,11 @@ fn permissions_are_answered_by_mode_and_reads_never_wait() {
     for fields in [&edit, &edit_outside, &shell, &fetch] {
         assert_eq!(answer(PermissionMode::FullAccess, fields, cwd).as_deref(), Some("once"));
     }
+    // A read naming a secret path waits, in every mode.
+    let secret = at(ToolKind::Read, cwd.join(".env"));
+    for mode in [PermissionMode::Supervised, PermissionMode::AcceptEdits, PermissionMode::Auto] {
+        assert_eq!(answer(mode, &secret, cwd), None, "a secret read waits in {mode:?}");
+    }
     // An agent that only offers "always" is asked: its allow-always may save a grant that outlives the thread.
     let always_only: Vec<PermissionOption> = options().into_iter().filter(|o| o.kind != PermissionOptionKind::AllowOnce).collect();
     assert!(policy::auto_response(PermissionMode::Supervised, &shell, cwd, &always_only).is_none());
