@@ -922,13 +922,6 @@ impl Orchestrator {
             !(key.matches(provider, model) && pause.until <= now - chrono::TimeDelta::seconds(LAUNCH_RAMP_KEEP_SECONDS))
         });
         slot.filter(|slot| *slot > now)
-        // Floor the slot at now: a pause that lifted a while ago with no
-        // claims since would otherwise hand out slots in the past, and a
-        // burst of new delegates would all launch at once instead of
-        // staggering through the ramp window.
-        let slot = pause.next_slot.unwrap_or(pause.until).max(pause.until).max(now);
-        pause.next_slot = Some(slot + chrono::TimeDelta::seconds(LAUNCH_RAMP_GAP_SECONDS));
-        (slot > now).then_some(slot)
     }
 
     /// The account and model a delegate will actually run on. An unpinned
