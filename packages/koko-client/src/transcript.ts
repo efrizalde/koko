@@ -504,21 +504,11 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
   // matched and is left as is.
   let removed: ReadonlySet<TurnId> | undefined
   if (
-    (isAssistantEvent(ev) || ev.kind === "async_questions_requested" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered") &&
-  // those images, and those completions (the cursor still advances): a
-  // rolled-back reply must not reappear, and a late completion must not
-  // empty a replacement reply that reused its message id. Output with
-  // no turn attribution once a replacement turn has started cannot be
-  // matched and is left as is.
-  let removed: ReadonlySet<TurnId> | undefined
-  if (
-    (isAssistantEvent(ev) || ev.kind === "image_received" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered") &&
+    (isAssistantEvent(ev) || ev.kind === "async_questions_requested" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered" || ev.kind === "image_received") &&
     (!("origin" in ev) || !ev.origin || ev.origin.kind === "root")
   ) {
     removed = removedByHistory.get(blocks) ?? removedTurnIdSet(blocks)
-    // An async question with no turn belongs to the latest turn, as the
-    // store projection reads it.
-    const owner = ev.kind === "async_questions_requested" ? (ev.turn_id ?? latestTurnId(blocks)) : turnId
+    const owner = ev.kind === "browser_open_requested" ? (ev.turn_id ?? latestTurnId(blocks)) : turnId
     if (removed.has(owner)) return { ...state, lastSeq: ev.seq }
   }
   // Output after a settled response (a late background report, scoped or
