@@ -6186,6 +6186,8 @@ mod orchestration_tests {
                 suggestions: vec![],
                 created_at: Utc::now(),
                 questions: Vec::new(),
+            },
+        };
         let (late_page, replacement_page) = (Uuid::now_v7(), Uuid::now_v7());
         let page = |id, url: &str| EventPayload::BrowserOpenRequested {
             request: BrowserOpenRequest {
