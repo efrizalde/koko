@@ -540,6 +540,8 @@ expression: scopes
   - "orchestration:read"
 - - github.actions.log
   - "orchestration:read"
+- - github.actions.artifacts
+  - "orchestration:read"
 - - github.actions.workflows
   - "orchestration:read"
 - - github.actions.workflow

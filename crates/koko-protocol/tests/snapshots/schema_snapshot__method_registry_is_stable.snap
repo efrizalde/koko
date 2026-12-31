@@ -271,6 +271,7 @@ expression: names
 - github.actions.runs
 - github.actions.run
 - github.actions.log
+- github.actions.artifacts
 - github.actions.workflows
 - github.actions.workflow
 - github.actions.action

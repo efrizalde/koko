@@ -6141,6 +6141,11 @@ export interface ActionsLogResult {
   error_lines?: number[]
   clipped?: boolean
 }
+/** `artifact_id` 0 lists the commit's report artifacts; otherwise that artifact's Markdown and HTML reports are read as text. HTML is source only. */
+export interface ActionsArtifactsParams { project_id: ProjectId; repo?: string; head_sha: string; artifact_id?: number }
+export interface ReportArtifact { id: number; name: string; size_bytes: number; run_id: number; expired?: boolean }
+export interface ReportFile { path: string; kind: 'markdown' | 'html'; size_bytes: number; content?: string; too_large?: boolean }
+export interface ActionsArtifactsResult { artifacts: ReportArtifact[]; files?: ReportFile[] }
 export interface Workflow { id: number; name: string; path: string; state: string }
 export interface ActionsWorkflowsParams { project_id: ProjectId; repo?: string }
 export interface ActionsWorkflowsResult { workflows: Workflow[]; default_branch?: string }
@@ -8806,6 +8811,7 @@ export interface Methods {
   "github.actions.runs": [ActionsRunsParams, ActionsRunsResult];
   "github.actions.run": [ActionsRunParams, ActionsRunResult];
   "github.actions.log": [ActionsLogParams, ActionsLogResult];
+  "github.actions.artifacts": [ActionsArtifactsParams, ActionsArtifactsResult];
   "github.actions.workflows": [ActionsWorkflowsParams, ActionsWorkflowsResult];
   "github.actions.workflow": [ActionsWorkflowParams, ActionsWorkflowResult];
   "github.actions.action": [ActionsActionParams, ActionsActionResult];

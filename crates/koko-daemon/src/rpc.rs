@@ -3093,6 +3093,7 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         ActionsRuns::NAME
         | ActionsRun::NAME
         | ActionsLog::NAME
+        | ActionsArtifacts::NAME
         | ActionsWorkflows::NAME
         | ActionsWorkflow::NAME
         | ActionsAction::NAME
@@ -3550,6 +3551,15 @@ pub(crate) async fn actions_call(state: &AppState, gh: &str, method: &str, param
             }
             let cache = state.paths.root.join("cache").join("actions-logs");
             ok(actions::log(gh, &dir, &cache, &p).await.map_err(gh_bad)?)
+        }
+        ActionsArtifacts::NAME => {
+            let p: ActionsArtifactsParams = parse(params)?;
+            let dir = dir(state, p.project_id, p.repo.as_deref())?;
+            // Reports are read from GitHub Actions artifacts; other forges show no section yet.
+            if crate::bitbucket::repo(&dir).await.is_some() || crate::gitlab::is_remote(&dir).await {
+                return ok(ActionsArtifactsResult { artifacts: Vec::new(), files: Vec::new() });
+            }
+            ok(actions::artifacts(gh, &dir, &p).await.map_err(gh_bad)?)
         }
         ActionsWorkflows::NAME => {
             let p: ActionsWorkflowsParams = parse(params)?;
