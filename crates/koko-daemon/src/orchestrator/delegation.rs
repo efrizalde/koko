@@ -815,6 +815,19 @@ impl Orchestrator {
         (slot > now).then_some(slot)
     }
 
+    /// The account and model a delegate will actually run on. An unpinned
+    /// child follows the default or project account, which can differ from
+    /// the account stored on its row (its parent's), so the launch pause
+    /// keys on this, never the row alone: a limit on the account it will
+    /// use holds it, and a limit on its parent's account does not. A target
+    /// that cannot resolve falls back to the row.
+    fn delegate_launch_target(&self, thread: &Thread) -> (ProviderInstance, Option<String>) {
+        match self.thread_target(thread.id) {
+            Ok(state) => (state.target.provider, state.target.model),
+            Err(_) => (thread.provider.clone(), thread.model.clone()),
+        }
+    }
+
     /// Pause delegate launches for a key until `until` (tests only).
     #[cfg(test)]
     pub(crate) fn pause_delegate_launches_for_test(&self, provider: &ProviderInstance, model: Option<&str>, until: DateTime<Utc>) {
@@ -842,18 +855,19 @@ impl Orchestrator {
                     // while this delegate waited; claim a fresh slot then.
                     // The ramp slots of other delegates do not move this one:
                     // it already claimed its place in line.
+                    let (provider, model) = this.delegate_launch_target(&child);
                     let pushed = this
                         .inner
                         .delegation
                         .launch_pauses
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
-                        .get(&LaunchPauseKey::new(&child.provider, child.model.as_deref()))
+                        .get(&LaunchPauseKey::new(&provider, model.as_deref()))
                         .map(|pause| pause.until)
                         .filter(|until| *until > now);
                     match pushed {
                         Some(until) => {
-                            launch_at = this.claim_delegate_launch(&child.provider, child.model.as_deref()).unwrap_or(until);
+                            launch_at = this.claim_delegate_launch(&provider, model.as_deref()).unwrap_or(until);
                             continue;
                         }
                         None => break,
@@ -865,13 +879,14 @@ impl Orchestrator {
                 tokio::pin!(changed);
                 let _ = tokio::time::timeout(wait, &mut changed).await;
                 if this.inner.store.thread_get(child_id).ok().flatten().is_some_and(|child| {
+                    let (provider, model) = this.delegate_launch_target(&child);
                     !this
                         .inner
                         .delegation
                         .launch_pauses
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
-                        .contains_key(&LaunchPauseKey::new(&child.provider, child.model.as_deref()))
+                        .contains_key(&LaunchPauseKey::new(&provider, model.as_deref()))
                 }) {
                     launch_at = Utc::now();
                 }
@@ -1569,8 +1584,9 @@ impl Orchestrator {
         // A provider limit pause holds this launch, not its identity: the
         // child exists, says why it waits in its own thread, and stays
         // cancellable until the pause lifts (#918).
-        if let Some(launch_at) = self.claim_delegate_launch(&thread.provider, thread.model.as_deref()) {
-            let model = thread.model.as_deref().map(|model| format!(" on {model}")).unwrap_or_default();
+        let (launch_provider, launch_model) = self.delegate_launch_target(&thread);
+        if let Some(launch_at) = self.claim_delegate_launch(&launch_provider, launch_model.as_deref()) {
+            let model = launch_model.as_deref().map(|model| format!(" on {model}")).unwrap_or_default();
             let _ = self.emit(
                 child_id,
                 None,
@@ -1578,7 +1594,7 @@ impl Orchestrator {
                     level: NoticeLevel::Warning,
                     text: format!(
                         "Waiting to start: {} reported a rate or usage limit{model}. This agent starts at {} UTC. Cancel it to stop waiting.",
-                        thread.provider.kind,
+                        launch_provider.kind,
                         launch_at.format("%Y-%m-%d %H:%M")
                     ),
                     data: None,
@@ -1675,12 +1691,13 @@ impl Orchestrator {
             // instead of claiming it is working (#918).
             let waiting_until = (thread.status == ThreadStatus::Idle)
                 .then(|| {
+                    let (provider, model) = self.delegate_launch_target(&thread);
                     self.inner
                         .delegation
                         .launch_pauses
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
-                        .get(&LaunchPauseKey::new(&thread.provider, thread.model.as_deref()))
+                        .get(&LaunchPauseKey::new(&provider, model.as_deref()))
                         .map(|pause| pause.until)
                         .filter(|until| *until > Utc::now())
                 })

@@ -2369,6 +2369,43 @@ async fn a_limit_pause_holds_delegate_launches_but_not_other_providers() {
 }
 
 #[tokio::test]
+async fn a_limit_pause_keys_on_the_account_the_delegate_will_run_on() {
+    let t = Delegating::new().await;
+    add_named_account(&t, ProviderKind::ClaudeCode, "work", "Work");
+    // Unpinned children follow the default account, here Work, while their
+    // rows store the parent's account. The pause must follow the account
+    // the child will run on, not the row (#918).
+    let mut settings = t.fixture.orchestrator.inner.settings.get();
+    settings.providers.entry(ProviderKind::ClaudeCode).or_default().default_account = Some("work".into());
+    t.fixture.orchestrator.inner.settings.set(settings).unwrap();
+    let work = ProviderInstance { kind: ProviderKind::ClaudeCode, instance: "work".into() };
+
+    // A limit on the parent's account does not hold a child running on Work.
+    t.fixture.orchestrator.pause_delegate_launches_for_test(
+        &t.parent.provider,
+        t.parent.model.as_deref(),
+        chrono::Utc::now() + chrono::TimeDelta::seconds(60),
+    );
+    let free = t.delegate(json!({"task": "runs on work"})).await;
+    assert!(free.get("waiting_until").is_none(), "held by the wrong account: {free}");
+    t.agent("runs on work").await;
+
+    // A limit on Work holds the next unpinned child until it lifts.
+    t.fixture.orchestrator.pause_delegate_launches_for_test(
+        &work,
+        t.parent.model.as_deref(),
+        chrono::Utc::now() + chrono::TimeDelta::milliseconds(1_200),
+    );
+    let held = t.delegate(json!({"task": "waits for work"})).await;
+    assert!(held.get("waiting_until").is_some(), "not held by its own account: {held}");
+    let spawned = t.spawned.lock().unwrap().clone();
+    for agent in spawned {
+        assert!(!agent.transcript().await.contains("waits for work"), "the held brief was sent early");
+    }
+    t.agent("waits for work").await;
+}
+
+#[tokio::test]
 async fn a_waiting_delegate_can_be_cancelled_before_it_starts() {
     let t = Delegating::new().await;
     t.fixture.orchestrator.pause_delegate_launches_for_test(
