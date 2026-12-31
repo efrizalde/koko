@@ -2178,15 +2178,20 @@ fn roots_answer_only_the_one_calling_thread_and_sampling_is_refused() {
     assert!(refused["error"]["message"].as_str().unwrap().contains("no call is running"), "{refused}");
 
     // Two calls in flight on the shared process: no answer may name either folder.
-    let one = ask_back.calling("/work/one");
-    let two = ask_back.calling("/work/two");
+    let (one_path, two_path, one_uri) = if cfg!(windows) {
+        (r"C:\work\one", r"C:\work\two", "file:///C:/work/one")
+    } else {
+        ("/work/one", "/work/two", "file:///work/one")
+    };
+    let one = ask_back.calling(one_path);
+    let two = ask_back.calling(two_path);
     let refused = ask_back.answer(&roots);
     assert!(refused["error"]["message"].as_str().unwrap().contains("one call is running"), "{refused}");
     assert!(!refused.to_string().contains("/work/"), "a refusal names no folder: {refused}");
     drop(two);
 
     let answered = ask_back.answer(&roots);
-    assert_eq!(answered["result"]["roots"], json!([{ "uri": "file:///work/one", "name": "one" }]), "{answered}");
+    assert_eq!(answered["result"]["roots"], json!([{ "uri": one_uri, "name": "one" }]), "{answered}");
 
     // Sampling is refused even mid-call; elicitation is not offered yet.
     for (method, needle) in [("sampling/createMessage", "does not offer sampling"), ("elicitation/create", "does not offer elicitation")] {
@@ -2268,13 +2273,15 @@ async fn a_stdio_server_asking_back_gets_the_calling_threads_folder_only() {
     gateway.save_server(params, None).await.unwrap();
 
     let mut thread = thread(Uuid::now_v7());
-    thread.cwd = "/tmp/my proj".into();
+    let (folder, uri) =
+        if cfg!(windows) { (r"C:\tmp\my proj", "file:///C:/tmp/my%20proj") } else { ("/tmp/my proj", "file:///tmp/my%20proj") };
+    thread.cwd = folder.into();
     let session = Uuid::now_v7().to_string();
     let replied = gateway.call(&thread, &session, "c1", "asker__ask", json!({})).await.unwrap();
     let text = replied[crate::computer::CONTENT_KEY][0]["text"].as_str().unwrap();
     let replies: Value = serde_json::from_str(text).unwrap();
     assert_eq!(replies["caps"], json!({ "roots": { "listChanged": false } }), "only roots are offered: {replies}");
-    assert_eq!(replies["roots"]["result"]["roots"], json!([{ "uri": "file:///tmp/my%20proj", "name": "my proj" }]), "{replies}");
+    assert_eq!(replies["roots"]["result"]["roots"], json!([{ "uri": uri, "name": "my proj" }]), "{replies}");
     assert!(replies["sampling"]["error"]["message"].as_str().unwrap().contains("does not offer sampling"), "{replies}");
     assert!(replies["elicitation"]["error"]["message"].as_str().unwrap().contains("does not offer elicitation"), "{replies}");
     gateway.shutdown().await;
@@ -2284,7 +2291,8 @@ async fn a_stdio_server_asking_back_gets_the_calling_threads_folder_only() {
 async fn an_http_server_asking_back_in_its_stream_gets_the_calling_threads_folder() {
     let fake = fake_http("sse-ask-back").await;
     let connection = open_fake_http(&fake.url).await;
-    let result = connection.call_tool("echo", json!({}), "/work/proj").await.unwrap();
+    let (folder, uri) = if cfg!(windows) { (r"C:\work\proj", "file:///C:/work/proj") } else { ("/work/proj", "file:///work/proj") };
+    let result = connection.call_tool("echo", json!({}), folder).await.unwrap();
     assert_eq!(result["content"][0]["text"], "done");
 
     let requests = fake.requests.lock().unwrap();
@@ -2292,7 +2300,7 @@ async fn an_http_server_asking_back_in_its_stream_gets_the_calling_threads_folde
     let initialize = bodies.iter().find(|body| body["method"] == "initialize").unwrap();
     assert_eq!(initialize["params"]["capabilities"], json!({ "roots": { "listChanged": false } }), "{initialize}");
     let roots_reply = bodies.iter().find(|body| body["id"] == "srv-roots").expect("the roots reply was posted back");
-    assert_eq!(roots_reply["result"]["roots"], json!([{ "uri": "file:///work/proj", "name": "proj" }]), "{roots_reply}");
+    assert_eq!(roots_reply["result"]["roots"], json!([{ "uri": uri, "name": "proj" }]), "{roots_reply}");
     let sampling_reply = bodies.iter().find(|body| body["id"] == "srv-sampling").expect("the sampling refusal was posted back");
     assert!(sampling_reply["error"]["message"].as_str().unwrap().contains("does not offer sampling"), "{sampling_reply}");
     // The replies ride the same session as the call.
