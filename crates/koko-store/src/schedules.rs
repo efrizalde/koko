@@ -1583,7 +1583,8 @@ mod tests {
             repo: None,
         };
         store.schedule_insert(&schedule).unwrap();
-        let damaged = Schedule { id: Uuid::now_v7(), name: "Damaged".into(), created_at: base + chrono::Duration::minutes(1), ..schedule.clone() };
+        let damaged =
+            Schedule { id: Uuid::now_v7(), name: "Damaged".into(), created_at: base + chrono::Duration::minutes(1), ..schedule.clone() };
         store.schedule_insert(&damaged).unwrap();
         let run = ScheduleRun {
             id: Uuid::now_v7(),
