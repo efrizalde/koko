@@ -5980,6 +5980,11 @@ export interface PrPageParams { project_id: ProjectId; number: number; kind: PrP
 /** `sha` is the file's blob at the head: it changes when the file does. */
 export interface PrFile { path: string; old_path: string | null; status: string; additions: number; deletions: number; patch: string; patch_truncated: boolean; sha?: string; generated?: boolean }
 export interface PrReviewEntry { id: number; author: string; body: string; state: string; path: string | null; line: number | null; side: string | null; url: string; updated_at: string; avatar_url?: string; author_is_bot?: boolean }
+export interface PrGuideStep { title: string; body: string; path?: string; start_line?: number; end_line?: number; look_closely?: boolean; mechanical?: boolean }
+export interface PrReviewGuide { head_sha: string; summary: string; steps: PrGuideStep[]; written_at: string }
+export interface PrGuideGetParams { project_id: ProjectId; number: number; repo?: string; current_head_sha?: string }
+export interface PrGuideSetParams { project_id: ProjectId; number: number; repo?: string; head_sha: string; summary: string; steps: PrGuideStep[] }
+export interface PrGuideResult { guide: PrReviewGuide | null; stale: boolean }
 export interface PrPageResult {
   checks?: PrCheck[]
   files: PrFile[]
@@ -6141,6 +6146,11 @@ export interface ActionsLogResult {
   error_lines?: number[]
   clipped?: boolean
 }
+/** `artifact_id` 0 lists the commit's report artifacts; otherwise that artifact's Markdown and HTML reports are read as text. HTML is source only. */
+export interface ActionsArtifactsParams { project_id: ProjectId; repo?: string; head_sha: string; artifact_id?: number }
+export interface ReportArtifact { id: number; name: string; size_bytes: number; run_id: number; expired?: boolean }
+export interface ReportFile { path: string; kind: 'markdown' | 'html'; size_bytes: number; content?: string; too_large?: boolean }
+export interface ActionsArtifactsResult { artifacts: ReportArtifact[]; files?: ReportFile[] }
 export interface Workflow { id: number; name: string; path: string; state: string }
 export interface ActionsWorkflowsParams { project_id: ProjectId; repo?: string }
 export interface ActionsWorkflowsResult { workflows: Workflow[]; default_branch?: string }
@@ -6382,6 +6392,20 @@ export interface ThreadPdfResult {
   ticket?: string;
 }
 
+export interface ArchiveEntry {
+  name: string;
+  size: number;
+  compressed_size: number;
+  directory: boolean;
+  encrypted?: boolean;
+}
+
+export interface ArchiveListing {
+  entries: ArchiveEntry[];
+  total_entries: number;
+  truncated?: boolean;
+}
+
 export interface FilesReadResult {
   content: string;
   /** The legacy encoding `content` was decoded from, when it was not UTF-8. */
@@ -6395,6 +6419,8 @@ export interface FilesReadResult {
   unchanged?: boolean;
   /** A file outside the workspace the user allowed Koko to open: nothing writes to it. */
   read_only?: boolean;
+  /** For a binary file that is a ZIP container, its bounded entry listing. */
+  archive?: ArchiveListing;
 }
 
 export type SkillScope =
@@ -8802,10 +8828,13 @@ export interface Methods {
   "github.issue.detail": [IssueDetailParams, IssueDetailResult];
   "github.issue.comment": [IssueCommentParams, IssueComment];
   "github.pr.page": [PrPageParams, PrPageResult];
+  "github.pr.guide.get": [PrGuideGetParams, PrGuideResult];
+  "github.pr.guide.set": [PrGuideSetParams, PrGuideResult];
   "github.pr.action": [PrActionParams, Empty];
   "github.actions.runs": [ActionsRunsParams, ActionsRunsResult];
   "github.actions.run": [ActionsRunParams, ActionsRunResult];
   "github.actions.log": [ActionsLogParams, ActionsLogResult];
+  "github.actions.artifacts": [ActionsArtifactsParams, ActionsArtifactsResult];
   "github.actions.workflows": [ActionsWorkflowsParams, ActionsWorkflowsResult];
   "github.actions.workflow": [ActionsWorkflowParams, ActionsWorkflowResult];
   "github.actions.action": [ActionsActionParams, ActionsActionResult];

@@ -26,6 +26,7 @@ import { settingsContentState, SettingsTabSkeleton } from './skeletons.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { AGENT_PAGES, agentPageFor, type AgentPage } from './agentPages.ts'
 import { APPEARANCE_PAGES, appearancePageFor, type AppearancePage } from './appearancePages.ts'
+import { PROJECT_PAGES, projectPageFor, type ProjectPage } from './projectPages.ts'
 import { aimAt, pendingSection, SettingsList, type SettingsSectionId } from './anchor.ts'
 import { searchSettings, type SettingsSearchResult, type SettingsTabId } from './sections.ts'
 import { settingsSpoken } from './settingsSpoken.ts'
@@ -63,7 +64,7 @@ export const TABS = [
   ['tools', 'Tools', 'MCP servers set up once on this machine and offered to the threads you choose.', S.mcp, 'mcp gateway servers connectors', 'settingsTools'],
   ['skills', 'Skills', 'Your skills on every machine, in the folders each agent reads. Copy one where it’s missing; nothing copies by itself.', S.skills, '', 'settingsSkills'],
   ['plugins', 'Plugins', 'Your agents’ plugins and marketplaces across machines. Review what they bring, then choose where to install them.', S.plugin, '', 'settingsPlugins'],
-  ['projects', 'Projects', 'What happens when a project’s threads settle, and the space its worktrees take.', N.folder, '', 'settingsProjects'],
+  ['projects', 'Projects', 'Manage projects, repositories, extra folders, worktrees, and global defaults.', N.folder, 'repositories folders group worktrees defaults', 'settingsProjects'],
   ['computer', 'Computer use', 'Let agents read and use apps on your computer.', S.computer, '', 'settingsComputer'],
   ['browser', 'Browser use', 'Let agents open and use web pages.', N.agentBrowser, '', 'settingsBrowser'],
   ['machines', 'Machines', 'Your network: the machines you code on, and which ones can run agents for you.', N.server, '', 'settingsMachines'],
@@ -99,6 +100,7 @@ export function SettingsScreen() {
   const [tab, setTab] = useState<Tab>(lastTab)
   const [agentPage, setAgentPage] = useState(() => agentPageFor(pendingSection()))
   const [appearancePage, setAppearancePage] = useState(() => appearancePageFor(pendingSection()))
+  const [projectPage, setProjectPage] = useState(() => projectPageFor(pendingSection()))
   const [query, setQuery] = useState('')
   // Keep pointer navigation batched with its local keyboard/search state.
   // External rail/menu entries notify this mounted screen, or seed lastTab.
@@ -108,6 +110,7 @@ export function SettingsScreen() {
       setTab(lastTab)
       setAgentPage(agentPageFor(targetSection))
       setAppearancePage(appearancePageFor(targetSection))
+      setProjectPage(projectPageFor(targetSection))
       setQuery('')
       setPointerSwitch(false)
     }
@@ -193,7 +196,7 @@ export function SettingsScreen() {
     if ('group' in row) offset += (offset ? 12 : 0) + 33
     else { if (row.item[0] === tab) pillTop = offset; offset += 30 }
   }
-  const content = tab === 'general' ? <General /> : tab === 'appearance' ? <Appearance page={appearancePage} /> : tab === 'agents' ? <Agents page={agentPage} /> : tab === 'about' ? <About /> : tab === 'notifications' ? <Notifications /> : tab === 'keyboard' ? <Keyboard /> : tab === 'memory' ? <Memory /> : tab === 'background' ? <Background /> : tab === 'storage' ? <Storage /> : tab === 'projects' ? <Projects /> : tab === 'accounts' ? <Accounts /> : tab === 'machines' ? <Machines /> : tab === 'devices' ? <PairedDevices /> : tab === 'integrations' ? <Integrations /> : tab === 'tools' ? <Tools /> : tab === 'plugins' ? <Plugins /> : tab === 'skills' ? <Skills /> : tab === 'browser' ? <BrowserUse /> : <Computer />
+  const content = tab === 'general' ? <General /> : tab === 'appearance' ? <Appearance page={appearancePage} /> : tab === 'agents' ? <Agents page={agentPage} /> : tab === 'about' ? <About /> : tab === 'notifications' ? <Notifications /> : tab === 'keyboard' ? <Keyboard /> : tab === 'memory' ? <Memory /> : tab === 'background' ? <Background /> : tab === 'storage' ? <Storage /> : tab === 'projects' ? <Projects page={projectPage} /> : tab === 'accounts' ? <Accounts /> : tab === 'machines' ? <Machines /> : tab === 'devices' ? <PairedDevices /> : tab === 'integrations' ? <Integrations /> : tab === 'tools' ? <Tools /> : tab === 'plugins' ? <Plugins /> : tab === 'skills' ? <Skills /> : tab === 'browser' ? <BrowserUse /> : <Computer />
   const contentState = settingsContentState({ tab, hasSettings: !!settings, hasReadError: !!readError, connectionStatus })
   return <div testId="page-settings" onKeyDown={(e) => { if (e.key === 'tab' && settingsOverlayOwnsEscape()) e.preventDefault() /* Tab navigation is the window default; an open overlay keeps it */; if (e.key === 'escape' && !settingsOverlayOwnsEscape()) { if (query) setQuery(''); else close(true) } }} style={{ display: 'flex', flexGrow: 1, minHeight: 0 }}>
     <div testId="settings-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
@@ -227,9 +230,16 @@ export function SettingsScreen() {
             onChange={(value) => { aimAt(null); setAppearancePage(value as AppearancePage) }} />
         </div>
       </div>}
-      <SettingsList.Provider value={listNode}><SectionEnter.Provider value={sectionEnter}><virtual-list key={tab === 'agents' ? 'agents-' + agentPage : tab === 'appearance' ? 'appearance-' + appearancePage : tab} ref={listNode} testId="settings-content" style={{ flexGrow: 1, minHeight: 0 }}>
-        {tab !== 'agents' && tab !== 'appearance' && <div key="heading" paintTransform={pointerSwitch ? enterTransform('section') : undefined} style={{ display: 'flex', justifyContent: 'center', width: '100%', paddingTop: 26, paddingBottom: 34, paddingLeft: 40, paddingRight: 40 }}><div style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: 680, gap: 9, position: 'relative' }}><div style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:16}}><Label color={t.text} size={28} lineHeight={33.6} weight={600}>{current[1]}</Label>{tab === 'accounts' && <AccountsHeaderAction/>}</div>{current[2] && <Label color={t.textSecondary} size={14} lineHeight={22.4}>{current[2]}</Label>}</div></div>}
-        {contentState === 'loading' && <SettingsTabSkeleton tab={tab} agentPage={agentPage} />}
+      {tab === 'projects' && <div testId="projects-page-header" style={{ display: 'flex', justifyContent: 'center', flexShrink: 0, paddingLeft: 40, paddingRight: 40, paddingTop: 26, paddingBottom: 20 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: 680, gap: 16 }}>
+          <Label color={t.text} size={28} lineHeight={33.6} weight={600}>{current[1]}</Label>
+          <Segmented fill segmentPadX={4} testId="projects-page" aria-label="Project settings" options={PROJECT_PAGES} value={projectPage}
+            onChange={(value) => { aimAt(null); setProjectPage(value as ProjectPage) }} />
+        </div>
+      </div>}
+      <SettingsList.Provider value={listNode}><SectionEnter.Provider value={sectionEnter}><virtual-list key={tab === 'agents' ? 'agents-' + agentPage : tab === 'appearance' ? 'appearance-' + appearancePage : tab === 'projects' ? 'projects-' + projectPage : tab} ref={listNode} testId="settings-content" style={{ flexGrow: 1, minHeight: 0 }}>
+        {tab !== 'agents' && tab !== 'appearance' && tab !== 'projects' && <div key="heading" paintTransform={pointerSwitch ? enterTransform('section') : undefined} style={{ display: 'flex', justifyContent: 'center', width: '100%', paddingTop: 26, paddingBottom: 34, paddingLeft: 40, paddingRight: 40 }}><div style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: 680, gap: 9, position: 'relative' }}><div style={{display:'flex',alignItems:'flex-start',justifyContent:'space-between',gap:16}}><Label color={t.text} size={28} lineHeight={33.6} weight={600}>{current[1]}</Label>{tab === 'accounts' && <AccountsHeaderAction/>}</div>{current[2] && <Label color={t.textSecondary} size={14} lineHeight={22.4}>{current[2]}</Label>}</div></div>}
+        {contentState === 'loading' && <SettingsTabSkeleton tab={tab} agentPage={agentPage} projectPage={projectPage} />}
         {contentState === 'error' && readError && (
           <PageBlock key="settings-load-error">
             <div style={{ ...settingsCardStyle(t, g), padding: 18, marginBottom: 30 }}>

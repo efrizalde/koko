@@ -21,6 +21,12 @@ export function previewKind(path: string): PreviewKind | null {
 }
 
 const ARCHIVE_FILE = /\.(zip|tar|tgz|gz|bz2|xz|zst|7z|rar|jar|war|ear|epub|dmg|iso)$/i
+const ZIP_CONTAINER_FILE = /\.(zip|jar|war|ear)$/i
+
+/** ZIP containers Koko can list without unpacking (#48); other archives keep the plain note. */
+export function isZipContainer(path: string): boolean {
+  return ZIP_CONTAINER_FILE.test(path)
+}
 const OFFICE_FILE = /\.(doc|docx|docm|dotm|odt|xls|xlsx|xlsm|xlsb|xltm|ods|ppt|pptx|pptm|potm|ppsx|ppsm|odp)$/i
 
 /**
@@ -32,9 +38,9 @@ export function opensOutsideOnOpen(path: string): boolean {
   return !ARCHIVE_FILE.test(path) && !OFFICE_FILE.test(path)
 }
 
-function fileSizeLabel(size: number): string {
+export function fileSizeLabel(size: number): string {
   if (size < 1024) return `${size} B`
-  const units = ['KB', 'MB', 'GB']
+  const units = ['KB', 'MB', 'GB', 'TB', 'PB']
   let value = size / 1024
   let unit = units[0]!
   for (const next of units.slice(1)) {
@@ -51,7 +57,9 @@ function fileSizeLabel(size: number): string {
 export function binaryFileNote(path: string, size: number): { title: string; body: string } {
   const label = fileSizeLabel(size)
   if (ARCHIVE_FILE.test(path)) {
-    return { title: 'Archive file', body: `${label}. Koko does not preview archives yet, and nothing in this file has been unpacked.` }
+    return { title: 'Archive file', body: isZipContainer(path)
+      ? `${label}. Koko could not list this archive, and nothing in this file has been unpacked.`
+      : `${label}. Koko does not preview archives yet, and nothing in this file has been unpacked.` }
   }
   if (OFFICE_FILE.test(path)) {
     return { title: 'Office document', body: `${label}. Koko does not preview office documents yet, and no macros or scripts in this file have run.` }
@@ -59,6 +67,31 @@ export function binaryFileNote(path: string, size: number): { title: string; bod
   // Other binary files keep the copy they had before this hold: they still
   // open outside on their own, so the pane only points at the editor.
   return { title: 'Binary file', body: 'Open this file in your editor to view it.' }
+}
+
+/**
+ * A long archive entry name cut from the middle to `budget` characters, so the
+ * final segment and its extension stay readable instead of tail-truncating away.
+ * The tail keeps at least the last segment when it fits the tail share; a single
+ * segment longer than that keeps its ending, extension included.
+ */
+export function middleTruncateName(name: string, budget: number): string {
+  const chars = [...name]
+  if (chars.length <= budget || budget < 8) return name
+  // Keep the whole final segment when it fits beside a readable head; otherwise
+  // the tail takes the larger share so the ending and extension survive.
+  const trimmed = name.endsWith('/') ? name.slice(0, -1) : name
+  const finalSegment = trimmed.length - trimmed.lastIndexOf('/') - 1 + (name.endsWith('/') ? 1 : 0)
+  const tailBudget = finalSegment > 0 && finalSegment <= budget - 9
+    ? finalSegment
+    : Math.max(4, Math.floor((budget - 1) * 0.6))
+  const headBudget = Math.max(1, budget - 1 - tailBudget)
+  return `${chars.slice(0, headBudget).join('')}…${chars.slice(-tailBudget).join('')}`
+}
+
+/** Break chances after each slash and hyphen, so a wrapped tooltip breaks there before mid-word. */
+export function breakablePath(name: string): string {
+  return name.replaceAll('/', '/\u200b').replaceAll('-', '-\u200b')
 }
 
 /** Columns drawn at once; wider tables say so and keep the rest in Raw. */

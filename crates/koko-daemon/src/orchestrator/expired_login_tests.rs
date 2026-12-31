@@ -14,7 +14,7 @@ struct ExpiredLoginFixture {
 }
 
 /// A running Claude Code turn whose stored login expired, with a fake `claude`
-/// whose `auth status` optionally rotates the login after `delay_secs`.
+/// whose `auth status` reports whether the login succeeded after `delay_secs`.
 #[cfg(unix)]
 async fn expired_login_fixture(refresh: bool, delay_secs: &str) -> ExpiredLoginFixture {
     expired_login_fixture_failing_sends(refresh, delay_secs, None).await
@@ -27,25 +27,11 @@ async fn expired_login_fixture_failing_sends(refresh: bool, delay_secs: &str, se
     let fixture = Fixture::new();
     let config_dir = fixture.root.join(format!("claude-config-{}", Uuid::now_v7()));
     std::fs::create_dir_all(&config_dir).unwrap();
-    let now_ms = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_millis() as u64;
-    std::fs::write(
-        config_dir.join(".credentials.json"),
-        json!({ "claudeAiOauth": { "accessToken": "a", "refreshToken": "r", "expiresAt": now_ms - 1_000 } }).to_string(),
-    )
-    .unwrap();
-    let fresh = now_ms + 8 * 60 * 60 * 1000;
-    let rotate = if refresh {
-        format!(
-            "printf '%s' '{{\"claudeAiOauth\":{{\"accessToken\":\"b\",\"refreshToken\":\"r2\",\"expiresAt\":{fresh}}}}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n"
-        )
-    } else {
-        String::new()
-    };
     let binary = config_dir.join("claude");
     koko_protocol::process::write_executable(
         &binary,
         format!(
-            "#!/bin/sh\necho run >> \"$CLAUDE_CONFIG_DIR/runs\"\nsleep {delay_secs}\n{rotate}echo '{{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"subscriptionType\":\"max\"}}'\n"
+            "#!/bin/sh\necho run >> \"$CLAUDE_CONFIG_DIR/runs\"\nsleep {delay_secs}\necho '{{\"loggedIn\":{refresh},\"authMethod\":\"claude.ai\",\"subscriptionType\":\"max\"}}'\n"
         ),
     )
     .unwrap();
@@ -148,7 +134,7 @@ impl ExpiredLoginFixture {
 
     fn noticed_recovery(&self) -> bool {
         self.events().iter().any(|payload| {
-            matches!(payload, EventPayload::ProviderNotice { text, .. } if text == "Login token had expired; refreshed and continued")
+            matches!(payload, EventPayload::ProviderNotice { text, .. } if text == "Claude Code confirmed sign-in. Retrying the request.")
         })
     }
 
@@ -170,14 +156,14 @@ async fn an_expired_login_refreshes_and_the_same_turn_continues_once() {
     setup.fail_expired(10, 0.5).await;
     setup.wait_for("the continuation prompt", |s| s.messages.try_lock().is_ok_and(|messages| messages.len() == 1)).await;
     let messages = setup.messages.lock().await;
-    assert!(messages[0].plain_text().contains("login token had expired"), "{}", messages[0].plain_text());
+    assert!(messages[0].plain_text().contains("Claude Code reports you are signed in"), "{}", messages[0].plain_text());
     drop(messages);
     assert_eq!(setup.count("turn_failed"), 0, "the user never saw the failure");
     assert_eq!(setup.count("turn_started"), 1, "one turn, not two");
     assert!(
         setup.events().iter().any(|payload| matches!(
             payload,
-            EventPayload::ProviderNotice { text, .. } if text == "Login token had expired; refreshed and continued"
+            EventPayload::ProviderNotice { text, .. } if text == "Claude Code confirmed sign-in. Retrying the request."
         )),
         "the recovery is visible in the transcript"
     );
@@ -247,7 +233,7 @@ async fn a_login_still_expired_after_the_refresh_fails_the_turn_as_today() {
     setup.wait_for("the turn to fail", |s| s.count("turn_failed") == 1).await;
     assert!(setup.messages.lock().await.is_empty(), "nothing was continued");
     assert!(
-        !setup.events().iter().any(|payload| matches!(payload, EventPayload::ProviderNotice { text, .. } if text.contains("refreshed"))),
+        !setup.events().iter().any(|payload| matches!(payload, EventPayload::ProviderNotice { text, .. } if text.contains("confirmed sign-in"))),
         "no recovery notice for a recovery that did not happen"
     );
     let problem = setup.events().into_iter().find_map(|payload| match payload {

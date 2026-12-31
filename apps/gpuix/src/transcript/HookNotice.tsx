@@ -15,9 +15,9 @@ export function HookNotice({ title, hooks }: { title: string; hooks: readonly Ho
   const details = useDetails(hookWarningDetails(hooks), 'hook-notice')
   return (
     <div testId="hook-notice" paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', alignItems: 'flex-start', gap: 8, paddingTop: 4, paddingBottom: 4, minWidth: 0 }}>
-      <RowIcon box={20} size={16} source={T.alert} color={muted(t)} />
+      <RowIcon box={20} size={16} source={T.alert} color={t.warning} />
       <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minWidth: 0, alignItems: 'flex-start' }}>
-        <Para color={muted(t)} lineHeight={ROW_LINE} selectable>{title}</Para>
+        <Para color={t.text} weight={500} lineHeight={ROW_LINE} selectable>{title}</Para>
         {help && <Para color={muted(t)} lineHeight={ROW_LINE} selectable>{help}</Para>}
         <div style={{ marginLeft: -8 }}>{details.toggle}</div>
         {details.box && <div style={{ width: '100%', marginTop: 4 }}>{details.box}</div>}
