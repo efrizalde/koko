@@ -139,9 +139,9 @@ pub(crate) fn claims_image(name: &str, media_type: &str) -> bool {
             | "heifs"
             | "hif"
             | "bmp"
+            | "dib"
             | "tif"
             | "tiff"
-        "png" | "apng" | "jpg" | "jpeg" | "jpe" | "jfif" | "gif" | "webp" | "avif" | "heic" | "heif" | "bmp" | "dib" | "tif" | "tiff"
     )
 }
 
