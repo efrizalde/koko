@@ -2504,6 +2504,7 @@ async fn a_full_model_window_holds_only_that_model_family() {
     let spawned = t.spawned.lock().unwrap().clone();
     for agent in spawned {
         assert!(!agent.transcript().await.contains("held opus job"), "the held brief was sent early");
+    }
 }
 
 #[tokio::test]
