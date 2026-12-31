@@ -1381,7 +1381,7 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             require_message_mentions_project(state, &ctx.principal, &p.message)?;
             // A new queue write is new work: refused retryably during a drain (#305).
             state.drain.refuse_if_closed().map_err(|e| bad(e.into()))?;
-            state.orchestrator.enqueue(p).map_err(bad)?;
+            state.orchestrator.enqueue_client(p).await.map_err(bad)?;
             ok(Empty {})
         }
         QueueList::NAME => {
