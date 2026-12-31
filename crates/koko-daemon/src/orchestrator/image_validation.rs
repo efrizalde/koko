@@ -98,7 +98,25 @@ pub(crate) fn claims_image(name: &str, media_type: &str) -> bool {
         return true;
     }
     let extension = std::path::Path::new(name).extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
-    matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "jfif" | "gif" | "webp" | "avif" | "avifs" | "heic" | "heics" | "heif" | "heifs" | "hif" | "bmp" | "tif" | "tiff")
+    matches!(
+        extension.as_str(),
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "jfif"
+            | "gif"
+            | "webp"
+            | "avif"
+            | "avifs"
+            | "heic"
+            | "heics"
+            | "heif"
+            | "heifs"
+            | "hif"
+            | "bmp"
+            | "tif"
+            | "tiff"
+    )
 }
 
 /// The real media type of `bytes` once they are known to decode, or why
