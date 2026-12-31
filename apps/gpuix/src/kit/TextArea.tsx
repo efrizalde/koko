@@ -1,11 +1,14 @@
 // The multi-line field: padding 9 / 10, at least 76 high, growing to `maxRows`. Same states as `TextField`. Replaces the PR review
 // textarea, the question card's answer field and the environment Notes textarea.
+// Prose follows its own direction by default (a mostly Arabic or Hebrew value
+// aligns right, fresh empty line included); mono fields stay left to right
+// and a caller's own alignment still wins.
 import { useGpuix, type StyleDesc, type TextareaProps } from '@gpuix/react'
 import { useEffect, useRef, useState } from 'react'
 import { nativeCapabilities } from '../native/api.ts'
 import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
-import { FONT_UI } from '../theme.ts'
-import { Label, useTheme } from '../ui.tsx'
+import { FONT_MONO, FONT_UI } from '../theme.ts'
+import { Label, proseDirectionStyle, useTheme } from '../ui.tsx'
 import { FieldShell, type FieldSize } from './Field.tsx'
 import { useEditMenu } from './EditMenu.tsx'
 
@@ -78,7 +81,7 @@ export function TextArea({ startAtTop, label, value, onChange, size = 'md', widt
           onChange={(e) => onChange(e.value ?? '')}
           onFocus={(e) => { touched.current = true; editableFocus.onFocus(); setFocused(true); onFocus?.(e) }}
           onBlur={() => { editableFocus.onBlur(); setFocused(false); onBlur?.() }}
-          style={{ flexGrow: 1, minWidth: 0, borderWidth: 0, fontFamily: FONT_UI, fontSize, color: disabled ? t.textTertiary : t.text, backgroundColor: 'rgba(0, 0, 0, 0)', ...style }}
+          style={{ flexGrow: 1, minWidth: 0, borderWidth: 0, fontFamily: FONT_UI, fontSize, color: disabled ? t.textTertiary : t.text, backgroundColor: 'rgba(0, 0, 0, 0)', ...(style?.fontFamily === FONT_MONO ? {} : proseDirectionStyle(value)), ...style }}
         />
       </div>
     </FieldShell>
