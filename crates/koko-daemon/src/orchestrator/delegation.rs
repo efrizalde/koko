@@ -713,21 +713,34 @@ impl Orchestrator {
         self.pause_delegate_launches(&thread.provider, thread.model.as_deref(), until);
     }
 
-    /// Record a full usage window with a known reset, from a usage update.
+    /// Record a full usage window from a usage update. A window whose reset
+    /// is only named in words that do not read as a time, or not named at
+    /// all, still pauses launches for the short default: a delegate launched
+    /// into a full window only piles into the limit (#918). Later usage
+    /// updates extend the pause while the window stays full.
     pub(super) fn note_usage_limit(&self, thread: &Thread, limits: &[UsageLimit]) {
         let now = Utc::now();
-        let Some(until) = limits
+        let full: Vec<&UsageLimit> = limits.iter().filter(|limit| limit.used_percent >= 100.0).collect();
+        if full.is_empty() {
+            return;
+        }
+        let until = full
             .iter()
-            .filter(|limit| limit.used_percent >= 100.0)
             .filter_map(|limit| limit.resets_at)
             .filter_map(|reset| DateTime::from_timestamp(reset, 0))
             .filter(|at| *at > now)
             .max()
-        else {
-            return;
-        };
-        // A minute past the reset, so the provider has counted it.
-        let until = (until + chrono::TimeDelta::seconds(60)).min(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_MAX_SECONDS));
+            // A minute past the reset, so the provider has counted it.
+            .map(|at| at + chrono::TimeDelta::seconds(60))
+            .or_else(|| {
+                full.iter()
+                    .filter_map(|limit| limit.resets_text.as_deref())
+                    .filter_map(|text| limit_retry_at(text, now))
+                    .filter(|at| *at > now)
+                    .max()
+            })
+            .unwrap_or(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_DEFAULT_SECONDS))
+            .min(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_MAX_SECONDS));
         self.pause_delegate_launches(&thread.provider, thread.model.as_deref(), until);
     }
 
