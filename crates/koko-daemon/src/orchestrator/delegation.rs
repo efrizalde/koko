@@ -828,7 +828,7 @@ impl Orchestrator {
     /// Claim this delegate's launch time: `None` to start now, or the time
     /// to wait until. While a pause holds, each launch claims the next
     /// staggered slot after it lifts, in claim order.
-    fn claim_delegate_launch(&self, provider: &ProviderInstance, model: Option<&str>) -> Option<DateTime<Utc>> {
+    pub(super) fn claim_delegate_launch(&self, provider: &ProviderInstance, model: Option<&str>) -> Option<DateTime<Utc>> {
         let now = Utc::now();
         let key = LaunchPauseKey::new(provider, model);
         let mut pauses = self.inner.delegation.launch_pauses.lock().unwrap_or_else(|error| error.into_inner());
@@ -837,7 +837,11 @@ impl Orchestrator {
             pauses.remove(&key);
             return None;
         }
-        let slot = pause.next_slot.unwrap_or(pause.until).max(pause.until);
+        // Floor the slot at now: a pause that lifted a while ago with no
+        // claims since would otherwise hand out slots in the past, and a
+        // burst of new delegates would all launch at once instead of
+        // staggering through the ramp window.
+        let slot = pause.next_slot.unwrap_or(pause.until).max(pause.until).max(now);
         pause.next_slot = Some(slot + chrono::TimeDelta::seconds(LAUNCH_RAMP_GAP_SECONDS));
         (slot > now).then_some(slot)
     }
