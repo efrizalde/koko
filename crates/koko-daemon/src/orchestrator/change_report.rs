@@ -340,10 +340,8 @@ async fn branch_section(
         lines
     } else {
         // The old tip is gone or no longer an ancestor: history was rewritten.
-        let entries = git_within(repo.log_range("", new, REWRITE_COMMITS), GIT_TIMEOUT)
-            .await
-            .and_then(|read| read.ok())
-            .unwrap_or_default();
+        let entries =
+            git_within(repo.log_range("", new, REWRITE_COMMITS), GIT_TIMEOUT).await.and_then(|read| read.ok()).unwrap_or_default();
         let mut lines = vec![format!("- {name} · {branch}: history rewritten (was {old7}, now {new7}); last {} commits:", entries.len())];
         push_commits(&mut lines, &entries, budget);
         lines
