@@ -330,6 +330,7 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
     return kept?.custom && !q.secret ? [[q.id, kept.custom]] : []
   })))
   const [touched, setTouched] = useState<Record<string, boolean>>(() => Object.fromEntries(specs.flatMap((q) => (savedAnswer(q)?.touched ? [[q.id, true]] : []))))
+  // A revealed secret re-masks as soon as its field closes or another row is picked.
   const [secretShown, setSecretShown] = useState<Record<string, boolean>>({})
   // A pick the user made themselves (a click or a digit), not the arrival row or an
   // arrow passing over it. Only an explicit pick survives opening the note field, so
@@ -423,6 +424,7 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
   }
   const closeField = () => {
     if (!q?.options.length) return
+    setSecretShown({})
     setEditing(false)
     setPointer(false)
     focusCard()
@@ -430,6 +432,7 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
   /** `move`: ↑ ↓ (single choice follows the cursor); `choose`: a digit, Space or a click (multi-select toggles, the free row opens). */
   const choose = (index: number, how: 'move' | 'choose') => {
     if (!q || busy) return
+    setSecretShown({})
     setTouched((current) => (current[q.id] ? current : { ...current, [q.id]: true }))
     setCursor(index)
     setExpanded(false)
