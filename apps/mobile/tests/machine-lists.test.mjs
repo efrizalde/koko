@@ -135,6 +135,10 @@ test("machine sentences", () => {
   assert.equal(lastSeenText(now - 5 * 60_000, now), "5 min ago");
   assert.equal(lastSeenText(now - 2 * 3_600_000, now), "2 h ago");
   assert.equal(lastSeenText(now - 3 * 86_400_000, now), "3 d ago");
+  assert.equal(lastSeenText(Number.NaN, now), "");
+  assert.equal(lastSeenText(Number.POSITIVE_INFINITY, now), "");
+  assert.equal(lastSeenText(Number.NEGATIVE_INFINITY, now), "");
+  assert.equal(machineStatusLine({ status: "offline", lastSeenAt: Number.NaN }, now), "Offline");
   assert.equal(machineStatusLine({ status: "online", version: "0.20.0" }), "Online · 0.20.0");
   assert.equal(machineStatusLine({ status: "relaying", relayVia: "VPS" }), "Relaying via VPS");
   assert.equal(machineStatusLine({ status: "offline", lastSeenAt: now - 2 * 3_600_000 }, now), "Offline · last seen 2 h ago");
