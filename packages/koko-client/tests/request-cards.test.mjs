@@ -196,4 +196,14 @@ test("form replies keep false values and omit secret and unknown fields", () => 
   assert.deepEqual(submittedAnswers(a, { decision: "submit", response }), [{ question: "Sync?", answer: "false" }])
   const confirm = { ...approval("ui_confirm", {}), summary: "Continue?" }
   assert.deepEqual(submittedAnswers(confirm, { decision: "submit", response: { confirmed: false } }), [{ question: "Continue?", answer: "Do not confirm" }])
+  const form = approval("acp_elicitation", { requestedSchema: { properties: {
+    pm: { title: "Package manager?", type: "string" }, pm_custom: { type: "string" },
+    tags: { title: "Tags?", type: "array" }, tags_custom: { type: "string" },
+    api_key: { title: "API key?", type: "string" },
+  } } })
+  const formResponse = { action: "accept", content: { pm: "bun", pm_custom: "yarn", tags: ["fast", "__other__"], tags_custom: "shiny", api_key: "sk-test" } }
+  assert.deepEqual(submittedAnswers(form, { decision: "submit", response: formResponse }), [
+    { question: "Package manager?", answer: "bun, yarn" },
+    { question: "Tags?", answer: "fast, shiny" },
+  ])
 })

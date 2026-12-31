@@ -398,14 +398,27 @@ export function submittedAnswers(approval: ApprovalRequest, decision: ApprovalDe
   if (decision.decision !== "submit") return []
   const response = record(decision.response)
   const tool = approval.tool_name
-  if (tool === "mcp_elicitation") {
+  if (tool === "mcp_elicitation" || tool === "acp_elicitation") {
     const input = record(approval.input)
     const schema = record(input?.requestedSchema ?? input?.requested_schema)
+    const properties = record(schema?.properties) ?? {}
     const content = record(response?.content)
-    return Object.entries(record(schema?.properties) ?? {}).flatMap(([key, spec]) => {
+    // A folded companion field carries its choice field's custom text; it
+    // reads as that field's answer, never as a question of its own, and a
+    // secret choice's companion stays hidden with it.
+    const companionOf = (key: string) =>
+      ["_custom_text", "_other_text", "_custom", "_other"].find((suffix) => key.endsWith(suffix) && key.slice(0, -suffix.length) in properties)
+    return Object.entries(properties).flatMap(([key, spec]) => {
+      if (companionOf(key)) return []
+      if (isSecretElicitationField(key, spec)) return []
+      const companion = ["_custom", "_other", "_custom_text", "_other_text"].map((suffix) => `${key}${suffix}`).find((name) => name in properties)
+      const custom = companion ? text(content?.[companion]) : ""
       const value = content?.[key]
-      if (isSecretElicitationField(key, spec) || !["string", "boolean", "number"].includes(typeof value)) return []
-      return [{ question: text(record(spec)?.title) || key, answer: String(value) }]
+      const values = (Array.isArray(value) ? value : [value]).filter((item) => ["string", "boolean", "number"].includes(typeof item))
+      const shown = values.map(String).filter((item) => !["__other__", "other", "__custom__", "custom"].includes(item.toLowerCase()))
+      if (custom && !shown.includes(custom)) shown.push(custom)
+      if (!shown.length) return []
+      return [{ question: text(record(spec)?.title) || key, answer: shown.join(", ") }]
     })
   }
   if (tool.startsWith("ui_")) {

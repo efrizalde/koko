@@ -9,6 +9,9 @@ test("questions encode Claude text keys, Codex ids and OpenCode ordered arrays",
   assert.deepEqual(questionResponse({ tool_name: "AskUserQuestion", input: { questions: [{ question: "One?", options: [{ label: "A, B" }] }] } }, [["A, B"]]), { answers: { "One?": "A, B" } })
   assert.deepEqual(questionResponse(approval("request_user_input"), answers), { answers: { sections: { answers: answers[0] } } })
   assert.deepEqual(questionResponse(approval("opencode_question"), answers), { answers })
+  const form = { tool_name: "acp_elicitation", input: {}, questions: [{ id: "pm", question: "Package manager?", options: [{ label: "Bun" }], multi_select: false, allow_custom: true, secret: false, attachments: false }] }
+  assert.equal(isUserInput(form), true)
+  assert.deepEqual(questionResponse(form, [["Bun", "yarn"]]), { koko_answers: [{ id: "pm", answers: ["Bun", "yarn"] }] })
 })
 test("custom, multi-select, secret and empty answers preserve question semantics", () => {
   const approval = { tool_name: "request_user_input", input: { questions: [{ id:"secret", question:"Name", isSecret:true, custom:false, multiple:true }] } }

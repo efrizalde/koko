@@ -12,7 +12,9 @@
 //! turns them into the response the harness expects, attachments included.
 //!
 //! MCP elicitation stays a form: its fields can be secrets, and Codex sends
-//! connector consent through it, which is an approval.
+//! connector consent through it, which is an approval. A standard ACP form
+//! elicitation (`elicitation/create`) reads into questions instead, so it
+//! reaches the same question card as every other agent's question.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -24,6 +26,11 @@ use crate::{ApprovalRequest, AssetId, PERMISSION_REQUEST_TOOL, ThreadId};
 /// `input` is Cursor's own `{title, questions: [{id, prompt, options: [{id, label}], allowMultiple}]}`;
 /// the answer is `{answers: [{questionId, selectedOptionIds}]}`. Cursor takes option ids only.
 pub const CURSOR_QUESTION_TOOL: &str = "cursor_ask_question";
+/// `tool_name` of a standard ACP form elicitation. `input` is the agent's own
+/// `{mode: "form", message, requestedSchema, sessionId?, toolCallId?}`; the
+/// answer is `{action: "accept", content: {...}}` with each field's native
+/// type, or a decline when the user does not answer.
+pub const ACP_ELICITATION_TOOL: &str = "acp_elicitation";
 /// The key of a normalized answer in `ApprovalDecision::Submit { response }`:
 /// `{"koko_answers": [UserInputAnswer, ...]}`. The daemon replaces it with the harness's own response.
 pub const NORMALIZED_ANSWERS_KEY: &str = "koko_answers";
@@ -146,6 +153,406 @@ fn options(value: Option<&Value>) -> Vec<UserInputOption> {
         .collect()
 }
 
+/// One primitive field of a standard form elicitation, read for the question
+/// card. A companion free-text field (`<key>_custom`, `<key>_other`, and the
+/// `_text` spellings) folds into its choice field instead of asking twice;
+/// an explicit other choice among the options is the sentinel the custom
+/// text encodes through, so it is not shown as an option of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FormKind {
+    Text,
+    Number,
+    Integer,
+    Boolean,
+    Single,
+    Multi,
+}
+
+#[derive(Debug, Clone)]
+struct FormOption {
+    label: String,
+    description: Option<String>,
+    value: Value,
+}
+
+#[derive(Debug, Clone)]
+struct FormField {
+    key: String,
+    spec: Value,
+    required: bool,
+    kind: FormKind,
+    options: Vec<FormOption>,
+    companion: Option<String>,
+    sentinel: Option<FormOption>,
+}
+
+fn form_label(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Bool(flag) => {
+            if *flag {
+                "Yes".into()
+            } else {
+                "No".into()
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+/// The choices a field schema names: a plain `enum` (with `enumNames`), or
+/// titled `oneOf`/`anyOf` entries whose `const` is the value sent back.
+fn form_options(spec: &Value) -> Vec<FormOption> {
+    let mut options = Vec::new();
+    if let Some(values) = spec.get("enum").and_then(Value::as_array) {
+        let names = spec.get("enumNames").and_then(Value::as_array);
+        for (index, value) in values.iter().enumerate() {
+            if value.is_object() || value.is_array() || value.is_null() {
+                continue;
+            }
+            let label = names.and_then(|names| names.get(index)).and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty());
+            options.push(FormOption {
+                label: label.map(str::to_owned).unwrap_or_else(|| form_label(value)),
+                description: None,
+                value: value.clone(),
+            });
+        }
+    }
+    for key in ["oneOf", "anyOf"] {
+        if let Some(entries) = spec.get(key).and_then(Value::as_array) {
+            for entry in entries {
+                let Some(value) = entry.get("const").filter(|value| !value.is_object() && !value.is_array() && !value.is_null()) else {
+                    continue;
+                };
+                let title = text(entry, "title");
+                options.push(FormOption {
+                    label: title.clone().unwrap_or_else(|| form_label(value)),
+                    // A title that only repeats the value is not a description.
+                    description: text(entry, "description").filter(|description| Some(description) != title.as_ref()),
+                    value: value.clone(),
+                });
+            }
+        }
+    }
+    // Two choices with one label would read as one row; keep them apart.
+    let mut seen: Vec<String> = Vec::new();
+    for option in &mut options {
+        if seen.contains(&option.label) {
+            option.label = format!("{} ({})", option.label, form_label(&option.value));
+        }
+        seen.push(option.label.clone());
+    }
+    options
+}
+
+fn form_kind(spec: &Value, options: &[FormOption]) -> Option<FormKind> {
+    match spec.get("type").and_then(Value::as_str) {
+        Some("boolean") => Some(FormKind::Boolean),
+        Some("number") => Some(if options.is_empty() { FormKind::Number } else { FormKind::Single }),
+        Some("integer") => Some(if options.is_empty() { FormKind::Integer } else { FormKind::Single }),
+        Some("array") => {
+            let items = spec.get("items")?;
+            let item_type = items.get("type").and_then(Value::as_str);
+            if !form_options(items).is_empty() || matches!(item_type, Some("string") | None) { Some(FormKind::Multi) } else { None }
+        }
+        Some("string") | None => Some(if options.is_empty() { FormKind::Text } else { FormKind::Single }),
+        _ => None,
+    }
+}
+
+fn is_other_sentinel(option: &FormOption) -> bool {
+    let value = option.value.as_str().unwrap_or_default().trim().to_ascii_lowercase();
+    let label = option.label.trim().to_ascii_lowercase();
+    matches!(value.as_str(), "__other__" | "other" | "__custom__" | "custom" | "something_else" | "__something_else__")
+        || matches!(label.as_str(), "other" | "something else" | "custom" | "custom answer")
+}
+
+const COMPANION_SUFFIXES: &[&str] = &["_custom_text", "_other_text", "_custom", "_other"];
+
+/// The fields of a form elicitation in schema order, companions folded in.
+/// A field Koko cannot ask as a question is left out; callers that must not
+/// lose a field check [`elicitation_form_supported`] first.
+fn form_fields(input: &Value) -> Vec<FormField> {
+    let schema = input.get("requestedSchema").or_else(|| input.get("requested_schema"));
+    let Some(properties) = schema.and_then(|schema| schema.get("properties")).and_then(Value::as_object) else { return Vec::new() };
+    let required: Vec<&str> = schema
+        .and_then(|schema| schema.get("required"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    // A companion is an optional plain text field beside a choice field.
+    let mut companions: Vec<(String, String)> = Vec::new();
+    for (key, spec) in properties {
+        if required.contains(&key.as_str()) || !matches!(spec.get("type").and_then(Value::as_str), Some("string") | None) {
+            continue;
+        }
+        if !form_options(spec).is_empty() {
+            continue;
+        }
+        for suffix in COMPANION_SUFFIXES {
+            if let Some(base) = key.strip_suffix(suffix).filter(|base| !base.is_empty()) {
+                if let Some(base_spec) = properties.get(base) {
+                    let base_options = if base_spec.get("type").and_then(Value::as_str) == Some("array") {
+                        base_spec.get("items").map(form_options).unwrap_or_default()
+                    } else {
+                        form_options(base_spec)
+                    };
+                    if !base_options.is_empty() && !companions.iter().any(|(owner, _)| owner == base) {
+                        companions.push((base.to_owned(), key.clone()));
+                    }
+                }
+                break;
+            }
+        }
+    }
+    let folded: Vec<&str> = companions.iter().map(|(_, companion)| companion.as_str()).collect();
+    let mut fields = Vec::new();
+    for (key, spec) in properties {
+        if folded.contains(&key.as_str()) {
+            continue;
+        }
+        let mut options = if spec.get("type").and_then(Value::as_str) == Some("array") {
+            spec.get("items").map(form_options).unwrap_or_default()
+        } else {
+            form_options(spec)
+        };
+        let Some(kind) = form_kind(spec, &options) else { continue };
+        if kind == FormKind::Boolean {
+            options = vec![
+                FormOption { label: "Yes".into(), description: None, value: json!(true) },
+                FormOption { label: "No".into(), description: None, value: json!(false) },
+            ];
+        }
+        let companion = companions.iter().find(|(owner, _)| owner == key).map(|(_, companion)| companion.clone());
+        let sentinel = companion.as_ref().and_then(|_| options.iter().position(is_other_sentinel).map(|at| options.remove(at)));
+        fields.push(FormField {
+            key: key.clone(),
+            spec: spec.clone(),
+            required: required.contains(&key.as_str()),
+            kind,
+            options,
+            companion,
+            sentinel,
+        });
+    }
+    fields
+}
+
+/// Whether a form elicitation can be asked whole on the question card: form
+/// mode, at least one field, and every field a primitive the card can ask
+/// (companions folded in count as asked). Anything else is declined whole
+/// rather than asked in part.
+pub fn elicitation_form_supported(input: &Value) -> bool {
+    if input.get("mode").and_then(Value::as_str) != Some("form") {
+        return false;
+    }
+    let schema = input.get("requestedSchema").or_else(|| input.get("requested_schema"));
+    let Some(properties) = schema.and_then(|schema| schema.get("properties")).and_then(Value::as_object) else { return false };
+    if properties.is_empty() {
+        return false;
+    }
+    let fields = form_fields(input);
+    let asked = fields.len() + fields.iter().filter(|field| field.companion.is_some()).count();
+    asked == properties.len()
+}
+
+/// A standard form elicitation as questions, one per field.
+fn elicitation_questions(input: &Value) -> Vec<UserInputQuestion> {
+    let fields = form_fields(input);
+    let message = text(input, "message");
+    fields
+        .iter()
+        .map(|field| {
+            let title = text(&field.spec, "title");
+            let description = text(&field.spec, "description");
+            let question = description
+                .clone()
+                .or_else(|| title.clone())
+                .or_else(|| (fields.len() == 1).then(|| message.clone()).flatten())
+                .unwrap_or_else(|| field.key.clone());
+            UserInputQuestion {
+                id: field.key.clone(),
+                header: title.filter(|title| description.as_ref().is_some_and(|description| description != title)),
+                question,
+                options: field
+                    .options
+                    .iter()
+                    .map(|option| UserInputOption {
+                        label: option.label.clone(),
+                        description: option.description.clone(),
+                        preview: None,
+                        value: option.value.as_str().map(str::to_owned),
+                    })
+                    .collect(),
+                multi_select: field.kind == FormKind::Multi,
+                allow_custom: field.companion.is_some() || field.options.is_empty(),
+                secret: crate::is_secret_elicitation_field(&field.key, &field.spec),
+                attachments: false,
+            }
+        })
+        .collect()
+}
+
+/// The elicitation answer for normalized answers: `{action: "accept", content}`
+/// with each submitted text coerced back to its field's native type. Known
+/// selections keep their schema values, custom text routes to the companion
+/// field (through the other sentinel when the schema names one), a bare
+/// sentinel with no custom text is dropped, and an answer addressed to a
+/// companion field itself is stale and ignored.
+fn encode_elicitation(approval: &ApprovalRequest, answers: &[UserInputAnswer]) -> Result<Value, String> {
+    let fields = form_fields(&approval.input);
+    if fields.is_empty() {
+        return Err("This form has no fields to answer. Decline it instead.".into());
+    }
+    if answers.iter().any(|answer| !answer.attachments.is_empty()) {
+        return Err("This agent can't receive attachments. Remove them, or describe them in your answer.".into());
+    }
+    let mut content = Map::new();
+    for field in &fields {
+        let mut texts: Vec<String> = Vec::new();
+        if let Some(answer) = answers.iter().find(|answer| answer.id == field.key) {
+            for text in answer.answers.iter().map(|text| text.trim().to_owned()).filter(|text| !text.is_empty()) {
+                if !texts.contains(&text) {
+                    texts.push(text);
+                }
+            }
+        }
+        if texts.is_empty() {
+            // An untouched field keeps its schema default, never a secret's.
+            if let Some(default) = field.spec.get("default").filter(|default| !default.is_null())
+                && !crate::is_secret_elicitation_field(&field.key, &field.spec)
+            {
+                content.insert(field.key.clone(), default.clone());
+                continue;
+            }
+            if field.required {
+                return Err(format!("Answer every question before sending. \"{}\" has no answer.", field.key));
+            }
+            continue;
+        }
+        let known = |text: &str| field.options.iter().find(|option| option.label == text);
+        let is_sentinel =
+            |text: &str| field.sentinel.as_ref().is_some_and(|sentinel| sentinel.label == text || sentinel.value.as_str() == Some(text));
+        match field.kind {
+            FormKind::Text => {
+                content.insert(field.key.clone(), json!(texts.join("\n")));
+            }
+            FormKind::Number | FormKind::Integer => {
+                let parsed = texts[0].parse::<f64>().ok().filter(|number| number.is_finite());
+                let value = match (field.kind, parsed) {
+                    (FormKind::Integer, Some(number)) if number.fract() == 0.0 && number.abs() <= 9_007_199_254_740_991.0 => {
+                        json!(number as i64)
+                    }
+                    (FormKind::Number, Some(number)) => json!(number),
+                    _ => Value::Null,
+                };
+                if value.is_null() {
+                    // An unparseable number drops rather than sending a wrong
+                    // value; a required one is asked again instead.
+                    if field.required {
+                        return Err(format!("Enter a number for \"{}\", or decline.", field.key));
+                    }
+                    continue;
+                }
+                content.insert(field.key.clone(), value);
+            }
+            FormKind::Boolean => {
+                let value = match texts[0].to_ascii_lowercase().as_str() {
+                    "yes" | "true" => Some(true),
+                    "no" | "false" => Some(false),
+                    _ => None,
+                };
+                match value {
+                    Some(value) => {
+                        content.insert(field.key.clone(), json!(value));
+                    }
+                    None if field.required => return Err(format!("Answer Yes or No for \"{}\", or decline.", field.key)),
+                    None => continue,
+                }
+            }
+            FormKind::Single => {
+                let picked = texts.iter().find_map(|text| known(text));
+                let custom = texts.iter().find(|text| known(text).is_none() && !is_sentinel(text));
+                match (picked, custom) {
+                    (picked, Some(custom)) => {
+                        let Some(companion) = &field.companion else {
+                            return Err(format!("\"{custom}\" is not one of the options. Choose one of them."));
+                        };
+                        content.insert(companion.clone(), json!(custom));
+                        // Through the sentinel when there is one; else the
+                        // known pick stands beside the custom text, and a
+                        // custom-only answer carries its own text.
+                        let value = field
+                            .sentinel
+                            .as_ref()
+                            .map(|sentinel| sentinel.value.clone())
+                            .or_else(|| picked.map(|option| option.value.clone()))
+                            .unwrap_or_else(|| json!(custom));
+                        content.insert(field.key.clone(), value);
+                    }
+                    (Some(picked), None) => {
+                        content.insert(field.key.clone(), picked.value.clone());
+                    }
+                    (None, None) if field.required => {
+                        return Err(format!("Answer every question before sending. \"{}\" has no answer.", field.key));
+                    }
+                    (None, None) => continue,
+                }
+            }
+            FormKind::Multi => {
+                let mut values: Vec<Value> = Vec::new();
+                let mut customs: Vec<&String> = Vec::new();
+                for text in &texts {
+                    if is_sentinel(text) {
+                        continue;
+                    }
+                    match known(text) {
+                        Some(option) => {
+                            if !values.contains(&option.value) {
+                                values.push(option.value.clone());
+                            }
+                        }
+                        None => customs.push(text),
+                    }
+                }
+                if !customs.is_empty() {
+                    match &field.companion {
+                        Some(companion) => {
+                            content
+                                .insert(companion.clone(), json!(customs.iter().map(|text| text.as_str()).collect::<Vec<_>>().join(", ")));
+                            if let Some(sentinel) = &field.sentinel
+                                && !values.contains(&sentinel.value)
+                            {
+                                values.push(sentinel.value.clone());
+                            }
+                        }
+                        None => {
+                            // A free multi-select of strings keeps its texts.
+                            let items = field.spec.get("items");
+                            if !field.options.is_empty()
+                                || items.is_some_and(|items| items.get("type").and_then(Value::as_str).is_some_and(|kind| kind != "string"))
+                            {
+                                return Err(format!("\"{}\" is not one of the options. Choose one of them.", customs[0]));
+                            }
+                            values.extend(customs.iter().map(|text| json!(text)));
+                        }
+                    }
+                }
+                if values.is_empty() && !content.contains_key(field.companion.as_deref().unwrap_or_default()) {
+                    if field.required {
+                        return Err(format!("Answer every question before sending. \"{}\" has no answer.", field.key));
+                    }
+                    continue;
+                }
+                content.insert(field.key.clone(), Value::Array(values));
+            }
+        }
+    }
+    Ok(json!({ "action": "accept", "content": content }))
+}
+
 /// The questions of a request, or none when it is not a question (an approval, a form, a sign-in, ...).
 pub fn user_input_questions(tool_name: &str, input: &Value) -> Vec<UserInputQuestion> {
     let list = || input.get("questions").and_then(Value::as_array).into_iter().flatten();
@@ -237,6 +644,7 @@ pub fn user_input_questions(tool_name: &str, input: &Value) -> Vec<UserInputQues
                 attachments: tool_name != "ui_select",
             }]
         }
+        ACP_ELICITATION_TOOL => elicitation_questions(input),
         _ => Vec::new(),
     }
 }
@@ -297,6 +705,9 @@ pub fn encode_answers(
     answers: &[UserInputAnswer],
     resolve: impl Fn(&UserInputAttachment) -> Option<String>,
 ) -> Result<Value, String> {
+    if approval.tool_name == ACP_ELICITATION_TOOL {
+        return encode_elicitation(approval, answers);
+    }
     let questions = approval.user_input_questions();
     if questions.is_empty() {
         return Err("This request has no questions to answer. Use its own buttons instead.".into());
@@ -615,6 +1026,114 @@ mod tests {
         let response = encode_answers(&pi, &[answer("value", &["prod"])], no_files).unwrap();
         assert_eq!(response, json!({"value":"prod"}));
         assert!(pi.validate_decision(&ApprovalDecision::Submit { response }).is_ok());
+    }
+
+    #[test]
+    fn a_standard_form_reads_as_questions_and_answers_with_native_types() {
+        let form = request(
+            ACP_ELICITATION_TOOL,
+            json!({
+                "mode": "form",
+                "message": "Set up the project",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": { "type": "string", "title": "Name", "description": "Project name?" },
+                        "count": { "type": "integer", "title": "How many?" },
+                        "ratio": { "type": "number", "title": "Ratio?" },
+                        "ship": { "type": "boolean", "title": "Ship it?" },
+                        "pm": { "type": "string", "title": "Package manager?", "oneOf": [
+                            { "const": "bun", "title": "Bun" },
+                            { "const": "npm", "title": "npm" }
+                        ] },
+                        "pm_custom": { "type": "string" },
+                        "tags": { "type": "array", "title": "Tags?", "items": { "type": "string", "enum": ["fast", "small", "__other__"] } },
+                        "tags_custom": { "type": "string" },
+                        "api_key": { "type": "string", "title": "API key?" }
+                    },
+                    "required": ["name", "count", "ship", "pm", "tags"]
+                }
+            }),
+        );
+        // Companions fold into their choice; the sentinel is not an option.
+        let ids: Vec<&str> = form.questions.iter().map(|q| q.id.as_str()).collect();
+        assert_eq!(ids, ["name", "count", "ratio", "ship", "pm", "tags", "api_key"]);
+        assert_eq!(form.questions[0].header.as_deref(), Some("Name"));
+        assert_eq!(form.questions[0].question, "Project name?");
+        assert_eq!(form.questions[3].options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Yes", "No"]);
+        assert!(form.questions[4].allow_custom && !form.questions[4].multi_select);
+        assert!(form.questions[5].multi_select && form.questions[5].allow_custom);
+        assert_eq!(form.questions[5].options.len(), 2);
+        assert!(form.questions[6].secret, "a secret-looking field is masked");
+        assert!(!form.agent_answerable());
+        assert!(elicitation_form_supported(&form.input));
+        assert!(!elicitation_form_supported(&json!({ "mode": "url", "url": "https://example.com" })));
+        assert!(!elicitation_form_supported(&json!({ "mode": "form", "requestedSchema": { "type": "object", "properties": {
+            "nested": { "type": "object", "properties": {} }
+        } } })));
+
+        let response = encode_answers(
+            &form,
+            &[
+                answer("name", &["koko"]),
+                answer("count", &["3"]),
+                answer("ratio", &["not a number"]),
+                answer("ship", &["Yes"]),
+                // A known pick beside custom text: both stand, custom routed
+                // to the companion exactly once.
+                answer("pm", &["Bun", "yarn", "yarn"]),
+                // Known multi picks survive beside custom text, which encodes
+                // through the sentinel.
+                answer("tags", &["fast", "shiny"]),
+                answer("api_key", &["sk-test"]),
+                // Stale companion text addressed to the companion itself.
+                answer("pm_custom", &["stale"]),
+            ],
+            no_files,
+        )
+        .unwrap();
+        assert_eq!(
+            response,
+            json!({ "action": "accept", "content": {
+                "name": "koko", "count": 3, "ship": true,
+                "pm": "bun", "pm_custom": "yarn",
+                "tags": ["fast", "__other__"], "tags_custom": "shiny",
+                "api_key": "sk-test"
+            } })
+        );
+        assert!(form.validate_decision(&ApprovalDecision::Submit { response }).is_ok());
+
+        // Custom alone, and a bare sentinel dropped without losing known picks.
+        let custom_only = encode_answers(
+            &form,
+            &[
+                answer("name", &["koko"]),
+                answer("count", &["1"]),
+                answer("ship", &["No"]),
+                answer("pm", &["yarn"]),
+                answer("tags", &["__other__", "small"]),
+            ],
+            no_files,
+        )
+        .unwrap();
+        assert_eq!(custom_only["content"]["pm_custom"], "yarn");
+        assert_eq!(custom_only["content"]["tags"], json!(["small"]));
+        assert!(custom_only["content"].get("tags_custom").is_none());
+        assert!(form.validate_decision(&ApprovalDecision::Submit { response: custom_only }).is_ok());
+
+        // A required number that does not parse is asked again, not sent wrong.
+        let bad = encode_answers(
+            &form,
+            &[
+                answer("name", &["koko"]),
+                answer("count", &["many"]),
+                answer("ship", &["Yes"]),
+                answer("pm", &["Bun"]),
+                answer("tags", &["fast"]),
+            ],
+            no_files,
+        );
+        assert!(bad.unwrap_err().contains("Enter a number"));
     }
 
     #[test]

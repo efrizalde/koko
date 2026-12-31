@@ -67,13 +67,19 @@ pub(crate) fn negotiating_initialize(mut params: Value) -> Value {
     object.insert("protocolVersion".into(), json!(2));
     let info = object.get("clientInfo").cloned().unwrap_or_else(|| json!({ "name": "koko", "version": env!("CARGO_PKG_VERSION") }));
     object.insert("info".into(), info);
-    // Koko advertises no client capability in either shape (no fs, terminal or elicitation).
+    // The one client capability Koko advertises, in either shape: form
+    // elicitation, so a standard agent form question reaches the question
+    // card. No fs, terminal, or URL elicitation.
     let mut capabilities = Map::new();
+    capabilities.insert("elicitation".into(), json!({ "form": {} }));
     if let Some(meta) = object.get("clientCapabilities").and_then(|caps| caps.get("_meta")).filter(|meta| !meta.is_null()) {
         capabilities.insert("_meta".into(), meta.clone());
     }
     object.insert("capabilities".into(), Value::Object(capabilities));
-    object.entry("clientCapabilities").or_insert_with(|| json!({}));
+    let client_capabilities = object.entry("clientCapabilities").or_insert_with(|| json!({}));
+    if let Some(client_capabilities) = client_capabilities.as_object_mut() {
+        client_capabilities.insert("elicitation".into(), json!({ "form": {} }));
+    }
     params
 }
 

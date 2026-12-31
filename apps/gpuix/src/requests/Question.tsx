@@ -47,6 +47,7 @@ import { useThreadLive } from '../state.ts'
 import { actOnRequest, followDeadlineProgress, useRequestProgress } from './progress.ts'
 import { clearQuestionDraft, markQuestionDraftRestorePending, questionDraft, saveQuestionDraft } from './questionDrafts.ts'
 import { isPrimary } from '../platform/keys.ts'
+import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { A } from '../motion/actionGlyphs.ts'
 
 /** "Wait for me": a quiet pill after the countdown; the question then waits with no deadline (`requests.act hold`). Gone once held. */
@@ -306,7 +307,8 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
   const k = useCardTokens()
   const [attachError, setAttachError] = useState('')
   const defaults = (q: Spec) => defaultOption(deadline?.deadline ?? null, q)
-  const hasField = (q: Spec) => q.custom && !q.secret
+  // A secret question keeps its written-answer row; the field itself is masked.
+  const hasField = (q: Spec) => q.custom
   /** The row a question opens on: its default, else the first. In single choice that row is also picked, so Return sends it. */
   const arrival = (q: Spec) => Math.max(0, defaults(q))
   // A kept draft reopens where the user left it: their picks and typing, at the first question still open.
@@ -325,9 +327,11 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
   const pause = usePauseController(deadline?.approvalId ?? '', !!deadline && deadlinePhase !== 'held')
   const [custom, setCustom] = useState<Record<string, string>>(() => Object.fromEntries(specs.flatMap((q) => {
     const kept = savedAnswer(q)
-    return kept?.custom ? [[q.id, kept.custom]] : []
+    return kept?.custom && !q.secret ? [[q.id, kept.custom]] : []
   })))
   const [touched, setTouched] = useState<Record<string, boolean>>(() => Object.fromEntries(specs.flatMap((q) => (savedAnswer(q)?.touched ? [[q.id, true]] : []))))
+  // A revealed secret re-masks as soon as its field closes or another row is picked.
+  const [secretShown, setSecretShown] = useState<Record<string, boolean>>({})
   // A pick the user made themselves (a click or a digit), not the arrival row or an
   // arrow passing over it. Only an explicit pick survives opening the note field, so
   // typing a note on arrival still answers with the note alone, as before.
@@ -394,6 +398,7 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
   const asyncQuestion = draftKey?.startsWith('async:')
   const primary = busy ? 'Sending…' : reviewing || direct ? (asyncQuestion ? 'Send answer' : 'Send') : last ? 'Review' : 'Next'
   const goto = (next: number) => {
+    setSecretShown({})
     setStep(next)
     setExpanded(false)
     const s = specs[next]
@@ -419,6 +424,7 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
   }
   const closeField = () => {
     if (!q?.options.length) return
+    setSecretShown({})
     setEditing(false)
     setPointer(false)
     focusCard()
@@ -426,6 +432,7 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
   /** `move`: ↑ ↓ (single choice follows the cursor); `choose`: a digit, Space or a click (multi-select toggles, the free row opens). */
   const choose = (index: number, how: 'move' | 'choose') => {
     if (!q || busy) return
+    setSecretShown({})
     setTouched((current) => (current[q.id] ? current : { ...current, [q.id]: true }))
     setCursor(index)
     setExpanded(false)
@@ -449,6 +456,14 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
   const onKey = (e: { key?: string; modifiers?: { cmd?: boolean } }): boolean => {
     if (busy || reviewing || isPrimary(e.modifiers) || !q) return false
     const key = e.key ?? ''
+    // A secret being typed owns the keyboard: digits and arrows are text, never
+    // choices. The field handles Return and Esc itself; these cover focus
+    // staying on the card root, so the footer hints stay true either way.
+    if (editing && q.secret) {
+      if (key === 'escape') { closeField(); return true }
+      if (key === 'enter') { keyboardAnswer(); next(); return true }
+      return false
+    }
     if (/^([1-9]|up|down|space|enter)$/.test(key) || key.length === 1) pause.touch()
     setPointer(false)
     if (/^[1-9]$/.test(key)) { const i = Number(key) - 1; if (i >= total) return false; keyboardAnswer(); choose(i, 'choose'); return true }
@@ -488,9 +503,11 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
   // The footer: hints on the lead edge, actions on the trailing edge; the hint gives way before a button would shrink.
   const actionsWidth = (canAttach ? W.attach + W.gap : 0) + (onDecline ? W.decline + W.gap : 0) + (step > 0 ? W.back + W.gap : 0) + W.primary[primary]
   const room = width ? width - 32 - actionsWidth - W.gap : Infinity
-  const fieldHint = !q?.options.length
-    ? { full: HINT.send + HINT.newline, short: HINT.send }
-    : { full: HINT.send + HINT.back, short: HINT.send }
+  const fieldHint = q?.secret && !q.options.length
+    ? { full: HINT.send, short: HINT.send }
+    : !q?.options.length
+      ? { full: HINT.send + HINT.newline, short: HINT.send }
+      : { full: HINT.send + HINT.back, short: HINT.send }
   const keysHint = q?.multiple ? { full: HINT.move + HINT.toggle, short: HINT.toggle } : { full: HINT.move + HINT.choose, short: HINT.choose }
   const fit = (need: { full: number; short: number }) => room >= need.full ? 'full' : room >= need.short ? 'short' : 'none'
   const enterHint = direct || reviewing ? 'to send' : last ? 'to review' : 'for the next question'
@@ -503,7 +520,8 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
       <Kbd keys={['↵']} /><HintText>{enterHint}</HintText>
       {shown === 'full' && (q?.options.length
         ? <><HintText>·</HintText><Kbd keys={['esc']} /><HintText>to go back to the options</HintText></>
-        : <><HintText>·</HintText><Kbd keys={['⇧', '↵']} /><HintText>for a new line</HintText></>)}
+        : q?.secret ? null
+          : <><HintText>·</HintText><Kbd keys={['⇧', '↵']} /><HintText>for a new line</HintText></>)}
     </>
   } else if (total > 1) {
     const shown = fit(keysHint)
@@ -515,8 +533,13 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
     </>
   } else hint = <HintText>The agent is waiting for your answer.</HintText>
 
-  const noteBesidePick = !!q && !q.multiple && !!explicit[q.id] && (selected[q.id] ?? []).length > 0
-  const field = q && fieldRow >= 0 && (
+  const noteBesidePick = !!q && !q.multiple && !q.secret && !!explicit[q.id] && (selected[q.id] ?? []).length > 0
+  const field = q && fieldRow >= 0 && (q.secret ? (
+    <FormSecretField key={q.id} fieldKey={q.id} label="Your answer" bare autoFocus shown={!!secretShown[q.id]} busy={busy}
+      value={() => custom[q.id] ?? ''} onToggle={() => setSecretShown({ ...secretShown, [q.id]: !secretShown[q.id] })}
+      onEnter={() => { keyboardAnswer(); next() }} onEscape={closeField}
+      onChange={(v) => { pause.touch(); setTouched((current) => (current[q.id] ? current : { ...current, [q.id]: true })); setCustom((current) => ({ ...current, [q.id]: v })) }} />
+  ) : (
     <TextArea
       label={noteBesidePick ? 'Add a note' : 'Your answer'} testId="question-answer" bare autoFocus value={custom[q.id] ?? ''} placeholder={noteBesidePick ? 'Add a note' : 'Type your answer'} minRows={1} maxRows={4}
       style={{ fontSize: 13, fontWeight: 400 }} disabled={busy}
@@ -527,7 +550,7 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
         else if (e.key === 'enter' && !e.modifiers?.shift) { e.preventDefault(); keyboardAnswer(); next() }
       }}
     />
-  )
+  ))
   const preview = (layout: 'inline' | 'pane') => q && (
     <PreviewWell key="preview" layout={layout} option={cursor < rows ? q.options[cursor] : undefined} own={cursor === fieldRow} expanded={expanded} onToggle={toggleExpanded} questionKey={questionKey} />
   )
@@ -554,8 +577,8 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
       })}
       {!inline && fieldRow >= 0 && (
         <OptionRow
-          key="free" quiet={asyncQuestion} enterHint={!asyncQuestion && !(selected[q.id] ?? []).length} n={q.multiple ? undefined : fieldRow + 1} testId="question-row-custom" role={q.multiple ? 'checkbox' : 'radio'}
-          label={plain(draft(q) ? custom[q.id]!.trim() : noteBesidePick ? 'Add a note…' : asyncQuestion ? 'Custom answer' : 'Something else…')} muted
+          key="free" quiet={asyncQuestion} enterHint={!asyncQuestion && !(selected[q.id] ?? []).length} n={q.multiple ? undefined : fieldRow + 1} testId="question-row-custom" role={editing && q.secret ? null : q.multiple ? 'checkbox' : 'radio'}
+          label={plain(draft(q) ? (q.secret ? 'Hidden answer' : custom[q.id]!.trim()) : noteBesidePick ? 'Add a note…' : asyncQuestion ? 'Custom answer' : 'Something else…')} muted
           highlighted={!q.multiple && !editing && !(selected[q.id] ?? []).length && !!draft(q)} checked={q.multiple && !!draft(q)}
           cursor={q.multiple && cursor === fieldRow && !editing} focused={ring && cursor === fieldRow && !editing} disabled={busy} dim={busy}
           lead={q.multiple ? <DigitKey n="+" highlighted={editing || !!draft(q)} /> : undefined}
@@ -654,21 +677,60 @@ export function elicitationContent(fieldEntries: [string, unknown][], required: 
   return content
 }
 
-/** One masked form secret, with the same edit menu as the other secret fields. */
-function FormSecretField({ fieldKey, label, shown, busy, value, onToggle, onChange }: { fieldKey: string; label: string; shown: boolean; busy: boolean; value: () => string; onToggle: () => void; onChange: (value: string) => void }) {
+/** One masked secret, with the same edit menu as the other secret fields. `bare` is the
+ *  question row itself: no label or shell inside the row, just the masked text and Show. */
+function FormSecretField({ fieldKey, label, shown, busy, value, onToggle, onChange, bare = false, autoFocus = false, onEnter, onEscape }: { fieldKey: string; label: string; shown: boolean; busy: boolean; value: () => string; onToggle: () => void; onChange: (value: string) => void; bare?: boolean; autoFocus?: boolean; onEnter?: () => void; onEscape?: () => void }) {
   const k = useCardTokens()
   const renderer = useGpuixRequired()
   const input = useRef<PublicInstance | null>(null)
-  const editMenu = useEditMenu({ value, disabled: busy, secure: !shown, testId: `form-secret-${fieldKey}`, elementId: () => input.current?.id ?? null, focus: () => { if (input.current) renderer.focusElement?.(input.current.id) } })
+  const ownerRef = useKeyboardOwnerRef()
+  const editableFocus = useEditableFocusNote()
+  const focusInput = () => { if (input.current) renderer.focusElement?.(input.current.id) }
+  // Emptiness is local state: a form secret lives in a ref, so typing alone would not
+  // re-render this field to drop the placeholder or enable Show.
+  const [empty, setEmpty] = useState(() => !value())
+  const focusedOnce = useRef(false)
+  useEffect(() => {
+    if (autoFocus && !busy && !focusedOnce.current) { focusedOnce.current = true; focusInput() }
+  })
+  const editMenu = useEditMenu({ value, disabled: busy, secure: !shown, testId: `form-secret-${fieldKey}`, elementId: () => input.current?.id ?? null, focus: focusInput })
+  const toggle = () => { if (busy) return; onToggle(); focusInput() }
+  // Bare, the reveal fills the 32 row height (18 of text plus the row's 7 padding each
+  // side, taken back as negative margin) so the hit target matches the row it sits in.
+  const reveal = <Button variant="ghost" size="sm" disabled={busy || empty} testId={`form-secret-reveal-${fieldKey}`} label={shown ? 'Hide value' : 'Show value'} onClick={toggle} style={{ flexShrink: 0, ...(bare ? { height: 32, marginTop: -7, marginBottom: -7, paddingLeft: 6, paddingRight: 6 } : {}) }}>{shown ? 'Hide' : 'Show'}</Button>
+  const entry = (
+    <div onAuxClick={editMenu.onAuxClick} style={{ position: 'relative', display: 'flex', flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, height: '100%' }}>
+      {/* The bare row reads like the plain answer field, placeholder included; the
+          theme colour, painted over the input as TextField does. */}
+      {bare && empty && (
+        <div testId={`form-secret-${fieldKey}-placeholder`} style={{ position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, display: 'flex', alignItems: 'center', pointerEvents: 'none' }}>
+          <Label color={k.t.textPlaceholder} size={13} truncate>Type your answer</Label>
+        </div>
+      )}
+      <input ref={(el) => { input.current = el; ownerRef(el) }} {...{ secure: !shown, spellcheck: false, autocomplete: 'off' }} autoFocus={autoFocus && !busy ? true : undefined} interceptKeys={onEnter || onEscape ? ['enter', 'escape'] : undefined} testId={`form-secret-${fieldKey}`} aria-label={label} readOnly={busy} tabIndex={busy ? -1 : 0}
+        onChange={e => { const next = e.value ?? ''; setEmpty(!next); onChange(next) }}
+        onKeyDown={(e) => {
+          if (e.key === 'escape' && onEscape) { e.preventDefault(); onEscape() }
+          else if (e.key === 'enter' && !e.modifiers?.shift && onEnter) { e.preventDefault(); onEnter() }
+        }}
+        onFocus={editableFocus.onFocus} onBlur={editableFocus.onBlur}
+        style={{ flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, height: '100%', borderWidth: 0, fontSize: 13, color: k.t.text, backgroundColor: 'rgba(0, 0, 0, 0)' }} />
+    </div>
+  )
+  if (bare) {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, minHeight: 18 }}>
+        {entry}
+        {reveal}
+        {editMenu.menu}
+      </div>
+    )
+  }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
       <Label color={k.t.textSecondary} size={12} lineHeight={16}>{label}</Label>
-      <FieldShell style={{ paddingRight: 4 }} trailing={
-        <Button variant="ghost" size="sm" testId={`form-secret-reveal-${fieldKey}`} label={shown ? 'Hide value' : 'Show value'} onClick={onToggle}>{shown ? 'Hide' : 'Show'}</Button>
-      }>
-        <div onAuxClick={editMenu.onAuxClick} style={{ display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%' }}>
-          <input ref={input} {...{ secure: !shown, spellcheck: false, autocomplete: 'off' }} testId={`form-secret-${fieldKey}`} aria-label={label} readOnly={busy} onChange={e => onChange(e.value ?? '')} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%', borderWidth: 0, fontSize: 13, color: k.t.text, backgroundColor: 'rgba(0, 0, 0, 0)' }} />
-        </div>
+      <FieldShell style={{ paddingRight: 4 }} trailing={reveal}>
+        {entry}
       </FieldShell>
       {editMenu.menu}
     </div>
