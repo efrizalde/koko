@@ -6,6 +6,7 @@
  *
  *   bun scripts/package-windows.ts [--out <dir>] [--addon <file>] [--makensis <path>]
  *                                  [--no-installer] [--no-vc-runtime] [--nsis-ansi]
+ *                                  [--trim | --aot (local --no-installer builds on Bun 1.5+)]
  *                                  [--webview <dll>] [--no-webview]
  *                                  [--webview2-bootstrapper <exe>] [--no-webview2-bootstrapper]
  *
@@ -33,10 +34,15 @@ const flag = (name: string) => { const at = process.argv.indexOf(name); return a
 const has = (name: string) => process.argv.includes(name)
 const native = process.platform === 'win32'
 if (process.arch !== 'x64' && native) throw Error('Koko for Windows is x64 only')
+const aot = has('--aot')
+const trim = aot || has('--trim')
+if (trim && (!native || !has('--no-installer') || !Bun.semver.satisfies(Bun.version, '>=1.5.0'))) {
+  throw Error(`${aot ? '--aot' : '--trim'} needs Windows x64, Bun 1.5 or later and --no-installer`)
+}
 
 const version = /\[workspace\.package\]\s*\nversion\s*=\s*"([^"]+)"/.exec(readFileSync(path.join(root, '../../Cargo.toml'), 'utf8'))?.[1]
 if (!version) throw Error('Missing workspace release version')
-const out = path.resolve(flag('--out') ?? path.join(root, 'dist/windows'))
+const out = path.resolve(flag('--out') ?? path.join(root, aot ? 'dist/windows-aot' : trim ? 'dist/windows-trim' : 'dist/windows'))
 const payload = path.join(out, 'payload')
 const addon = path.resolve(flag('--addon') ?? path.join(root, 'native/build/gpuix-native.win32-x64-msvc.node'))
 const binDir = process.env.KOKO_BIN_DIR ? path.resolve(process.env.KOKO_BIN_DIR) : path.resolve(root, '../../target/release')
@@ -55,13 +61,11 @@ mkdirSync(payload, { recursive: true })
 // `koko.exe` is alone in `bin`, the only folder the installer puts on the user's Path; `uninstall.exe`,
 // `kokod.exe` and the runtime DLLs stay out of the user's command namespace.
 for (const { name, source } of binaries) cpSync(source, path.join(payload, name === 'koko.exe' ? 'bin' : '.', name))
-cpSync(addon, path.join(payload, 'gpuix-native.win32-x64-msvc.node'))
+if (!aot) cpSync(addon, path.join(payload, 'gpuix-native.win32-x64-msvc.node'))
 // The embedded web view (`src/native/webview.ts` loads it from KOKO_GPUIX_RESOURCES, this folder).
 if (webview) cpSync(webview, path.join(payload, 'koko-webview.dll'))
-// Mermaid for transcript diagrams (`src/transcript/mermaid.ts` runs it in a hidden web view document).
-if (webview) cpSync(path.join(root, 'node_modules/mermaid/dist/mermaid.min.js'), path.join(payload, 'mermaid.min.js'))
-// MathJax for transcript formulas (`src/transcript/mathWorker.ts` loads it in a Bun worker, no web view needed).
-copyMathJax(root, payload)
+// The Mermaid worker bundles pele. Only the JIT math worker needs files on disk.
+if (!aot) copyMathJax(root, payload)
 writeFileSync(path.join(payload, 'version'), version)
 writePackagedReleaseTag(payload, version)
 cpSync(icon, path.join(payload, 'icon.ico'))
@@ -76,6 +80,23 @@ cpSync(path.join(root, 'packaging/windows/stop.ps1'), path.join(payload, 'tools/
 
 if (!has('--no-vc-runtime')) copyVcRuntime()
 
+// Use Bun's embedded file path for every native consumer, including capability
+// detection and the smoke test. AOT disallows loading arbitrary code from disk.
+let embeddedAddon = false
+const embedAddon: import('bun').BunPlugin = {
+  name: 'embed-gpuix-native',
+  setup(build) {
+    build.onLoad({ filter: /[\\/]packaging[\\/]entry-windows\.ts$/ }, ({ path: file }) => {
+      const source = readFileSync(file, 'utf8')
+      const sidecar = "path.join(resources, 'gpuix-native.win32-x64-msvc.node')"
+      if (!source.includes(sidecar)) throw Error('Windows entry changed, check the AOT addon path')
+      embeddedAddon = true
+      const literal = JSON.stringify(addon.replaceAll('\\', '/'))
+      return { loader: 'ts', contents: `import addonPath from ${literal} with { type: 'file' }\n${source.replace(sidecar, 'addonPath')}` }
+    })
+  },
+}
+
 const previousCwd = process.cwd()
 const buildTemps = new Set(readdirSync(root).filter(name => name.endsWith('.bun-build')))
 process.chdir(root)
@@ -84,8 +105,9 @@ try {
   result = await Bun.build({
     entrypoints: appEntrypoints(root, 'packaging/entry-windows.ts'), target: 'bun',
     // Production React: the development build records a performance entry per component render and never clears them.
-    define: { 'process.env.NODE_ENV': JSON.stringify('production') },
+    define: { 'process.env.NODE_ENV': JSON.stringify('production'), KOKO_WINDOWS_AOT: String(aot) },
     compile: {
+      ...(trim ? { aot, trim } : {}),
       target: 'bun-windows-x64', outfile: path.join(payload, 'Koko.exe'),
       autoloadDotenv: false, autoloadBunfig: false, autoloadTsconfig: false, autoloadPackageJson: false,
       // A GUI app: no console window behind it. Icon and file properties are Windows-only calls.
@@ -95,13 +117,14 @@ try {
       },
     },
     external: ['@gpuix/native-*'],
-    plugins: [resourceUrlPlugin(root)],
+    plugins: [...(aot ? [embedAddon] : []), resourceUrlPlugin(root)],
   })
 } finally {
   process.chdir(previousCwd)
   for (const name of readdirSync(root)) if (name.endsWith('.bun-build') && !buildTemps.has(name)) rmSync(path.join(root, name))
 }
 if (!result.success) throw new AggregateError(result.logs, 'App compilation failed')
+if (aot && !embeddedAddon) throw Error('AOT build did not find the Windows entry')
 
 const entries = readdirSync(payload, { withFileTypes: true }).map(entry => ({ name: entry.name, directory: entry.isDirectory() }))
 console.log(`payload: ${payload} (${entries.length} entries)`)

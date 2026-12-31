@@ -9,7 +9,9 @@ import { ACTION_PULLS, actionRun, actionRuns, bitbucketPipeline, gitlabPipeline 
 import { issueDetail, issueList } from './verify.issues-fixture.ts'
 import type { PrDetailResult, PrFile, PrReviewEntry, PrTimelineEvent, PullRequest, UsageRow } from '../../../../packages/koko-client/src/types.ts'
 
-export function actionFixture(options: { /** A TypeScript and a Rust file with real source, for the Changes view's syntax colours. */ syntax?: boolean; /** A TypeScript file with long lines, for the Changes view's Wrap lines. */ wrap?: boolean; /** With `wrap`: a second hunk of this many long added lines, for scroll timing. */ wrapLines?: number; long?: boolean; horizontal?: boolean; picker?: boolean; paged?: boolean; slowFiles?: boolean; /** Extra running checks beyond the one in the base fixture. */ running?: number; /** A group project of three repositories (ADE-79): api and docs both have #108, web fails, infra is skipped. */ group?: boolean; /** ADE-85 list and Timeline: a group project of three repositories with pull requests in every readiness group, and a timeline history. */ readiness?: boolean; /** 65 distinct files in folders, with short patches (30 a page), for the Changes tab. */ changes?: boolean; /** A verdict state of the detail page (`verify.states.ts`). */ state?: PrState; /** ADE-97: 100 runs over 24 branches and a 40-job run, for the Actions performance check. */ actionsBig?: boolean; /** ADE-112: the linked thread is the project's Coordinator, so the dock has its Project panel. */ coordinator?: boolean; /** #247: the pull request is on github.com/acme/api and its checks link to Actions jobs and to another app's page. */ checkLinks?: boolean; /** `github.pr.list` fails this way until `problem(null)`. */ problem?: 'missing' | 'auth' | 'auth-text' | 'not-found' | 'not-found-generic' | 'rate-limit' | 'other'; /** The timeline's last comment holds an image (`/github/image`). */ images?: boolean; /** #297 §6: the linked conversation's turns each carry a pull request card (open and ready, merged, failing checks, gh missing, draft, running checks, closed, no checks, conflicts). */ prCards?: boolean; gitlab?: boolean; bitbucket?: boolean; remote?: string; /** Extra background worker threads listed alongside the linked thread for concurrent synthetic live event workloads. */ workers?: number; /** Daemon-accurate live routing: global subscriptions receive every thread's events, thread subscriptions only their own, and opted-in live tool output deltas group into one frame. Default off keeps the original single-thread fixture behavior. */ liveRouting?: boolean } = {}) {
+export function actionFixture(options: { /** A TypeScript and a Rust file with real source, for the Changes view's syntax colours. */ syntax?: boolean; /** A TypeScript file with long lines, for the Changes view's Wrap lines. */ wrap?: boolean; /** With `wrap`: a second hunk of this many long added lines, for scroll timing. */ wrapLines?: number; long?: boolean; horizontal?: boolean; picker?: boolean; paged?: boolean; slowFiles?: boolean; /** Extra running checks beyond the one in the base fixture. */ running?: number; /** A group project of three repositories (ADE-79): api and docs both have #108, web fails, infra is skipped. */ group?: boolean; /** ADE-85 list and Timeline: a group project of three repositories with pull requests in every readiness group, and a timeline history. */ readiness?: boolean; /** 65 distinct files in folders, with short patches (30 a page), for the Changes tab. */ changes?: boolean; /** A verdict state of the detail page (`verify.states.ts`). */ state?: PrState; /** ADE-97: 100 runs over 24 branches and a 40-job run, for the Actions performance check. */ actionsBig?: boolean; /** ADE-112: the linked thread is the project's Coordinator, so the dock has its Project panel. */ coordinator?: boolean; /** #247: the pull request is on github.com/acme/api and its checks link to Actions jobs and to another app's page. */ checkLinks?: boolean; /** `github.pr.list` fails this way until `problem(null)`. */ problem?: 'missing' | 'auth' | 'auth-text' | 'not-found' | 'not-found-generic' | 'rate-limit' | 'other'; /** The timeline's last comment holds an image (`/github/image`). */ images?: boolean; /** #297 §6: the linked conversation's turns each carry a pull request card (open and ready, merged, failing checks, gh missing, draft, running checks, closed, no checks, conflicts). */ prCards?: boolean; gitlab?: boolean; bitbucket?: boolean; remote?: string; /** Extra background worker threads listed alongside the linked thread for concurrent synthetic live event workloads. */ workers?: number; /** Daemon-accurate live routing: global subscriptions receive every thread's events, thread subscriptions only their own, and opted-in live tool output deltas group into one frame. Default off keeps the original single-thread fixture behavior. */ liveRouting?: boolean
+  /** Long conversation for packaged scroll measurements. */ markdownTurns?: number
+} = {}) {
   const pipeline = options.gitlab ? gitlabPipeline() : options.bitbucket ? bitbucketPipeline() : null
   const actionRunList = pipeline ? [pipeline.run] : actionRuns(options.actionsBig)
   const scratch = mkdtempSync(path.join(tmpdir(), 'gpuix-scratch-pages-'))
@@ -23,7 +25,7 @@ export function actionFixture(options: { /** A TypeScript and a Rust file with r
   const workerIds = Array.from({ length: options.workers ?? 0 }, (_, i) => `worker-${i + 1}`)
   const workerThreads = workerIds.map((id, i) => ({ id, project_id: project.id, title: `Background worker ${i + 1}`, provider: { kind: 'codex', instance: 'default' }, status: 'running', permission_mode: 'supervised', last_seq: 0, created_at: now, updated_at: now }))
   if (options.horizontal) writeFileSync(path.join(scratch, 'gpuix-ui.json'), JSON.stringify({ 'koko.split-view.v2': { version: 2, root: { kind: 'leaf', id: 'main', threadId: thread.id }, focusedPaneId: 'main', groups: { main: { threadId: thread.id, tabs: [{kind:'chat'}, {kind:'pr', projectId: project.id, number:108, ...(options.group ? {repo:'api'}:{})}], active: `pr:${project.id}${options.group ? '/api':''}:108`, preview: null } } } }))
-  if (options.prCards) writeFileSync(path.join(scratch, 'gpuix-ui.json'), JSON.stringify({ 'koko.split-view.v2': { version: 2, root: { kind: 'leaf', id: 'main', threadId: thread.id }, focusedPaneId: 'main', groups: { main: { threadId: thread.id, tabs: [{ kind: 'chat' }], active: 'chat', preview: null } } } }))
+  if (options.prCards || options.markdownTurns) writeFileSync(path.join(scratch, 'gpuix-ui.json'), JSON.stringify({ 'koko.split-view.v2': { version: 2, root: { kind: 'leaf', id: 'main', threadId: thread.id }, focusedPaneId: 'main', groups: { main: { threadId: thread.id, tabs: [{ kind: 'chat' }], active: 'chat', preview: null } } } }))
   const subscribers = new Map<string, (event: object) => void>()
   type RoutedSub = { send: (data: string) => void; threadId?: string; includeToolOutput: boolean; shared: boolean; floorSeq: number }
   const routedSubs = new Map<string, RoutedSub>()
@@ -146,7 +148,7 @@ export function actionFixture(options: { /** A TypeScript and a Rust file with r
           case 'projects.members.status': result = { members: members.map(m=>({...m,dirty_files:0,remote_url:`git@github.com:acme/${m.path}.git`})), agents_md:false,claude_md:false }; break
           case 'threads.list': result = { threads: [{id:'linked',project_id:project.id,title:'Linked conversation',provider:{kind:'codex',instance:'default'},status:'idle',permission_mode:'supervised',worktree:{branch:pr.head,path:project.path},created_at:now,updated_at:now,...lead}, ...workerThreads], activity: [] }; break
           case 'notes.list': if (options.coordinator) result = { notes: [] }; else error = 'Fixture rejects notes.list'; break
-          case 'threads.get': result = { thread, transcript: options.prCards ? prCardTranscript(now) : [], pending_approvals: [] }; break
+          case 'threads.get': result = { thread, transcript: options.prCards || options.markdownTurns ? fixtureTranscript(now, options.markdownTurns) : [], pending_approvals: [] }; break
           case 'queue.list':
           case 'threads.messages.list': result = { messages: [] }; break
           case 'providers.list': result = { providers: [] }; break
@@ -337,7 +339,7 @@ export function timelinePage(now: string, cursor: string | undefined, long = fal
 }
 
 /** #297 §6: three turns with pull request cards; the last pushed one and opened another, whose card can't load because gh is missing. */
-function prCardTranscript(now: string) {
+function fixtureTranscript(now: string, markdownTurns?: number) {
   const turn = (n: number, ask: string, answer: string, links: [number, 'created' | 'pushed'][]) => {
     const turnId = `pr-turn-${n}`, seq = n * 10
     return [
@@ -346,6 +348,12 @@ function prCardTranscript(now: string) {
       { role: 'turn_summary', turn_id: turnId, seq: seq + 2, at: now, stop_reason: 'completed', usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 }, duration_ms: 42000 },
       ...links.map(([number, reason], i) => ({ role: 'pull_request_linked', turn_id: turnId, seq: seq + 3 + i, at: now, link: { owner: 'acme', repo: 'app', number, url: `https://github.com/acme/app/pull/${number}`, reason } })),
     ]
+  }
+  if (markdownTurns) {
+    const body = 'Here is some text with **bold** and inline code. '.repeat(8)
+    return Array.from({ length: markdownTurns }, (_, i) =>
+      turn(i + 1, `Review item ${i}`, `## Section ${i}\n\n${body}\n\n- Summary\n- Details\n- Point ${i}`, []),
+    ).flat()
   }
   return [
     ...turn(1, 'Open a pull request for the reading-position fix, then push the review fixes.', 'Opened **#108** and pushed the review fixes.', [[108, 'created'], [109, 'pushed']]),

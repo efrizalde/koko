@@ -71,8 +71,6 @@ if (test) for (const set of ['CFBundleIdentifier dev.koko.gpuix.test', `CFBundle
 cpSync(path.join(root, 'packaging/icons/icon.icns'), path.join(resources, 'icon.icns'))
 cpSync(addon, path.join(resources, path.basename(addon)))
 cpSync(path.join(root, 'native/build/koko-webview.dylib'), path.join(resources, 'koko-webview.dylib'))
-// Mermaid for transcript diagrams (`src/transcript/mermaid.ts` runs it in a hidden WKWebView).
-cpSync(path.join(root, 'node_modules/mermaid/dist/mermaid.min.js'), path.join(resources, 'mermaid.min.js'))
 // MathJax for transcript formulas (`src/transcript/mathWorker.ts` loads it in a Bun worker).
 copyMathJax(root, resources)
 cpSync(path.join(root, 'src/assets/fonts'), path.join(resources, 'src/assets/fonts'), {recursive:true})
@@ -88,7 +86,7 @@ try {
 result = await Bun.build({
   entrypoints: appEntrypoints(root, 'packaging/entry.ts'), target: 'bun',
   // Production React: the development build records a performance entry per component render and never clears them.
-  define: { 'process.env.NODE_ENV': JSON.stringify('production') },
+  define: { 'process.env.NODE_ENV': JSON.stringify('production'), KOKO_WINDOWS_AOT: 'false' },
   compile: {target:`bun-darwin-${arch}`, outfile:path.join(macos, 'Koko'), autoloadDotenv:false, autoloadBunfig:false, autoloadTsconfig:false, autoloadPackageJson:false},
   external: ['@gpuix/native-*'],
   plugins: [resourceUrlPlugin(root)],

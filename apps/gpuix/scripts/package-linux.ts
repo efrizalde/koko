@@ -95,8 +95,6 @@ if (webView) {
 } else {
   console.warn('Packaging without the embedded web view (no native/build/libkoko-webview.so or WPE): previews open in the browser')
 }
-// Mermaid ships for parity with macOS; off macOS it needs the web view that WP4/WP10 brings (diagrams show as text).
-cpSync(path.join(root, 'node_modules/mermaid/dist/mermaid.min.js'), path.join(resources, 'mermaid.min.js'))
 // MathJax for transcript formulas (`src/transcript/mathWorker.ts` loads it in a Bun worker).
 copyMathJax(root, resources)
 copyTree(path.join(root, 'src/assets/fonts'), path.join(resources, 'src/assets/fonts'))
@@ -117,7 +115,7 @@ try {
   result = await Bun.build({
     entrypoints: appEntrypoints(root, 'packaging/entry-linux.ts'), target: 'bun',
     // Production React: the development build records a performance entry per component render and never clears them.
-    define: { 'process.env.NODE_ENV': JSON.stringify('production') },
+    define: { 'process.env.NODE_ENV': JSON.stringify('production'), KOKO_WINDOWS_AOT: 'false' },
     compile: { target: bunTarget, outfile: executable, autoloadDotenv: false, autoloadBunfig: false, autoloadTsconfig: false, autoloadPackageJson: false },
     external: ['@gpuix/native-*'],
     plugins: [resourceUrlPlugin(root, { appId: APP_ID })],

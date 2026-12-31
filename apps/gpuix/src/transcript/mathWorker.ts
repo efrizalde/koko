@@ -18,11 +18,22 @@ type MathJaxApi = {
 
 let jaxPromise: Promise<MathJaxApi> | null = null
 
+// AOT only executes code in the binary. MathJax asks for absolute filenames,
+// so give the bundler literal imports for precisely the components we ship.
+declare const KOKO_WINDOWS_AOT: boolean
+function bundledComponent(filename: string) {
+  const file = filename.replaceAll('\\', '/')
+  if (file.endsWith('/input/tex-full.js')) return require('mathjax/es5/input/tex-full.js')
+  if (file.endsWith('/output/svg.js')) return require('mathjax/es5/output/svg.js')
+  if (file.endsWith('/output/svg/fonts/tex.js')) return require('mathjax/es5/output/svg/fonts/tex.js')
+  throw Error(`Unsupported MathJax component: ${filename}`)
+}
+
 /**
  * MathJax's Node entry reads `require` and `__dirname` through `eval` and loads its TeX input, SVG
  * output and fonts from that folder at startup. A compiled Bun worker has neither global and no
- * `node_modules`, so the packaged app ships those components in `<resources>/mathjax`
- * (`scripts/resource-urls.ts`) and the worker points MathJax there before loading it. The folder
+ * `node_modules`. JIT packages ship the components in `<resources>/mathjax`. Windows AOT
+ * supplies them from the binary, but the Node entry still needs both globals. The folder
  * comes with each request: the entry file sets `KOKO_GPUIX_RESOURCES` after start, which a compiled
  * worker's environment does not see.
  */
@@ -45,7 +56,10 @@ async function getMathJax(resources: string | undefined): Promise<MathJaxApi> {
       const init = mod.init ?? mod.default?.init
       if (!init) throw new Error('MathJax init entrypoint unavailable')
       return await init({
-        loader: { load: ['input/tex-full', 'output/svg'] },
+        loader: {
+          load: ['input/tex-full', 'output/svg'],
+          ...(typeof KOKO_WINDOWS_AOT !== 'undefined' && KOKO_WINDOWS_AOT ? { require: bundledComponent } : {}),
+        },
         tex: {
           packages: TEX_PACKAGES,
           maxBuffer: TEX_LIMIT,
