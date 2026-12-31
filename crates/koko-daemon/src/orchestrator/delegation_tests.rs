@@ -2460,6 +2460,8 @@ async fn a_full_usage_window_without_a_reset_time_still_holds_launches() {
     }
     let cancelled = t.tool("koko_agent_cancel", json!({"task_id": held["task_id"]})).await.unwrap();
     assert_eq!(cancelled["status"], "cancelled");
+}
+
 #[test]
 fn a_limit_problem_hint_names_the_reset_time_once() {
     let until = chrono::DateTime::from_timestamp(1_800_003_600, 0).unwrap();
