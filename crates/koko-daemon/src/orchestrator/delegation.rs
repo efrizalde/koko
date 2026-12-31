@@ -817,7 +817,15 @@ impl Orchestrator {
         let until = named
             .unwrap_or(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_DEFAULT_SECONDS))
             .min(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_MAX_SECONDS));
-        self.pause_delegate_launches(&thread.provider, thread.model.as_deref(), until);
+        for limit in full {
+            match crate::quota_forecast::model_scope(thread.provider.kind, &limit.name) {
+                Some(family) if thread.provider.kind != ProviderKind::Cursor => {
+                    self.pause_delegate_launches(&thread.provider, Some(&family), until);
+                }
+                Some(_) => self.pause_delegate_launches(&thread.provider, thread.model.as_deref(), until),
+                None => self.pause_delegate_launches(&thread.provider, Some(LAUNCH_PAUSE_ALL_MODELS), until),
+            }
+        }
         named
     }
 
@@ -845,6 +853,8 @@ impl Orchestrator {
                 None => self.pause_delegate_launches(&thread.provider, Some(LAUNCH_PAUSE_ALL_MODELS), until),
             }
         }
+    }
+
     /// Record a full usage window from a usage update. A window whose reset
     /// is only named in words that do not read as a time, or not named at
     /// all, still pauses launches for the short default: a delegate launched
@@ -873,7 +883,15 @@ impl Orchestrator {
             })
             .unwrap_or(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_DEFAULT_SECONDS))
             .min(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_MAX_SECONDS));
-        self.pause_delegate_launches(&thread.provider, thread.model.as_deref(), until);
+        for limit in full {
+            match crate::quota_forecast::model_scope(thread.provider.kind, &limit.name) {
+                Some(family) if thread.provider.kind != ProviderKind::Cursor => {
+                    self.pause_delegate_launches(&thread.provider, Some(&family), until);
+                }
+                Some(_) => self.pause_delegate_launches(&thread.provider, thread.model.as_deref(), until),
+                None => self.pause_delegate_launches(&thread.provider, Some(LAUNCH_PAUSE_ALL_MODELS), until),
+            }
+        }
     }
 
     fn pause_delegate_launches(&self, provider: &ProviderInstance, model: Option<&str>, until: DateTime<Utc>) {
