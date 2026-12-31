@@ -6207,9 +6207,27 @@ mod orchestration_tests {
                     },
                 ),
                 (Some(t2), delta(m2, " resurrect")),
+                (
+                    Some(t2),
+                    EventPayload::ImageReceived {
+                        id: "late-image".into(),
+                        origin: EventOrigin::Root,
+                        source: "data:image/png;base64,AA==".into(),
+                        media: None,
+                    },
+                ),
                 (None, delta(m2, " unscoped")),
                 (Some(t3), started("two, edited")),
                 (Some(t3), delta(m2, "replacement")),
+                (
+                    Some(t3),
+                    EventPayload::ImageReceived {
+                        id: "replacement-image".into(),
+                        origin: EventOrigin::Root,
+                        source: "data:image/png;base64,AA==".into(),
+                        media: None,
+                    },
+                ),
                 (Some(t2), completed(m2, "")),
                 (Some(t3), completed(m2, "replacement")),
             ] {
@@ -6219,9 +6237,16 @@ mod orchestration_tests {
         };
         // Reopen (a daemon restart) and fold the whole log again.
         let store = Store::open(&path).unwrap();
-        let texts: Vec<(TurnId, String)> = store
-            .project_transcript_through(thread_id, last_seq)
-            .unwrap()
+        let entries = store.project_transcript_through(thread_id, last_seq).unwrap();
+        let images: Vec<(TurnId, String)> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                TranscriptEntry::Image { turn_id, id, .. } => Some((*turn_id, id.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(images, [(t3, "replacement-image".into())], "a late image for the removed turn does not return");
+        let texts: Vec<(TurnId, String)> = entries
             .into_iter()
             .filter_map(|entry| match entry {
                 TranscriptEntry::Assistant { turn_id, text, .. } => Some((turn_id, text)),
