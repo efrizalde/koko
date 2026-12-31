@@ -10,15 +10,17 @@
 //! wins over the name), and formats with a decoder in the tree are fully
 //! decoded, so a valid header with corrupt pixel data is caught too.
 //! AVIF and HEIC have no decoder in the tree; their container structure is
-//! walked instead, which still rejects header-only and truncated files.
+//! walked instead, down to the image size declared in `meta`, which still
+//! rejects header-only, truncated, and description-free files.
 //! A failure becomes a readable text part naming only the file, so nothing
 //! undecodable reaches the model or the stored message, and the same file
 //! can be attached again once it is fixed.
 
 use image::AnimationDecoder as _;
 use image::codecs::gif::GifDecoder;
+use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+use image::{ColorType, DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use std::io::Cursor;
 
 /// Decoded-pixel budget for one image. Uploads cap at 50 MB; a small file
@@ -83,6 +85,7 @@ pub(crate) fn claims_image(name: &str, media_type: &str) -> bool {
     if matches!(
         base.as_str(),
         "image/png"
+            | "image/apng"
             | "image/jpeg"
             | "image/jpg"
             | "image/gif"
@@ -96,17 +99,25 @@ pub(crate) fn claims_image(name: &str, media_type: &str) -> bool {
         return true;
     }
     let extension = std::path::Path::new(name).extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
-    matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "jfif" | "gif" | "webp" | "avif" | "heic" | "heif" | "bmp" | "tif" | "tiff")
+    matches!(
+        extension.as_str(),
+        "png" | "apng" | "jpg" | "jpeg" | "jpe" | "jfif" | "gif" | "webp" | "avif" | "heic" | "heif" | "bmp" | "tif" | "tiff"
+    )
 }
 
 /// The real media type of `bytes` once they are known to decode, or why
 /// they cannot be sent. BMP and TIFF report their real type here; the send
 /// path converts those to PNG, as uploads already do.
 pub(crate) fn validate(bytes: &[u8]) -> Result<&'static str, ImageProblem> {
-    if bytes.is_empty() {
+    // A text stub can carry a byte-order mark from the editor or checkout
+    // that last touched it. It changes nothing about the stub, so classify
+    // blank and pointer files past it. The format checks below still run
+    // on the exact bytes that would be sent.
+    let stub = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    if stub.iter().all(u8::is_ascii_whitespace) {
         return Err(ImageProblem::Empty);
     }
-    if is_pointer(bytes) {
+    if is_pointer(stub) {
         return Err(ImageProblem::Pointer);
     }
     if let Some(mime) = iso_bmff_image(bytes) {
@@ -132,7 +143,13 @@ pub(crate) fn validate(bytes: &[u8]) -> Result<&'static str, ImageProblem> {
 /// names the pointer format, left where the real file belongs until the
 /// checkout fetches it.
 fn is_pointer(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"version https://git-lfs.github.com/spec/v1")
+    // The pointer format is a first line of its own, so the version line
+    // must end the file or end at a line break. Text that merely starts
+    // with those words is not a pointer and keeps the generic error.
+    let Some(rest) = bytes.strip_prefix(b"version https://git-lfs.github.com/spec/v1") else {
+        return false;
+    };
+    matches!(rest.first(), None | Some(b'\n' | b'\r'))
 }
 
 /// Decode the exact bytes, every frame of an animated image included, so
@@ -143,6 +160,38 @@ fn decode_fully(bytes: &[u8], format: ImageFormat) -> Result<(), ImageProblem> {
     limits.max_image_height = Some(MAX_DIMENSION);
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     match format {
+        ImageFormat::Png => {
+            // The still decode reads the default image only. An animated
+            // PNG keeps its later frames in `fdAT` chunks that decode never
+            // touches, so a corrupt later frame would reach the model
+            // unchecked, unlike GIF and WebP below. Decode every frame too.
+            // Sixteen-bit animation is the exception: the frame decoder
+            // cannot composite it, and a valid file must not be refused
+            // for a decoder limit, so those keep the still decode only.
+            let decoder = PngDecoder::with_limits(Cursor::new(bytes), limits.clone()).map_err(|error| match error {
+                image::ImageError::Limits(_) => ImageProblem::TooLarge,
+                _ => ImageProblem::Corrupt,
+            })?;
+            let (width, height) = decoder.dimensions();
+            if width == 0 || height == 0 {
+                return Err(ImageProblem::Corrupt);
+            }
+            if decoder.total_bytes() > MAX_DECODE_BYTES {
+                return Err(ImageProblem::TooLarge);
+            }
+            let animated = decoder.is_apng().unwrap_or(false);
+            let deep = matches!(decoder.color_type(), ColorType::L16 | ColorType::La16 | ColorType::Rgb16 | ColorType::Rgba16);
+            DynamicImage::from_decoder(decoder).map_err(|error| match error {
+                image::ImageError::Limits(_) => ImageProblem::TooLarge,
+                _ => ImageProblem::Corrupt,
+            })?;
+            if animated && !deep {
+                let decoder = PngDecoder::with_limits(Cursor::new(bytes), limits).map_err(|_| ImageProblem::Corrupt)?;
+                let frames = decoder.apng().map_err(|_| ImageProblem::Corrupt)?.into_frames();
+                decode_frames(frames)?;
+            }
+            Ok(())
+        }
         ImageFormat::Gif => {
             let mut decoder = GifDecoder::new(Cursor::new(bytes)).map_err(|_| ImageProblem::Corrupt)?;
             decoder.set_limits(limits).map_err(|_| ImageProblem::TooLarge)?;
@@ -248,39 +297,98 @@ fn iso_bmff_image(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// Walk the top-level boxes of an AVIF/HEIC file: they must tile the file
-/// exactly, and the image data (`mdat`) and its description (`meta`) must
-/// both be present. A header-only or truncated file fails here even though
-/// no pixel decoder for these formats is in the tree.
+/// exactly, the image data (`mdat`) must be present and non-empty, and the
+/// description (`meta`) must declare a real image size. A header-only or
+/// truncated file fails here even though no pixel decoder for these formats
+/// is in the tree.
 fn validate_iso_bmff(bytes: &[u8]) -> Result<(), ImageProblem> {
     let mut offset = 0usize;
-    let (mut meta, mut mdat) = (false, false);
+    let (mut meta, mut mdat) = (None, false);
     while offset < bytes.len() {
-        let header = bytes.get(offset..offset + 8).ok_or(ImageProblem::Corrupt)?;
-        let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as u64;
-        let kind = &header[4..8];
-        let (box_len, payload_at) = match size {
-            1 => {
-                let large = bytes.get(offset + 8..offset + 16).ok_or(ImageProblem::Corrupt)?;
-                (u64::from_be_bytes(large.try_into().unwrap()), offset + 16)
-            }
-            0 => ((bytes.len() - offset) as u64, offset + 8),
-            size => (size, offset + 8),
-        };
-        let end = offset.checked_add(usize::try_from(box_len).map_err(|_| ImageProblem::Corrupt)?).ok_or(ImageProblem::Corrupt)?;
-        if end > bytes.len() || end <= payload_at && kind != b"free" {
-            return Err(ImageProblem::Corrupt);
-        }
+        let (kind, payload, end) = read_box(bytes, offset, bytes.len())?;
         match kind {
-            b"meta" => meta = true,
-            b"mdat" => mdat = end > payload_at,
+            b"meta" => meta = Some(payload),
+            b"mdat" => mdat = !payload.is_empty(),
             _ => {}
         }
         offset = end;
     }
-    if offset != bytes.len() || !meta || !mdat {
+    let meta = meta.filter(|_| mdat).ok_or(ImageProblem::Corrupt)?;
+    // `meta` is a full box: four bytes of version and flags, then children.
+    if meta.len() < 4 {
         return Err(ImageProblem::Corrupt);
     }
+    let children = meta.start + 4..meta.end;
+    let (width, height) = declared_size(bytes, children)?.ok_or(ImageProblem::Corrupt)?;
+    if width == 0 || height == 0 {
+        return Err(ImageProblem::Corrupt);
+    }
+    if width > MAX_DIMENSION || height > MAX_DIMENSION || u64::from(width) * u64::from(height) * 4 > MAX_DECODE_BYTES {
+        return Err(ImageProblem::TooLarge);
+    }
     Ok(())
+}
+
+/// One ISO-BMFF box starting at `offset` inside a parent ending at
+/// `parent_end`: its kind, its payload range, and where it ends. The box
+/// must fit inside its parent.
+fn read_box(bytes: &[u8], offset: usize, parent_end: usize) -> Result<(&[u8], std::ops::Range<usize>, usize), ImageProblem> {
+    let header = bytes.get(offset..offset + 8).filter(|_| offset + 8 <= parent_end).ok_or(ImageProblem::Corrupt)?;
+    let size = u32::from_be_bytes(header[..4].try_into().map_err(|_| ImageProblem::Corrupt)?) as u64;
+    let (box_len, payload_at) = match size {
+        1 => {
+            let large = bytes.get(offset + 8..offset + 16).filter(|_| offset + 16 <= parent_end).ok_or(ImageProblem::Corrupt)?;
+            (u64::from_be_bytes(large.try_into().map_err(|_| ImageProblem::Corrupt)?), offset + 16)
+        }
+        0 => ((parent_end - offset) as u64, offset + 8),
+        size => (size, offset + 8),
+    };
+    let end = offset.checked_add(usize::try_from(box_len).map_err(|_| ImageProblem::Corrupt)?).ok_or(ImageProblem::Corrupt)?;
+    if end > parent_end || (end <= payload_at && &header[4..8] != b"free") {
+        return Err(ImageProblem::Corrupt);
+    }
+    Ok((&header[4..8], payload_at..end, end))
+}
+
+/// The largest image size (`ispe`) declared under a `meta` box, walking the
+/// `iprp` and `ipco` containers that hold it. Every box level walked must
+/// tile its parent exactly, so a description that runs past its container
+/// or leaves a torn remainder is corrupt, not merely unusual. Thumbnails
+/// and grid tiles declare their own sizes; the largest is the one the
+/// decode budget has to cover.
+fn declared_size(bytes: &[u8], range: std::ops::Range<usize>) -> Result<Option<(u32, u32)>, ImageProblem> {
+    let mut largest: Option<(u32, u32)> = None;
+    let mut offset = range.start;
+    while offset < range.end {
+        let (kind, payload, end) = read_box(bytes, offset, range.end)?;
+        match kind {
+            b"ispe" => {
+                let body = bytes.get(payload).ok_or(ImageProblem::Corrupt)?;
+                // Full box header, then width and height.
+                if body.len() < 12 {
+                    return Err(ImageProblem::Corrupt);
+                }
+                let width = u32::from_be_bytes(body[4..8].try_into().map_err(|_| ImageProblem::Corrupt)?);
+                let height = u32::from_be_bytes(body[8..12].try_into().map_err(|_| ImageProblem::Corrupt)?);
+                if largest.is_none_or(|(w, h)| u64::from(width) * u64::from(height) > u64::from(w) * u64::from(h)) {
+                    largest = Some((width, height));
+                }
+            }
+            b"iprp" | b"ipco" => {
+                if let Some(size) = declared_size(bytes, payload)?
+                    && largest.is_none_or(|(w, h)| u64::from(size.0) * u64::from(size.1) > u64::from(w) * u64::from(h))
+                {
+                    largest = Some(size);
+                }
+            }
+            _ => {}
+        }
+        offset = end;
+    }
+    if offset != range.end {
+        return Err(ImageProblem::Corrupt);
+    }
+    Ok(largest)
 }
 
 #[cfg(test)]
@@ -319,6 +427,15 @@ mod tests {
         assert_eq!(validate(b"just some notes, renamed\n"), Err(ImageProblem::NotImage));
         let pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:abc\nsize 1234\n";
         assert_eq!(validate(pointer), Err(ImageProblem::Pointer));
+        // Blank files and stubs touched by an editor or a Windows checkout
+        // keep their specific errors: whitespace only, a byte-order mark,
+        // and CRLF line endings change nothing about what the file is.
+        assert_eq!(validate(b"  \n\t\r\n"), Err(ImageProblem::Empty));
+        assert_eq!(validate(b"\xef\xbb\xbf"), Err(ImageProblem::Empty));
+        assert_eq!(validate(b"\xef\xbb\xbfversion https://git-lfs.github.com/spec/v1\noid sha256:abc\n"), Err(ImageProblem::Pointer));
+        assert_eq!(validate(b"version https://git-lfs.github.com/spec/v1\r\noid sha256:abc\r\n"), Err(ImageProblem::Pointer));
+        // Words after the version on its line mean plain text, not a pointer.
+        assert_eq!(validate(b"version https://git-lfs.github.com/spec/v1 notes\n"), Err(ImageProblem::NotImage));
         assert!(error_text(Some("empty.png"), ImageProblem::Empty).contains("empty.png"));
         assert!(error_text(Some("shot.png"), ImageProblem::Pointer).contains("fetch the real file first"));
         // Filename only, never a path.
@@ -344,6 +461,73 @@ mod tests {
         assert_eq!(validate(&gif[..gif.len() - 4]), Err(ImageProblem::Corrupt));
     }
 
+    fn chunk(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = (payload.len() as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(kind);
+        out.extend_from_slice(payload);
+        let mut crc = 0xffff_ffffu32;
+        for byte in kind.iter().chain(payload) {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 == 1 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+            }
+        }
+        out.extend_from_slice(&(!crc).to_be_bytes());
+        out
+    }
+
+    fn stored_zlib(raw: &[u8]) -> Vec<u8> {
+        let mut out = vec![0x78, 0x01, 0x01];
+        out.extend_from_slice(&(raw.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(!(raw.len() as u16)).to_le_bytes());
+        out.extend_from_slice(raw);
+        let (mut a, mut b) = (1u32, 0u32);
+        for byte in raw {
+            a = (a + u32::from(*byte)) % 65_521;
+            b = (b + a) % 65_521;
+        }
+        out.extend_from_slice(&((b << 16) | a).to_be_bytes());
+        out
+    }
+
+    fn frame_control(sequence: u32) -> Vec<u8> {
+        let mut payload = sequence.to_be_bytes().to_vec();
+        for value in [2u32, 2, 0, 0] {
+            payload.extend_from_slice(&value.to_be_bytes());
+        }
+        payload.extend_from_slice(&[0, 1, 0, 10, 0, 0]);
+        payload
+    }
+
+    /// A two-frame animated PNG whose second frame carries `second` as its
+    /// zlib stream, so a test can corrupt that frame alone.
+    fn apng(second: &[u8]) -> Vec<u8> {
+        let row = [0u8, 200, 40, 90, 255, 200, 40, 90, 255];
+        let raw: Vec<u8> = row.iter().chain(&row).copied().collect();
+        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        bytes.extend(chunk(b"IHDR", &[0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0, 0, 0]));
+        bytes.extend(chunk(b"acTL", &[0, 0, 0, 2, 0, 0, 0, 0]));
+        bytes.extend(chunk(b"fcTL", &frame_control(0)));
+        bytes.extend(chunk(b"IDAT", &stored_zlib(&raw)));
+        bytes.extend(chunk(b"fcTL", &frame_control(1)));
+        let mut fdat = 2u32.to_be_bytes().to_vec();
+        fdat.extend_from_slice(second);
+        bytes.extend(chunk(b"fdAT", &fdat));
+        bytes.extend(chunk(b"IEND", &[]));
+        bytes
+    }
+
+    #[test]
+    fn a_corrupt_later_apng_frame_is_rejected() {
+        let row = [0u8, 40, 90, 200, 255, 40, 90, 200, 255];
+        let raw: Vec<u8> = row.iter().chain(&row).copied().collect();
+        assert_eq!(validate(&apng(&stored_zlib(&raw))), Ok("image/png"));
+        // The default image still decodes; only the second frame is broken.
+        let mut broken = stored_zlib(&raw);
+        broken.truncate(broken.len() / 2);
+        assert_eq!(validate(&apng(&broken)), Err(ImageProblem::Corrupt));
+    }
+
     fn bmff(brand: &[u8; 4], boxes: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
         let mut bytes = Vec::new();
         let mut push = |kind: &[u8; 4], payload: &[u8]| {
@@ -360,18 +544,46 @@ mod tests {
         bytes
     }
 
+    /// A `meta` payload declaring one image of the given size, shaped the
+    /// way encoders write it: full box header, then `iprp` holding `ipco`
+    /// holding `ispe`.
+    fn meta_declaring(width: u32, height: u32) -> Vec<u8> {
+        fn boxed(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+            let mut bytes = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
+            bytes.extend_from_slice(kind);
+            bytes.extend_from_slice(payload);
+            bytes
+        }
+        let mut ispe = vec![0; 4];
+        ispe.extend_from_slice(&width.to_be_bytes());
+        ispe.extend_from_slice(&height.to_be_bytes());
+        let mut meta = vec![0; 4];
+        meta.extend_from_slice(&boxed(b"iprp", &boxed(b"ipco", &boxed(b"ispe", &ispe))));
+        meta
+    }
+
     #[test]
     fn avif_and_heic_containers_must_be_whole() {
-        let avif = bmff(b"avif", &[(b"meta", &[0; 16]), (b"mdat", &[1; 32])]);
+        let meta = meta_declaring(640, 480);
+        let avif = bmff(b"avif", &[(b"meta", &meta), (b"mdat", &[1; 32])]);
         assert_eq!(validate(&avif), Ok("image/avif"));
-        let heic = bmff(b"heic", &[(b"meta", &[0; 16]), (b"mdat", &[1; 32])]);
+        let heic = bmff(b"heic", &[(b"meta", &meta), (b"mdat", &[1; 32])]);
         assert_eq!(validate(&heic), Ok("image/heic"));
         // Header only, missing image data, and a box running past the end.
         assert_eq!(validate(&bmff(b"avif", &[])), Err(ImageProblem::Corrupt));
-        assert_eq!(validate(&bmff(b"avif", &[(b"meta", &[0; 16])])), Err(ImageProblem::Corrupt));
+        assert_eq!(validate(&bmff(b"avif", &[(b"meta", &meta)])), Err(ImageProblem::Corrupt));
         let mut truncated = avif.clone();
         truncated.truncate(truncated.len() - 8);
         assert_eq!(validate(&truncated), Err(ImageProblem::Corrupt));
+        // Image data with no declared size, a zero size, and a size past
+        // the decode budget are each named for what they are.
+        assert_eq!(validate(&bmff(b"avif", &[(b"meta", &[0; 16]), (b"mdat", &[1; 32])])), Err(ImageProblem::Corrupt));
+        assert_eq!(validate(&bmff(b"heic", &[(b"meta", &meta_declaring(0, 480)), (b"mdat", &[1; 32])])), Err(ImageProblem::Corrupt));
+        assert_eq!(validate(&bmff(b"heic", &[(b"meta", &meta_declaring(40_000, 480)), (b"mdat", &[1; 32])])), Err(ImageProblem::TooLarge));
+        // A description box torn inside `meta` does not tile its parent.
+        let mut torn = meta.clone();
+        torn.truncate(torn.len() - 4);
+        assert_eq!(validate(&bmff(b"avif", &[(b"meta", &torn), (b"mdat", &[1; 32])])), Err(ImageProblem::Corrupt));
     }
 
     #[test]
@@ -379,6 +591,11 @@ mod tests {
         assert!(claims_image("photo.png", "application/octet-stream"));
         assert!(claims_image("photo", "image/jpeg"));
         assert!(claims_image("scan.jfif", "application/octet-stream"));
+        // Animated PNG and the short JPEG name claim their real formats too,
+        // so their bytes are checked like any other image (#535).
+        assert!(claims_image("sticker.apng", "application/octet-stream"));
+        assert!(claims_image("photo", "image/apng"));
+        assert!(claims_image("photo.jpe", "application/octet-stream"));
         assert!(!claims_image("diagram.svg", "image/svg+xml"));
         assert!(!claims_image("notes.md", "text/markdown"));
         assert!(!claims_image("clip.mp4", "video/mp4"));

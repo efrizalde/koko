@@ -61,12 +61,12 @@ test("switching accounts clears entries and late replies cannot refill them", ()
   const misses = cache(now);
   const key = directoryMissKey("mac", "/work/gone");
   const late = misses.begin("acct-a");
-  misses.record(late, key, "not_found");
+  expect(misses.record(late, key, "not_found")).toBe(true);
   expect(misses.lookup("acct-a", key)).not.toBeNull();
   // Another account never sees the first account's misses.
   expect(misses.lookup("acct-b", key)).toBeNull();
   // The first account's in-flight reply lands after the switch: dropped.
-  misses.record(late, key, "not_found");
+  expect(misses.record(late, key, "not_found")).toBe(false);
   expect(misses.lookup("acct-b", key)).toBeNull();
   expect(misses.size).toBe(0);
 });
