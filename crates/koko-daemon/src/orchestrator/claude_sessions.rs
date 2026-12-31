@@ -322,6 +322,11 @@ impl Orchestrator {
         if task.kind != RuntimeTaskKind::Agent || task.status.is_active() {
             return;
         }
+        if self.turn_was_removed(thread_id, Some(task.origin_turn_id)) {
+            // The launching turn was rewound; its agent must not report
+            // back into the thread (#556).
+            return;
+        }
         let name = if task.title.trim().is_empty() { "A background agent".to_string() } else { format!("“{}”", task.title.trim()) };
         let data = Some(serde_json::json!({ "retained_task": task.id }));
         let (level, text, problem) = if task.status == RuntimeTaskStatus::Failed {

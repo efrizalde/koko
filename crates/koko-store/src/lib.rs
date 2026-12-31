@@ -3105,7 +3105,9 @@ impl Store {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
             // Group checkpoints: a later write (the turn's end) fills `after` per member
-            // and keeps the `before` each member was snapshotted with.
+            // and keeps the `before` each member was snapshotted with. A resent turn
+            // reruns its `before` write with no `after`, so a stored `after` is kept
+            // the same way, never erased by the later write that lacks one.
             let repos = if c.repos.is_empty() {
                 None
             } else {
@@ -3129,7 +3131,7 @@ impl Store {
             tx.execute(
                 "INSERT INTO checkpoints(turn_id, thread_id, before_commit, after_commit, created_at, provider_turn_id, provider_turn_end, repos, incomplete)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT(thread_id, turn_id) DO UPDATE SET after_commit = excluded.after_commit,
+                 ON CONFLICT(thread_id, turn_id) DO UPDATE SET after_commit = COALESCE(excluded.after_commit, checkpoints.after_commit),
                     provider_turn_id = COALESCE(excluded.provider_turn_id, checkpoints.provider_turn_id),
                     provider_turn_end = COALESCE(excluded.provider_turn_end, checkpoints.provider_turn_end),
                     repos = COALESCE(excluded.repos, checkpoints.repos),
@@ -6205,9 +6207,27 @@ mod orchestration_tests {
                     },
                 ),
                 (Some(t2), delta(m2, " resurrect")),
+                (
+                    Some(t2),
+                    EventPayload::ImageReceived {
+                        id: "late-image".into(),
+                        origin: EventOrigin::Root,
+                        source: "data:image/png;base64,AA==".into(),
+                        media: None,
+                    },
+                ),
                 (None, delta(m2, " unscoped")),
                 (Some(t3), started("two, edited")),
                 (Some(t3), delta(m2, "replacement")),
+                (
+                    Some(t3),
+                    EventPayload::ImageReceived {
+                        id: "replacement-image".into(),
+                        origin: EventOrigin::Root,
+                        source: "data:image/png;base64,AA==".into(),
+                        media: None,
+                    },
+                ),
                 (Some(t2), completed(m2, "")),
                 (Some(t3), completed(m2, "replacement")),
             ] {
@@ -6217,9 +6237,16 @@ mod orchestration_tests {
         };
         // Reopen (a daemon restart) and fold the whole log again.
         let store = Store::open(&path).unwrap();
-        let texts: Vec<(TurnId, String)> = store
-            .project_transcript_through(thread_id, last_seq)
-            .unwrap()
+        let entries = store.project_transcript_through(thread_id, last_seq).unwrap();
+        let images: Vec<(TurnId, String)> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                TranscriptEntry::Image { turn_id, id, .. } => Some((*turn_id, id.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(images, [(t3, "replacement-image".into())], "a late image for the removed turn does not return");
+        let texts: Vec<(TurnId, String)> = entries
             .into_iter()
             .filter_map(|entry| match entry {
                 TranscriptEntry::Assistant { turn_id, text, .. } => Some((turn_id, text)),

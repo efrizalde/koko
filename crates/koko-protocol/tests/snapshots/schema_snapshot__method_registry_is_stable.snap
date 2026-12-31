@@ -264,6 +264,8 @@ expression: names
 - github.pr.list
 - github.pr.detail
 - github.pr.page
+- github.pr.guide.get
+- github.pr.guide.set
 - github.pr.action
 - github.issue.list
 - github.issue.detail
@@ -271,6 +273,7 @@ expression: names
 - github.actions.runs
 - github.actions.run
 - github.actions.log
+- github.actions.artifacts
 - github.actions.workflows
 - github.actions.workflow
 - github.actions.action

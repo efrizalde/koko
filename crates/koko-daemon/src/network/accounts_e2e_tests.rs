@@ -596,13 +596,10 @@ fn keychain_login(home: &Path) {
     std::fs::write(home.join(".claude/.signed-in"), "-").unwrap();
 }
 
-/// A terminal login due for a refresh, which Koko reads without running Claude Code.
-fn login_due_for_refresh(home: &Path) {
+/// A credential file alone cannot override a signed-out CLI.
+fn stale_login(home: &Path) {
     std::fs::create_dir_all(home.join(".claude")).unwrap();
-    let expired = chrono::Utc::now().timestamp_millis() - 60_000;
-    let login = json!({"claudeAiOauth": {"accessToken": "a", "refreshToken": "r", "expiresAt": expired, "subscriptionType": "max",
-        "scopes": ["user:inference", "user:profile"]}});
-    std::fs::write(home.join(".claude/.credentials.json"), login.to_string()).unwrap();
+    std::fs::write(home.join(".claude/.credentials.json"), r#"{"claudeAiOauth":{"refreshToken":"unused","expiresAt":1}}"#).unwrap();
 }
 
 async fn terminal_claude(state: &AppState) -> AccountSummary {
@@ -612,24 +609,19 @@ async fn terminal_claude(state: &AppState) -> AccountSummary {
 }
 
 /// A terminal login identity comes from Claude Code's native auth status and `.claude.json`.
-/// A login due for refresh is answered from the stored plan and config file instead: running
-/// auth status could redeem the single-use refresh token under the probe timeout (#858).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claude_terminal_login_uses_native_status_and_ignores_stale_credential_file() {
     if !python3() {
         return;
     }
-    for (label, login) in [("keychain", keychain_login as fn(&Path)), ("refresh", login_due_for_refresh)] {
+    for (label, login) in [("keychain", keychain_login as fn(&Path)), ("stale", stale_login)] {
         let (_dir, state, fakes) = single(&format!("claude-{label}"));
         login(&fakes.home());
         claude_json(&fakes.home(), "Me@Example.com");
         let terminal = terminal_claude(&state).await;
-        if label == "refresh" {
-            assert_eq!(terminal.status, AccountStatus::SignedIn, "{label}: {terminal:?}");
-            let identity = terminal.identity.clone().unwrap_or_default();
-            assert_eq!(identity.email.as_deref(), Some("Me@Example.com"), "{label}: {terminal:?}");
-            assert_eq!(identity.plan.as_deref(), Some("Max"), "{label}: {terminal:?}");
-            assert_eq!(terminal.key.as_deref(), Some("claude-code:me@example.com"), "{label}: {terminal:?}");
+        if label == "stale" {
+            assert_eq!(terminal.status, AccountStatus::SignedOut, "{label}: {terminal:?}");
+            assert!(terminal.identity.is_none());
             continue;
         }
         let identity = terminal.identity.clone().unwrap_or_default();

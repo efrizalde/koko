@@ -2297,7 +2297,9 @@ impl Repo {
 
     /// The best common ancestor of two commits (`git merge-base`).
     pub async fn merge_base(&self, left: &str, right: &str) -> Result<String> {
-        self.git(&["merge-base", left, right]).await
+        // Bounded like `is_ancestor`: a caller that gives up on the read
+        // stops the git tree instead of leaving it running.
+        Ok(self.git_checked(&["merge-base", left, right], PLUMBING_TIMEOUT).await?.stdout)
     }
 
     /// Resolve a revision to a full commit id.
@@ -2606,19 +2608,23 @@ impl Repo {
         let count = limit.max(1).to_string();
         let range = if from.is_empty() { to.to_string() } else { format!("{from}..{to}") };
         let out = self
-            .git(&[
-                "-c",
-                QUOTE_PATH_OFF,
-                "log",
-                "--no-show-signature",
-                "-n",
-                &count,
-                "-M",
-                "--name-status",
-                &format!("--format={START}%H%x1f%an%x1f%aI%x1f%s"),
-                &range,
-            ])
-            .await?;
+            .git_checked(
+                &[
+                    "-c",
+                    QUOTE_PATH_OFF,
+                    "log",
+                    "--no-show-signature",
+                    "-n",
+                    &count,
+                    "-M",
+                    "--name-status",
+                    &format!("--format={START}%H%x1f%an%x1f%aI%x1f%s"),
+                    &range,
+                ],
+                PLUMBING_TIMEOUT,
+            )
+            .await?
+            .stdout;
         let mut entries = Vec::new();
         for block in out.split(START).filter(|block| !block.trim().is_empty()) {
             let (header, files) = block.split_once('\n').unwrap_or((block, ""));
@@ -2641,7 +2647,7 @@ impl Repo {
     /// How many commits `from..to` holds (`rev-list --count`).
     pub async fn count_range(&self, from: &str, to: &str) -> Result<usize> {
         let range = if from.is_empty() { to.to_string() } else { format!("{from}..{to}") };
-        Ok(self.git(&["rev-list", "--count", &range]).await?.trim().parse().unwrap_or(0))
+        Ok(self.git_checked(&["rev-list", "--count", &range], PLUMBING_TIMEOUT).await?.stdout.trim().parse().unwrap_or(0))
     }
 
     /// Paths that differ between two revisions (`diff --name-status -M`).

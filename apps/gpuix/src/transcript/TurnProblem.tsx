@@ -33,11 +33,11 @@ export function TurnProblem({ threadId, error, problem, parts, projectId }: { th
         )
       : null
   }, [provider?.kind, provider?.instance, readOnly, error, problem, threadId, parts])
-  return props ? <div style={{ marginTop: 8 }}><ProblemRow {...props} /></div> : <TurnTextProblem error={error} projectId={projectId} />
+  return props ? <ProblemRow {...props} flush /> : <TurnTextProblem error={error} projectId={projectId} />
 }
 
 /** A failed turn the daemon sent no `problem` for (older daemons, unrecognised causes): the agent's own text sorted by its words. */
 export function TurnTextProblem({ error, projectId }: { error: string; projectId?: string }) {
   const props = useMemo(() => problemProps(describe(new Error(error), { action: 'finish this reply' }), { projectId }, 'turn-problem'), [error, projectId])
-  return <div style={{ marginTop: 8 }}><ProblemRow {...props} /></div>
+  return <ProblemRow {...props} flush />
 }

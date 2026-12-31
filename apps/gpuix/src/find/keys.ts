@@ -28,11 +28,19 @@ export function findPane(allowTerminal = false): { paneId: string; threadId: str
   return threadId ? { paneId, threadId } : null
 }
 
+// Output dialogs live above the thread and own its Find shortcut until closed.
+let outputFind: (() => void) | null = null
+export function registerOutputFind(open: () => void) {
+  outputFind = open
+  return () => { if (outputFind === open) outputFind = null }
+}
+
 export function onFindKey(event: EventPayload): boolean {
   const chord = commandChord('find-in-thread')
   if (chord && chordMatches(chord, event)) {
     // A bare hand-edited chord does not steal typing.
     if (!chord.mod && !chord.ctrl && !chord.alt && chord.key.length === 1 && editableHasFocus()) return false
+    if (outputFind) { outputFind(); return true }
     const pane = findPane(isCustomized('find-in-thread'))
     if (!pane) return false
     openFind(pane.paneId, pane.threadId)

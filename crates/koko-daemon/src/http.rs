@@ -361,7 +361,24 @@ async fn upload_asset_inner(state: &AppState, headers: &HeaderMap, body: Bytes) 
         if let Ok(Some(png)) = tokio::task::spawn_blocking(move || crate::thumbnail::portable_png(&bytes)).await {
             body = Bytes::from(png);
             media_type = "image/png".into();
-            name = png_name(&name);
+            name = converted_name(&name, "png");
+        }
+    }
+    // An oversized still image is shrunk to a provider-sized copy at attach
+    // time (#257), so the stored size is what counts against the message
+    // budget and the preview and thumbnail come from the converted image.
+    // A client whose resize toggle is off says so in a header and the
+    // original is stored as picked. Animated images and formats with no
+    // decoder here (HEIC, AVIF) are left whole by the resize itself.
+    if resize_images(headers)
+        && body.len() > crate::thumbnail::MAX_PROVIDER_IMAGE_BYTES
+        && crate::orchestrator::image_validation::claims_image(&name, &media_type)
+    {
+        let bytes = body.clone();
+        if let Ok(Some((resized, mime))) = tokio::task::spawn_blocking(move || crate::thumbnail::resize_oversized(&bytes)).await {
+            body = Bytes::from(resized);
+            media_type = mime.into();
+            name = converted_name(&name, if mime == "image/png" { "png" } else { "jpg" });
         }
     }
     // Well-known text files (subtitles, transcripts, NOTICE, a `.rake`
@@ -474,10 +491,23 @@ fn parse_byte_range(value: &str, size: u64) -> Option<ByteRange> {
     Some(ByteRange::Satisfiable(start..=end))
 }
 
-/// `name.tiff` → `name.png`; a name without an extension gains one.
-fn png_name(name: &str) -> String {
+/// `name.tiff` becomes `name.png`, `photo.png` shrunk to JPEG becomes
+/// `photo.jpg`; a name without an extension gains one. The stored name
+/// always matches the stored bytes.
+fn converted_name(name: &str, extension: &str) -> String {
     let stem = std::path::Path::new(name).file_stem().and_then(|stem| stem.to_str()).filter(|stem| !stem.is_empty()).unwrap_or("image");
-    format!("{stem}.png")
+    format!("{stem}.{extension}")
+}
+
+/// Whether this upload may shrink oversized still images. Resizing is on
+/// unless the client's device-local toggle is off, which it reports as
+/// `x-koko-resize-images: off`; an absent or unrecognized value keeps the
+/// default, so older clients resize as before.
+fn resize_images(headers: &HeaderMap) -> bool {
+    !matches!(
+        headers.get("x-koko-resize-images").and_then(|value| value.to_str().ok()).map(str::trim),
+        Some(value) if value.eq_ignore_ascii_case("off") || value == "0" || value.eq_ignore_ascii_case("false")
+    )
 }
 
 /// Browser WebViews preflight uploads because they carry the daemon token and
@@ -495,7 +525,7 @@ async fn asset_preflight(headers: HeaderMap) -> Response {
     response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, OPTIONS"));
     response.headers_mut().insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("authorization, content-type, if-none-match, x-koko-filename, x-koko-upload-id"),
+        HeaderValue::from_static("authorization, content-type, if-none-match, x-koko-filename, x-koko-resize-images, x-koko-upload-id"),
     );
     response.headers_mut().insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("86400"));
     response
@@ -830,8 +860,8 @@ async fn get_media(state: &AppState, headers: &HeaderMap, hash: &str) -> Respons
 #[cfg(test)]
 mod tests {
     use super::{
-        ByteRange, MAX_SMALL_JSON_BYTES, PairClaimRequest, PairRequest, allowed_asset_origin, asset_preflight, budgeted,
-        is_markdown_blob_path, parse_byte_range, parse_json_body, parse_snapshot_params, parsed_path, parsed_query, png_name,
+        ByteRange, MAX_SMALL_JSON_BYTES, PairClaimRequest, PairRequest, allowed_asset_origin, asset_preflight, budgeted, converted_name,
+        is_markdown_blob_path, parse_byte_range, parse_json_body, parse_snapshot_params, parsed_path, parsed_query, resize_images,
     };
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 
@@ -981,11 +1011,24 @@ mod tests {
     }
 
     #[test]
-    fn converted_uploads_are_named_png() {
-        assert_eq!(png_name("Screenshot 2026-11-04.tiff"), "Screenshot 2026-11-04.png");
-        assert_eq!(png_name("scan.bmp"), "scan.png");
-        assert_eq!(png_name("attachment"), "attachment.png");
-        assert_eq!(png_name(""), "image.png");
+    fn converted_uploads_are_named_for_their_new_format() {
+        assert_eq!(converted_name("Screenshot 2026-11-04.tiff", "png"), "Screenshot 2026-11-04.png");
+        assert_eq!(converted_name("scan.bmp", "png"), "scan.png");
+        assert_eq!(converted_name("photo.png", "jpg"), "photo.jpg");
+        assert_eq!(converted_name("attachment", "png"), "attachment.png");
+        assert_eq!(converted_name("", "png"), "image.png");
+    }
+
+    #[test]
+    fn image_resizing_is_on_unless_the_client_toggle_is_off() {
+        let mut headers = HeaderMap::new();
+        assert!(resize_images(&headers));
+        for off in ["off", "OFF", "0", "false"] {
+            headers.insert("x-koko-resize-images", HeaderValue::from_str(off).unwrap());
+            assert!(!resize_images(&headers), "{off}");
+        }
+        headers.insert("x-koko-resize-images", HeaderValue::from_static("on"));
+        assert!(resize_images(&headers));
     }
 
     fn headers(origin: &str) -> HeaderMap {
@@ -1080,7 +1123,7 @@ mod tests {
         assert_eq!(response.headers().get(header::ACCESS_CONTROL_ALLOW_METHODS).unwrap(), "GET, POST, OPTIONS");
         assert_eq!(
             response.headers().get(header::ACCESS_CONTROL_ALLOW_HEADERS).unwrap(),
-            "authorization, content-type, if-none-match, x-koko-filename, x-koko-upload-id"
+            "authorization, content-type, if-none-match, x-koko-filename, x-koko-resize-images, x-koko-upload-id"
         );
     }
 }

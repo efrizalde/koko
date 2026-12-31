@@ -51,7 +51,7 @@ impl ImageProblem {
         match self {
             Self::Empty => "the file is empty",
             Self::Pointer => "it is a large-file-storage pointer, not the image itself; fetch the real file first, then attach it again",
-            Self::NotImage => "it does not contain a supported image (PNG, JPEG, GIF, WebP, AVIF or HEIC)",
+            Self::NotImage => "it does not contain a supported image (PNG, JPEG, GIF, WebP, AVIF, HEIC, BMP or TIFF)",
             Self::Corrupt => "it is corrupt or truncated and could not be decoded",
             Self::TooLarge => "it is too large to send as an image",
         }
@@ -69,31 +69,51 @@ pub(crate) fn error_text(name: Option<&str>, problem: ImageProblem) -> String {
     }
 }
 
-/// A file name safe to show in a message: basename only, no brackets or
-/// line breaks, bounded.
+/// A file name safe to show in a message: basename only, no brackets,
+/// control characters or invisible direction marks, bounded. A name is
+/// client-supplied, so an escape sequence or a right-to-left override in
+/// it must not reach the message the person and the model read.
 fn file_label(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    base.chars().filter(|c| !matches!(c, '[' | ']' | '\n' | '\r')).take(120).collect::<String>().trim().to_string()
+    base.chars()
+        .filter(|c| {
+            !matches!(c, '[' | ']')
+                && !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{00ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
+                )
+        })
+        .take(120)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 /// Whether an attachment claims to be an image the model path would inline:
-/// a supported image media type, or a name whose extension is one. SVG is
-/// deliberately absent: it is not an attachment type clients send to models,
-/// and it keeps travelling as a file the agent can read.
+/// a supported image media type, or a name whose extension is one. Legacy
+/// names for the same formats (`.dib`, `image/x-ms-bmp`, `image/x-png`,
+/// `image/pjpeg`) claim too, so an empty or pointer file under one reaches
+/// validation instead of being stored unclassified. SVG is deliberately
+/// absent: it is not an attachment type clients send to models, and it keeps
+/// travelling as a file the agent can read.
 pub(crate) fn claims_image(name: &str, media_type: &str) -> bool {
     let base = media_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     if matches!(
         base.as_str(),
         "image/png"
+            | "image/x-png"
             | "image/apng"
             | "image/jpeg"
             | "image/jpg"
+            | "image/pjpeg"
             | "image/gif"
             | "image/webp"
             | "image/avif"
             | "image/heic"
             | "image/heif"
             | "image/bmp"
+            | "image/x-ms-bmp"
             | "image/tiff"
     ) {
         return true;
@@ -101,7 +121,7 @@ pub(crate) fn claims_image(name: &str, media_type: &str) -> bool {
     let extension = std::path::Path::new(name).extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
     matches!(
         extension.as_str(),
-        "png" | "apng" | "jpg" | "jpeg" | "jpe" | "jfif" | "gif" | "webp" | "avif" | "heic" | "heif" | "bmp" | "tif" | "tiff"
+        "png" | "apng" | "jpg" | "jpeg" | "jpe" | "jfif" | "gif" | "webp" | "avif" | "heic" | "heif" | "bmp" | "dib" | "tif" | "tiff"
     )
 }
 
@@ -221,7 +241,14 @@ fn decode_fully(bytes: &[u8], format: ImageFormat) -> Result<(), ImageProblem> {
         _ => {
             let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|_| ImageProblem::NotImage)?;
             reader.limits(limits);
-            let decoder = reader.into_decoder().map_err(|_| ImageProblem::Corrupt)?;
+            // The limits ride into decoder creation, so an image past the
+            // dimension or decode budget fails here, not only while its
+            // pixels decode. That is too large, not corrupt, the same
+            // naming the GIF and WebP paths above already give it.
+            let decoder = reader.into_decoder().map_err(|error| match error {
+                image::ImageError::Limits(_) => ImageProblem::TooLarge,
+                _ => ImageProblem::Corrupt,
+            })?;
             let (width, height) = decoder.dimensions();
             if width == 0 || height == 0 {
                 return Err(ImageProblem::Corrupt);
@@ -413,6 +440,10 @@ mod tests {
         assert_eq!(validate(b"version https://git-lfs.github.com/spec/v1 notes\n"), Err(ImageProblem::NotImage));
         assert!(error_text(Some("empty.png"), ImageProblem::Empty).contains("empty.png"));
         assert!(error_text(Some("shot.png"), ImageProblem::Pointer).contains("fetch the real file first"));
+        // The not-an-image error names every supported format, BMP and TIFF
+        // included, so a rejected bitmap does not read as unsupported.
+        let text = error_text(Some("drawing.bmp"), ImageProblem::NotImage);
+        assert!(text.contains("BMP") && text.contains("TIFF"), "{text}");
         // Filename only, never a path.
         let text = error_text(Some("/home/me/private/shot.png"), ImageProblem::Corrupt);
         assert!(text.contains("shot.png") && !text.contains("/home/me"), "{text}");
@@ -562,10 +593,29 @@ mod tests {
     }
 
     #[test]
+    fn an_image_past_the_dimension_budget_is_too_large_not_corrupt() {
+        // One pixel past the dimension budget, in formats that decode
+        // through the shared path. The limit fires while the decoder is
+        // created, and the error must name the size, not corruption, so
+        // the person is not told to re-attach the same file.
+        for format in [ImageFormat::Jpeg, ImageFormat::Bmp] {
+            let source = DynamicImage::ImageRgba8(RgbaImage::from_pixel(MAX_DIMENSION + 1, 2, Rgba([200, 40, 90, 255])));
+            let mut bytes = Cursor::new(Vec::new());
+            source.write_to(&mut bytes, format).unwrap();
+            assert_eq!(validate(&bytes.into_inner()), Err(ImageProblem::TooLarge), "{format:?}");
+        }
+    }
+
+    #[test]
     fn claims_follow_the_name_or_the_reported_type_but_never_svg() {
         assert!(claims_image("photo.png", "application/octet-stream"));
         assert!(claims_image("photo", "image/jpeg"));
         assert!(claims_image("scan.jfif", "application/octet-stream"));
+        // Legacy names for supported formats claim the same byte check.
+        assert!(claims_image("drawing.dib", "application/octet-stream"));
+        assert!(claims_image("drawing", "image/x-ms-bmp"));
+        assert!(claims_image("photo", "image/x-png"));
+        assert!(claims_image("photo", "image/pjpeg"));
         // Animated PNG and the short JPEG name claim their real formats too,
         // so their bytes are checked like any other image (#535).
         assert!(claims_image("sticker.apng", "application/octet-stream"));
@@ -574,5 +624,21 @@ mod tests {
         assert!(!claims_image("diagram.svg", "image/svg+xml"));
         assert!(!claims_image("notes.md", "text/markdown"));
         assert!(!claims_image("clip.mp4", "video/mp4"));
+    }
+
+    #[test]
+    fn the_error_label_strips_control_and_direction_marks_from_the_name() {
+        // Escape sequences, line breaks and invisible marks in a client
+        // supplied name never reach the message; the readable name does.
+        let text = error_text(Some("shot\u{1b}[31m\n\u{202e}gnp\u{2066}.png\u{200b}\u{061c}\u{2069}"), ImageProblem::Corrupt);
+        assert!(text.contains("shot31mgnp.png"), "{text}");
+        assert!(!text.chars().any(|c| c.is_control()), "{text:?}");
+        assert!(!text.contains('\u{202e}') && !text.contains('\u{200b}'), "{text:?}");
+        assert!(!text.contains('\u{2066}') && !text.contains('\u{2069}') && !text.contains('\u{061c}'), "{text:?}");
+        // A name that is only marks leaves no label at all.
+        assert_eq!(
+            error_text(Some("\u{202e}\u{200b}\u{2066}\u{061c}"), ImageProblem::Empty),
+            "[attached image could not be sent: the file is empty.]"
+        );
     }
 }
