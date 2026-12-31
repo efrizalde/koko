@@ -112,6 +112,9 @@ test("badges, titles, markdown and retention read plainly", () => {
   assert.equal(model.noteMarkdown("", "text"), "text");
   assert.equal(model.daysLeft("2026-10-01T00:00:00Z", Date.parse("2026-10-11T12:00:00Z")), 20);
   assert.equal(model.daysLeft("2026-08-01T00:00:00Z", Date.parse("2026-10-11T12:00:00Z")), 0);
+  // A damaged deleted time reads as no count, never NaN; a future one caps at the retention.
+  assert.equal(model.daysLeft("not-a-date", Date.parse("2026-10-11T12:00:00Z")), null);
+  assert.equal(model.daysLeft("2027-10-11T12:00:00Z", Date.parse("2026-10-11T12:00:00Z")), 30);
 });
 
 function fakeDaemon(initial = full("n1", { body: "hello", revision: 3 })) {
