@@ -229,6 +229,8 @@ import {
   patch,
   patchDraft,
   removeQueued,
+  holdQueuedEdit,
+  releaseQueuedEditHold,
   sendToThread,
   setQueuedEditing,
   steerQueued,
@@ -1405,11 +1407,27 @@ export function ComposerView(input: ComposerViewProps) {
   // save-in-place behavior return before the queue loads, and the validation
   // effect below settles it once the rows arrive. Restoring touches neither
   // focus nor scroll; the saved text is already the composer's text.
-  const [editingQueued, setEditingQueued] = useState<QueuedEditRef | null>(() =>
+  const [editingQueued, setEditingQueuedState] = useState<QueuedEditRef | null>(() =>
     props.currentThreadId && saved?.queuedEdit ? saved.queuedEdit : null)
   const [stashOpen, setStashOpen] = useState(false)
   const editingQueuedRef = useRef(editingQueued)
   editingQueuedRef.current = editingQueued
+  // Ending the edit, however it ends, releases the daemon hold on the row
+  // (`composer/store.ts`); unmounting this composer does not, so switching
+  // threads keeps the row from dispatching while the edit is still open.
+  const setEditingQueued = (next: QueuedEditRef | null) => {
+    const previous = editingQueuedRef.current
+    if (previous && previous.id !== next?.id && props.currentThreadId) {
+      releaseQueuedEditHold(props.currentThreadId, previous.id)
+    }
+    editingQueuedRef.current = next
+    setEditingQueuedState(next)
+  }
+  const composerMounted = useRef(true)
+  useEffect(() => {
+    composerMounted.current = true
+    return () => { composerMounted.current = false }
+  }, [])
   const stashEntries = useStashes()
   const stashChord = useCommandChord('stash-draft')
   const steerChord = useCommandChord('steer-or-send-and-advance')
@@ -1875,9 +1893,15 @@ export function ComposerView(input: ComposerViewProps) {
     return true
   }
 
-  /** Loads a queued follow-up for editing; submitting saves it back in place (`queue.update`). */
+  /**
+   * Loads a queued follow-up for editing; submitting saves it back in place
+   * (`queue.update`). The daemon hold is confirmed first, so the row cannot
+   * dispatch half-edited, including after switching threads; an older
+   * daemon without the hold opens the edit unlocked, as before.
+   */
+  const startingQueuedEdit = useRef(false)
   const editQueuedItem = (item: QueuedMessage) => {
-    if (props.readOnly) return
+    if (props.readOnly || startingQueuedEdit.current) return
     // Already editing this row (including a remembered edit restored after a
     // restart): Edit again must not reload the queued copy over the saved text.
     if (editingQueuedRef.current?.id === item.id) {
@@ -1885,13 +1909,55 @@ export function ComposerView(input: ComposerViewProps) {
       focusEditor()
       return
     }
-    if (!empty && !stashCurrent()) return
-    const draft = partsToDraft(item.message.parts)
-    setEditingQueued(queuedEditRef(item))
-    setRecall(idleRecall())
-    loadPromptDraft(draft, seedAttachments(draft.attachments))
-    setFeedback('Editing queued follow-up: Enter saves it in place, Esc cancels')
+    const threadId = props.currentThreadId
+    if (!threadId) return
+    startingQueuedEdit.current = true
+    const draftToken = drafts.token(props.draftKey)
+    void (async () => {
+      try {
+        await holdQueuedEdit(threadId, item.id, queuedEditRef(item).fingerprint)
+      } catch (e) {
+        // The row is already sending, removed, or unreachable: no edit opens
+        // unheld, and the tray re-reads so it shows the row as it stands.
+        releaseQueuedEditHold(threadId, item.id)
+        void loadQueue(threadId)
+        if (composerMounted.current) setError(problemLine(e, { action: 'edit the queued follow-up' }))
+        return
+      } finally {
+        startingQueuedEdit.current = false
+      }
+      if (!composerMounted.current) {
+        // Left before the hold landed and no draft remembers this edit yet:
+        // release it instead of wedging the queue on an edit nobody opened.
+        releaseQueuedEditHold(threadId, item.id)
+        return
+      }
+      if (drafts.token(props.draftKey) !== draftToken) {
+        // Words typed while the hold landed are a newer draft; stashing the
+        // stale copy would lose them, so the edit waits for another click.
+        releaseQueuedEditHold(threadId, item.id)
+        setFeedback('Draft changed, edit the follow-up again')
+        return
+      }
+      if (!empty && !stashCurrent()) {
+        releaseQueuedEditHold(threadId, item.id)
+        return
+      }
+      const draft = partsToDraft(item.message.parts)
+      setEditingQueued(queuedEditRef(item))
+      setRecall(idleRecall())
+      loadPromptDraft(draft, seedAttachments(draft.attachments))
+      setFeedback('Editing queued follow-up: Enter saves it in place, Esc cancels')
+    })()
   }
+  // A remembered edit restored after a restart (or a remount) takes the hold
+  // again; the row stays held while the edit is open, wherever the person
+  // goes in the window. A failure here keeps retrying behind the scenes and
+  // the validation below still converts a gone or changed row to a draft.
+  useEffect(() => {
+    if (!props.currentThreadId || !editingQueued) return
+    void holdQueuedEdit(props.currentThreadId, editingQueued.id, editingQueued.fingerprint).catch(() => {})
+  }, [props.currentThreadId, editingQueued])
   // The tray holds merges touching the row being edited; removal stays
   // available, and cancelling (or the row sending or merging away) clears
   // the edit lock so later queued messages proceed in order.
