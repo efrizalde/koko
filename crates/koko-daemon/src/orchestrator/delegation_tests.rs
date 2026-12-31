@@ -2327,7 +2327,19 @@ fn limit_signals_name_their_retry_time() {
     );
     assert_eq!(at("usage limit reached, no time named"), None);
     assert!(super::delegation::is_limit_signal("API overloaded, retrying", None));
+    // Warning retry notices carry no classified problem, so their wording
+    // alone must pause delegate launches.
+    for text in [
+        "quota exhausted, try again in 5 minutes",
+        "You've hit your limit, resets in 2 hours",
+        "weekly limit reached, retrying",
+        "API Error: 429, retrying in 30 seconds",
+        "insufficient_quota, retry after 60 seconds",
+    ] {
+        assert!(super::delegation::is_limit_signal(text, None), "{text}");
+    }
     assert!(!super::delegation::is_limit_signal("the parser failed", None));
+    assert!(!super::delegation::is_limit_signal("quota at 80 percent for this week", None));
 }
 
 #[tokio::test]
