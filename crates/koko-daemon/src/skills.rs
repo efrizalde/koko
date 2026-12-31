@@ -372,32 +372,35 @@ fn plugin_in_path(path: &Path) -> Option<String> {
 }
 
 /// What `skills.list` shows when a skill is installed twice, once as a plugin and once as a standalone skill (plugins only
-/// reach some agents, so people keep the standalone copy for the rest). Identical `SKILL.md` files are one row, the
-/// standalone one, which then names the plugin; different files stay two rows. Standalone skills in another agent's
-/// folder (`home` set) are not what the selected agent loads, so they never replace a plugin row.
+/// reach some agents, so people keep the standalone copy for the rest). One row survives, the plugin row under the plugin
+/// name, because that copy updates itself. A standalone skill is a copy when it has the same base name as a plugin skill
+/// and either the same description or identical `SKILL.md` contents, including a copy in another agent's folder (`home`
+/// set). A different skill that only shares the name keeps its own row.
 pub fn merge_plugin_copies(skills: Vec<SkillInfo>) -> Vec<SkillInfo> {
     let mut seen = HashSet::new();
     let mut skills: Vec<SkillInfo> =
         skills.into_iter().filter(|skill| skill.plugin.is_none() || seen.insert(skill.name.to_ascii_lowercase())).collect();
-    let mut standalone: BTreeMap<String, usize> = BTreeMap::new();
-    for (index, skill) in skills.iter().enumerate() {
-        if skill.plugin.is_none() && skill.home.is_none() && skill.scope != SkillScope::Plugin {
-            standalone.entry(skill.name.to_ascii_lowercase()).or_insert(index);
-        }
+    let plugin_rows: Vec<usize> = (0..skills.len())
+        .filter(|&index| skills[index].plugin.is_some() && skills[index].home.is_none() && skills[index].scope != SkillScope::Plugin)
+        .collect();
+    if plugin_rows.is_empty() {
+        return skills;
     }
     let mut hashes: std::collections::HashMap<String, Option<[u8; 32]>> = Default::default();
     let mut hash_of = |path: &str| *hashes.entry(path.to_string()).or_insert_with(|| content_hash(Path::new(path)));
     let mut dropped = HashSet::new();
-    // The plugin rows as listed, before a standalone row takes a plugin's name.
-    let plugin_rows: Vec<usize> =
-        (0..skills.len()).filter(|&index| skills[index].plugin.is_some() && skills[index].scope != SkillScope::Plugin).collect();
-    for index in plugin_rows {
-        let Some(plugin) = skills[index].plugin.clone() else { continue };
-        let base = skills[index].name.rsplit(':').next().unwrap_or_default().to_ascii_lowercase();
-        let Some(&other) = standalone.get(&base) else { continue };
-        let (Some(theirs), Some(ours)) = (hash_of(&skills[other].path), hash_of(&skills[index].path)) else { continue };
-        if theirs == ours {
-            skills[other].plugin = Some(plugin);
+    for (index, skill) in skills.iter().enumerate() {
+        if skill.plugin.is_some() || skill.scope == SkillScope::Plugin {
+            continue;
+        }
+        let base = skill.name.rsplit(':').next().unwrap_or_default().to_ascii_lowercase();
+        let copy = plugin_rows.iter().any(|&plugin_index| {
+            let plugin = &skills[plugin_index];
+            plugin.name.rsplit(':').next().unwrap_or_default().to_ascii_lowercase() == base
+                && ((skill.description.is_some() && skill.description == plugin.description)
+                    || matches!((hash_of(&skill.path), hash_of(&plugin.path)), (Some(ours), Some(theirs)) if ours == theirs))
+        });
+        if copy {
             dropped.insert(index);
         }
     }
@@ -1140,7 +1143,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_plugin_skill_with_an_identical_standalone_copy_is_one_row_that_names_the_plugin() {
+    async fn a_plugin_skill_with_an_identical_standalone_copy_is_one_plugin_row() {
         let tree = TempTree::new();
         let plugin = write_skill(&tree.0.join("plugin/skills"), "better-colors", "Same body");
         let own = write_skill(&tree.0.join("own"), "better-colors", "Same body");
@@ -1154,32 +1157,51 @@ mod tests {
         assert_eq!(
             rows,
             [
-                ("better-colors", koko_protocol::SkillScope::User, Some("interfaces")),
+                ("interfaces:better-colors", koko_protocol::SkillScope::App, Some("interfaces")),
                 ("better-layout", koko_protocol::SkillScope::User, None)
             ]
         );
     }
 
     #[tokio::test]
-    async fn a_plugin_skill_whose_standalone_copy_differs_keeps_both_rows() {
+    async fn an_unrelated_skill_sharing_only_the_name_keeps_its_row() {
         let tree = TempTree::new();
         write_skill(&tree.0.join("plugin/skills"), "better-colors", "Plugin body");
         let own = write_skill(&tree.0.join("own"), "better-colors", "My own edit");
         let mut skills = super::plugin_skills(vec![("interfaces".into(), tree.0.join("plugin"))]).await.expect("plugin skills");
-        skills.push(standalone(&own, "better-colors", koko_protocol::SkillScope::User, None));
+        let mut own_row = standalone(&own, "better-colors", koko_protocol::SkillScope::User, None);
+        own_row.description = Some("A different skill".into());
+        skills.push(own_row);
         let merged = super::merge_plugin_copies(skills);
         let rows: Vec<_> = merged.iter().map(|skill| (skill.name.as_str(), skill.plugin.as_deref())).collect();
         assert_eq!(rows, [("interfaces:better-colors", Some("interfaces")), ("better-colors", None)]);
     }
 
     #[tokio::test]
-    async fn a_copy_in_another_agents_folder_does_not_replace_the_plugin_row() {
+    async fn a_copy_in_another_agents_folder_folds_into_the_plugin_row() {
         let tree = TempTree::new();
         write_skill(&tree.0.join("plugin/skills"), "better-colors", "Same body");
         let elsewhere = write_skill(&tree.0.join("agents"), "better-colors", "Same body");
         let mut skills = super::plugin_skills(vec![("interfaces".into(), tree.0.join("plugin"))]).await.expect("plugin skills");
         skills.push(standalone(&elsewhere, "better-colors", koko_protocol::SkillScope::User, Some(SkillHome::Agents)));
-        assert_eq!(super::merge_plugin_copies(skills).len(), 2);
+        let merged = super::merge_plugin_copies(skills);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].name, "interfaces:better-colors");
+    }
+
+    #[tokio::test]
+    async fn an_older_standalone_copy_with_the_same_description_folds_into_the_plugin_row() {
+        let tree = TempTree::new();
+        write_skill(&tree.0.join("plugin/skills"), "better-colors", "New body");
+        let own = write_skill(&tree.0.join("own"), "better-colors", "Old body");
+        let mut skills = super::plugin_skills(vec![("interfaces".into(), tree.0.join("plugin"))]).await.expect("plugin skills");
+        let mut own_row = standalone(&own, "better-colors", koko_protocol::SkillScope::User, None);
+        own_row.description = skills[0].description.clone();
+        skills.push(own_row);
+        let merged = super::merge_plugin_copies(skills);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].name, "interfaces:better-colors");
+        assert_eq!(merged[0].plugin.as_deref(), Some("interfaces"));
     }
 
     #[test]
