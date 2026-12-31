@@ -28,7 +28,8 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
   const [openPath, setOpenPath] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<number | null>(null)
   const [error, setError] = useState<{ id: number; text: string } | null>(null)
-  const theme = useMemo(() => { const base = markdownTheme(t); return { ...base, markdown: { ...base.markdown, codeWrap: true } } }, [t])
+  // A report body sits under the Reports heading, so its own headings stay at or below that size.
+  const theme = useMemo(() => { const base = markdownTheme(t); return { ...base, markdown: { ...base.markdown, codeWrap: true, headingSizes: [14, 13.5, 13, 13, 13, 13], headingLineHeights: [19, 18, 18, 18, 18, 18], headingWeights: [600, 600, 600, 600, 600, 600], headingMarginTop: 0.8, headingMarginBottom: 0.3 } } }, [t])
 
   useEffect(() => {
     let live = true
@@ -81,9 +82,10 @@ export function Reports({ projectId, repo, headSha }: { projectId: string; repo?
             {...(artifact.expired ? {} : { role: 'button' as const, tabIndex: blocked ? -1 : 0, 'aria-expanded': open, 'aria-disabled': blocked, onKeyDown: press(() => toggle(artifact)) })}
             onClick={() => toggle(artifact)}
             style={{ ...row, gap: 8, minHeight: 36, paddingLeft: 6, paddingRight: 6, marginLeft: -6, marginRight: -6, borderRadius: 7, opacity: blocked ? 0.55 : 1, cursor: artifact.expired || blocked ? 'default' : 'pointer', ...(artifact.expired || blocked ? {} : { hover: { backgroundColor: t.hover }, focusVisible: { boxShadow: highlightRing(t) } }) }}>
-            {artifact.expired
-              ? <div style={{ width: 12, height: 12, flexShrink: 0 }} />
-              : <Icon source={open ? N.chevronDown : N.chevronRight} size={12} color={t.textTertiary} />}
+            {/* An expired row keeps the chevron box, invisible, so every name shares one left edge. An empty spacer collapses. */}
+            <div aria-hidden style={{ display: 'flex', flexShrink: 0, opacity: artifact.expired ? 0 : 1 }}>
+              <Icon source={open ? N.chevronDown : N.chevronRight} size={12} color={t.textTertiary} />
+            </div>
             <Tip label={artifact.name} rootStyle={{ flexGrow: 1, minWidth: 0 }}>
               <div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}>
                 <Label color={artifact.expired ? t.textTertiary : t.text} size={13.5} lineHeight={18} truncate style={{ flexGrow: 1, minWidth: 0 }}>{artifact.name}</Label>
