@@ -584,8 +584,8 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   }, [isPdf, file?.binary, threadId, path, absolutePath])
   // A truncated read is incomplete text: previewing it would present a partial table or drawing as whole.
   const binaryNote = file?.binary ? binaryFileNote(path, file.size) : null
-  // One shared action: the listed archive header and the unreadable note both
-  // keep the deliberate open-outside step archives had before listing (#48).
+  // The unreadable note keeps the deliberate open-outside step (#48). A listed
+  // archive opens from the file menu instead, so the action shows once.
   const openOutsideAction = threadId && !opensOutsideOnOpen(path) ? <Button size="sm" variant="secondary" testId="file-open-outside" busy={openingOutside === path} onClick={() => {
     if (openingOutside === path) return
     setOpeningOutside(path)
@@ -625,7 +625,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
         ) : (
           <>
             <MenuItem id="save" label="Save" shortcut="⌘S" disabled={!buffer?.dirty || buffer.saving} onSelect={save} testId="file-action-save" />
-            <MenuCheckboxItem id="wrap" label="Wrap lines" checked={wrap} onCheckedChange={setWrapLines} testId="file-action-wrap" />
+            <MenuCheckboxItem id="wrap" label="Wrap lines" checked={wrap} disabled={!!file?.binary} onCheckedChange={setWrapLines} testId="file-action-wrap" />
             {file && !file.binary && <MenuSub id="encoding" label="Reopen as" width={180}>
               {['UTF-8', 'GBK', 'Shift_JIS', 'CP949', 'Windows-1252'].map((encoding) => <MenuItem key={encoding} id={`encoding-${encoding}`} label={encoding} disabled={!!buffer?.dirty || buffer?.saving} onSelect={() => reopenAs(encoding)} testId={`file-encoding-${encoding}`} />)}
             </MenuSub>}
@@ -664,7 +664,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     </div>}
     {/* The conflict bar is the failure notice while it shows; the error line never duplicates it. */}
     <ErrorLine error={error ?? (buffer?.conflict || (buffer?.gone && buffer.dirty) ? null : buffer?.error ?? null)} action={error ? 'open the file' : `save ${path.split('/').pop()}`} retry={error ? reloadFile : save} />
-    {isPdf ? <PdfPreview threadId={threadId} path={path} externalPath={absolutePath ?? path} root={projectId ? 'project' : 'thread'} name={path.split('/').pop() ?? path} reloadKey={pdfReload} /> : file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary && file.archive && isZipContainer(path) ? <ArchiveListingView listing={file.archive} size={file.size} action={openOutsideAction} /> : file.binary ? <DockEmpty icon={N.file} title={binaryNote!.title} body={binaryNote!.body} action={openOutsideAction} /> : <>
+    {isPdf ? <PdfPreview threadId={threadId} path={path} externalPath={absolutePath ?? path} root={projectId ? 'project' : 'thread'} name={path.split('/').pop() ?? path} reloadKey={pdfReload} /> : file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary && file.archive && isZipContainer(path) ? <ArchiveListingView listing={file.archive} size={file.size} /> : file.binary ? <DockEmpty icon={N.file} title={binaryNote!.title} body={binaryNote!.body} action={openOutsideAction} /> : <>
       {!editable && <ReadOnlyNote size={file.size} outside={file.read_only} />}
       {showPreview ? kind === 'table' ? <TablePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
         : kind === 'svg' ? <SvgFilePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
@@ -692,27 +692,28 @@ function SendToMenu({ thread, path, separated = false }: { thread?: { id: string
 
 
 /** ZIP contents as a plain list (#48): names and sizes only, nothing unpacked or opened. */
-function ArchiveListingView({ listing, size, action }: { listing: ArchiveListing; size: number; action?: ReactNode }) {
+function ArchiveListingView({ listing, size }: { listing: ArchiveListing; size: number }) {
   const t = useTheme()
   const shown = listing.entries.length
   const total = listing.total_entries
+  // The capped count leads, so a narrow pane truncates the rest, not the cap.
+  const summary = listing.truncated
+    ? `Showing first ${shown.toLocaleString()} of ${total.toLocaleString()} entries · ${fileSizeLabel(size)} · nothing has been unpacked`
+    : `${total.toLocaleString()} ${total === 1 ? 'entry' : 'entries'} · ${fileSizeLabel(size)} · nothing has been unpacked`
   return <div testId="dock-archive-listing" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 32, paddingLeft: 12, paddingRight: 12, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
-      <Label color={t.textSecondary} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{`${total.toLocaleString()} ${total === 1 ? 'entry' : 'entries'} · ${fileSizeLabel(size)} · nothing has been unpacked${listing.truncated ? ` · showing first ${shown.toLocaleString()}` : ''}`}</Label>
-      {action}
+      <Tip label={summary} rootStyle={{ flexGrow: 1, minWidth: 0, flexShrink: 1 }}><div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}><Label color={t.textSecondary} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{summary}</Label></div></Tip>
     </div>
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, overflowY: 'scroll', overflowX: 'hidden', paddingTop: 4, paddingBottom: 8 }}>
       {listing.entries.map((entry, index) => {
         const shownName = entry.name || 'Unnamed entry'
-        const name = <Label color={entry.directory ? t.textSecondary : t.text} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{shownName}</Label>
+        const meta = entry.directory ? entry.encrypted ? 'locked' : '' : `${fileSizeLabel(entry.size)}${entry.encrypted ? ' · locked' : ''}`
         return <div key={`${index}-${entry.name}`} style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', minHeight: 24, paddingLeft: 12, paddingRight: 12, minWidth: 0 }}>
-          {shownName.length > 32
-            ? <Tip label={shownName} rootStyle={{ flexGrow: 1, minWidth: 0, flexShrink: 1 }}><div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}>{name}</div></Tip>
-            : name}
-          <Label color={t.textSecondary} size={12} style={{ flexShrink: 0, paddingLeft: 12 }}>{entry.directory ? entry.encrypted ? 'locked' : '' : `${fileSizeLabel(entry.size)}${entry.encrypted ? ' · locked' : ''}`}</Label>
+          <Tip label={shownName} rootStyle={{ flexGrow: 1, minWidth: 0, flexShrink: 1 }}><div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}><Label color={entry.directory ? t.textSecondary : t.text} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{shownName}</Label></div></Tip>
+          {meta && <Label color={t.textSecondary} size={12} style={{ flexShrink: 0, paddingLeft: 12 }}>{meta}</Label>}
         </div>
       })}
-      {shown === 0 && <Label color={t.textSecondary} size={12} style={{ paddingLeft: 12, paddingTop: 8 }}>This archive is empty.</Label>}
+      {shown === 0 && <DockEmpty icon={N.file} title="This archive is empty" />}
     </div>
   </div>
 }
