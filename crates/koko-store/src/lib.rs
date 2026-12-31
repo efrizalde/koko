@@ -6236,9 +6236,6 @@ mod orchestration_tests {
                         media: None,
                     },
                 ),
-                (None, delta(m2, " unscoped")),
-                (Some(t3), started("two, edited")),
-                (Some(t3), delta(m2, "replacement")),
                 (
                     Some(t3),
                     EventPayload::ImageReceived {
