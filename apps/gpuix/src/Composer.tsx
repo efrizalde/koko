@@ -71,7 +71,7 @@ import {
 import { Icon } from './icons.tsx'
 import { Spinner } from './kit/Spinner.tsx'
 import { upsert as upsertTask } from './tasks/store.ts'
-import { localClient, requireThreadClient, ownProjectId, machineOfThreadId, threadClientOrNull, projectClientOrNull, cachedThreadBlocks, type StateThread, getState, refreshLists, setThreadOpen, threadSyncKey, usePaneCompact, focusPane, getFocusedPaneId, usePaneAccess, getPane, selectPaneThread, setPane, set, subscribe, useApp } from './state.ts'
+import { selectedApproval, localClient, requireThreadClient, ownProjectId, machineOfThreadId, threadClientOrNull, projectClientOrNull, cachedThreadBlocks, type StateThread, getState, refreshLists, setThreadOpen, threadSyncKey, usePaneCompact, focusPane, getFocusedPaneId, usePaneAccess, getPane, selectPaneThread, setPane, set, subscribe, useApp } from './state.ts'
 import { withOwnerMachine } from './composer/threadMachine.ts'
 import { useCurrentSpaceId } from './spaces/current.ts'
 import { FONT_UI } from './theme.ts'
@@ -312,7 +312,8 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
   const catalog = useComposer((d) => d.catalog)
   const catalogLoading = useComposer((d) => d.catalogLoading)
   const catalogEpoch = useComposer((d) => d.catalogEpoch)
-  const approval = useApp((s) => (s.open.thread?.id === threadId ? s.open.pendingApprovals[0] : null))
+  const approval = useApp((s) => (s.open.thread?.id === threadId ? selectedApproval(s) : null))
+  const visualReply = useApp(s => pendingVisualAnswer(threadId, s))
   const projectName = useApp(s => s.projects.find(p => p.id === thread.coordinator_project_id)?.name)
 
   useEffect(() => {
@@ -380,7 +381,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         palNeedsModel
           ? `Select a model above to wake ${pal?.profile.name || 'your Pal'} up…`
           : approval
-            ? isVisualAnswerCard(approval) ? ANSWER_COPY.placeholder
+            ? isVisualAnswerCard(approval) ? visualReply ? ANSWER_COPY.placeholder : 'Message this thread'
             : isUserInput(approval) && !connectorApproval(approval) ? 'Answer the questions above'
             : isSummonedCard(approval) ? 'Choose above to continue'
             : pal && supportsPalJoin(threadId) ? `Message ${pal.profile.name || 'your Pal'}…`
@@ -399,7 +400,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
       onStop={() => (running ? interruptThread(threadId) : stopPalConsultations(threadId))}
       onSend={(message, delivery) => {
         // A message typed while a visual waits for an answer answers it in words.
-        const waiting = pendingVisualAnswer(threadId)
+        const waiting = visualReply && pendingVisualAnswer(threadId, pane.get())?.id === visualReply.id ? visualReply : null
         return (waiting && replyToVisual(waiting, message)) || sendToThread(threadId, message, delivery)
       }}
       onAside={canAside ? (question) => void askAside(threadId, question, askThread) : undefined}
@@ -1945,7 +1946,7 @@ export function ComposerView(input: ComposerViewProps) {
     const m = e.modifiers
     if (m?.cmd || m?.alt || m?.ctrl || m?.shift) return false
     if (!empty || sending || !props.currentThreadId || !/^([1-9]|escape|up|down)$/.test(e.key ?? '')) return false
-    const approval = pane.get().open.pendingApprovals[0]
+    const approval = selectedApproval(pane.get())
     if (!approval) return false
     // Last: off macOS the focus query waits on the UI thread, and this runs for every key typed anywhere.
     if (pane.frozen || !editor.current || renderer.getFocusedElementId?.() !== editor.current.id) return false
@@ -1983,7 +1984,7 @@ export function ComposerView(input: ComposerViewProps) {
     if (e.key !== 'escape' || m?.cmd || m?.alt || m?.ctrl || m?.shift) return false
     // An open `@ $ /` menu takes Esc first: it closes the menu, not the composer.
     if (completionRef.current.open || pane.frozen || secretCatchRef.current.length || kitOverlayOpen() || !editor.current || renderer.getFocusedElementId?.() !== editor.current.id) return false
-    const approval = pane.get().open.pendingApprovals[0]
+    const approval = selectedApproval(pane.get())
     if (approval) return pane.get().open.thread?.id === props.currentThreadId && openHeldCard(approval)
     const id = scheduleHoldId(pane.id, props.currentThreadId ?? '')
     if (!isCardHeld(id)) return false
@@ -2991,9 +2992,9 @@ export function ComposerView(input: ComposerViewProps) {
   const onComposerEscape = (e: { key?: string; modifiers?: { cmd?: boolean; alt?: boolean; ctrl?: boolean; shift?: boolean }; defaultPrevented?: boolean; preventDefault: () => void; stopPropagation?: () => void }) => {
     const m = e.modifiers
     if (e.key !== 'escape' || e.defaultPrevented || m?.cmd || m?.alt || m?.ctrl || m?.shift) return
-    const approval = pane.get().open.pendingApprovals[0]
+    const approval = selectedApproval(pane.get())
     const editorFocused = !!editor.current && renderer.getFocusedElementId?.() === editor.current.id
-    const cardClaims = !!approval && approval.thread_id === props.currentThreadId && editorFocused && !pane.frozen
+    const cardClaims = !!approval && pane.get().open.thread?.id === props.currentThreadId && editorFocused && !pane.frozen
       && ((empty && !sending && (!!cardKeyHandler(approval.id) || isRowCard(approval)))
         || (isCardHeld(approval.id) && !isSensitiveCard(approval)))
     const nav = getNav()
@@ -3319,8 +3320,8 @@ export function ComposerView(input: ComposerViewProps) {
                     // ↑/↓ recall this thread's sent prompts from an empty composer (`composer/promptDraft.ts`); a pending
                     // approval card takes the arrows first (the window handler above routes them to the card).
                     if (e.key === 'up' || e.key === 'down') {
-                      const approval = pane.get().open.pendingApprovals[0]
-                      const cardTakesArrows = !!approval && approval.thread_id === props.currentThreadId && (!!cardKeyHandler(approval.id) || isRowCard(approval))
+                      const approval = selectedApproval(pane.get())
+                      const cardTakesArrows = !!approval && pane.get().open.thread?.id === props.currentThreadId && (!!cardKeyHandler(approval.id) || isRowCard(approval))
                       if (!cardTakesArrows && recallStep(e.key)) { e.preventDefault(); return }
                     }
                     if (e.key === 'down' && empty && props.onEmptyDown?.()) {

@@ -24,7 +24,8 @@ import { PalFloatingHeader, PalModelCard } from './pals/PalChatHero.tsx'
 import { hasExplicitPalModel } from './pals/PalModelControl.tsx'
 import { PalDeskStrip } from './pals/PalDeskStrip.tsx'
 import { clientOfComputer } from './pals/transfer/remote.ts'
-import { useMachinePals, usePalForThread } from './pals/store.ts'
+import { palForThread } from '../../../packages/koko-client/src/pals.ts'
+import { useMachinePals } from './pals/store.ts'
 import { GUTTER, Transcript, useTranscriptBottomSpace } from './Transcript.tsx'
 import { useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { ThreadRequests, useBlockingRequest } from './transcript/Requests.tsx'
@@ -56,13 +57,15 @@ export function ThreadPage({ selectedId, onOpenMain, returning = false }: { sele
   const hasComposer = !!shown && !blocking && !damaged && !shown.subagent && !shown.inbound && !shown.read_only && !shown.moved && shown.status !== 'archived'
   const launch = useLaunch(pane.id, selectedId)
   const motion = useLaunchMotion(launch)
-  const pal = usePalForThread(selectedId)
+  const restoredOwner = useApp(s => s.open.thread?.id === selectedId ? s.open.consultationPalId : undefined)
   const hasMessages = useApp((s) => s.open.blocks.length > 0)
   // Restored tabs and old links can still name an internal consultation session.
   // Never mount its transcript or composer while opening the direct chat.
   const machine = useApp(s => s.selectedMachineId)
-  const owner = useMachinePals(machine).find(candidate => candidate.consultation_thread_ids?.includes(selectedId))
-  if (owner) return <OpenPalChat key={selectedId} palId={owner.id} directId={owner.canonical_thread_id} selectedId={selectedId} />
+  const pals = useMachinePals(machine)
+  const pal = palForThread(pals, selectedId)
+  const owner = restoredOwner ?? pals.find(p => p.consultation_thread_ids?.includes(selectedId))?.id
+  if (owner) return <OpenPalChat key={selectedId} palId={owner} directId={pals.find(p => p.id === owner)?.canonical_thread_id} selectedId={selectedId} />
   const transcript = <Transcript onOpenMain={onOpenMain} hasComposer={hasComposer} />
   return (
     <>
@@ -71,7 +74,7 @@ export function ThreadPage({ selectedId, onOpenMain, returning = false }: { sele
           {enter ? <TranscriptEntrance column={column} gutter={gutter}>{transcript}</TranscriptEntrance> : transcript}
         </ErrorBoundary>
       )}
-      {pal && hasMessages && <PalFloatingHeader pal={pal} />}
+      {pal && !machine && hasMessages && <PalFloatingHeader pal={pal} />}
       {motion.under}
       <div ref={measureComposerOverlay} {...motion.overlay} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, display: 'flex', justifyContent: 'center', paddingLeft: gutter, paddingRight: gutter, paddingBottom: 16 }}>
         {/* Pending approvals and questions stack on the composer; a blocking one replaces it. */}
@@ -91,7 +94,7 @@ export function ThreadPage({ selectedId, onOpenMain, returning = false }: { sele
             </div>
           )}
           {/* An empty chat asks in its hero; one with history asks here, above the closed composer. A damaged thread shows its problem instead. */}
-          {pal && !damaged && !blocking && hasMessages && !hasExplicitPalModel(pal.profile.capabilities.model) && <PalModelCard key={pal.id} pal={pal} side="top" />}
+          {pal && !machine && !damaged && !blocking && hasMessages && !hasExplicitPalModel(pal.profile.capabilities.model) && <PalModelCard key={pal.id} pal={pal} side="top" />}
           {!blocking && (
             <ErrorBoundary label="the composer" compact>
               {shown?.status === 'archived' && !shown.subagent ? <ArchivedBar key={archivedBarInstanceKey(shown.id, (shown as { machineId?: string }).machineId)} thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.moved ? <MoveBar key={`${(shown as { machineId?: string }).machineId ?? ''}:${shown.id}`} thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.inbound ? <InboundBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.subagent ? shown.provider.kind === 'claude-code' ? <NativeSubagentComposer key={shown.id} thread={shown} /> : <SubagentBar thread={shown} /> : damaged ? null : shown?.read_only ? <ReadOnlyBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : <Composer thread={shown} placeholderEnter={motion.placeholderEnter} />}

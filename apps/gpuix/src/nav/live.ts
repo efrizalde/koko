@@ -271,6 +271,9 @@ export function handleLiveEvent(event: ThreadEvent) {
       return
     }
     // A request raised or answered anywhere (a delegated agent's included) changes which rows say "Needs input".
+    case 'async_questions_requested':
+    case 'async_questions_answered':
+    case 'pal_consultation_completed':
     case 'approval_requested':
     case 'user_input_requested':
     case 'approval_resolved':

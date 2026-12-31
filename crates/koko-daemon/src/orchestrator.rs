@@ -558,7 +558,8 @@ impl Orchestrator {
                 let policy = crate::previews::GrantPolicy::new(&self.inner.paths.root);
                 let settings = self.inner.settings.get();
                 let clients = self.inner.preview_requests.receiver_count();
-                let outcome = crate::previews::agent::open(thread_id, &roots, &settings, &policy, arguments, clients)?;
+                let display = self.consultation_source(thread_id).map_or(thread_id, |source| source.thread_id);
+                let outcome = crate::previews::agent::open(display, &roots, &settings, &policy, arguments, clients)?;
                 if let Some(notification) = outcome.notify {
                     let _ = self.inner.preview_requests.send(notification);
                 }
@@ -2825,6 +2826,14 @@ impl Orchestrator {
             self.track_task_run(&ev);
         }
         drop(task_order);
+        let question = match &ev.payload {
+            EventPayload::AsyncQuestionsRequested { request } => Some(&request.id),
+            EventPayload::AsyncQuestionsAnswered { request_id, .. } => Some(request_id),
+            _ => None,
+        };
+        if question.is_some_and(|id| id.starts_with("pal:")) {
+            self.pals().publish(None, false);
+        }
         // Keep one approval id and the original execution owner. Mirror only the
         // already redacted request and receipt, never the lane prompt or private answer.
         if matches!(
@@ -6678,7 +6687,14 @@ impl Orchestrator {
         let message_id = Uuid::now_v7();
         let mut params = params;
         let origin = Self::pal_question_origin(&events, &request.id);
+        if request.id.starts_with("pal:") && origin.is_none() {
+            return Err(anyhow!("This Pal question no longer has a recipient."));
+        }
         let follow_up = async |source: thread_pals::ConsultationSource, name: &str| -> Result<()> {
+            let pal = self.pals().get(source.pal_id)?;
+            if let Some(reason) = thread_pals::consultation_unavailable_reason(&pal) {
+                return Err(anyhow!(reason));
+            }
             self.send_thread_pal_mentions(
                 methods::ThreadsSendParams {
                     thread_id: source.thread_id,

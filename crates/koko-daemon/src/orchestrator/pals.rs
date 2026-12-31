@@ -166,7 +166,18 @@ impl Orchestrator {
         }
         let pal = self.inner.pals.get(params.pal_id)?;
         self.inner.pals.set_status(pal.id, PalStatus::Deleting)?;
-        for (thread_id, _) in self.inner.pals.threads(pal.id)? {
+        // Delete internal transcripts before releasing their links. A failed
+        // cleanup must never turn a consultation prompt into an ordinary chat.
+        let threads = self.inner.pals.threads(pal.id)?;
+        for &(id, role) in &threads {
+            if role == LinkRole::ThreadConsultation && self.inner.store.thread_get(id)?.is_some() {
+                self.delete_thread(id).await?;
+            }
+        }
+        for (thread_id, role) in threads {
+            if role == LinkRole::ThreadConsultation {
+                continue;
+            }
             self.inner.pals.unlink(thread_id)?;
             if params.keep_threads {
                 continue;

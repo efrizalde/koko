@@ -12,7 +12,7 @@ import { getClient, useApp } from '../state.ts'
 import { useChildThreads } from '../transcript/store.ts'
 import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { TaggedRows } from './TaggedRows.tsx'
-import { useTaggedThreads, workingIn } from './store.ts'
+import { usePalMachine, useTaggedThreads, workingIn } from './store.ts'
 import { palStateColor } from './PalAvatar.tsx'
 
 const MAX_ITEMS = 4
@@ -42,7 +42,8 @@ export function PalDeskStrip({ pal }: { pal: Pal }) {
     )
   }, [fetchedChildren, threads, parentId])
 
-  const tagged = useTaggedThreads(pal.id)
+  const machineId = usePalMachine(pal)
+  const tagged = useTaggedThreads(pal.id, machineId)
   const count = active.length + tagged.size
   const hasActive = count > 0
   const singleTag = count === 1 && tagged.size === 1
@@ -128,7 +129,7 @@ export function PalDeskStrip({ pal }: { pal: Pal }) {
           }}
         >
           {g.on && <GlassEdge radius={14} color={g.highlight} />}
-          <TaggedRows groups={tagged} compact />
+          <TaggedRows machineId={machineId} groups={tagged} compact />
           {visible.map((th) => {
             const waiting = th.status === 'awaiting-approval'
             const rowAccent = waiting ? palStateColor(t, 'waiting') : t.link

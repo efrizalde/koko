@@ -257,6 +257,11 @@ pub struct ActivePalConsultation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_request: Option<crate::PendingRequestKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_request_id: Option<String>,
+    /// Only an unanswered async question remains. There is no run to stop.
+    #[serde(default)]
+    pub finished: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<PalConsultationToolActivity>,
 }
 

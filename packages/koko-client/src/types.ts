@@ -3178,6 +3178,7 @@ export interface TranscriptOpeningGap {
   skipped_rows: number;
 }
 export interface ThreadsGetResult {
+  consultation_pal_id?: PalId | null;
   notes?: ThreadNotes;
   /** Pinned messages in transcript order. Empty on transcript-only pages and older daemons. */
   pins?: MessagePin[];
@@ -7898,6 +7899,8 @@ export interface ActivePalConsultation {
   title: string;
   queued: boolean;
   pending_request?: PendingRequestKind | null;
+  pending_request_id?: string | null;
+  finished?: boolean;
   tool?: PalConsultationToolActivity | null;
 }
 export interface PalsListResult { pals: Pal[]; presets: PalPreset[]; active_consultations?: ActivePalConsultation[] }

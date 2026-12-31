@@ -164,6 +164,9 @@ export class RemoteLive {
         if (event.task.kind === 'agent') void this.loadChildren(machineId, event.thread_id)
         this.scheduleRead(machineId)
         return
+      case 'async_questions_requested':
+      case 'async_questions_answered':
+      case 'pal_consultation_completed':
       case 'approval_requested':
       case 'user_input_requested':
       case 'approval_resolved':

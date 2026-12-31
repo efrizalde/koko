@@ -18,7 +18,7 @@ import { pressRow } from '../../shell/motion.ts'
 import { accent, INSET, resting } from '../../sidebar/rows.tsx'
 import { iconGap, rowIndent } from '../../sidebar/marks.tsx'
 import { Label, useTheme } from '../../ui.tsx'
-import { PalMarkGlyph } from '../marks.tsx'
+import { PalMarkGlyph, usePalMark } from '../marks.tsx'
 import { PalAvatarView } from '../PalAvatar.tsx'
 import { activityAgo, emptyStateLine, palsEmptyState, type ComputerChoice } from './logic.ts'
 import { openRemotePal, selectComputer } from './remote.ts'
@@ -128,6 +128,7 @@ function RemotePalRow({ machineId, pal }: { machineId: string; pal: Pal }) {
     setMenuAt({ x: bounds?.x ?? 0, y: (bounds?.y ?? 0) + (bounds?.height ?? 0) })
   }
   const name = pal.profile.name || 'Untitled Pal'
+  const mark = usePalMark(pal)
   const ago = activityAgo(pal.last_activity_at ?? pal.created_at)
   const fill = hover || focused || menuAt ? accent(t) : undefined
   return (
@@ -138,7 +139,7 @@ function RemotePalRow({ machineId, pal }: { machineId: string; pal: Pal }) {
           ref={(el) => { ref.current = el }}
           role="button"
           tabIndex={0}
-          aria-label={[name, pal.pinned ? 'pinned' : '', pal.attention ? 'waiting for you' : '', ago ? `active ${ago} ago` : ''].filter(Boolean).join(', ')}
+          aria-label={[name, pal.pinned ? 'pinned' : '', mark === 'waiting' ? 'waiting for you' : mark === 'working' ? 'working' : '', ago ? `active ${ago} ago` : ''].filter(Boolean).join(', ')}
           onClick={() => void openRemotePal(machineId, pal)}
           onAuxClick={(e: { isRightClick?: boolean; button?: number; x?: number; y?: number }) => {
             if (e.isRightClick || e.button === 2) setMenuAt({ x: e.x ?? 0, y: e.y ?? 0 })
@@ -158,7 +159,7 @@ function RemotePalRow({ machineId, pal }: { machineId: string; pal: Pal }) {
         >
           <PalAvatarView avatar={pal.profile.avatar} name={name} seed={pal.id} hue={pal.profile.hue ?? null} size={18} />
           <Label color={resting(t)} truncate style={{ flexGrow: 1 }}>{name}</Label>
-          {pal.attention ? <PalMarkGlyph mark="waiting" /> : null}
+          {mark !== 'none' && <PalMarkGlyph mark={mark} />}
         </div>
         <div style={{ position: 'absolute', top: 0, bottom: 0, right: 2, display: 'flex', alignItems: 'center' }}>
           {hover || focused || menuAt

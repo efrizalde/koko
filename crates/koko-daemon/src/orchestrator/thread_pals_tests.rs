@@ -222,9 +222,13 @@ async fn tagged_pal_async_questions_steer_only_the_asking_pal_and_resume_after_c
             child.finish("Done").await;
             h.wait_for_consultation_completed(thread.id, sent.pal_consultation_ids[0]).await;
         }
+        let pending = h.fixture.store.pending_pal_questions().unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].1, request.id);
         let params = methods::ThreadsAnswerParams { thread_id: thread.id, request_id: request.id, answers: vec![answer.into()] };
         agent.answer_questions(params.clone()).await.unwrap();
         agent.answer_questions(params).await.unwrap();
+        assert!(h.fixture.store.pending_pal_questions().unwrap().is_empty());
         assert!(koko_store::project_pending_questions(&h.fixture.store.events_for_thread(thread.id).unwrap()).is_empty());
         if id == "q:1" {
             assert!(child.transcript().await.contains("Warm"));
@@ -233,7 +237,19 @@ async fn tagged_pal_async_questions_steer_only_the_asking_pal_and_resume_after_c
     let (resumed, prompt) = h.wait_for_spawn_for_pal("Writer", 2).await;
     assert!(prompt.contains("Friendly"));
     assert!(!h.fixture.store.events_for_thread(thread.id).unwrap().iter().any(|e| matches!(e.payload, EventPayload::TurnStarted { .. })));
+    resumed.tx.send(DriverEvent::AsyncQuestions(koko_protocol::AsyncQuestionRequest {
+        id: "unanswered".into(),
+        questions: vec![koko_protocol::AsyncQuestion { title: "Another revision?".into(), options: vec![] }],
+    })).await.unwrap();
+    eventually(|| async { h.fixture.store.pending_pal_questions().unwrap().into_iter().next() }).await;
     resumed.finish("Updated").await;
+    let lane = agent.pals().thread_consultation_lane(thread.id, pal.id).unwrap().unwrap().0;
+    eventually(|| async { (!agent.has_active_thread_pal_consultations(thread.id)).then_some(()) }).await;
+    let direct = agent.pal_open(pal.id).await.unwrap().thread_id;
+    agent.pal_delete(koko_protocol::PalsDeleteParams { pal_id: pal.id, confirm: true, keep_threads: true }).await.unwrap();
+    assert!(h.fixture.store.pending_pal_questions().unwrap().is_empty());
+    assert!(h.fixture.store.thread_get(direct).unwrap().is_some());
+    assert!(h.fixture.store.thread_get(lane).unwrap().is_none());
 }
 
 #[tokio::test]
@@ -706,6 +722,11 @@ async fn stop_individual_stop_all_and_retry_preserve_partial_output() {
     let (r_child, _) = h.wait_for_spawn_for_pal("Reviewer", 1).await;
     let (p_child, _) = h.wait_for_spawn_for_pal("Planner", 1).await;
 
+    r_child.tx.send(DriverEvent::AsyncQuestions(koko_protocol::AsyncQuestionRequest {
+        id: "pending".into(),
+        questions: vec![koko_protocol::AsyncQuestion { title: "Which tone?".into(), options: vec![] }],
+    })).await.unwrap();
+    eventually(|| async { h.fixture.store.pending_pal_questions().unwrap().into_iter().next() }).await;
     h.emit_delta(&r_child, "mr", "Partial reviewer output").await;
     h.emit_delta(&p_child, "mp", "Partial planner output").await;
     eventually(|| async {
@@ -732,6 +753,11 @@ async fn stop_individual_stop_all_and_retry_preserve_partial_output() {
     let (r_status, r_text, _, _) = h.wait_for_consultation_completed(thread.id, r_id).await;
     assert_eq!(r_status, PalConsultationStatus::Stopped);
     assert_eq!(r_text, "Partial reviewer output");
+    assert!(h.fixture.store.pending_pal_questions().unwrap().is_empty());
+    assert!(h.fixture.store.pending_questions_through(thread.id, i64::MAX).unwrap().is_empty());
+    assert!(h.fixture.orchestrator.answer_questions(methods::ThreadsAnswerParams {
+        thread_id: thread.id, request_id: format!("pal:{r_id}:pending"), answers: vec!["Late".into()],
+    }).await.is_err());
     assert!(h.fixture.orchestrator.has_active_thread_pal_consultations(thread.id), "Planner still active");
 
     // Stop all remaining.

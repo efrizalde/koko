@@ -11,9 +11,9 @@ import { CopyAction } from './bubble.tsx'
 import { MessageAction } from './MessageAction.tsx'
 import { copyText, useRowState } from './store.ts'
 import { PalAvatar, PalAvatarView } from '../pals/PalAvatar.tsx'
-import { openPalSettings, usePalOnMachine, usePals } from '../pals/store.ts'
+import { openPalSettings, usePalOnMachine, useMachineConsultations } from '../pals/store.ts'
 import { requestInsertPalMention, retryPalConsultation, stopPalConsultations } from '../composer/store.ts'
-import { machineOfThreadId } from '../state.ts'
+import { machineOfThreadId, useApp } from '../state.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { consultationLabel } from '../pals/activityPhrases.ts'
 import { useLoaderSecond } from '../MatrixLoader.tsx'
@@ -70,7 +70,7 @@ export const PalConsultationRow = memo(function PalConsultationRow({
 }) {
   const t = useTheme()
   const controls = useControls()
-  const machineId = machineOfThreadId(threadId)
+  const machineId = useApp(s => s.selectedId === threadId ? s.selectedMachineId : machineOfThreadId(threadId))
   const pal = usePalOnMachine(block.palId, machineId)
   const [toolsOpen, setToolsOpen] = useRowState(`pal-tools:${block.consultationId}`, false)
   const [stopping, setStopping] = useState(false)
@@ -82,15 +82,16 @@ export const PalConsultationRow = memo(function PalConsultationRow({
   const isStopped = block.status === 'stopped'
   const isCompleted = block.status === 'completed'
   const activeTool = isRunning ? lastActiveTool(block.tools) : undefined
-  const live = usePals(s => isRunning ? s.consultations.find(row => row.consultation_id === block.consultationId) : undefined)
+  const rows = useMachineConsultations(machineId)
+  const live = isRunning ? rows.find(row => row.consultation_id === block.consultationId) : undefined
   const liveStatusText = live?.pending_request === 'question' ? 'Waiting for your answer' : live?.pending_request ? 'Needs approval' : live?.queued ? 'Queued' : !activeTool && block.text ? 'Writing a reply' : consultationLabel(activeTool)
-  const openDetails = pal ? () => openPalSettings(pal.id) : undefined
+  const openDetails = pal && !machineId ? () => openPalSettings(pal.id) : undefined
   const markdownTheme = useMemo(() => cachedMarkdownTheme(t, 'bright'), [t])
 
   const handleStop = () => {
     if (stopping) return
     setStopping(true)
-    void stopPalConsultations(threadId, block.consultationId)
+    void stopPalConsultations(threadId, block.consultationId, machineId)
       .catch((error) => toastProblem(error, { action: `stop ${displayName}` }))
       .finally(() => setStopping(false))
   }
@@ -98,7 +99,7 @@ export const PalConsultationRow = memo(function PalConsultationRow({
   const handleRetry = () => {
     if (retrying) return
     setRetrying(true)
-    void retryPalConsultation(threadId, block.consultationId)
+    void retryPalConsultation(threadId, block.consultationId, machineId)
       .catch((error) => toastProblem(error, { action: `retry ${displayName}` }))
       .finally(() => setRetrying(false))
   }

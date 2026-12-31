@@ -159,7 +159,7 @@ pub(super) fn extract_pal_mentions(params: &methods::ThreadsSendParams) -> Vec<T
     out
 }
 
-fn consultation_unavailable_reason(pal: &Pal) -> Option<String> {
+pub(super) fn consultation_unavailable_reason(pal: &Pal) -> Option<String> {
     let name = pal.profile.name.trim();
     match pal.status {
         PalStatus::Archived => return Some(format!("{name} is archived.")),
@@ -541,6 +541,7 @@ impl Orchestrator {
                 continue;
             }
             let tool = tools.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|tool| !tool.completed).cloned();
+            let card = if lane.is_nil() { None } else { self.inner.store.approvals_pending(Some(lane))?.into_iter().next() };
             rows.push(koko_protocol::ActivePalConsultation {
                 pal_id,
                 consultation_id,
@@ -549,12 +550,43 @@ impl Orchestrator {
                 source_seq,
                 title: thread.title,
                 queued: lane.is_nil(),
-                pending_request: if lane.is_nil() {
-                    None
-                } else {
-                    self.inner.store.approvals_pending(Some(lane))?.first().map(|a| a.pending_kind())
-                },
+                pending_request: card.as_ref().map(|a| a.pending_kind()),
+                pending_request_id: card.map(|a| a.id.to_string()),
+                finished: false,
                 tool,
+            });
+        }
+        for (start, request_id) in self.inner.store.pending_pal_questions()? {
+            let EventPayload::PalConsultationStarted { consultation_id, pal_id, source_message_id, lane_thread_id, .. } = start.payload
+            else {
+                continue;
+            };
+            if let Some(row) = rows.iter_mut().find(|row| row.consultation_id == consultation_id) {
+                if row.pending_request.is_none() {
+                    row.pending_request = Some(koko_protocol::PendingRequestKind::Question);
+                    row.pending_request_id = Some(request_id);
+                }
+                continue;
+            }
+            let Some(thread) = self.inner.store.thread_get(start.thread_id)? else { continue };
+            if thread.status == ThreadStatus::Archived
+                || !principal.allows_project(thread.project_id)
+                || !self.is_thread_consultation_lane(lane_thread_id)
+            {
+                continue;
+            }
+            rows.push(koko_protocol::ActivePalConsultation {
+                pal_id,
+                consultation_id,
+                thread_id: start.thread_id,
+                source_message_id,
+                source_seq: start.seq,
+                title: thread.title,
+                queued: false,
+                finished: true,
+                pending_request: Some(koko_protocol::PendingRequestKind::Question),
+                pending_request_id: Some(request_id),
+                tool: None,
             });
         }
         rows.sort_by_key(|row| row.consultation_id);

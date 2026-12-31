@@ -1205,12 +1205,12 @@ export async function interruptThread(threadId: ThreadId) {
   await rpc(threadId).call('threads.interrupt', { thread_id: threadId, seen_through: seenThrough(threadId) })
 }
 
-export async function stopPalConsultations(threadId: ThreadId, consultationId?: string) {
-  await rpc(threadId).stopPalConsultation(threadId, consultationId)
+export async function stopPalConsultations(threadId: ThreadId, consultationId?: string, machineId?: string) {
+  await rpc(threadId, machineId).stopPalConsultation(threadId, consultationId)
 }
 
-export async function retryPalConsultation(threadId: ThreadId, consultationId: string) {
-  await rpc(threadId).retryPalConsultation(threadId, consultationId)
+export async function retryPalConsultation(threadId: ThreadId, consultationId: string, machineId?: string) {
+  await rpc(threadId, machineId).retryPalConsultation(threadId, consultationId)
 }
 
 /** A new chat from the home screen, optimistic (`composer/newChats.ts`): the thread gets its id here, its row and page show

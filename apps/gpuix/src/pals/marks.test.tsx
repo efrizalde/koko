@@ -3,7 +3,9 @@ import * as composer from '../composer/store.ts'
 import type { Pal } from '../../../../packages/koko-client/src/types.ts'
 import { harness } from '../dialogs/gpuixHarness.tsx'
 import { getNav, setNav } from '../nav/store.ts'
-import { closePaneState, createPane, getPaneState, getState, PaneProvider, set, setPane } from '../state.ts'
+import { closePaneState, createPane, getPaneState, getState, selectedApproval, PaneProvider, set, setPane } from '../state.ts'
+import * as remote from './transfer/remote.ts'
+import { pendingVisualAnswer } from '../requests/VisualAnswer.tsx'
 import { ThreadRequests } from '../transcript/Requests.tsx'
 import { ThreadPage } from '../ThreadPage.tsx'
 import { ThemeProvider } from '../ui.tsx'
@@ -146,5 +148,95 @@ test('tagged replies share one Pal desk, group by source and clear independently
   } finally {
     h.close()
     setPalsState({ consultations: before })
+  }
+})
+
+test('a restored internal snapshot redirects before the Pal list arrives', () => {
+  const h = harness()
+  const pane = 'cold-pal'
+  const pals = getPals().pals
+  const calls: unknown[] = []
+  const client = spyOn(remote, 'clientOfComputer').mockReturnValue({
+    call: (...args: unknown[]) => { calls.push(args); return new Promise(() => {}) },
+  } as unknown as ReturnType<typeof remote.clientOfComputer>)
+  try {
+    createPane(pane)
+    setPalsState({ pals: [] })
+    const open = getPaneState(pane).open
+    setPane(pane, { selectedId: 'internal', open: { ...open, loaded: true, consultationPalId: 'writer',
+      thread: { id: 'internal', status: 'idle' } as typeof open.thread } })
+    h.render(<ThemeProvider><PaneProvider id={pane}><ThreadPage selectedId="internal" /></PaneProvider></ThemeProvider>)
+    expect(h.find('opening-pal-chat')).toBeDefined()
+    expect(calls).toEqual([['pals.open', { pal_id: 'writer' }]])
+  } finally {
+    h.close()
+    client.mockRestore()
+    closePaneState(pane)
+    setPalsState({ pals })
+  }
+})
+
+test('the selected request and keyboard target follow the queue in the source pane', () => {
+  const h = harness()
+  const pane = 'switch-pal'
+  const target = spyOn(composer, 'loadTarget').mockResolvedValue(undefined)
+  const load = spyOn(composer, 'loadQueue').mockResolvedValue(undefined)
+  try {
+    createPane(pane)
+    const open = getPaneState(pane).open
+    const blocks = ['Writer', 'Planner'].map(name => ({ kind: 'pal_consultation', consultationId: name, laneThreadId: name, palName: name }))
+    const pendingApprovals = ['Writer', 'Planner'].map(name => ({ id: name, thread_id: name, tool_name: 'AskUserQuestion',
+      input: { questions: [{ question: name + ' asks', options: [{ label: 'Yes' }] }] } }))
+    setPane(pane, { selectedId: 'source', open: { ...open, blocks: blocks as typeof open.blocks,
+      pendingApprovals: pendingApprovals as typeof open.pendingApprovals,
+      pendingQuestions: [{ id: 'pal:Writer:q', questions: [{ title: 'Follow up?', options: [] }] }] } })
+    const render = () => h.render(<ThemeProvider><PaneProvider id={pane}><ThreadRequests /></PaneProvider></ThemeProvider>)
+    render()
+    expect(h.text()).toContain('Writer asks')
+    h.fire(h.find('request-next')!, { eventType: 'click' })
+    render()
+    expect(h.text()).toContain('Planner asks')
+    expect(selectedApproval(getPaneState(pane))?.id).toBe('Planner')
+    h.fire(h.find('request-next')!, { eventType: 'click' })
+    render()
+    expect(h.text()).toContain('Follow up?')
+    expect(selectedApproval(getPaneState(pane))).toBeNull()
+    h.fire(h.find('request-prev')!, { eventType: 'click' })
+    expect(selectedApproval(getPaneState(pane))?.id).toBe('Planner')
+    setPane(pane, { open: { ...getPaneState(pane).open, pendingApprovals: getPaneState(pane).open.pendingApprovals.slice(0, 1) } })
+    expect(selectedApproval(getPaneState(pane))?.id).toBe('Writer')
+  } finally {
+    h.close()
+    load.mockRestore()
+    target.mockRestore()
+    closePaneState(pane)
+  }
+})
+
+test('plain composer text never answers a tagged visual, regardless of arrival order', () => {
+  const pane = getState()
+  const visual = (id: string) => ({ id, thread_id: id, tool_name: 'koko_visual_answer', input: { title: 'Pick', visual_id: id } })
+  const read = (...ids: string[]) => pendingVisualAnswer('source', { ...pane, selectedRequestId: undefined, open: { ...pane.open,
+    thread: { id: 'source' } as typeof pane.open.thread, pendingQuestions: [], pendingApprovals: ids.map(visual) as typeof pane.open.pendingApprovals } })
+  expect(read('source')?.id).toBe('source')
+  expect(read('writer')).toBeNull()
+  expect(read('writer', 'planner')).toBeNull()
+  expect(read('planner', 'writer')).toBeNull()
+  expect(read('source', 'writer')).toBeNull()
+})
+
+test('waiting on another computer does not mark a local Pal with the same ID', () => {
+  const h = harness()
+  const writer = pal('shared')
+  try {
+    remote.setMachinePals('remote', [writer], [{ pal_id: writer.id, thread_id: 'source', title: 'Notes', source_message_id: 'msg',
+      source_seq: 2, consultation_id: 'one', queued: false, pending_request: 'question' }])
+    h.render(<ThemeProvider><Probe pals={[writer]} /></ThemeProvider>)
+    expect(h.props(h.find('probe')!)['aria-label']).toBe('waiting')
+    h.render(<ThemeProvider><Probe pals={[pal('shared')]} /></ThemeProvider>)
+    expect(h.props(h.find('probe')!)['aria-label']).toBe('none')
+  } finally {
+    h.close()
+    remote.setMachinePals('remote', null)
   }
 })

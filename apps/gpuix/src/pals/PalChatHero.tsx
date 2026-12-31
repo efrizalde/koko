@@ -26,7 +26,7 @@ import { usePalMark } from './marks.tsx'
 import { PalAvatar, palStateColor } from './PalAvatar.tsx'
 import { hasExplicitPalModel, PalModelControl, palModelLabel } from './PalModelControl.tsx'
 import { PalMenu } from './PalsSection.tsx'
-import { openPalSettings, updatePal, useTaggedThreads, workingIn } from './store.ts'
+import { openPalSettings, updatePal, taggedWaitLabel, useTaggedThreads, workingIn } from './store.ts'
 
 /** Cycles every few seconds while the Pal is actively working so the quiet status stays alive. */
 function useActivityTick(active: boolean): number {
@@ -66,6 +66,7 @@ function useSmartStatus(pal: Pal): { ring: ReturnType<typeof usePalMark> | 'idle
   if (mark === 'paused') {
     return { ring: mark, status: 'Paused' }
   }
+  if (mark === 'waiting' && tagged.size) return { ring: mark, status: taggedWaitLabel(tagged) }
   if (working && tagged.size) return { ring: mark, status: workingIn(tagged.size) }
   const category = resolvePalActivityCategory({ mark, toolName, compacting })
   if (category === 'idle') {

@@ -58,6 +58,8 @@ import {
   usePal,
   usePalAvatarFile,
   usePalsUi,
+  useTaggedThreads,
+  taggedWaitLabel,
   type PalSettingsPage,
 } from './store.ts'
 
@@ -294,6 +296,7 @@ export function PalSettingsView({ pal, page, onClose }: { pal: Pal; page?: PalSe
   }, [page])
 
   const mark = usePalMark(pal)
+  const tagged = useTaggedThreads(pal.id)
   const ring = mark === 'none' ? 'idle' : mark
   const channels = useChannels((s) => s.channels)
   const palChannels = useMemo(() => channels.filter((c) => c.pal_id === pal.id && c.enabled), [channels, pal.id])
@@ -305,7 +308,7 @@ export function PalSettingsView({ pal, page, onClose }: { pal: Pal; page?: PalSe
 
   const modelChosen = hasExplicitPalModel(form.capabilities.model)
   const modelLabel = usePalModelLabel(form.capabilities.model)
-  const stateLabel = pal.status === 'paused' ? 'Paused' : mark === 'working' ? 'Working' : mark === 'waiting' ? 'Needs approval' : mark === 'error' ? 'Error' : 'Idle'
+  const stateLabel = pal.status === 'paused' ? 'Paused' : mark === 'working' ? 'Working' : mark === 'waiting' ? taggedWaitLabel(tagged) : mark === 'error' ? 'Error' : 'Idle'
   const stateTone = mark === 'working' ? 'accent' : mark === 'waiting' ? 'warn' : mark === 'error' ? 'danger' : 'neutral'
 
   // ---- the avatar ----

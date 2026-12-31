@@ -3860,6 +3860,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
     // holds. Its runtime tasks alone were 1.1 MB of a 1.2 MB page.
     if p.transcript_only.unwrap_or(false) && p.before_seq.is_some() {
         return Ok(ThreadsGetResult {
+            consultation_pal_id: None,
             notes: Default::default(),
             pins: Vec::new(),
             goal: None,
@@ -3881,7 +3882,19 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
     } else {
         state.orchestrator.conversation_approvals(id).map_err(internal)?
     };
+    // A Pal can be deleted without any change to this thread's sequence.
+    // Drop requests for its deleted lane even when the side state is cached.
+    let mut pending_questions = side.pending_questions.clone();
+    if pending_questions.iter().any(|q| q.id.starts_with("pal:")) {
+        let pending = state.store.pending_pal_questions().map_err(internal)?;
+        pending_questions.retain(|q| !q.id.starts_with("pal:") || pending.iter().any(|(event, key)| event.thread_id == id && key == &q.id));
+    }
     Ok(ThreadsGetResult {
+        consultation_pal_id: state
+            .orchestrator
+            .pals()
+            .link_of(id)
+            .and_then(|(pal, role)| (role == crate::pals::LinkRole::ThreadConsultation).then_some(pal)),
         notes: state.store.thread_notes(thread.id).map_err(internal)?,
         pins: state.store.message_pins(thread.id).map_err(internal)?,
         goal: state.store.thread_goal(thread.id).map_err(internal)?,
@@ -3893,7 +3906,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
         runtime_tasks: side.runtime_tasks.clone(),
         provider_usage: side.provider_usage.clone(),
         provider_commands: side.provider_commands.clone(),
-        pending_questions: side.pending_questions.clone(),
+        pending_questions,
         as_of_seq: Some(as_of_seq),
     })
 }

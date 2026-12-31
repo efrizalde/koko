@@ -255,5 +255,10 @@ fn pending_request_kinds(state: &AppState) -> anyhow::Result<(PendingKinds, Pend
             *entry = (*entry).max(kind);
         }
     }
+    for (start, _) in store.pending_pal_questions()? {
+        if store.thread_get(start.thread_id)?.is_some_and(|t| t.status != ThreadStatus::Archived) {
+            own.entry(start.thread_id).or_insert(PendingRequestKind::Question);
+        }
+    }
     Ok((own, below))
 }

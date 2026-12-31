@@ -55,6 +55,7 @@ import {
   usePals,
   usePalsUi,
   useTaggedThreads,
+  taggedWaitLabel,
   workingIn,
 } from './store.ts'
 
@@ -298,7 +299,7 @@ export function PalDetailPane({
     : mark === 'working'
       ? runningCount ? workingIn(runningCount) : 'Working'
       : mark === 'waiting'
-        ? 'Needs approval'
+        ? taggedWaitLabel(tagged)
         : mark === 'error'
           ? 'Attention'
           : connected

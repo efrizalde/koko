@@ -7,7 +7,8 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNod
 import type { ApprovalRequest, HtmlVisual, JsonValue, UserMessage, VisualAnswerRecord } from '../../../../packages/koko-client/src/types.ts'
 import { ANSWER_COPY, answerAction, answerKind, answerReceipt, answerStubTitle, answerTitle, draftLabel, lateAnswerMessage, visualAnswerInput, type AnswerKind } from '../../../../packages/koko-client/src/visualAnswer.ts'
 import { palMentionPart } from '../../../../packages/koko-client/src/userInput.ts'
-import { getState, useApp } from '../state.ts'
+import { TextField } from '../kit/Field.tsx'
+import { getState, selectedApproval, useApp } from '../state.ts'
 import { respondApproval } from '../transcript/store.ts'
 import { agentName } from './model.ts'
 import { Label, useTheme } from '../ui.tsx'
@@ -48,10 +49,13 @@ export function setAnswerOnScreen(visualId: string, visible: boolean) {
 export function registerAnswerReveal(visualId: string, reveal: () => void) { reveals.set(visualId, reveal); return () => { if (reveals.get(visualId) === reveal) reveals.delete(visualId) } }
 
 /** The open thread's waiting visual card, if any. */
-export function pendingVisualAnswer(threadId: string): ApprovalRequest | null {
-  const open = getState().open
+export function pendingVisualAnswer(threadId: string, pane = getState()): ApprovalRequest | null {
+  const open = pane.open
   if (open.thread?.id !== threadId) return null
-  return open.pendingApprovals.find(a => !!visualAnswerInput(a)) ?? null
+  const card = selectedApproval(pane)
+  // A Pal can ask while the reader is writing to the main agent. Only a
+  // single primary visual owns the composer. Tagged visuals have their own field.
+  return card?.thread_id === threadId && visualAnswerInput(card) && open.pendingApprovals.length === 1 && !open.pendingQuestions?.length ? card : null
 }
 export const isVisualAnswerCard = (approval: ApprovalRequest | null | undefined) => !!visualAnswerInput(approval)
 
@@ -91,12 +95,16 @@ export function useVisualAnswer(visual: HtmlVisual, record: VisualAnswerRecord |
   const source = useApp(s => {
     if (!visual.ask) return null
     const card = s.open.blocks.find(b => b.kind === 'approval' && visualAnswerInput(b.approval)?.visual_id === visual.id)
-    if (card?.kind !== 'approval' || card.approval.thread_id === s.selectedId) return null
-    const pal = s.open.blocks.find(b => b.kind === 'pal_consultation' && b.turnId === card.turnId && b.laneThreadId === card.approval.thread_id)
-    return pal?.kind === 'pal_consultation' ? pal : null
+    const lane = card?.kind === 'approval' ? card.approval.thread_id : approval?.thread_id
+    if (lane === s.selectedId) return null
+    const turn = card?.turnId ?? s.open.blocks.find(b => b.kind === 'visual' && b.id === visual.id)?.turnId
+    const pal = s.open.blocks.find(b => b.kind === 'pal_consultation' && b.turnId === turn && (!lane || b.laneThreadId === lane))
+    // A partial page may lack the routing card. Never guess among tagged recipients.
+    if (!lane && !pal) return null
+    return lane && pal?.kind === 'pal_consultation' ? pal : undefined
   })
   const displayThread = useApp(s => s.selectedId)
-  const agent = source?.palName ?? agentName(provider)
+  const agent = source === undefined ? 'A Pal' : source?.palName ?? agentName(provider)
   const kind = answerKind(visual.ask?.schema ?? null)
   const draft = drafts.get(visual.id) ?? null
   const state = visualAnswerPressState(identity)
@@ -111,7 +119,7 @@ export function useVisualAnswer(visual: HtmlVisual, record: VisualAnswerRecord |
       if (approval && !record) await respondApproval(approval.id, { decision: 'submit', response: { answer: current.value, label: current.label } })
       else {
         const { sendToThread } = await import('../composer/store.ts')
-        if (!displayThread) throw new Error('Reopen the thread to send your answer.')
+        if (!displayThread || source === undefined) throw new Error('Reopen the thread to send your answer.')
         const parts: UserMessage['parts'] = [{ type: 'text', text: lateAnswerMessage(visual.title, current.label) }]
         if (source) parts.unshift(palMentionPart({ id: source.palId, name: source.palName }))
         await sendToThread(displayThread, { parts }, 'send')
@@ -177,6 +185,8 @@ export function AnswerBar({ ask, live, tools, onReply }: { ask: VisualAsk; live:
   const t = useTheme(), c = useControls(), g = useGlass()
   // No embedded page to choose in: the bar says so, offers the composer to answer in words, and Skip. There is no send button.
   const words = !webHost.available
+  const inline = useApp(s => !!ask.approval && pendingVisualAnswer(s.selectedId ?? '', s)?.id !== ask.approval.id)
+  const [writing, setWriting] = useState(false)
   const copy = answerBarCopy(webHost.available, ask.kind, ask.agent, ask.draftLabel)
   const light = t.variant === 'light'
   const sendingNow = ask.state === 'sending' || ask.state === 'skipping'
@@ -187,6 +197,9 @@ export function AnswerBar({ ask, live, tools, onReply }: { ask: VisualAsk; live:
     if (ask.late && ask.draftLabel) offerVisualAnswerLine(ask.identity, 'late', `${ask.agent} went on without your choice. Send ${ask.draftLabel} as a message.`)
     else if (ask.waiting) offerVisualAnswerLine(ask.identity, 'ask', `${answerTitle(ask.kind, ask.agent)} in “${ask.title}”. ${copy.hint}${words ? '' : ' Skip is available, or reply in your own words.'}`)
   }, [ask.identity, ask.waiting, ask.late, ask.draftLabel])
+  if (writing && ask.waiting && ask.approval) {
+    return <VisualReply key={ask.approval.id} approval={ask.approval} agent={ask.agent} cancel={() => setWriting(false)} />
+  }
   return <div testId="visual-answer-bar" role="group" aria-label={answerTitle(ask.kind, ask.agent)} tabIndex={0}
     onKeyDown={e => { if (e.key === 'enter' && ready) ask.submit() }}
     style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 10, marginTop: live ? 16 : 10, paddingTop: 8, paddingBottom: 8, paddingLeft: 12, paddingRight: 8, borderRadius: 12,
@@ -203,7 +216,7 @@ export function AnswerBar({ ask, live, tools, onReply }: { ask: VisualAsk; live:
     </div>
     {tools}
     {!sendingNow && !ask.late && <Button size="sm" variant="ghost" testId="visual-answer-skip" style={{ height: 28 }} onClick={ask.skip}>{ANSWER_COPY.skip}</Button>}
-    {words && <Button size="sm" variant="primary" testId="visual-answer-reply" icon={REPLY} style={{ height: 28 }} onClick={onReply}>{copy.replyLabel}</Button>}
+    {(words || inline) && ask.waiting && <Button size="sm" variant={words ? 'primary' : 'ghost'} testId="visual-answer-reply" icon={REPLY} style={{ height: 28 }} onClick={inline ? () => setWriting(true) : onReply}>{inline ? 'Reply in words' : copy.replyLabel}</Button>}
     {!words && <div paintTransform={{ initial: false, animate: { opacity: ready || sendingNow ? 1 : 0.45 }, transition: { duration: HOVER_FADE.duration, ease: [...EASE.out] as [number, number, number, number] }, retain: true }} style={{ display: 'flex', flexShrink: 0 }}>
       <div testId="visual-answer-send" role="button" tabIndex={ready ? 0 : -1} aria-disabled={!ready || undefined} aria-label={sendingNow ? busyLabel : answerAction(ask.kind, ask.draftLabel)}
         onClick={ready ? ask.submit : undefined} onKeyDown={e => { if (ready && (e.key === 'enter' || e.key === 'space')) ask.submit() }}
@@ -215,6 +228,32 @@ export function AnswerBar({ ask, live, tools, onReply }: { ask: VisualAsk; live:
         {!sendingNow && <div style={{ display: 'flex', borderRadius: 4, boxShadow: { offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: c.acc(0.5), inset: true } }}><Kbd keys={['↵']} /></div>}
       </div>
     </div>}
+  </div>
+}
+
+function VisualReply({ approval, agent, cancel }: { approval: ApprovalRequest; agent: string; cancel: () => void }) {
+  const t = useTheme()
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const send = async () => {
+    if (busy || !text.trim()) return
+    setBusy(true)
+    setFailed(false)
+    try {
+      await replyToVisual(approval, { parts: [{ type: 'text', text }] })
+    } catch {
+      setFailed(true)
+      setBusy(false)
+    }
+  }
+  return <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 8 }}>
+    <TextField testId="pal-visual-reply" label={`Reply to ${agent}`} placeholder={`Reply to ${agent}`} value={text} onChange={setText} disabled={busy} onSubmit={() => void send()} />
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
+      {failed && <Label color={t.red} size={12}>{ANSWER_COPY.sendError}</Label>}
+      <Button size="sm" variant="ghost" disabled={busy} onClick={cancel}>Cancel</Button>
+      <Button size="sm" variant="primary" disabled={busy || !text.trim()} onClick={() => void send()}>{busy ? 'Sending…' : 'Send'}</Button>
+    </div>
   </div>
 }
 
@@ -254,10 +293,13 @@ export function VisualAnswerStub({ approval, count }: { approval: ApprovalReques
   const kind = answerKind(input.schema ?? null)
   const threadId = useApp(s => s.selectedId)
   const identity = `${machine ?? 'local'}:${threadId ?? approval.thread_id}:${input.visual_id}`
-  const agent = agentName(provider)
+  const inline = useApp(s => pendingVisualAnswer(threadId ?? '', s)?.id !== approval.id)
+  const hint = inline ? 'Open the visual to choose or reply in words.' : answerStubHint(webHost.available, ANSWER_COPY.stubHint)
+  const pal = useApp(s => s.open.blocks.find(b => b.kind === 'pal_consultation' && b.laneThreadId === approval.thread_id))
+  const agent = pal?.kind === 'pal_consultation' ? pal.palName : agentName(provider)
   useEffect(() => {
-    offerVisualAnswerLine(identity, 'ask', `${answerTitle(kind, agent)} in “${input.title}”. ${answerStubHint(webHost.available, ANSWER_COPY.stubHint)}`)
-  }, [identity])
+    offerVisualAnswerLine(identity, 'ask', `${answerTitle(kind, agent)} in “${input.title}”. ${hint}`)
+  }, [identity, hint])
   return <div testId="visual-answer-stub" style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: 4, paddingTop: 12, paddingBottom: 10, paddingLeft: 14, paddingRight: 10 }}>
     <VisualAnswerAnnouncer identity={identity} />
     <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
@@ -268,6 +310,6 @@ export function VisualAnswerStub({ approval, count }: { approval: ApprovalReques
       {count > 1 && <Label color={c.accentFg} size={11.5} lineHeight={14} weight={600}>{`1 of ${count}`}</Label>}
       <Button size="sm" variant="secondary" testId="visual-answer-show" icon={UP} style={{ height: 26 }} onClick={() => reveals.get(input.visual_id)?.()}>{ANSWER_COPY.show}</Button>
     </div>
-    <Label color={t.textTertiary} size={12} lineHeight={17} style={{ marginLeft: 34 }}>{answerStubHint(webHost.available, ANSWER_COPY.stubHint)}</Label>
+    <Label color={t.textTertiary} size={12} lineHeight={17} style={{ marginLeft: 34 }}>{hint}</Label>
   </div>
 }

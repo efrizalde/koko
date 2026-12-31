@@ -25,7 +25,7 @@ import { openThread } from '../nav/history.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { toast } from '../shell/toasts.tsx'
 import { load, save } from '../shell/persist.ts'
-import { getClient, useApp } from '../state.ts'
+import { clearDeletedPalQuestions, getClient, useApp } from '../state.ts'
 import { storeImageBytes } from '../transcript/imageFiles.ts'
 import { clientOfComputer, getRemotePals, localMachineId, useRemotePals } from './transfer/remote.ts'
 
@@ -41,8 +41,20 @@ export interface PalsState {
   recentMentionPalIds: PalId[]
 }
 
-export function useTaggedThreads(palId: PalId) {
-  const consultations = usePals(s => s.consultations)
+const NO_TAGS: ActivePalConsultation[] = []
+
+export function useMachineConsultations(machineId?: string | null) {
+  const remote = machineId && machineId !== localMachineId()
+  const local = usePals(s => remote ? NO_TAGS : s.consultations)
+  return useRemotePals(s => remote ? s.consultations.get(machineId!) ?? NO_TAGS : local)
+}
+
+export function usePalMachine(pal?: Pal) {
+  return useRemotePals(s => pal ? [...s.byMachine].find(([, list]) => list?.includes(pal))?.[0] : undefined)
+}
+
+export function useTaggedThreads(palId: PalId, machineId?: string) {
+  const consultations = useMachineConsultations(machineId)
   return useMemo(() => {
     const threads = new Map<string, ActivePalConsultation[]>()
     for (const row of consultations) {
@@ -53,6 +65,17 @@ export function useTaggedThreads(palId: PalId) {
     }
     return threads
   }, [palId, consultations])
+}
+
+export function taggedWaitLabel(groups: ReadonlyMap<string, ActivePalConsultation[]>) {
+  let question = false
+  let approval = false
+  for (const rows of groups.values()) for (const row of rows) {
+    question ||= row.pending_request === 'question'
+    approval ||= row.pending_request === 'approval'
+  }
+  if (question === approval) return 'Needs your input'
+  return question ? 'Waiting for your answer' : 'Needs approval'
 }
 
 export function workingIn(count: number) {
@@ -134,7 +157,10 @@ export function usePalsUi<T>(select: (s: PalsUi) => T): T {
 
 /** The Pal a thread belongs to, if any (the title bar's Pal header, receipts). */
 export function usePalForThread(threadId: string | null | undefined): Pal | undefined {
-  return usePals((s) => (threadId && s.threadIds.has(threadId) ? palForThread(s.pals, threadId) : undefined))
+  const machine = useApp(s => s.selectedMachineId)
+  // Settings, model changes and the direct-chat menu act on the local daemon.
+  // Remote activity is read separately with useMachinePals in ThreadPage.
+  return usePals(s => !machine && threadId && s.threadIds.has(threadId) ? palForThread(s.pals, threadId) : undefined)
 }
 
 export const usePal = (palId: PalId | null | undefined): Pal | undefined => usePals((s) => (palId ? s.pals.find((pal) => pal.id === palId) : undefined))
@@ -225,7 +251,11 @@ export function usePalsFeed() {
     }
     void loadPals()
     for (const listener of memoryListeners) listener(null)
-    const offPals = client.onNotification(PALS_CHANGED_NOTIFICATION, () => { if (getClient() === client) scheduleReload() })
+    const offPals = client.onNotification(PALS_CHANGED_NOTIFICATION, change => {
+      if (getClient() !== client) return
+      clearDeletedPalQuestions(change)
+      scheduleReload()
+    })
     const offMemory = client.onNotification(MEMORY_CHANGED_NOTIFICATION, (params) => {
       if (getClient() !== client) return
       const event = params && typeof params === 'object' ? (params as MemoryChangedNotification) : null
