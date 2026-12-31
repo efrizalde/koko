@@ -6187,6 +6187,9 @@ mod orchestration_tests {
                 created_at: Utc::now(),
                 questions: Vec::new(),
             },
+        let (late_visual, replacement_visual) = (Uuid::now_v7(), Uuid::now_v7());
+        let visual = |id, title: &str| EventPayload::HtmlPublished {
+            visual: HtmlVisual { id, title: title.into(), height: 300, heights: Vec::new(), ask: None },
         };
         let last_seq = {
             let store = Store::open(&path).unwrap();
@@ -6227,6 +6230,11 @@ mod orchestration_tests {
                 (Some(t3), started("two, edited")),
                 (Some(t3), delta(m2, "replacement")),
                 (Some(t3), approval(replacement_approval, t3)),
+                (Some(t2), visual(late_visual, "late")),
+                (None, delta(m2, " unscoped")),
+                (Some(t3), started("two, edited")),
+                (Some(t3), delta(m2, "replacement")),
+                (Some(t3), visual(replacement_visual, "replacement")),
                 (
                     Some(t2),
                     EventPayload::ImageReceived {
@@ -6263,6 +6271,14 @@ mod orchestration_tests {
             })
             .collect();
         assert_eq!(approvals, [(t3, replacement_approval)], "a late approval request for the removed turn does not return");
+        let visuals: Vec<(TurnId, Uuid)> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                TranscriptEntry::Visual { turn_id, visual, .. } => Some((*turn_id, visual.id)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(visuals, [(t3, replacement_visual)], "a late visual for the removed turn does not return");
         let images: Vec<(TurnId, String)> = entries
             .iter()
             .filter_map(|entry| match entry {
