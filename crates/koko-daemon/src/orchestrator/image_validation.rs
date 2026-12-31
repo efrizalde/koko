@@ -547,7 +547,7 @@ mod tests {
         let heic = bmff(b"heic", &[(b"meta", &meta), (b"mdat", &[1; 32])]);
         assert_eq!(validate(&heic), Ok("image/heic"));
         // The HEVC sequence brand is a HEIC image too, not a video.
-        let sequence = bmff(b"hevx", &[(b"meta", &[0; 16]), (b"mdat", &[1; 32])]);
+        let sequence = bmff(b"hevx", &[(b"meta", &meta), (b"mdat", &[1; 32])]);
         assert_eq!(validate(&sequence), Ok("image/heic"));
         // Header only, missing image data, and a box running past the end.
         assert_eq!(validate(&bmff(b"avif", &[])), Err(ImageProblem::Corrupt));
