@@ -385,6 +385,22 @@ fn a_switch_mode_request_is_a_plan_exit_question_in_the_presented_form() {
     assert_eq!(answer("Keep planning"), json!({ "outcome": { "outcome": "selected", "optionId": "keep_planning" } }));
     assert_eq!(ask.response(None), json!({ "outcome": { "outcome": "cancelled" } }));
 
+    // A label that spells another option's id still picks its own option:
+    // the card answers with labels, so "proceed" here is keep planning.
+    let crossed = PlanExitAsk::parse(&request(json!([
+        { "optionId": "proceed", "name": "Start now", "kind": "allow_once" },
+        { "optionId": "keep_planning", "name": "proceed", "kind": "reject_once" }
+    ])))
+    .unwrap();
+    assert_eq!(
+        crossed.response(Some(ApprovalDecision::Submit { response: json!({ "answers": { "Proceed with this plan?": "proceed" } }) })),
+        json!({ "outcome": { "outcome": "selected", "optionId": "keep_planning" } })
+    );
+    assert_eq!(
+        crossed.response(Some(ApprovalDecision::Submit { response: json!({ "answers": { "Proceed with this plan?": "Start now" } }) })),
+        json!({ "outcome": { "outcome": "selected", "optionId": "proceed" } })
+    );
+
     // Duplicate option ids are malformed: unmarked, and always cancelled
     // rather than guessing which option was approval.
     let malformed = PlanExitAsk::parse(&request(json!([

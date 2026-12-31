@@ -706,7 +706,11 @@ impl PlanExitAsk {
             Some(Value::Array(answers)) if answers.len() == 1 => answers[0].as_str().unwrap_or_default().trim().to_string(),
             _ => return cancelled,
         };
-        match self.options.iter().find(|(id, label)| *label == answer || *id == answer) {
+        // The card answers with a label, so a label wins over another
+        // option's id: an option labelled with the approval id must not
+        // select the approval option instead of itself.
+        let chosen = self.options.iter().find(|(_, label)| *label == answer).or_else(|| self.options.iter().find(|(id, _)| *id == answer));
+        match chosen {
             Some((id, _)) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
             None => cancelled,
         }
