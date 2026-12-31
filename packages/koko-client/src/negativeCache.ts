@@ -162,6 +162,9 @@ export class NegativeCache {
 export const gitStatusMissKey = (device: string, threadId: string, rootId?: string | null): string =>
   `git:${device}:${threadId}${rootId ? `:root:${rootId}` : ""}`;
 
+/** The cache key of a project's branch read (#479), scoped to the account (the cache itself) and the project. */
+export const branchMissKey = (projectId: string): string => `branches:${projectId}`;
+
 /**
  * Git status reads that remember a deleted working folder (#479). The daemon answers `missing: true` for a folder that
  * no longer exists; that answer is served again for the cache's window instead of asking on every render, focus and
