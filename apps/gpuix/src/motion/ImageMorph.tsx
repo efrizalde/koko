@@ -339,11 +339,11 @@ export function ImageViewer({ src, label, gallery, from, source, onClose, finalF
         onReplace={marks => { setCropFrame(null); setHistory(h => replaceMarks(h, marks)) }} />}
       {/* After the image: the zoom room spans the whole area under the toolbar's top, so a toolbar drawn before it sat under
         its backdrop, and every button press closed the preview. Later siblings paint and take the pointer first. */}
-      <div testId={`${testId}-bar`} paintTransform={chrome} style={{ position: 'absolute', left: bar.x, top: bar.y, width: bar.width, height: BAR, display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: size ? (onOpenInTab ? 180 : 148) : (onOpenInTab ? 148 : 116), borderRadius: 14, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
+      <div testId={`${testId}-bar`} paintTransform={chrome} style={{ position: 'absolute', left: bar.x, top: bar.y, width: bar.width, height: BAR, display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 14, paddingRight: size ? (onOpenInTab ? 180 : 148) : (onOpenInTab ? 148 : 116), borderRadius: 12, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
         <Label color={t.text} size={13} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{label}</Label>
         {gallery && gallery.count > 1 && <>
           <GalleryStep testId={`${testId}-previous`} label="Previous image" icon={N.arrowLeft} disabled={gallery.index <= 0} onStep={gallery.onPrevious} />
-          <div testId={`${testId}-counter`} style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textSecondary} size={12}>{`${gallery.index + 1} / ${gallery.count}`}</Label></div>
+          <div testId={`${testId}-counter`} style={{ display: 'flex', flexShrink: 0, paddingLeft: 8, borderLeftWidth: 1, borderColor: t.borderLight }}><Label color={t.textSecondary} size={12}>{`${gallery.index + 1} / ${gallery.count}`}</Label></div>
           <GalleryStep testId={`${testId}-next`} label="Next image" icon={N.arrowRight} disabled={gallery.index >= gallery.count - 1} onStep={gallery.onNext} />
         </>}
         <ZoomHud controller={zoom} compact={bar.width < 520} testId={`${testId}-zoom`} />

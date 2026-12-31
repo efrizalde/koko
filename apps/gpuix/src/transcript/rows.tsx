@@ -68,13 +68,13 @@ import { FONT_UI } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { T } from './glyphs.ts'
 import { ThreadImage } from './ThreadImage.tsx'
-import { MidTurnMessage } from './bubble.tsx'
-import { cachedMarkdownTheme, Chevron, CODE, destructive, fg, muted, Para, ROW_LINE, RowIcon, TEXT } from './kit.tsx'
+import { CopyAction, MidTurnMessage } from './bubble.tsx'
+import { cachedMarkdownTheme, Chevron, CODE, codeBar, destructive, fg, muted, Para, ROW_LINE, RowIcon, TEXT } from './kit.tsx'
 import { Collapse, Rise } from '../motion/kit.tsx'
 import { markTreeOpen, TICK_GAP, TreeBox, TreeGroup, TreeItem, TreeLines, useTreeSlot, type Joint, type TreeShape } from '../tree/Tree.tsx'
 import { useLoopVisibility } from '../native/loop-visibility.ts'
 import { Shimmer, SwapOnChange, useFresh, useSmoothText, useStreamEffects } from './motion.tsx'
-import { copyText, hydrateToolOutput, useSavedDisclosure, useRowState, usePacedAssistant, type ToolBlock } from './store.ts'
+import { hydrateToolOutput, useSavedDisclosure, useRowState, usePacedAssistant, type ToolBlock } from './store.ts'
 import { useFindMark, useFindTarget, useOpenForFind, type FindHighlight } from '../find/mark.ts'
 import { matchesWork, useTranscriptDensity, visibleChunks, visibleMembers } from './density.ts'
 import { useFind } from '../find/store.ts'
@@ -743,7 +743,7 @@ export function ToolPanel({ block, ctx, view, open, nested }: { block: ToolBlock
     <div testId={`tool-panel-${block.call.id}`} style={{ flexShrink: 0, minWidth: 0, paddingLeft: 22, paddingTop: 6 }}>
       {nested.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: view.hasOutput ? 10 : 0 }}>
-          <Label color={muted(t, 0.45)} size={11} lineHeight={20} style={{ paddingBottom: 2 }}>
+          <Label color={t.textSecondary} size={12} lineHeight={20} weight={500} style={{ paddingBottom: 2 }}>
             {label}
           </Label>
           {/* The stem passes the label: the first child's slice reaches up over the panel's padding and the label. */}
@@ -755,7 +755,7 @@ export function ToolPanel({ block, ctx, view, open, nested }: { block: ToolBlock
       {view.hasOutput && (
         <div style={{ minWidth: 0 }}>
           {nested.length > 0 && (
-            <Label color={muted(t, 0.45)} size={11} lineHeight={20} style={{ paddingBottom: 4 }}>
+            <Label color={t.textSecondary} size={12} lineHeight={20} style={{ paddingBottom: 4 }}>
               Result
             </Label>
           )}
@@ -860,7 +860,7 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
           style={{
             display: 'flex',
             flexDirection: 'column',
-            borderRadius: 8,
+            borderRadius: CODE.radius,
             borderWidth: 1,
             borderColor: t.borderLight,
             backgroundColor: t.codeSurface,
@@ -868,12 +868,12 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
             minWidth: 0,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 6, paddingTop: 5, paddingBottom: 5, borderBottomWidth: 1, borderColor: t.borderLight, backgroundColor: t.surface }}>
+          <div style={codeBar(t)}>
             <Icon source={glyph} size={14} color={muted(t)} />
             <Label size={12} weight={600} color={fg(t, 0.9)} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
             {shellWrite && !raw && !target && <Button size="sm" variant="ghost" onClick={() => setTerminal(!terminal)}>{terminal ? 'Lines written' : 'Terminal'}</Button>}
             <Button size="sm" variant="ghost" onClick={() => setRaw(!raw)}>{raw ? 'Back to preview' : 'View raw'}</Button>
-            <IconButton size="sm" icon={T.copyOutput} motion="copyOutput" label="Copy output" onClick={() => copyText(out)} />
+            <CopyAction text={out} label="Copy output" />
             <IconButton size="sm" icon={A.expandOutput} motion="expandOutput" label="Expand output" onClick={() => setAll(true)} />
           </div>
           {structured ? <div style={{ display: 'flex', flexDirection: 'column', padding: 12, minWidth: 0 }}>
@@ -916,7 +916,7 @@ function ToolResult({ block, threadId, view: { surface, item, screenshots, activ
               }}
               style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 10, borderTopWidth: 1, borderColor: t.borderLight, cursor: 'pointer' }}
             >
-              <Chevron open={all} color={muted(t, 0.7)} size={12} />
+              <Icon source={A.expandOutput} color={t.textSecondary} size={12} />
               <Label color={muted(t)} size={12} lineHeight={18} style={{ hover: { color: t.text } }}>
                 Show full output
               </Label>

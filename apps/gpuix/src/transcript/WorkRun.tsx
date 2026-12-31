@@ -14,7 +14,6 @@ import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
 import { menuFileIcons } from '../native/diff-file-icons.ts'
 import { fileIconColors } from '../native/file-icon-colors.ts'
-import { useGlass } from '../platform/glass.ts'
 import { threadClient, usePaneAccess } from '../state.ts'
 import { G } from '../composer/glyphs.ts'
 import { Tip } from '../nav/overlay.tsx'
@@ -84,12 +83,18 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
   // Its own entrance only outside an opening group (whose stagger it then follows), and only when it just arrived.
   const fresh = useFresh(first.at)
   const [enter] = useState(() => (fresh && !tree.inTree ? arrivalTransform(ARRIVAL.first) : undefined))
-  const tone = muted(t)
+  const tone = open ? t.text : t.textSecondary
   const shown = filtered || open
   const hasToggle = count > 0 && !findInside
   return (
     <div paintTransform={tree.rise ?? enter} style={{ position: 'relative', width: '100%', paddingTop: PAD, paddingBottom: PAD, minWidth: 0 }}>
-      <div testId={`work-run-${first.id}`} onClick={filtered ? undefined : () => setOpen(!open)} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, paddingLeft: filtered ? 2 : 0, minWidth: 0, cursor: filtered ? 'default' : 'pointer' }}>
+      <div testId={`work-run-${first.id}`}
+        role={filtered ? undefined : 'button'} tabIndex={filtered ? undefined : 0}
+        aria-expanded={filtered ? undefined : open}
+        aria-label={[summary.label, summary.live, summary.failed, summary.unknown].filter(Boolean).join(', ')}
+        onClick={filtered ? undefined : () => setOpen(!open)}
+        onKeyDown={filtered ? undefined : e => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault(); setOpen(!open) } }}
+        style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, paddingLeft: filtered ? 2 : 0, borderRadius: 6, minWidth: 0, cursor: filtered ? 'default' : 'pointer', focusVisible: { outlineColor: t.link, outlineWidth: 2, outlineOffset: 1 }, ...(!filtered ? { hover: { backgroundColor: t.hover } } : {}) }}>
         {shown && <TreeLines shape={RUN_STEM} />}
         {!filtered && (
           <div style={{ display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
@@ -263,15 +268,13 @@ function FileChips({ paths, resultImage, threadId, failed }: { paths: string[]; 
   )
 }
 
-/** zeron's file badge: a 22 px ink well holding a 20 px icon well (14 px file-type icon) and the file's name. Opens the
+/** The file badge shows the file type and name together. Opens the
  *  file as a tab beside the chat (`openTabFromPane`, like a chat file link), relative to the thread's workspace. */
 function FileChip({ path, resultImage, threadId, failed }: { path: string; resultImage?: string; threadId: ThreadId; failed: boolean }) {
   const t = useTheme()
-  const g = useGlass()
   const pane = usePaneAccess()
   const kind = getFileIconName(path)
   const color = fileIconColors[kind] ?? t.text
-  const well = t.variant === 'dark' ? `rgba(0, 0, 0, ${g.on ? 0.32 : 0.16})` : `rgba(255, 255, 255, ${g.on ? 0.32 : 0.16})`
   const [image, setImage] = useState(false)
   const open = async () => {
     // An image opens in the viewer, wherever it is: the daemon serves it from the workspace, from the folder its harness keeps
@@ -308,9 +311,9 @@ function FileChip({ path, resultImage, threadId, failed }: { path: string; resul
           void open()
         }
       }}
-      style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 1, paddingRight: 6, borderRadius: 5, backgroundColor: failed ? destructive(t, 0.12) : ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: failed ? destructive(t, 0.18) : ink(t, 0.1) } }}
+      style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 4, paddingRight: 7, borderRadius: 6, backgroundColor: failed ? destructive(t, 0.12) : t.codeSurface, focusVisible: { outlineWidth: 2, outlineColor: t.link, outlineOffset: 1 }, flexShrink: 1, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: failed ? destructive(t, 0.18) : ink(t, 0.1) } }}
     >
-      <div style={{ display: 'flex', width: 20, height: 20, borderRadius: 4, alignItems: 'center', justifyContent: 'center', backgroundColor: well, flexShrink: 0 }}>
+      <div style={{ display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
         <Icon source={menuFileIcons[kind] ?? menuFileIcons['code-brackets']!} size={14} color={color} />
       </div>
       <Label color={failed ? destructive(t) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{fileLabel(path)}</Label>
@@ -331,13 +334,13 @@ function SkillChip({ name, threadId, failed }: { name: string; threadId: ThreadI
   const open = () => { if (state.kind === 'found') openSkillPage(pane.id, state.skill, context?.machineId) }
   return (
     <Tip label={skillChipTip(name, state)}>
-      <div testId={`skill-chip-${name}`} role={openable ? 'link' : undefined} tabIndex={0} aria-label={skillChipTip(name, state)}
+      <div testId={`skill-chip-${name}`} role={openable ? 'link' : undefined} tabIndex={openable ? 0 : undefined} aria-label={skillChipTip(name, state)}
         onClick={openable ? open : undefined}
         onKeyDown={openable ? (e: { key?: string; preventDefault?: () => void }) => {
           const k = e.key?.toLowerCase()
           if (k === 'enter' || k === 'space' || e.key === ' ') { e.preventDefault?.(); open() }
         } : undefined}
-        style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 4, paddingRight: 7, borderRadius: 5, backgroundColor: failed ? destructive(t, 0.12) : ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: openable ? 'pointer' : 'default', hover: { backgroundColor: failed ? destructive(t, 0.18) : openable ? ink(t, 0.1) : ink(t, 0.06) } }}>
+        style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 4, paddingRight: 7, borderRadius: 6, backgroundColor: failed ? destructive(t, 0.12) : t.codeSurface, focusVisible: { outlineWidth: 2, outlineColor: t.link, outlineOffset: 1 }, flexShrink: 1, minWidth: 0, cursor: openable ? 'pointer' : 'default', hover: { backgroundColor: failed ? destructive(t, 0.18) : openable ? ink(t, 0.1) : t.codeSurface } }}>
         <Icon source={G.skill} size={13} color={t.v('--color-accent-blue')} />
         <Label color={failed ? destructive(t) : fg(t, 0.85)} size={12} lineHeight={18} truncate>{name}</Label>
       </div>
@@ -362,7 +365,7 @@ function Chip({ text, mono = false, failed, onClick, testId }: { text: string; m
           onClick()
         }
       } : undefined}
-      style={{ display: 'flex', alignItems: 'center', height: 22, paddingLeft: 6, paddingRight: 6, borderRadius: 5, backgroundColor: failed ? destructive(t, 0.12) : ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: onClick ? 'pointer' : 'default', ...(onClick ? { hover: { backgroundColor: failed ? destructive(t, 0.18) : ink(t, 0.1) } } : {}) }}
+      style={{ display: 'flex', alignItems: 'center', height: 22, paddingLeft: 6, paddingRight: 6, borderRadius: 6, backgroundColor: failed ? destructive(t, 0.12) : t.codeSurface, focusVisible: { outlineWidth: 2, outlineColor: t.link, outlineOffset: 1 }, flexShrink: 1, minWidth: 0, cursor: onClick ? 'pointer' : 'default', ...(onClick ? { hover: { backgroundColor: failed ? destructive(t, 0.18) : ink(t, 0.1) } } : {}) }}
     >
       <Label color={failed ? destructive(t) : fg(t, 0.85)} size={12} lineHeight={18} font={mono ? FONT_MONO : undefined} truncate>{text}</Label>
     </div>

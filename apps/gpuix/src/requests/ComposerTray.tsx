@@ -143,7 +143,7 @@ function TrayHeader({ counts, subagents, tasks, open, onToggle, onStopAll }: { c
   return (
     // "Stop all" sits between the summary and the chevron but outside the toggle: GPUIX clicks bubble, and a stop must not
     // also close the tray. The summary is the focusable toggle; the chevron is a second pointer target for the same toggle.
-    <div style={{ display: 'flex', alignItems: 'center', height: 36, minWidth: 0 }}>
+    <div style={{ display: 'flex', alignItems: 'center', height: 36, minWidth: 0, ...(open ? { borderBottomWidth: 1, borderColor: t.borderLight } : {}) }}>
       <div
         testId="composer-tray-toggle"
         role="button"
@@ -152,7 +152,7 @@ function TrayHeader({ counts, subagents, tasks, open, onToggle, onStopAll }: { c
         aria-label={`${label}. ${open ? 'Hide' : 'Show'} details`}
         onClick={toggle}
         onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onToggle(true) }}
-        style={{ display: 'flex', alignItems: 'center', gap: 8, height: 36, paddingLeft: 14, paddingRight: 8, cursor: 'pointer', flexGrow: 1, flexShrink: 1, minWidth: 0 }}
+        style={{ display: 'flex', alignItems: 'center', gap: 8, height: 28, marginLeft: 4, paddingLeft: 10, paddingRight: 8, cursor: 'pointer', flexGrow: 1, flexShrink: 1, minWidth: 0, borderRadius: 8, hover: { backgroundColor: t.hover }, focusVisible: { outlineColor: t.link, outlineWidth: 2, outlineOffset: 0 } }}
       >
         <StatusGlyph phase={state} working={workingGlyph} />
         {/* The whole line swaps as one (`TextSwap`): swapping a single segment would slide its neighbours under the outgoing copy. */}
@@ -161,7 +161,7 @@ function TrayHeader({ counts, subagents, tasks, open, onToggle, onStopAll }: { c
             {segments.map((s, i) => (
               <div key={s.key} style={{ display: 'flex', alignItems: 'center', flexShrink: i === 0 ? 1 : 0, minWidth: i === 0 ? 0 : undefined }}>
                 {i > 0 && <Label color={ink(t, 0.3)} size={12} lineHeight={16} style={{ paddingLeft: 5, paddingRight: 5 }}>·</Label>}
-                <Label color={s.tone === 'failed' ? t.red : s.tone === 'lead' ? ink(t, 0.85) : ink(t, 0.55)} size={12} lineHeight={16} weight={500} truncate>{s.text}</Label>
+                <Label color={s.tone === 'failed' ? t.red : s.tone === 'lead' ? t.text : t.textSecondary} size={13} lineHeight={18} weight={500} truncate>{s.text}</Label>
               </div>
             ))}
           </div>

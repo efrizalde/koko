@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, useSyncExternalStore } from 'react'
+import { useEffect, useId, useMemo, useState, useSyncExternalStore } from 'react'
 import { formatBytes } from '../../../../packages/koko-client/src/textPreview.ts'
 import { Button } from '../kit/Button.tsx'
 import { Icon } from '../icons.tsx'
@@ -57,20 +57,28 @@ export function PasteNotice({ paste, name, token, onPreview, onInline, onKeep, o
   onRemove: () => void
 }) {
   const t = useTheme()
-  const preview = pastePreview(paste.text)
+  const { preview, lines } = useMemo(() => ({
+    preview: pastePreview(paste.text, 1),
+    lines: paste.text.split('\n').length,
+  }), [paste.text])
   return (
-    <div testId="paste-notice" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', flexShrink: 0, gap: 4, marginBottom: 4 }}>
-      <div testId={`attachment-${token.slice(1)}`} role="button" tabIndex={onPreview ? 0 : -1} aria-label={`Preview ${name}`}
+    <div testId="paste-notice" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', flexShrink: 0, gap: 6, marginBottom: 8, padding: 6, paddingLeft: 10, borderRadius: 12, borderWidth: 1, borderColor: t.borderLight }}>
+      <div testId={`attachment-${token.slice(1)}`} role="button" tabIndex={onPreview ? 0 : -1} aria-label={`Edit ${name}`}
         onClick={onPreview} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onPreview?.() }}
-        style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 1, minWidth: 110, cursor: onPreview ? 'pointer' : 'default' }}>
-        <Icon source={G.file} size={14} color={pasteInk(t)} />
-        <Label size={12} weight={500} color={t.text}>{token}</Label>
-        <Label size={12} color={t.textSecondary}>{formatBytes(paste.bytes)}</Label>
+        style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, flexShrink: 1, minWidth: 144, cursor: onPreview ? 'pointer' : 'default' }}>
+        <Icon source={G.file} size={16} color={pasteInk(t)} />
+        <div style={{ display: 'flex', flexDirection: 'column', flexShrink: 1, minWidth: 0, gap: 2 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Label size={12} weight={500} color={t.text}>{token}</Label>
+            <Label size={11} color={t.textSecondary} truncate>{`${lines} ${lines === 1 ? 'line' : 'lines'} · ${formatBytes(paste.bytes)}`}</Label>
+          </div>
+          {!!preview && <div testId="paste-preview" style={{ display: 'flex', minWidth: 0, maxWidth: 320 }}>
+            <Label size={12} color={t.textSecondary} truncate>{preview}</Label>
+          </div>}
+        </div>
       </div>
-      {preview ? <div testId="paste-preview" style={{ display: 'flex', flexShrink: 1, minWidth: 0, maxWidth: 360 }}>
-        <Label size={12} color={t.textSecondary} truncate>{preview}</Label>
-      </div> : null}
       <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+        <Button variant="ghost" size="sm" testId="paste-edit" icon={G.pencil} motion="edit" onClick={onPreview} disabled={!onPreview}>Edit</Button>
         <Button variant="ghost" size="sm" testId="paste-inline" onClick={onInline}>Paste inline</Button>
         <Button variant="ghost" size="sm" testId="paste-keep" onClick={onKeep}>Keep file</Button>
         <Button variant="ghost" size="sm" label="Remove pasted text" testId={`remove-attachment-${token.slice(1)}`} onClick={onRemove}><Icon source={G.x} size={14} color={t.textSecondary} /></Button>

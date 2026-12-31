@@ -370,13 +370,13 @@ export const VisualCard = memo(function VisualCard({ visual, threadId, answer }:
       </div>}
       {/* The hit map: the page control under the pointer gets a wash at its own box, so the press visibly reaches it. */}
       {hit && !inline && <div testId="visual-hit" style={{ position: 'absolute', left: hit.x * scale, top: hit.y * scale, width: hit.w * scale, height: hit.h * scale, borderRadius: hit.r * scale, backgroundColor: ink(t, t.variant === 'light' ? 0.06 : 0.07), pointerEvents: 'none' }} />}
-      {loading && <div testId="visual-skeleton" role="status" aria-label="Rendering visual" style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, borderRadius: 10, backgroundColor: ink(t, t.variant === 'light' ? 0.035 : 0.04) }} />}
+      {loading && <div testId="visual-skeleton" role="status" aria-label="Rendering visual" style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, borderRadius: 12, backgroundColor: t.codeSurface }} />}
       {failed && <FigureError title={visual.title} reason={pictureError} onReload={reload} />}
       <div style={{ position: 'absolute', left: 0, top: 0, right: 0, height }}><VisualSlot id={id} height={height} active={inline && shown} /></div>
     </div>
     {answerBar ? <AnswerBar ask={ask} live={live} tools={tools} onReply={() => focusThreadComposer(pane.id)} /> : answer && visual.ask ? <AnswerReceipt record={answer} ask={ask} title={visual.title} tools={tools &&
       <div paintTransform={fade(actionsShown)} style={{ display: 'flex', flexShrink: 0, ...still(actionsShown) }}>{tools}</div>} /> : (
-      <div testId="visual-caption" style={{ display: 'flex', alignItems: 'center', gap: 6, height: 24, marginTop: 8, minWidth: 0 }}>
+      <div testId="visual-caption" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 32, marginTop: 8, paddingTop: 6, borderTopWidth: 1, borderColor: t.borderLight, minWidth: 0 }}>
         <Icon source={CHART} size={14} color={t.textTertiary} />
         <Label color={t.textSecondary} size={12} lineHeight={16} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{visual.title}</Label>
         <div style={{ flexGrow: 1 }} />
@@ -421,10 +421,10 @@ function VisualViewer({ threadId, visual, ask, lock, onReply, onClose, onOpenTab
   // Escape inside the page closes it, as does the page being retired to make room.
   useEffect(() => listenDoc(id, message => { if (message.kind === 'escape' || message.kind === 'retire') close.current() }), [id])
   const asking = ask.waiting || ask.late
-  return <Dialog testId="visual-viewer" width={Math.min(1280, size.width - 64)} radius={16} onClose={() => close.current()}>
-    <div style={{ display: 'flex', flexDirection: 'column', height: Math.max(240, size.height - 64) }}>
+  return <Dialog testId="visual-viewer" width={Math.min(1280, size.width - 32)} radius={12} onClose={() => close.current()}>
+    <div style={{ display: 'flex', flexDirection: 'column', height: Math.max(240, size.height - 32) }}>
       <ViewerHeader id={id} title={visual.title || 'Interactive visual'} onOpenTab={onOpenTab} onClose={() => close.current()} />
-      <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, paddingLeft: 24, paddingRight: 24, paddingBottom: asking ? 0 : 24 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, paddingTop: 12, paddingLeft: 16, paddingRight: 16, paddingBottom: asking ? 0 : 16 }}>
         {LIVE ? <VisualTab threadId={threadId} visualId={visual.id} owner="modal" /> : <VisualStill threadId={threadId} visualId={visual.id} theme={theme} lock={lock} testId="visual-viewer-page" />}
       </div>
       {asking && <div style={{ display: 'flex', flexDirection: 'column', flexShrink: 0, paddingLeft: 16, paddingRight: 16, paddingBottom: 16 }}><AnswerBar ask={ask} live={false} onReply={onReply} /></div>}
@@ -437,9 +437,9 @@ function ViewerHeader({ id, title, onOpenTab, onClose }: { id: string; title: st
   const exit = useDialogClose()
   // A pointer close plays the dialog's exit; the page, which cannot fade with it, leaves first.
   const closeWithExit = () => { webHost.hide(id); if (exit) exit(onClose); else onClose() }
-  return <div testId="visual-viewer-header" style={{ display: 'flex', alignItems: 'center', gap: 6, height: 48, flexShrink: 0, paddingLeft: 18, paddingRight: 10 }}>
+  return <div testId="visual-viewer-header" style={{ display: 'flex', alignItems: 'center', gap: 6, height: 48, flexShrink: 0, paddingLeft: 16, paddingRight: 10, borderBottomWidth: 1, borderColor: t.borderLight }}>
     <Icon source={CHART} size={14} color={t.textTertiary} />
-    <Label color={t.text} size={13} lineHeight={18} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{title}</Label>
+    <Label color={t.text} size={15} lineHeight={20} weight={600} truncate style={{ flexShrink: 1, minWidth: 0 }}>{title}</Label>
     <div style={{ flexGrow: 1 }} />
     {LIVE && <Tip label="Open in a tab" side="bottom" size={24}><IconButton testId="visual-viewer-open-tab" size="sm" icon={OPEN_TAB} motion="openTab" label="Open in a tab" onClick={() => { webHost.hide(id); onOpenTab() }} /></Tip>}
     <Tip label="Close" shortcut={['esc']} side="bottom" size={24}><IconButton testId="visual-viewer-close" size="sm" icon={A.closeVisual} motion="closeVisual" label="Close full screen" onClick={closeWithExit} /></Tip>
@@ -448,7 +448,7 @@ function ViewerHeader({ id, title, onOpenTab, onClose }: { id: string; title: st
 
 function FigureError({ title, reason, onReload }: { title: string; reason: string; onReload: () => void }) {
   const t = useTheme()
-  return <div testId="visual-error" style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, paddingLeft: 16, paddingRight: 16, borderRadius: 10, backgroundColor: ink(t, t.variant === 'light' ? 0.035 : 0.04) }}>
+  return <div testId="visual-error" style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, paddingLeft: 16, paddingRight: 16, borderRadius: 12, backgroundColor: t.codeSurface }}>
     <Icon source={T.alert} size={18} color={t.textSecondary} />
     <Label color={t.text} size={13} weight={500} style={{ textAlign: 'center' }}>{`Couldn’t show “${title}”`}</Label>
     <Label color={t.textSecondary} size={12} lineHeight={17} style={{ textAlign: 'center', maxWidth: 360, lineClamp: 2 }}>{reason}</Label>
