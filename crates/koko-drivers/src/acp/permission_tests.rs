@@ -15,7 +15,7 @@ fn accept_edits_answers_workspace_edits_and_asks_for_everything_else() {
     let inside = edit(ToolKind::Edit, &[cwd.join("src/new.rs"), PathBuf::from("README.md")]);
     assert_eq!(auto_decision(PermissionMode::AcceptEdits, &inside, &cwd), Some(ApprovalDecision::AllowOnce));
     assert_eq!(auto_decision(PermissionMode::Supervised, &inside, &cwd), None);
-    // Auto's requests are refusals by xAI's classifier: they reach the user.
+    // An edit in Auto is a refusal by the agent's classifier: it reaches the user.
     assert_eq!(auto_decision(PermissionMode::Auto, &inside, &cwd), None);
     assert_eq!(auto_decision(PermissionMode::FullAccess, &edit(ToolKind::Execute, &[]), &cwd), Some(ApprovalDecision::AllowOnce));
 
@@ -414,4 +414,163 @@ fn a_switch_mode_request_is_a_plan_exit_question_in_the_presented_form() {
         malformed.response(Some(ApprovalDecision::Submit { response: json!({ "answers": { "Proceed with this plan?": "Proceed" } }) })),
         json!({ "outcome": { "outcome": "cancelled" } })
     );
+}
+
+#[test]
+fn auto_answers_read_only_inspection_and_asks_for_everything_else() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = root.path().join("repo");
+    std::fs::create_dir_all(cwd.join("src")).unwrap();
+    std::fs::write(cwd.join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(cwd.join(".env"), "KEY=value\n").unwrap();
+    let attachment = root.path().join("shot.png");
+    std::fs::write(&attachment, b"png").unwrap();
+
+    let run = |command: &str| ToolCallUpdateFields::new().kind(ToolKind::Execute).raw_input(json!({ "command": command }));
+    let auto = |fields: &ToolCallUpdateFields| auto_decision(PermissionMode::Auto, fields, &cwd);
+
+    // Listing, read-only version-control queries, log inspection and probing the attachment,
+    // as an attachment-only turn runs them.
+    for command in [
+        "ls",
+        "ls -la src",
+        "pwd",
+        "cat src/main.rs",
+        "head -n 20 src/main.rs",
+        "tail -20 src/main.rs",
+        "wc -l src/main.rs",
+        "file src/main.rs",
+        "stat src/main.rs",
+        "grep -n main src/main.rs",
+        "git status",
+        "git status --short --branch",
+        "git log --oneline -n 5",
+        "git log --oneline -5",
+        "git diff --stat",
+        "git diff --cached --name-only",
+        "git show --stat HEAD",
+        "git show HEAD:src/main.rs",
+        "git branch",
+        "git branch -a",
+        "git rev-parse --abbrev-ref HEAD",
+        "git ls-files",
+        "git remote -v",
+        "git reflog",
+        "git reflog show",
+        "git reflog show HEAD",
+        "git reflog -n 5",
+        "gh pr list --limit 5",
+        "gh pr view 12",
+        "gh issue list --state open",
+        "gh run list --limit 3",
+        "gh api repos/example/project/pulls",
+        "gh api -X GET repos/example/project",
+        "curl -sS https://example.com/status",
+        "curl -I https://example.com",
+        "curl https://8.8.8.8/status",
+        "journalctl -n 50 --no-pager",
+        "find src -name main.rs",
+        "find . -maxdepth 2 -type f",
+        "ls src | head -n 5",
+        "git log --oneline | grep fix",
+        "cat src/main.rs | wc -l",
+        "ls && git status",
+    ] {
+        assert_eq!(auto(&run(command)), Some(ApprovalDecision::AllowOnce), "{command}");
+    }
+    let probe = format!("ffprobe -hide_banner -show_format {}", attachment.display());
+    assert_eq!(auto(&run(&probe)), Some(ApprovalDecision::AllowOnce), "{probe}");
+    let probe = format!("file {}", attachment.display());
+    assert_eq!(auto(&run(&probe)), Some(ApprovalDecision::AllowOnce), "{probe}");
+
+    // A typed read of the attachment, and a search with a named scope.
+    let read = edit_with(ToolKind::Read, std::slice::from_ref(&attachment), None);
+    assert_eq!(auto(&read), Some(ApprovalDecision::AllowOnce));
+    let search = edit_with(ToolKind::Search, &[cwd.join("src")], Some(json!({ "pattern": "main" })));
+    assert_eq!(auto(&search), Some(ApprovalDecision::AllowOnce));
+    // Supervised still asks for all of it: this widening is Auto only.
+    assert_eq!(auto_decision(PermissionMode::Supervised, &run("ls"), &cwd), None);
+    assert_eq!(auto_decision(PermissionMode::Supervised, &read, &cwd), None);
+
+    // Writes, mutation flags in full and abbreviated form, secret reads, substitution,
+    // redirection, internal targets and anything unclassified still ask.
+    for command in [
+        "rm src/main.rs",
+        "ls > out.txt",
+        "ls $(cat .env)",
+        "cat .env",
+        "cat src/../.env",
+        "head .env.local",
+        "grep -r KEY .",
+        "grep -rn main src/main.rs",
+        "grep -R KEY src/main.rs",
+        "grep --recursive KEY src/main.rs",
+        "grep --dereference-recursive KEY src/main.rs",
+        "pwd | grep -r SECRET",
+        "pwd | grep --recursive SECRET",
+        "grep KEY .env",
+        "grep KEY src",
+        "git commit -m fix",
+        "git push",
+        "git checkout main",
+        "git branch feature",
+        "git branch -d feature",
+        "git branch --del feature",
+        "git diff",
+        "git diff --output=patch.txt --stat",
+        "git diff --out=patch.txt --stat",
+        "git log -p",
+        "git log --patch",
+        "git show HEAD",
+        "git show HEAD:.env",
+        "git status --porcelain=v3",
+        "git -c core.pager=cat status",
+        "git config --get user.email",
+        "git reflog expire",
+        "git reflog expire --expire=now --all",
+        "git reflog delete HEAD",
+        "git reflog HEAD",
+        "gh pr merge 12",
+        "gh pr view 12 --web",
+        "gh api -X POST repos/example/project/issues",
+        "gh api repos/example/project/actions/secrets",
+        "gh api user/repos",
+        "gh auth status",
+        "curl https://example.com -o out.bin",
+        "curl -d a=b https://example.com",
+        "curl https://127.0.0.1/admin",
+        "curl https://192.168.1.1",
+        "curl https://0177.0.0.1/admin",
+        "curl https://0x7f.0.0.1/admin",
+        "curl https://127.1/admin",
+        "curl https://8.8.08.8/status",
+        "curl https://localhost:8080",
+        "curl http://example.com",
+        "curl -L https://example.com",
+        "env",
+        "printenv HOME",
+        "cat ~/.ssh/id_rsa",
+        "ls ~/.ssh",
+        "find . -name x -delete",
+        "find . -exec rm x",
+        "sed -i s/a/b/ src/main.rs",
+        "python3 script.py",
+        "ls; rm src/main.rs",
+        "ls | tee out.txt",
+        "ls *.rs",
+        "cat /proc/self/environ",
+        "ffprobe https://example.com/movie.mp4",
+        "journalctl -f",
+        "tail -f src/main.rs",
+        "date -s tomorrow",
+        "hostname new-name",
+    ] {
+        assert_eq!(auto(&run(command)), None, "{command}");
+    }
+    // A typed read or search naming a secret asks, as does an unscoped search.
+    assert_eq!(auto(&edit_with(ToolKind::Read, &[cwd.join(".env")], None)), None);
+    assert_eq!(auto(&edit_with(ToolKind::Search, &[], Some(json!({ "pattern": "main" })))), None);
+    assert_eq!(auto(&edit_with(ToolKind::Search, &[cwd.join(".env")], None)), None);
+    // An edit in Auto still asks, read-only or not.
+    assert_eq!(auto(&edit_with(ToolKind::Edit, &[cwd.join("src/main.rs")], None)), None);
 }
