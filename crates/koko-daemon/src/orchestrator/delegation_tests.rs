@@ -2275,6 +2275,26 @@ async fn a_limit_pause_holds_delegate_launches_but_not_other_providers() {
 }
 
 #[tokio::test]
+async fn launches_stagger_after_a_pause_lifts_with_no_claims_since() {
+    let t = Delegating::new().await;
+    // The pause lifted five minutes ago, inside the ramp window, and no
+    // delegate claimed a slot while it held.
+    t.fixture.orchestrator.pause_delegate_launches_for_test(
+        &t.parent.provider,
+        t.parent.model.as_deref(),
+        chrono::Utc::now() - chrono::TimeDelta::minutes(5),
+    );
+    let claim = || t.fixture.orchestrator.claim_delegate_launch(&t.parent.provider, t.parent.model.as_deref());
+    // The first launch goes now, the next ones stagger instead of every
+    // slot landing in the past and the whole burst firing at once.
+    assert_eq!(claim(), None, "the first launch after the lift starts now");
+    let second = claim().expect("the second launch waits for its slot");
+    let third = claim().expect("the third launch waits for its slot");
+    assert!(second > chrono::Utc::now(), "the second slot is in the future: {second}");
+    assert_eq!((third - second).num_seconds(), 2, "slots keep the ramp gap");
+}
+
+#[tokio::test]
 async fn a_waiting_delegate_can_be_cancelled_before_it_starts() {
     let t = Delegating::new().await;
     t.fixture.orchestrator.pause_delegate_launches_for_test(
