@@ -22,7 +22,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use async_trait::async_trait;
 use koko_protocol::{BorrowedLogin, ProviderKind};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 /// The session environment variable that carries a handle to the session's [`LoginSource`]. It is a
 /// random id, not a secret, and the drivers remove it before spawning the harness.
@@ -129,21 +128,6 @@ pub fn codex_external_auth(login: &BorrowedLogin) -> Option<Value> {
 
 // ---- lender side: reading what the harness keeps ----
 
-// ---- Claude Code: never lent, only located ----
-
-/// The macOS Keychain service Claude Code uses for a config directory: the plain name for the default
-/// directory, and the name plus the first 8 hex digits of the SHA-256 of the path for a custom one.
-pub fn claude_keychain_service(custom_config_dir: Option<&str>) -> String {
-    match custom_config_dir {
-        Some(dir) => {
-            let digest = Sha256::digest(dir.as_bytes());
-            let suffix: String = digest.iter().take(4).map(|byte| format!("{byte:02x}")).collect();
-            format!("Claude Code-credentials-{suffix}")
-        }
-        None => "Claude Code-credentials".into(),
-    }
-}
-
 /// A Codex login as the broker reads it from `auth.json`.
 #[derive(Clone)]
 pub struct CodexStored {
@@ -239,16 +223,6 @@ mod tests {
         use base64::Engine;
         let part = |value: &Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(value).unwrap());
         format!("{}.{}.sig", part(&json!({"alg":"none"})), part(&claims))
-    }
-
-    #[test]
-    fn keychain_services_match_what_claude_code_derives() {
-        assert_eq!(claude_keychain_service(None), "Claude Code-credentials");
-        // sha256("/x") starts 0x2d... ; only the shape is fixed here, the digest is Claude's own.
-        let service = claude_keychain_service(Some("/some/dir"));
-        assert!(service.starts_with("Claude Code-credentials-") && service.len() == "Claude Code-credentials-".len() + 8);
-        assert_eq!(service, claude_keychain_service(Some("/some/dir")));
-        assert_ne!(service, claude_keychain_service(Some("/some/other")));
     }
 
     #[test]

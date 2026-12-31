@@ -892,6 +892,7 @@ export function Tip({
   shortcut,
   side = 'top',
   sideOffset = 4,
+  align = 'center',
   size,
   maxWidth = TIP_MAX_WIDTH,
   rootStyle,
@@ -904,6 +905,8 @@ export function Tip({
   shortcut?: string[]
   side?: 'top' | 'bottom' | 'left' | 'right'
   sideOffset?: number
+  /** `start` lines the tooltip up with the trigger's start edge, for full width rows. */
+  align?: 'center' | 'start'
   /** Show it regardless of hover (a drag target naming where the drop goes). */
   open?: boolean
   size?: number
@@ -938,7 +941,7 @@ export function Tip({
   const triggerBounds = shown && size === undefined && wrapperRef.current ? renderer?.getElementBounds?.(wrapperRef.current.id) : null
   const triggerSize = size ?? (triggerBounds ? (vertical ? triggerBounds.height : triggerBounds.width) : 28)
   const extent = vertical ? layout.height : layout.width
-  const alignOffset = Math.round((triggerSize - extent) / 2)
+  const alignOffset = align === 'start' ? 0 : Math.round((triggerSize - extent) / 2)
   return (
     <div ref={wrapperRef} style={{ display: 'flex', position: 'relative', alignItems: 'start', flexShrink: 0, ...rootStyle }}>
       {/* The control itself is the trigger: a wrapper would be occluded by the

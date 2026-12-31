@@ -386,8 +386,8 @@ export const McpAppCard = memo(function McpAppCard({ block, threadId }: { block:
   const q = shownAsk ? question(shownAsk.request) : null
   return <div testId="mcp-app-card" data-status={stopped ?? (failed ? 'error' : ready ? 'ready' : 'loading')} style={{ display: 'flex', flexDirection: 'column', marginTop: 14, marginBottom: 12 }}>
     <div ref={figure as never} testId="mcp-app-figure" aria-label={`${app.server} app`}
-      style={{ position: 'relative', display: 'flex', flexDirection: 'column', height: stopped ? 'auto' : height, overflow: 'hidden', borderRadius: border ? 10 : 4,
-        ...(border ? { borderWidth: 1, borderColor: t.border } : {}) }}>
+      style={{ position: 'relative', display: 'flex', flexDirection: 'column', height: stopped ? 'auto' : height, overflow: 'hidden', borderRadius: border ? 12 : 4,
+        ...(border ? { borderWidth: 1, borderColor: t.borderLight } : {}) }}>
       {stopped ? <StoppedApp server={app.server} reason={stopped} onShow={reopen} /> : <>
         {failed && <div style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <ProblemState testId="mcp-app-error" title={`Couldn’t open the ${app.server} app`} body="Reload the app to try again." primary={{ label: 'Reload', onClick: () => reloadDoc(id) }} detail={docState(id)?.error} />
@@ -422,7 +422,7 @@ export const McpAppCard = memo(function McpAppCard({ block, threadId }: { block:
 
 function StoppedApp({ server, reason, onShow }: { server: string; reason: Exclude<Stopped, null>; onShow: () => void }) {
   const t = useTheme()
-  return <div testId="mcp-app-stopped" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: 12, paddingRight: 6, borderRadius: 10, borderWidth: 1, borderColor: t.border }}>
+  return <div testId="mcp-app-stopped" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 44, paddingLeft: 12, paddingRight: 8, borderRadius: 12, backgroundColor: t.codeSurface, borderWidth: 1, borderColor: t.borderLight }}>
     <Label color={t.textSecondary} size={13} lineHeight={18} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
       {reason === 'navigated' ? `The ${server} app left its page, so Koko stopped it`
         : reason === 'retired' ? `The ${server} app was closed to make room for another figure`

@@ -119,12 +119,12 @@ function ShareImageDialog({ markdown, threadId, plain, onClose }: { markdown: st
             <Button variant="secondary" testId="share-image-retry" onClick={() => setAttempt((n) => n + 1)}>Retry</Button>
           </div>
         ) : !result ? (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 180, borderRadius: 12, backgroundColor: t.codeSurface }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: 180, borderRadius: 12, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.codeSurface }}>
             <Label color={muted(t)}>Preparing image…</Label>
           </div>
         ) : (
           <>
-            <div testId="share-image-preview" style={{ display: 'flex', justifyContent: 'center', borderRadius: 12, backgroundColor: t.codeSurface, padding: 12 }}>
+            <div testId="share-image-preview" style={{ display: 'flex', justifyContent: 'center', borderRadius: 12, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.codeSurface, padding: 12 }}>
               <img
                 src={previews[page]}
                 alt={`Message image${pages.length > 1 ? `, page ${page + 1} of ${pages.length}` : ''}`}

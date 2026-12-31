@@ -9,7 +9,7 @@ import { observeElementBounds } from '../native/layout.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { CopyAction } from './bubble.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
-import { CODE, TEXT, muted } from './kit.tsx'
+import { CODE, codeBar, TEXT, muted } from './kit.tsx'
 import { CodeChunk, lineChunks } from './markdown.tsx'
 import { formulaColor, mathAvailable, renderMath, type FormulaImage } from './math.ts'
 import { formulaLabel, formulaNote, type FormulaStatus } from './mathFallback.ts'
@@ -58,7 +58,7 @@ export const MathBlock = memo(function MathBlock({ tex, source, showSource, onSo
   const chunks = lineChunks(source)
   const alt = `Math formula: ${tex.length > 200 ? `${tex.slice(0, 200)}…` : tex}`
   return <div ref={setMounted} testId="math-block" data-state={formula.status} style={{ display: 'flex', flexDirection: 'column', borderRadius: CODE.radius, overflow: 'hidden', backgroundColor: t.codeSurface }}>
-    <div testId="code-header" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, paddingTop: 6, paddingBottom: 6, paddingLeft: 8, paddingRight: 8 }}>
+    <div testId="code-header" style={codeBar(t)}>
       <div style={{ display: 'flex', flexGrow: 1, minWidth: 0, alignItems: 'center' }}>
         {image ? <Segment source={showSource} onChange={onSource} /> : <Label color={muted(t)} style={{ paddingLeft: 4 }}>{formulaLabel(formula.status)}</Label>}
       </div>

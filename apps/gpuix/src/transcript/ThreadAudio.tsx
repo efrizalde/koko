@@ -93,8 +93,8 @@ export function ThreadAudio({ threadId, source, alt, isAudio = false }: { thread
     </Tip>
   )
   return <Rise kind="row">
-    <div style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: CARD_WIDTH, marginTop: 12, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.buttonSecondary, overflow: 'hidden', position: 'relative' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 10, paddingRight: 8, paddingTop: 10, paddingBottom: 10, minWidth: 0 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: CARD_WIDTH, marginTop: 12, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.codeSurface, overflow: 'hidden', position: 'relative' }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 12, paddingRight: 10, paddingTop: 12, paddingBottom: 12, minWidth: 0 }}>
         {playing && !failure
           ? <div testId="thread-audio-stop" role="button" aria-label={`Stop ${title}`} tabIndex={0} onClick={() => deactivateInlineVideo(slotId)}
               onKeyDown={(e: { key?: string; preventDefault(): void }) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault(); deactivateInlineVideo(slotId) } }}
@@ -122,7 +122,7 @@ export function ThreadAudio({ threadId, source, alt, isAudio = false }: { thread
         {canOpen && (canInline || failure) && iconButton('thread-audio-external', 'Open externally', A.openFileExternal, openExternal)}
       </div>
       {playing && !failure && (
-        <div style={{ height: STRIP_HEIGHT, borderTopWidth: 1, borderColor: t.border, position: 'relative' }}>
+        <div style={{ height: STRIP_HEIGHT, borderTopWidth: 1, borderColor: t.borderLight, position: 'relative' }}>
           <InlineMediaFrame slotId={slotId} threadId={threadId} video={audio} label={title} media="audio" />
         </div>
       )}
