@@ -2477,6 +2477,7 @@ async fn a_full_usage_window_without_a_reset_time_still_holds_launches() {
     let spawned = t.spawned.lock().unwrap().clone();
     for agent in spawned {
         assert!(!agent.transcript().await.contains("held by a full window"), "the held brief was sent early");
+    }
 }
 
 #[tokio::test]
