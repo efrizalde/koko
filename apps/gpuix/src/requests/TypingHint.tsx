@@ -18,10 +18,10 @@ export function HeldHint({ id, title, sensitive }: { id: string; title: string; 
   const open = () => releaseCard(id)
   return (
     <div testId="typing-hint" role="button" aria-label={`${title}. Open now`} tabIndex={0} onClick={open} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') open() }}
-      style={{ display: 'flex', alignItems: 'center', gap: 8, height: 32, marginLeft: 6, marginRight: 6, marginTop: 4, marginBottom: 2, paddingLeft: 10, paddingRight: 8, borderRadius: 10, cursor: 'pointer', minWidth: 0, hover: { backgroundColor: k.hover } }}>
+      style={{ display: 'flex', alignItems: 'center', gap: 8, height: 32, margin: 4, paddingLeft: 10, paddingRight: 10, borderRadius: 8, cursor: 'pointer', minWidth: 0, hover: { backgroundColor: k.hover }, focusVisible: { outlineWidth: 2, outlineOffset: 0, outlineColor: k.c.focus } }}>
       <Icon source={RG.clock} size={14} color={k.t.textTertiary} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexGrow: 1, flexShrink: 1, minWidth: 0, overflow: 'hidden' }}>
-        <Label color={k.t.textSecondary} size={12.5} lineHeight={18} weight={500} truncate>{title}</Label>
+        <Label color={k.t.text} size={13} lineHeight={18} weight={500} truncate>{title}</Label>
         <Label color={k.t.textTertiary} size={12.5} lineHeight={18} truncate>{'· it opens when you pause'}</Label>
       </div>
       {!sensitive && <Kbd keys={['esc']} />}

@@ -22,9 +22,9 @@
 //!
 //! This runs before every lead turn, so each repository costs two git calls
 //! (`for-each-ref` for every tip, and a `status` that never takes `index.lock`)
-//! until something moved, each bounded by [`GIT_TIMEOUT`]. A repository that
-//! does not answer in time skips the report for this turn; nothing is marked
-//! seen, so the next turn reports it.
+//! until something moved, and a branch that moved costs a few reads more.
+//! Every one of those calls is bounded by [`GIT_TIMEOUT`]: a repository that
+//! does not answer in time must not hold the turn start.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -48,8 +48,16 @@ const REWRITE_COMMITS: usize = 5;
 const CHILD_BRANCH_DAYS: i64 = 14;
 /// The most commits read from one branch before the rest is only counted.
 const READ_COMMITS: usize = 100;
-/// How long one git call of the report may take before the report is skipped for the turn.
+/// How long one git call of the report may take before the read is given up on.
 const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// `read`'s answer, or `None` when git does not answer within `wait`. The
+/// dropped read stops its git tree (the tree runner in koko-git), so a hung
+/// repository leaves no orphan process behind.
+pub(super) async fn git_within<T>(read: impl std::future::Future<Output = T>, wait: std::time::Duration) -> Option<T> {
+    tokio::time::timeout(wait, read).await.ok()
+}
+
 /// Key of the uncommitted-state hash in a repository's `{branch: sha}` map.
 const UNCOMMITTED_KEY: &str = "uncommitted state";
 const HEADER: &str = "Code changed since your last turn:";
@@ -279,11 +287,11 @@ fn default_branch(tips: &RefTips) -> Option<String> {
 /// was seeded from, else its merge base with the default branch.
 async fn fork_point(repo: &Repo, child: &ChildBranch, tip: &str, default_tip: Option<&String>) -> Option<String> {
     if let Some(base) = &child.base
-        && repo.is_ancestor(base, tip).await.unwrap_or(false)
+        && git_within(repo.is_ancestor(base, tip), GIT_TIMEOUT).await.and_then(|read| read.ok()).unwrap_or(false)
     {
         return Some(base.clone());
     }
-    repo.merge_base(default_tip?, tip).await.ok()
+    git_within(repo.merge_base(default_tip?, tip), GIT_TIMEOUT).await.and_then(|read| read.ok())
 }
 
 /// A stable stand-in for the uncommitted state: "clean", or a hash of the status lines.
@@ -312,9 +320,12 @@ async fn branch_section(
     listed: &mut HashSet<String>,
 ) -> Vec<String> {
     let (old7, new7) = (short(old), short(new));
-    if repo.is_ancestor(old, new).await.unwrap_or(false) {
-        let count = repo.count_range(old, new).await.unwrap_or(0);
-        let entries = repo.log_range(old, new, count.clamp(1, READ_COMMITS)).await.unwrap_or_default();
+    if git_within(repo.is_ancestor(old, new), GIT_TIMEOUT).await.and_then(|read| read.ok()).unwrap_or(false) {
+        let count = git_within(repo.count_range(old, new), GIT_TIMEOUT).await.and_then(|read| read.ok()).unwrap_or(0);
+        let entries = git_within(repo.log_range(old, new, count.clamp(1, READ_COMMITS)), GIT_TIMEOUT)
+            .await
+            .and_then(|read| read.ok())
+            .unwrap_or_default();
         let (entries, duplicates) = split_listed(entries, listed);
         if entries.is_empty() && duplicates > 0 && duplicates >= count {
             // Everything here was already listed under another branch.
@@ -329,7 +340,8 @@ async fn branch_section(
         lines
     } else {
         // The old tip is gone or no longer an ancestor: history was rewritten.
-        let entries = repo.log_range("", new, REWRITE_COMMITS).await.unwrap_or_default();
+        let entries =
+            git_within(repo.log_range("", new, REWRITE_COMMITS), GIT_TIMEOUT).await.and_then(|read| read.ok()).unwrap_or_default();
         let mut lines = vec![format!("- {name} · {branch}: history rewritten (was {old7}, now {new7}); last {} commits:", entries.len())];
         push_commits(&mut lines, &entries, budget);
         lines

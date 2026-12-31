@@ -21,13 +21,13 @@ export function HistoryRow({ block }: { block: Extract<Block, { kind: 'history' 
   const hidden = block.items.length - items.length
   return (
     <div testId="history-block" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, paddingTop: WAVE_ROW_GAP, paddingBottom: WAVE_ROW_GAP }}>
-      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 12, height: WAVE_LABEL_HEIGHT }}>
+      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 8, height: WAVE_LABEL_HEIGHT }}>
         <TicketTop open={open} />
         <WavyLine side="left" />
         <div testId="history-toggle" role="button" aria-expanded={open} aria-label={historyLabel(block.fromMachineName, block.items, block.omitted)} tabIndex={0}
           onClick={() => setOpen(!open)} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') setOpen(!open) }}
-          style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 3, paddingBottom: 3, borderRadius: 7, flexShrink: 1, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: t.hover } }}>
-          <Label color={muted(t)} size={12} lineHeight={16} truncate style={{ flexShrink: 1, minWidth: 0, hover: { color: t.text } }}>{historyLabel(block.fromMachineName, block.items, block.omitted)}</Label>
+          style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 3, paddingBottom: 3, borderRadius: 6, focusVisible: { outlineColor: t.link, outlineWidth: 2, outlineOffset: 1 }, flexShrink: 1, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: t.hover } }}>
+          <Label color={open ? t.text : t.textSecondary} size={12} lineHeight={16} truncate style={{ flexShrink: 1, minWidth: 0, hover: { color: t.text } }}>{historyLabel(block.fromMachineName, block.items, block.omitted)}</Label>
           <Chevron open={open} size={12} color={muted(t, 0.7)} />
         </div>
         <WavyLine side="right" />

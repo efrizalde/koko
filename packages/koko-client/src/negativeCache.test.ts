@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   GitStatusMisses,
+  branchMissKey,
   NegativeCache,
   gitStatusMissKey,
   directoryMissKey,
@@ -155,4 +156,17 @@ test("a plain folder, a failure and another account are never served from the de
   await misses.read("acct", key, async () => ({ is_git: false, missing: true }));
   await misses.read("other", key, async () => { calls += 1; return { is_git: true }; });
   expect(calls).toBe(5);
+});
+
+test("a denied branch read is remembered per project for one window (#479)", () => {
+  const now = { at: 1_000 };
+  const misses = cache(now);
+  const key = branchMissKey("project-1");
+  expect(key).not.toBe(branchMissKey("project-2"));
+  misses.record(misses.begin("acct"), key, "permission");
+  now.at += 59_000;
+  expect(misses.lookup("acct", key)?.kind).toBe("permission");
+  expect(misses.lookup("acct", branchMissKey("project-2"))).toBeNull();
+  now.at += 1_001;
+  expect(misses.lookup("acct", key)).toBeNull();
 });

@@ -97,6 +97,9 @@ impl SubagentRouter {
 
 struct Child {
     root: ThreadId,
+    /// The parent turn that launched this subagent. Its prose must never
+    /// return once that turn is rewound (#556).
+    parent_turn_id: TurnId,
     title: String,
     turn_id: TurnId,
     /// The subagent is working on this turn.
@@ -280,6 +283,9 @@ impl Orchestrator {
         if let Some(child_id) = router.keys.get(&(root, key.to_string())).copied()
             && let Some(child) = router.children.get_mut(&child_id)
         {
+            if self.turn_was_removed(root, Some(child.parent_turn_id)) {
+                return;
+            }
             // Output can beat the launch prompt. Preserve it once in the open
             // turn, even when we already used the title to start the log.
             if child.turn_open && child.awaiting_prompt {
@@ -436,6 +442,7 @@ impl Orchestrator {
                 // of its own starts when the task is live.
                 slot.insert(Child {
                     root,
+                    parent_turn_id: task.origin_turn_id,
                     title: child_thread.title.clone(),
                     turn_id: Uuid::now_v7(),
                     turn_open: created || task.status.is_active(),
@@ -453,6 +460,7 @@ impl Orchestrator {
             }
             Entry::Occupied(mut slot) => {
                 let child = slot.get_mut();
+                child.parent_turn_id = task.origin_turn_id;
                 for key in &keys {
                     if !child.keys.contains(key) {
                         child.keys.push(key.clone());
@@ -475,8 +483,16 @@ impl Orchestrator {
         }
 
         // The thread row follows the task snapshot.
-        let final_text = router.children.get(&child_thread.id).and_then(|child| child.terminal_text.clone());
-        let info = subagent_info(root, task, provider, final_text.as_deref());
+        let removed = self.turn_was_removed(root, Some(task.origin_turn_id));
+        let final_text = if removed { None } else { router.children.get(&child_thread.id).and_then(|child| child.terminal_text.clone()) };
+        let mut info = subagent_info(root, task, provider, final_text.as_deref());
+        if removed {
+            // The launching turn was rewound: no result or progress from it
+            // returns on the child row either (#556).
+            info.result = None;
+            info.progress = None;
+            info.detail = None;
+        }
         let status = thread_status(task.status);
         let mut changed = false;
         if child_thread.subagent.as_ref() != Some(&info) {
@@ -711,6 +727,25 @@ impl Orchestrator {
     }
 
     fn subagent_apply(&self, router: &mut SubagentRouter, child_id: ThreadId, event: DriverEvent) -> Result<()> {
+        // Prose from a subagent whose launching turn was rewound must never
+        // return, in the child log or as its result (#556). Tool calls and
+        // settlement still land below, so the child turn can close.
+        let prose = matches!(
+            event,
+            DriverEvent::TextDelta { .. }
+                | DriverEvent::ThinkingDelta { .. }
+                | DriverEvent::ThinkingCompleted { .. }
+                | DriverEvent::MessageCompleted { .. }
+                | DriverEvent::ImageReceived { .. }
+        );
+        if prose && router.children.get(&child_id).is_some_and(|child| self.turn_was_removed(child.root, Some(child.parent_turn_id))) {
+            if let Some(child) = router.children.get_mut(&child_id) {
+                child.terminal_text = None;
+                child.terminal_message = None;
+                child.active_message = None;
+            }
+            return Ok(());
+        }
         self.subagent_ensure_started(router, child_id)?;
         let Some(child) = router.children.get_mut(&child_id) else { return Ok(()) };
         if !child.turn_open {

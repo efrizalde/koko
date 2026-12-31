@@ -11,6 +11,8 @@ import { webHost } from '../native/webview.ts'
 import { WEB_VIEW_MISSING } from '../native/webview-support.ts'
 import { WebSurface, WEB_SURFACE_HOST } from '../native/WebSurface.tsx'
 import { describeProblem } from '../../../../packages/koko-client/src/problems.ts'
+import { mediaMissKey, permanentMissKind, sharedNegativeCache } from '../../../../packages/koko-client/src/negativeCache.ts'
+import { activeEnvironment } from '../shell/environment.ts'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
 import { assetBytes } from '../composer/store.ts'
 import { Button } from '../kit/Button.tsx'
@@ -22,7 +24,7 @@ import { ProblemLine } from '../problems/Line.tsx'
 import { toastProblem } from '../problems/toast.ts'
 import { visualTheme } from '../preview/theme.ts'
 import { toast } from '../shell/toasts.tsx'
-import { requireThreadClient, useThreadLive } from '../state.ts'
+import { machineOfThreadId, requireThreadClient, useThreadLive } from '../state.ts'
 import { DocumentKeys, type DocumentKey } from '../tabs/hidden.ts'
 import { actOnThreadFile } from '../transcript/threadFiles.ts'
 import { Label, useTheme } from '../ui.tsx'
@@ -110,6 +112,9 @@ export function PdfPreview({
   const [error, setError] = useState<Error | null>(null)
   const [legacy, setLegacy] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  // Retry and Reload are explicit actions: they bypass the negative cache below. A reconnect or
+  // remount with the same counters is not one, so it serves the remembered miss instead.
+  const explicitAt = useRef({ attempt, reloadKey })
 
   const openPath = externalPath ?? filePath
   const canOpenExternally = !!threadId && !!openPath
@@ -124,6 +129,21 @@ export function PdfPreview({
     setUrl(null)
     setError(null)
     setLegacy(false)
+    const explicit = attempt !== explicitAt.current.attempt || reloadKey !== explicitAt.current.reloadKey
+    explicitAt.current = { attempt, reloadKey }
+    // A stored PDF that is permanently gone or denied is remembered for a short window (#479):
+    // reconnects and remounts serve the miss instead of re-asking, until it expires or the user
+    // retries. The key is the media key, so an asset another surface confirmed missing is shared.
+    const account = activeEnvironment().id
+    const missKey = assetId ? mediaMissKey(machineOfThreadId(threadId!) ?? 'local', assetId) : null
+    const remembered = missKey ? sharedNegativeCache.lookup(account, missKey, explicit) : null
+    if (remembered) {
+      setError(Object.assign(Error(remembered.kind === 'permission' ? 'Permission denied' : 'No such file'), {
+        data: { problem: { kind: remembered.kind, detail: name ?? assetId } },
+      }))
+      return
+    }
+    const probe = missKey ? sharedNegativeCache.begin(account) : null
     let client: ReturnType<typeof requireThreadClient>
     try {
       client = requireThreadClient(threadId!)
@@ -135,6 +155,7 @@ export function PdfPreview({
       ? { thread_id: threadId!, path: filePath, ...(root ? { root } : {}), open: true }
       : { thread_id: threadId!, asset_id: assetId!, open: true }
     void client.call('threads.pdfs.get', params).then(async (result) => {
+      if (missKey) sharedNegativeCache.forget(account, missKey)
       if (!alive || !result.ticket) return
       const opened = await client.openPage(`/pdf/${encodeURIComponent(result.ticket)}/`)
       if (!alive) {
@@ -144,6 +165,8 @@ export function PdfPreview({
       close = opened.close
       setUrl(`${opened.url}#theme=${t.variant}`)
     }).catch((e) => {
+      const miss = permanentMissKind(e)
+      if (missKey && probe && miss) sharedNegativeCache.record(probe, missKey, miss)
       if (!alive) return
       if (describeProblem(e, { action: 'open the PDF' }).kind === 'update_needed') {
         setLegacy(true)

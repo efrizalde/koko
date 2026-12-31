@@ -878,14 +878,6 @@ fn usage_unavailable(detail: impl Into<String>) -> UsageUnread {
     UsageUnread { reason: koko_protocol::methods::LimitsStale::Unavailable, retry_at: None, detail: detail.into() }
 }
 
-fn login_refresh_due() -> UsageUnread {
-    UsageUnread {
-        reason: koko_protocol::methods::LimitsStale::LoginRefresh,
-        retry_at: None,
-        detail: "Claude Code's login is due for a refresh; the next Claude Code session renews it, so usage was not read".into(),
-    }
-}
-
 fn native_usage_unread(text: Option<&str>) -> UsageUnread {
     // A temporary network-edge block is transient: keep the last values,
     // refresh or re-authenticate nothing, and retry after a cooldown.
@@ -935,18 +927,18 @@ pub async fn read_account_limits(
 ) -> std::result::Result<Vec<koko_protocol::UsageLimit>, UsageUnread> {
     let bin = resolve(ProviderKind::ClaudeCode, binary).map_err(|_| usage_unavailable("Claude Code executable is unavailable"))?;
     let context = ProbeContext { binary: Some(bin.clone()), cwd: Some(cwd.to_path_buf()), env: env.clone() };
-    // A login due for refresh must never meet this short-lived, timed `/usage` process: it can
-    // redeem the single-use refresh token and exit before saving the replacement, signing the
-    // account out (#410). Start nothing; the caller keeps the last limits and shows the reason,
-    // and the next real session performs the refresh. The context environment names a named
-    // account's own config directory, so named accounts and the machine login take the same
-    // guard. Only the stored expiry is read, as the identity probe does; no credential is
-    // read out or logged. A direct credential never touches the stored login, so it reads
-    // as before.
-    if crate::claude_config::login_due_for_refresh(&context).await.is_some() && !crate::login_refresh::has_direct_credential(&context) {
-        return Err(login_refresh_due());
-    }
-    let mut cmd = contextual_command(&bin, &context);
+    let permit = crate::login_refresh::probe_permit(&context).await.ok_or_else(|| usage_unavailable("Claude Code usage is busy"))?;
+    // An outer timeout may stop waiting, but the process must still close
+    // its input and finish saving any login rotation before the next probe.
+    tokio::spawn(async move {
+        let _permit = permit;
+        native_usage(contextual_command(&bin, &context)).await
+    })
+    .await
+    .map_err(|_| usage_unavailable("Claude Code usage task failed"))?
+}
+
+async fn native_usage(mut cmd: Command) -> std::result::Result<Vec<koko_protocol::UsageLimit>, UsageUnread> {
     cmd.args(["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--no-session-persistence"]);
     if cfg!(windows) {
         cmd.args(["--strict-mcp-config", "--settings", r#"{"disableAllHooks":true}"#]);
@@ -5163,21 +5155,12 @@ mod tests {
         assert!(!background.capabilities.background);
     }
 
-    /// Usage reads go through Claude Code's native harness. No consumer OAuth
-    /// endpoint is contacted, and a login due for refresh starts no process at
-    /// all: the short-lived probe could redeem the single-use refresh token
-    /// and lose the login, so it reports the login-refresh stale reason and
-    /// the caller keeps the last values until a real session refreshes.
     #[tokio::test]
     async fn native_usage_reads_limits_and_reports_login_states() {
         use koko_protocol::methods::LimitsStale;
         let temp = tempfile::tempdir().unwrap();
-        // A named account's own config directory: the guard reads the login the
-        // context environment names, the same as for the machine login.
         let config = temp.path().join("accounts/claude_code/work");
         std::fs::create_dir_all(&config).unwrap();
-        let credentials = config.join(".credentials.json");
-        let write_login = |oauth: &str| std::fs::write(&credentials, format!(r#"{{"claudeAiOauth":{{{oauth}}}}}"#)).unwrap();
         let binary = crate::test_process::binary().to_path_buf();
         let started = temp.path().join("started");
         let finished = temp.path().join("finished");
@@ -5188,23 +5171,14 @@ mod tests {
             ("FIXTURE_CLAUDE_USAGE_EXIT_MARKER".to_string(), finished.to_string_lossy().into_owned()),
         ]);
 
-        // Due for refresh and holding a refresh token: no process starts, even
-        // though the fake CLI would happily answer with limits.
-        write_login(r#""accessToken":"must-not-be-extracted","refreshToken":"must-not-be-used","expiresAt":1"#);
-        let unread = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap_err();
-        assert_eq!(unread.reason, LimitsStale::LoginRefresh);
-        assert!(!started.exists(), "a due login must start no usage process");
-        assert!(!format!("{unread:?}").contains("must-not"));
-
-        // Due without a refresh token to lose, and not due: the read runs as today.
-        write_login(r#""accessToken":"must-not-be-extracted","expiresAt":1"#);
+        // A stale local login must not override Claude Code's answer.
+        std::fs::write(config.join(".credentials.json"), r#"{"claudeAiOauth":{"refreshToken":"unused","expiresAt":1}}"#).unwrap();
         let (limits, plan) = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap();
         assert_eq!(limits.iter().map(|limit| limit.name.as_str()).collect::<Vec<_>>(), ["Current session", "This week"]);
         assert_eq!(limits[0].used_percent, 7.0);
         assert_eq!(plan, None);
         assert!(started.exists());
 
-        write_login(r#""accessToken":"must-not-be-extracted","refreshToken":"must-not-be-used","expiresAt":9999999999999"#);
         for (mode, reason) in
             [("signed_out", LimitsStale::SignedOut), ("expired", LimitsStale::LoginRefresh), ("no_quota", LimitsStale::Unavailable)]
         {
@@ -5219,42 +5193,24 @@ mod tests {
         let (limits, _) = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap();
         assert_eq!(limits.len(), 2);
         assert!(finished.exists(), "the usage process must finish before the read returns");
-    }
 
-    /// A login inside the refresh margin that holds a refresh token starts no
-    /// `/usage` process (#410): the fake CLI would answer with limits, so a
-    /// login-refresh answer proves nothing ran. A direct credential, and a due
-    /// login with no refresh token to lose, still read live.
-    #[tokio::test]
-    async fn native_usage_never_starts_claude_while_a_login_is_due_for_refresh() {
-        use koko_protocol::methods::LimitsStale;
-        let temp = tempfile::tempdir().unwrap();
-        let config = temp.path().join("config");
-        std::fs::create_dir_all(&config).unwrap();
-        let binary = crate::test_process::binary().to_path_buf();
-        let mut env = std::collections::BTreeMap::from([
-            ("CLAUDE_CONFIG_DIR".to_string(), config.to_string_lossy().into_owned()),
-            ("FIXTURE_CLAUDE_USAGE".to_string(), "limits".into()),
-        ]);
-        for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"] {
-            env.entry(key.to_string()).or_default();
-        }
-        let credentials = config.join(".credentials.json");
-        std::fs::write(
-            &credentials,
-            r#"{"claudeAiOauth":{"accessToken":"must-not-be-read","refreshToken":"must-not-be-used","expiresAt":1}}"#,
-        )
+        // Once launched, even cancelling the caller must leave the profile
+        // occupied until the CLI exits and saves its login.
+        std::fs::remove_file(&started).unwrap();
+        std::fs::remove_file(&finished).unwrap();
+        let cwd = temp.path().to_owned();
+        let context = crate::ProbeContext { env: env.clone(), ..Default::default() };
+        let task = tokio::spawn(async move { super::read_account_usage(&cwd, Some(&binary), &env).await });
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while !started.exists() {
+                tokio::task::yield_now().await;
+            }
+            task.abort();
+            let _permit = crate::login_refresh::probe_permit(&context).await.unwrap();
+            assert!(finished.exists(), "a cancelled usage probe must still finish saving");
+        })
+        .await
         .unwrap();
-        let unread = super::read_account_usage(temp.path(), Some(&binary), &env).await.unwrap_err();
-        assert_eq!(unread.reason, LimitsStale::LoginRefresh);
-        assert!(!unread.detail.contains("must-not"));
-
-        let mut direct = env.clone();
-        direct.insert("ANTHROPIC_API_KEY".into(), "sk-test".into());
-        assert!(super::read_account_usage(temp.path(), Some(&binary), &direct).await.is_ok());
-
-        std::fs::write(&credentials, r#"{"claudeAiOauth":{"accessToken":"a","expiresAt":1}}"#).unwrap();
-        assert!(super::read_account_usage(temp.path(), Some(&binary), &env).await.is_ok());
     }
 }
 

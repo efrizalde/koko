@@ -26,6 +26,10 @@ const UPSTREAM_BASELINES_KEPT: usize = 256;
 const PRINTED_MAX: usize = 256 * 1024;
 /// Pushed branches looked up with `gh` per turn.
 const PUSHED_BRANCHES_READ: usize = 4;
+/// How long reading the upstream baseline may hold a turn start. The baseline
+/// only tells a script push from no push at the turn's end, so a repository
+/// that does not answer in time records no baseline and the turn goes on.
+const UPSTREAM_BASELINE_WAIT: Duration = Duration::from_secs(5);
 
 /// The shell command a tool call ran, in any harness's shape: `command` or
 /// `cmd` as a string or argv, at the top or under `metadata`, `rawInput`,
@@ -334,11 +338,22 @@ async fn upstream_and_head(cwd: &Path) -> (Option<String>, Option<String>) {
     (upstream.ok().filter(|s| !s.is_empty()), head.ok().filter(|s| !s.is_empty()))
 }
 
+/// `read`'s answer, or `None` when it does not answer within `wait`.
+async fn upstream_within<F: std::future::Future<Output = Option<String>>>(read: F, wait: Duration) -> Option<String> {
+    tokio::time::timeout(wait, read).await.ok().flatten()
+}
+
 impl Orchestrator {
     /// Note the branch's upstream when a turn starts, so its end can tell a push
     /// made by a script (not a `git push` the agent typed) from no push.
     pub(super) async fn record_upstream(&self, thread: &Thread, turn_id: TurnId) {
-        let (upstream, _) = upstream_and_head(Path::new(&thread.cwd)).await;
+        // Bounded: this runs before the message is delivered, and the git
+        // reads behind it have no timeout of their own, so a hung repository
+        // held the turn start for as long as git stayed hung. Past the wait
+        // the reads are dropped, which kills the read-only git processes
+        // (`kill_on_drop` in `github::spawn`), and no baseline is recorded.
+        let read = async { upstream_and_head(Path::new(&thread.cwd)).await.0 };
+        let upstream = upstream_within(read, UPSTREAM_BASELINE_WAIT).await;
         let mut all = self.inner.upstream_baselines.lock().unwrap_or_else(|p| p.into_inner());
         all.insert(turn_id, upstream);
         while all.len() > UPSTREAM_BASELINES_KEPT {
@@ -578,5 +593,13 @@ mod tests {
         assert_eq!(pull_urls(printed), vec![("acme".to_owned(), "app".to_owned(), 42)]);
         // The web URL names the repository literally, suffix included.
         assert_eq!(pull_urls("https://github.com/acme/app.git/pull/43"), vec![("acme".to_owned(), "app.git".to_owned(), 43)]);
+    }
+
+    #[tokio::test]
+    async fn a_hung_upstream_read_records_no_baseline() {
+        let ready = upstream_within(async { Some("abc".to_owned()) }, Duration::from_secs(5)).await;
+        assert_eq!(ready.as_deref(), Some("abc"));
+        let hung = upstream_within(std::future::pending::<Option<String>>(), Duration::from_millis(10)).await;
+        assert_eq!(hung, None);
     }
 }
