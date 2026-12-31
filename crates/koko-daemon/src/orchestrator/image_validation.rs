@@ -623,16 +623,17 @@ mod tests {
     fn a_generic_major_brand_lets_the_compatible_brands_name_the_format() {
         // An AVIF encoder leading with the generic HEIF brand: the file is
         // AVIF, not the HEIC the major brand alone reports.
-        let avif = bmff_compat(b"mif1", &[b"avif", b"mif1", b"miaf"], &[0; 16]);
+        let meta = meta_declaring(640, 480);
+        let avif = bmff_compat(b"mif1", &[b"avif", b"mif1", b"miaf"], &meta);
         assert_eq!(validate(&avif), Ok("image/avif"));
         // A generic MIAF lead with a HEIC compatible brand is a HEIC image.
-        let heic = bmff_compat(b"miaf", &[b"mif1", b"heic"], &[0; 16]);
+        let heic = bmff_compat(b"miaf", &[b"mif1", b"heic"], &meta);
         assert_eq!(validate(&heic), Ok("image/heic"));
         // Generic brands alone name no codec, so nothing is claimed.
         let generic = bmff_compat(b"miaf", &[b"mif1", b"miaf"], &[0; 16]);
         assert_eq!(validate(&generic), Err(ImageProblem::NotImage));
         // A specific major brand decides over the compatible list.
-        let specific = bmff_compat(b"avif", &[b"heic"], &[0; 16]);
+        let specific = bmff_compat(b"avif", &[b"heic"], &meta);
         assert_eq!(validate(&specific), Ok("image/avif"));
         // Brands are read inside the ftyp box only: the same four bytes in
         // the next box are payload, not a claim.
