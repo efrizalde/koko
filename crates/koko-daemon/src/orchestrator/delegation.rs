@@ -914,7 +914,7 @@ impl Orchestrator {
             if pause.until <= now - chrono::TimeDelta::seconds(LAUNCH_RAMP_KEEP_SECONDS) {
                 continue;
             }
-            let claimed = pause.next_slot.unwrap_or(pause.until).max(pause.until);
+            let claimed = pause.next_slot.unwrap_or(pause.until).max(pause.until).max(now);
             pause.next_slot = Some(claimed + chrono::TimeDelta::seconds(LAUNCH_RAMP_GAP_SECONDS));
             slot = Some(slot.map_or(claimed, |slot| slot.max(claimed)));
         }
