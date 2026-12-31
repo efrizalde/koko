@@ -76,12 +76,12 @@ test("assistant output recorded after a rewind for a removed turn never reappear
     { seq: 11, turn_id: "t3", at, kind: "assistant_message_completed", message_id: "m2", origin: root, text: "replacement", thinking: null },
     { seq: 12, turn_id: "t2", at, kind: "browser_open_requested", request: { id: "late-page", url: "https://example.com/late", host: "example.com" } },
     { seq: 13, turn_id: "t3", at, kind: "browser_open_requested", request: { id: "replacement-page", url: "https://example.com/replacement", host: "example.com" } },
-    { seq: 12, turn_id: "t2", at, kind: "image_received", id: "late-image", origin: root, source: "data:image/png;base64,AA==", media: null },
-    { seq: 13, turn_id: "t3", at, kind: "image_received", id: "replacement-image", origin: root, source: "data:image/png;base64,AA==", media: null },
+    { seq: 14, turn_id: "t2", at, kind: "image_received", id: "late-image", origin: root, source: "data:image/png;base64,AA==", media: null },
+    { seq: 15, turn_id: "t3", at, kind: "image_received", id: "replacement-image", origin: root, source: "data:image/png;base64,AA==", media: null },
   ];
   let state = emptyThreadState();
   for (const event of events) state = applyEvent(state, event);
-  assert.equal(state.lastSeq, 13, "the cursor advances past skipped events");
+  assert.equal(state.lastSeq, 15, "the cursor advances past skipped events");
   const texts = state.blocks.filter((block) => block.kind === "assistant").map((block) => [block.turnId, block.text]);
   assert.deepEqual(texts, [["t1", "kept"], ["t2", "rolled back"], ["t3", "replacement"]]);
   const pages = state.blocks.filter((block) => block.kind === "browser_open").map((block) => [block.turnId, block.id]);
