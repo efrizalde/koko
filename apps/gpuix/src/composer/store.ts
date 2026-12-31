@@ -1155,7 +1155,7 @@ onThreadEvent((threadId, event) => {
   else if (event.kind === 'message_queue_merged') queuedEditHolds.release(threadId, event.merged_id)
   else if (event.kind === 'turn_started') queuedEditHolds.release(threadId, event.message_id)
   else if (event.kind === 'message_queue_updated') {
-    queuedEditHolds.noteRowChanged(threadId, event.message.id, fingerprintQueuedParts(event.message.parts))
+    queuedEditHolds.noteRowChanged(threadId, event.message.id, fingerprintQueuedParts(event.message.message.parts))
   } else if (event.kind === 'thread_archived') queuedEditHolds.releaseThread(threadId)
   if (!queueHoldMayChange(event.kind) && event.kind !== 'message_queue_updated' && event.kind !== 'message_queue_moved' && event.kind !== 'message_queue_merged') return
   if (!(threadId in data.queued) && getState().selectedId !== threadId) return
