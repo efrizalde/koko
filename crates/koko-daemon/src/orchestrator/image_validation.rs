@@ -317,11 +317,8 @@ fn iso_bmff_image(bytes: &[u8]) -> Option<&'static str> {
     }
     match &bytes[8..12] {
         b"avif" | b"avis" | b"avio" => return Some("image/avif"),
-        b"heic" | b"heix" | b"hevc" => return Some("image/heic"),
+        b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs" => return Some("image/heic"),
         _ => {}
-        b"avif" | b"avis" | b"avio" => Some("image/avif"),
-        b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs" | b"mif1" | b"mif2" | b"msf1" => Some("image/heic"),
-        _ => None,
     }
     // Compatible brands follow the major brand and minor version, inside
     // the `ftyp` box only. A declared size of 0 runs to the end of the
