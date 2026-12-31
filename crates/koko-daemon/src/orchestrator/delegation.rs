@@ -131,9 +131,36 @@ pub(super) fn is_limit_signal(text: &str, problem: Option<&koko_protocol::rpc::P
         return true;
     }
     let lower = text.to_ascii_lowercase();
-    ["overloaded", "overload", "529", "rate limit", "rate_limit", "usage limit", "too many requests", "resource_exhausted"]
-        .iter()
-        .any(|needle| lower.contains(needle))
+    // The wording providers use when a turn is retrying through a limit.
+    // A warning retry notice carries no classified problem, so this list
+    // is the only signal that pauses delegate launches for it: keep it as
+    // wide as the failure classifier, with quota phrases specific enough
+    // that a usage warning mentioning quota does not pause anything.
+    [
+        "overloaded",
+        "overload",
+        "529",
+        "rate limit",
+        "rate_limit",
+        "ratelimit",
+        "usage limit",
+        "hit your limit",
+        "limit reached",
+        "too many requests",
+        "resource_exhausted",
+        "quota exhausted",
+        "quota exceeded",
+        "quota limit",
+        "insufficient_quota",
+        "credit balance is too low",
+        "api error: 429",
+        "status 429",
+        "http 429",
+        "error 429",
+        "(429)",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 /// The retry or reset time a limit signal names, if it names one. Reads the
