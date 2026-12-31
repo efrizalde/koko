@@ -17,12 +17,12 @@ import { openTask } from '../tasks/store.ts'
 
 const limit = (s: string, n = 500) => (s.length > n ? `${s.slice(0, n)}…` : s)
 const linkStyle = { alignSelf: 'flex-start', justifyContent: 'flex-start', maxWidth: '100%', paddingLeft: 0 } as const
-const column = { display: 'flex', flexDirection: 'column', minWidth: 0 } as const
+const column = { display: 'flex', flexDirection: 'column', minWidth: 0, gap: 2 } as const
 
 function Text({ children, color, mono = false }: { children: string; color?: string; mono?: boolean }) {
   const t = useTheme()
   return (
-    <Label size={13} lineHeight={20} color={color ?? t.textSecondary} font={mono ? FONT_MONO : undefined} style={{ userSelect: 'text', whiteSpace: 'normal', minWidth: 0 }}>
+    <Label size={13} lineHeight={20} color={color ?? (mono ? t.text : t.textSecondary)} font={mono ? FONT_MONO : undefined} style={{ userSelect: 'text', whiteSpace: 'normal', minWidth: 0 }}>
       {children}
     </Label>
   )
@@ -129,7 +129,7 @@ function Preview({ preview, threadId, commandShown }: PreviewProps) {
         <div style={{ ...column, gap: 8 }}>
           {!preview.rows.length && <Text>No results</Text>}
           {preview.rows.slice(0, 12).map(({ id, label, detail }, i) => (
-            <div key={i} style={column}>
+            <div key={i} style={{ ...column, borderTopWidth: i ? 1 : 0, borderColor: t.borderLight, paddingTop: i ? 8 : 0 }}>
               {id ? <Button variant="ghost" size="sm" style={linkStyle} accent onClick={() => open(id)}>{limit(label, 150)}</Button>
                 : <Text color={t.text}>{limit(label)}</Text>}
               {!!detail && <Text>{limit(detail)}</Text>}
@@ -153,29 +153,25 @@ function Preview({ preview, threadId, commandShown }: PreviewProps) {
           )}
           {(!output || !commandShown) && <Text mono color={t.text}>{limit(`$ ${preview.command}`, 1000)}</Text>}
           {truncated && <Label size={12} lineHeight={18} color={muted(t)}>Earlier output omitted</Label>}
-          {!!output && (
-            <div style={{ ...column, minWidth: 0, maxHeight: 320, overflowY: 'scroll' }}>
-              <Text mono color={preview.exitCode ? t.red : undefined}>{output}</Text>
-            </div>
-          )}
+          {!!output && <Text mono color={preview.exitCode ? t.red : undefined}>{output}</Text>}
         </div>
       )
     }
     case 'agent':
       return (
         <div style={{ ...column, gap: 4 }}>
-          <Text>{limit(preview.status)}</Text>
+          <Text color={t.text}>{limit(preview.status)}</Text>
           <Text>{limit(preview.task, 1000)}</Text>
           {preview.progress && <Text>{limit(preview.progress, 1000)}</Text>}
           {preview.usage && <Text>{limit(preview.usage)}</Text>}
-          {preview.result && <Text>{limit(preview.result, 4000)}</Text>}
+          {preview.result && <Text color={t.text}>{limit(preview.result, 4000)}</Text>}
         </div>
       )
     case 'gitLog':
       return (
         <div style={column}>
           {preview.commits.slice(0, 30).map((commit, i) => (
-            <div key={`${commit.hash}-${i}`} style={{ ...column, gap: 2, marginTop: i ? 10 : 0, paddingTop: i ? 8 : 0, borderTopWidth: i ? 1 : 0, borderColor: t.borderLight }}>
+            <div key={`${commit.hash}-${i}`} style={{ ...column, gap: 2, marginTop: i ? 6 : 0, paddingTop: i ? 8 : 0, borderTopWidth: i ? 1 : 0, borderColor: t.borderLight }}>
               <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, minWidth: 0 }}>
                 <div style={{ flexShrink: 0 }}>
                   <Label size={12} lineHeight={20} color={t.textSecondary} font={FONT_MONO} style={{ userSelect: 'text' }}>
@@ -198,7 +194,7 @@ function Preview({ preview, threadId, commandShown }: PreviewProps) {
     case 'gitStatus':
       return (
         <div style={column}>
-          {preview.branch && <Text>{limit(preview.branch)}</Text>}
+          {preview.branch && <Text mono>{limit(preview.branch)}</Text>}
           {!preview.files.length && <Text>No changes reported</Text>}
           {preview.files.slice(0, 32).map((file, i) => (
             <div key={`${file.path}-${i}`} style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, minWidth: 0 }}>
@@ -226,7 +222,7 @@ function Preview({ preview, threadId, commandShown }: PreviewProps) {
       return (
         <div style={column}>
           {groups.map((group, i) => (
-            <div key={`${group.path}-${i}`} style={{ ...column, gap: 2, marginTop: i ? 10 : 0, paddingTop: i ? 8 : 0, borderTopWidth: i ? 1 : 0, borderColor: t.borderLight }}>
+            <div key={`${group.path}-${i}`} style={{ ...column, gap: 2, marginTop: i ? 6 : 0, paddingTop: i ? 8 : 0, borderTopWidth: i ? 1 : 0, borderColor: t.borderLight }}>
               <FileLink path={group.path} threadId={threadId} />
               {group.matches.map((match, j) => (
                 <div key={j} style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, minWidth: 0 }}>
@@ -259,7 +255,7 @@ function Preview({ preview, threadId, commandShown }: PreviewProps) {
               /* invalid URL */
             }
             return (
-              <div key={i} style={{ ...column, gap: 2, marginTop: i ? 10 : 0, paddingTop: i ? 8 : 0, borderTopWidth: i ? 1 : 0, borderColor: t.borderLight }}>
+              <div key={i} style={{ ...column, gap: 2, marginTop: i ? 6 : 0, paddingTop: i ? 8 : 0, borderTopWidth: i ? 1 : 0, borderColor: t.borderLight }}>
                 {safe ? (
                   <Button variant="ghost" size="sm" style={linkStyle} accent label={`Open ${result.title}`} onClick={() => openUrl(result.url)}>
                     {limit(result.title || result.url, 180)}

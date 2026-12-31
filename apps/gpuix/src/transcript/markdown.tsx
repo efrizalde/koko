@@ -1,4 +1,5 @@
 import { InlineDiffHeader } from './InlineDiff.tsx'
+import { OutputView } from './OutputView.tsx'
 import { bloodIdentity } from './blood.ts'
 import { patchOffsets, type HunkCursor } from './patchInfo.ts'
 import { N } from '../nav/glyphs.ts'
@@ -30,7 +31,7 @@ import { Label, ink, useTheme } from '../ui.tsx'
 import { Icon } from '../icons.tsx'
 import { FONT_MONO } from '../theme.ts'
 import { Dialog, DialogHeader } from '../nav/overlay.tsx'
-import { cachedCodeTheme, cachedMarkdownTheme, CODE, muted, TEXT } from './kit.tsx'
+import { cachedCodeTheme, cachedMarkdownTheme, CODE, codeBar, muted, TEXT } from './kit.tsx'
 import { CopyAction } from './bubble.tsx'
 import { RunCodeAction } from './RunCodeAction.tsx'
 import { Button } from '../kit/Button.tsx'
@@ -610,7 +611,7 @@ export function codeMoreLabel(text: string, preview: string): string {
 export function CodeMore({ text, preview, onExpand }: { text: string; preview: string; onExpand: () => void }) {
   const t = useTheme()
   const label = useMemo(() => codeMoreLabel(text, preview), [text, preview])
-  return <div style={{ display: 'flex', flexDirection: 'column', padding: 4, borderTopWidth: 1, borderColor: ink(t, 0.12), backgroundColor: t.codeSurface, borderBottomLeftRadius: CODE.radius, borderBottomRightRadius: CODE.radius }}>
+  return <div style={{ display: 'flex', flexDirection: 'column', padding: 4, borderTopWidth: 1, borderColor: t.borderLight, backgroundColor: t.codeSurface, borderBottomLeftRadius: CODE.radius, borderBottomRightRadius: CODE.radius }}>
     <Button testId="code-more" variant="ghost" size="sm" onClick={onExpand} style={{ alignSelf: 'stretch' }}>{label}</Button>
   </div>
 }
@@ -711,15 +712,15 @@ function lineCount(text: string) {
   return n
 }
 
-/** `.chat-markdown-codeblock__header`: 1.6px 6.4px 1.6px 9.6px around 24px kit buttons; no border or rule under the header. */
+/** The toolbar and code live in separate virtual rows but share one surface. */
 export const CodeHeader = memo(function CodeHeader({ part, expanded, wrap, onExpand, onWrap, runThreadId }: {
   part: MarkdownPart; expanded: boolean; wrap: boolean; onExpand?: () => void; onWrap: () => void
   /** Set when this block may run in the thread's terminal (#254); the caller gates shell/closed/truncation. */
   runThreadId?: string
 }) {
   const t = useTheme()
-  return <div testId="code-header" style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 1.6, paddingBottom: 1.6, paddingLeft: 9.6, paddingRight: 6.4, borderTopLeftRadius: CODE.radius, borderTopRightRadius: CODE.radius, overflow: 'hidden', backgroundColor: t.codeSurface }}>
-    <Label color={muted(t)} size={11.52} lineHeight={16.128} font={FONT_MONO} style={{ flexGrow: 1 }}>{part.language === 'mermaid' ? 'Mermaid source' : part.language || 'text'}</Label>
+  return <div testId="code-header" style={{ ...codeBar(t), borderTopLeftRadius: CODE.radius, borderTopRightRadius: CODE.radius, overflow: 'hidden', backgroundColor: t.codeSurface }}>
+    <Label color={t.textSecondary} size={12} lineHeight={18} weight={500} font={FONT_MONO} truncate style={{ flexGrow: 1, minWidth: 0 }}>{part.language === 'mermaid' ? 'Mermaid source' : part.language || 'text'}</Label>
     {onExpand && <Button testId="code-expand" variant="ghost" size="sm" onClick={onExpand}>{expanded ? 'Show less' : 'Show more'}</Button>}
     {runThreadId && <RunCodeAction text={part.text} language={part.language} threadId={runThreadId} />}
     <IconButton testId="code-wrap" label={wrap ? 'Disable line wrap' : 'Wrap lines'} icon={T.textWrap} motion="wrapLines" glyph={13} size="sm" active={wrap} onClick={onWrap} />
@@ -938,7 +939,7 @@ function useChatLinkHandler() {
         <ShowInExplorerItem threadId={threadId} file={fileMenu.path} />
       </ContextMenu>}
       {image && threadId && <ThreadImagePreview threadId={threadId} source={image} onClose={() => setImage(null)} />}
-      {preview && shown && <Dialog width={720} onClose={() => setPreview(null)} testId="chat-link-preview">
+      {preview && shown && <Dialog width={820} radius={CODE.radius} onClose={() => setPreview(null)} testId="chat-link-preview">
         <DialogHeader title={preview.title} onClose={() => setPreview(null)} />
         {(shown.start > 1 || preview.markdown) && <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 16, paddingRight: 16 }}>
           <Label color={muted(t)} style={{ flexGrow: 1 }}>{shown.start > 1 ? `From line ${shown.start}` : ''}</Label>
@@ -946,7 +947,7 @@ function useChatLinkHandler() {
           {preview.markdown && <Button testId="chat-link-markdown-source" variant="ghost" size="sm" onClick={() => setPreview({ ...preview, raw: !preview.raw })}>{preview.raw ? 'Show preview' : 'Show source'}</Button>}
         </div>}
         <virtual-list style={{ height: 480 }} estimatedItemHeight={300} overdraw={240}>
-          {(preview.code && !rendered ? lineChunks(shown.text) : textChunks(shown.text)).map((chunk, i) => <div key={i} onMouseDown={onMouseDown} style={{ padding: 16 }}>{preview.code && !rendered ? <CodeChunk text={chunk} wrap={true} /> : <FencedMarkdown source={chunk} definitions={previewDefinitions} wiki={rendered} threadId={threadId} theme={cachedMarkdownTheme(t)} {...linkProps} style={{ color: t.text, userSelect: 'text' }} />}</div>)}
+          {(preview.code && !rendered ? lineChunks(shown.text) : textChunks(shown.text)).map((chunk, i, all) => <div key={i} onMouseDown={onMouseDown} style={preview.code && !rendered ? {} : { padding: 16 }}>{preview.code && !rendered ? <CodeChunk text={chunk} wrap first={i === 0} last={i === all.length - 1} /> : <FencedMarkdown source={chunk} definitions={previewDefinitions} wiki={rendered} threadId={threadId} theme={cachedMarkdownTheme(t)} {...linkProps} style={{ color: t.text, userSelect: 'text' }} />}</div>)}
         </virtual-list>
       </Dialog>}
     </>
@@ -1023,19 +1024,22 @@ export const Prose = memo(function Prose({ text, definitions, linkedVideos: show
   </>
 })
 
-/** Work rows cannot become nested vertical scrollers. Their expanded output
- * opens a separate virtual surface; short output keeps the same native node. */
+/** Keep the full result out of the transcript row's scroll area. */
 export function TextDetail({ text, title, code = false, onClose }: { text: string; title: string; code?: boolean; onClose: () => void }) {
+  return code ? <OutputView text={text} title={title} onClose={onClose} /> : <MarkdownDetail text={text} title={title} onClose={onClose} />
+}
+
+function MarkdownDetail({ text, title, onClose }: { text: string; title: string; onClose: () => void }) {
   useTranscriptRowLease(true)
   const t = useTheme()
-  const chunks = useMemo(() => (code ? lineChunks(text) : textChunks(text)), [text, code])
-  const definitions = useMemo(() => (code ? '' : referenceDefinitionText(collectReferenceDefinitions(text).values())), [text, code])
-  return <Dialog width={760} onClose={onClose} testId="text-detail">
+  const chunks = useMemo(() => textChunks(text), [text])
+  const definitions = useMemo(() => referenceDefinitionText(collectReferenceDefinitions(text).values()), [text])
+  return <Dialog width={760} radius={CODE.radius} onClose={onClose} testId="text-detail">
     <DialogHeader title={title} onClose={onClose} />
     <div style={{ display: 'flex', justifyContent: 'flex-end', paddingRight: 16 }}><CopyAction text={text} /></div>
     <virtual-list style={{ height: 480 }} estimatedItemHeight={400} overdraw={240}>
       {chunks.map((chunk, i) => <div key={i} style={{ padding: 12 }}>
-        {code ? <CodeChunk text={chunk} wrap={true} /> : <FencedMarkdown source={chunk} definitions={definitions} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} />}
+        <FencedMarkdown source={chunk} definitions={definitions} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} />
       </div>)}
     </virtual-list>
   </Dialog>
@@ -1116,9 +1120,9 @@ export const SuggestionBlock = memo(function SuggestionBlock({ code, range }: { 
   const display = useMemo(() => code.split('\n').map(l => `+ ${l}`).join('\n'), [code])
   const addTint = diffTint(t, 'add')
   const addTheme = diffRunTheme(t, 'add')
-  return <div testId="suggestion-block" style={{ display: 'flex', flexDirection: 'column', borderRadius: CODE.radius, borderWidth: 1, borderColor: ink(t, 0.1), backgroundColor: t.codeSurface, overflow: 'hidden', minWidth: 0 }}>
-    <div testId="code-header" style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 4, paddingBottom: 4, paddingLeft: 10, paddingRight: 6 }}>
-      <Label color={muted(t)} size={11.52} lineHeight={16.128} font={FONT_MONO} style={{ flexGrow: 1 }}>
+  return <div testId="suggestion-block" style={{ display: 'flex', flexDirection: 'column', borderRadius: CODE.radius, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.codeSurface, overflow: 'hidden', minWidth: 0 }}>
+    <div testId="code-header" style={codeBar(t)}>
+      <Label color={t.textSecondary} size={12} lineHeight={18} weight={500} font={FONT_MONO} truncate style={{ flexGrow: 1, minWidth: 0 }}>
         {range ? `Suggested change (${range})` : 'Suggested change'}
       </Label>
       <CopyAction code text={code} testId="code-copy" />
@@ -1152,7 +1156,7 @@ const DetailsBlock = memo(function DetailsBlock({
   const key = useMemo(() => `details:${summary.length}:${body.length}:${contentHash(summary + '\0' + body)}`, [summary, body])
   const [expanded, setExpanded] = useRowState(`${key}:open`, defaultOpen)
   const toggle = useCallback(() => setExpanded(!expanded), [expanded, setExpanded])
-  return <div testId="details-block" style={{ display: 'flex', flexDirection: 'column', borderRadius: 8, borderWidth: 1, borderColor: ink(t, 0.1), backgroundColor: ink(t, 0.025), minWidth: 0 }}>
+  return <div testId="details-block" style={{ display: 'flex', flexDirection: 'column', borderRadius: CODE.radius, borderWidth: 1, borderColor: t.borderLight, backgroundColor: ink(t, 0.025), minWidth: 0 }}>
     <div
       testId="details-toggle"
       role="button"

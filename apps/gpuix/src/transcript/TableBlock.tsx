@@ -79,7 +79,7 @@ export const TableBlock = memo(function TableBlock({ table, copy = copyTableForm
       <div
         testId="table-copy-reveal"
         paintTransform={revealTransform(shown, false)}
-        style={{ position: 'absolute', top: 4, right: 4, display: 'flex', ...(shown ? {} : { pointerEvents: 'none' as const }) }}
+        style={{ position: 'absolute', top: 6, right: 6, display: 'flex', ...(shown ? {} : { pointerEvents: 'none' as const }) }}
       >
         <Menu
           testId="table-copy"
@@ -95,8 +95,8 @@ export const TableBlock = memo(function TableBlock({ table, copy = copyTableForm
                 aria-haspopup="menu"
                 aria-expanded={menuOpen || undefined}
                 style={{
-                  display: 'flex', alignItems: 'center', justifyContent: 'center', width: 24, height: 24, borderRadius: 6,
-                  borderWidth: 1, borderColor: t.cardEdge, backgroundColor: t.v('--popover'), cursor: 'pointer',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', width: 26, height: 26, borderRadius: 8,
+                  borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover, cursor: 'pointer',
                   ...(menuOpen ? { backgroundColor: t.buttonSecondaryHover } : {}),
                   hover: { backgroundColor: t.buttonSecondaryHover },
                   active: { backgroundColor: t.buttonSecondaryHover },

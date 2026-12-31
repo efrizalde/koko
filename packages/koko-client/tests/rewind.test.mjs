@@ -76,6 +76,8 @@ test("assistant output recorded after a rewind for a removed turn never reappear
     { seq: 11, turn_id: "t3", at, kind: "assistant_message_completed", message_id: "m2", origin: root, text: "replacement", thinking: null },
     { seq: 12, turn_id: "t2", at, kind: "async_questions_requested", request: { id: "late-question", questions: [] } },
     { seq: 13, turn_id: "t3", at, kind: "async_questions_requested", request: { id: "replacement-question", questions: [] } },
+    { seq: 12, turn_id: "t2", at, kind: "image_received", id: "late-image", origin: root, source: "data:image/png;base64,AA==", media: null },
+    { seq: 13, turn_id: "t3", at, kind: "image_received", id: "replacement-image", origin: root, source: "data:image/png;base64,AA==", media: null },
   ];
   let state = emptyThreadState();
   for (const event of events) state = applyEvent(state, event);
@@ -83,4 +85,6 @@ test("assistant output recorded after a rewind for a removed turn never reappear
   const texts = state.blocks.filter((block) => block.kind === "assistant").map((block) => [block.turnId, block.text]);
   assert.deepEqual(texts, [["t1", "kept"], ["t2", "rolled back"], ["t3", "replacement"]]);
   assert.deepEqual(state.pendingQuestions.map((request) => request.id), ["replacement-question"], "a late async question for the removed turn does not return");
+  const images = state.blocks.filter((block) => block.kind === "image").map((block) => [block.turnId, block.id]);
+  assert.deepEqual(images, [["t3", "replacement-image"]], "a late image for the removed turn does not return");
 });
