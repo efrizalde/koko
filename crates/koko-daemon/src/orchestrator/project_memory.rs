@@ -2,6 +2,8 @@
 //! index a session starts with, learning when a turn ends, and forgetting with a rewind, a deleted
 //! chat or a removed project.
 
+use std::time::Duration;
+
 use anyhow::{Result, anyhow, bail};
 use chrono::Utc;
 use koko_protocol::{
@@ -10,6 +12,10 @@ use koko_protocol::{
 
 use super::Orchestrator;
 use crate::project_memory::{FinishedTurn, ProjectMemory};
+
+/// How long a session start waits for the index to build before starting without it. The
+/// build keeps running detached past the wait, so the next start reads the index it made.
+const WARM_WAIT: Duration = Duration::from_secs(10);
 
 /// How the index names its tool. A session without Koko's tools gets the index without this sentence.
 const TOOL_HINT: &str = " koko_project_memory reads one by id, or searches for more.";
@@ -29,15 +35,24 @@ impl Orchestrator {
         self.project_memory_enabled() && !is_free_chat_project(thread.project_id) && self.pals().link_of(thread.id).is_none()
     }
 
-    /// Build the index off the runtime, so `session_instructions` finds it ready.
+    /// Build the index off the runtime, so `session_instructions` finds it ready. Bounded:
+    /// a build that hangs must not hold the start, and dropping the join handle detaches it
+    /// rather than cancelling it mid-write, so its index still lands for the next start.
     pub(super) async fn warm_project_memory(&self, thread: &Thread) {
         if !self.has_project_memory(thread) {
             return;
         }
         let (memory, project_id) = (self.inner.project_memory.clone(), thread.project_id);
-        let warmed = tokio::task::spawn_blocking(move || memory.pack(project_id).map(drop)).await;
-        if let Err(error) = warmed.map_err(anyhow::Error::from).and_then(|warmed| warmed) {
-            tracing::warn!(%project_id, error = format!("{error:#}"), "could not read the project memory");
+        let build = tokio::task::spawn_blocking(move || memory.pack(project_id).map(drop));
+        match tokio::time::timeout(WARM_WAIT, build).await {
+            Ok(warmed) => {
+                if let Err(error) = warmed.map_err(anyhow::Error::from).and_then(|warmed| warmed) {
+                    tracing::warn!(%project_id, error = format!("{error:#}"), "could not read the project memory");
+                }
+            }
+            Err(_) => {
+                tracing::warn!(%project_id, wait_ms = WARM_WAIT.as_millis() as u64, "project memory index over its wait, starting without it");
+            }
         }
     }
 
@@ -46,8 +61,13 @@ impl Orchestrator {
         if !self.has_project_memory(thread) {
             return text;
         }
-        let pack =
-            self.inner.project_memory.pack_for(thread.project_id, thread.id, thread.provider_session_id.is_some()).unwrap_or_default();
+        // Ready only: building here would wait on the database on the start path, undoing
+        // the bounded warm. A session that starts without the index can still search it.
+        let pack = self
+            .inner
+            .project_memory
+            .pack_ready_for(thread.project_id, thread.id, thread.provider_session_id.is_some())
+            .unwrap_or_default();
         if pack.is_empty() {
             return text;
         }
