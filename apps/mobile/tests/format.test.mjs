@@ -28,6 +28,11 @@ test("a turn that did not complete says how it ended first", () => {
   assert.equal(turnFooterText({ ...turn, stopReason: "max_turns", costUsd: null, durationMs: null }, clock, workDuration), "Turn limit reached · 00:37");
 });
 
+test("an ending this build does not know is not called a turn limit", () => {
+  assert.equal(turnFooterText({ ...turn, stopReason: "refusal" }, clock, workDuration), "00:37 · 1h 10m · $70.08");
+  assert.equal(turnFooterText({ ...turn, stopReason: "" }, clock, workDuration), "00:37 · 1h 10m · $70.08");
+});
+
 test("a bad timestamp drops the time instead of printing Invalid Date", () => {
   assert.equal(turnFooterText({ ...turn, at: "nope" }, clock, workDuration), "1h 10m · $70.08");
 });
