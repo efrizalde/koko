@@ -51,16 +51,17 @@ function ReceiptRows({ group, threadId, palId, homeDir }: { group: TurnGroup; th
     height: 24,
     paddingLeft: 8,
     paddingRight: 10,
-    borderRadius: 999,
+    borderRadius: 7,
     borderWidth: 1,
-    borderColor: raisedRim(g, ink(t, 0.08)),
-    backgroundColor: raisedFill(g, ink(t, 0.035)),
+    borderColor: raisedRim(g, t.borderLight),
+    backgroundColor: raisedFill(g, 'transparent'),
     maxWidth: '100%',
   } as const
   const interactivePill = {
     ...pill,
     cursor: 'pointer' as const,
     hover: { backgroundColor: raisedFill(g, ink(t, 0.07), true) },
+    focusVisible: { outlineWidth: 2, outlineColor: t.link, outlineOffset: 0 },
   }
   return (
     <div

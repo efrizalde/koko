@@ -3,7 +3,7 @@
 // Spec and tokens: `.koko-artifacts/ade-approval-design/` (spec.md, motion.md, src/req.css).
 import { FencedMarkdown } from '../transcript/markdown.tsx'
 import type { StyleDesc } from '@gpuix/react'
-import { useEffect, useMemo, useRef, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { useGpuixRequired } from '@gpuix/react'
 import { Icon, ICONS } from '../icons.tsx'
 import { Collapse, SCALE } from '../motion/kit.tsx'
@@ -13,6 +13,8 @@ import { addWindowKeyHandler } from '../nav/keys.ts'
 import { FONT_MONO } from '../theme.ts'
 import { Label, proseDirectionStyle, useTheme } from '../ui.tsx'
 import { Kbd } from '../kit/Kbd.tsx'
+import { IconButton } from '../kit/IconButton.tsx'
+import { Tip } from '../nav/overlay.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { SuccessCheck } from '../motion/SuccessCheck.tsx'
 import { RG } from './glyphs.ts'
@@ -39,8 +41,8 @@ export function useCardTokens() {
     const light = t.variant === 'light'
     return {
       t, c,
-      wellFill: g.on ? 'rgba(0, 0, 0, 0.26)' : light ? c.ink(0.04) : 'rgba(0, 0, 0, 0.24)',
-      wellRim: g.on ? 'rgba(255, 255, 255, 0.06)' : light ? c.ink(0.06) : c.ink(0.05),
+      wellFill: g.on ? 'rgba(0, 0, 0, 0.16)' : t.codeSurface,
+      wellRim: g.on ? g.frostRim : t.borderLight,
       op: light ? '#0160bd' : '#8cc1f4',
       arg: c.ink(0.8),
       flag: c.ink(light ? 0.52 : 0.56),
@@ -56,9 +58,8 @@ export function useCardTokens() {
       highlightFg: c.accentFg,
       chipBg: c.ink(0.06),
       successBg: light ? 'rgba(26, 138, 62, 0.10)' : 'rgba(63, 185, 80, 0.16)',
-      doneBg: light ? 'rgba(26, 138, 62, 0.07)' : 'rgba(63, 185, 80, 0.10)',
     }
-  }, [t, c, g.on])
+  }, [t, c, g.on, g.frostRim])
 }
 type Tokens = ReturnType<typeof useCardTokens>
 
@@ -119,7 +120,7 @@ export function CardShell({ testId, compact = false, onKey, children, stealFocus
         if (isPrimary(m) && e.key !== 'e' && !cmdKeys?.includes(e.key ?? '')) return
         if (onKey?.(e)) e.preventDefault()
       }}
-      style={{ display: 'flex', flexDirection: 'column', minWidth: 0, paddingLeft: 16, paddingRight: 16, paddingTop: compact ? 8 : 14, paddingBottom: compact ? 8 : 12 }}
+      style={{ display: 'flex', flexDirection: 'column', minWidth: 0, paddingLeft: 16, paddingRight: 16, paddingTop: compact ? 8 : 12, paddingBottom: compact ? 8 : 10 }}
     >
       {children}
     </div>
@@ -137,24 +138,32 @@ export function useExpandShortcut(active: boolean, toggle: () => void) {
   }) : undefined, [active])
 }
 
-// ---- header ----
+// The stack owns collapse state. Put its action in the active approval's title row only.
+export const ApprovalHide = createContext<(() => void) | undefined>(undefined)
+
+export function HideRequestControl({ onHide }: { onHide: () => void }) {
+  return <Tip label="Hide while I read" size={24}>
+    <IconButton size="sm" icon={T.chevronDown} label="Hide while I read" testId="request-hide" onClick={onHide} />
+  </Tip>
+}
 
 /** Tile, verb-first title, queue badge and context chip; the meta line sits under the title text. `tileMark` replaces the glyph
  *  (a service mark, a pane glyph); `tone="success"` turns the tile green and draws the check in; `error` sits under the title in red. */
 export function RequestHeader({ glyph, title, chip, chipGlyph, chipMark, badge, aside, meta, tileMark, tone, error, wrap = false }: { glyph: string; title: string; chip?: { label: string; mono?: boolean }; chipGlyph?: string; /** A provider mark before the chip label. */ chipMark?: ReactNode; badge?: string; /** At the right: plain text ("2 answered") or a node ("Density · 2 of 3"). */ aside?: ReactNode; meta?: string; tileMark?: ReactNode; tone?: 'success'; error?: string; /** The title may wrap: the tile and the aside align to its first line. */ wrap?: boolean }) {
   const k = useCardTokens()
   const success = tone === 'success'
+  const onHide = useContext(ApprovalHide)
   return (
     <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
       <div style={{ display: 'flex', alignItems: wrap ? 'flex-start' : 'center', gap: 10, minHeight: 24, minWidth: 0 }}>
-        <div testId={success ? 'request-success' : undefined} style={{ display: 'flex', width: 24, height: 24, alignItems: 'center', justifyContent: 'center', borderRadius: 7, flexShrink: 0, marginTop: wrap ? -2 : 0, backgroundColor: success ? k.successBg : k.chipBg }}>
-          {success ? <SuccessCheck size={14} color={k.add} /> : tileMark ?? <Icon source={glyph} size={14} color={k.c.kbd.fg} />}
+        <div testId={success ? 'request-success' : undefined} style={{ display: 'flex', width: 24, height: 24, alignItems: 'center', justifyContent: 'center', borderRadius: 7, flexShrink: 0, marginTop: wrap ? -2 : 0, backgroundColor: success ? k.successBg : undefined }}>
+          {success ? <SuccessCheck size={14} color={k.add} /> : tileMark ?? <Icon source={glyph} size={16} color={k.t.textSecondary} />}
         </div>
         <div style={{ display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
           <text style={{ color: k.t.text, fontSize: 14, lineHeight: 20, fontWeight: 600, fontFamily: '.SystemUIFont', minWidth: 0, ...proseDirectionStyle(title) }}>{title}</text>
         </div>
         {badge && (
-          <div style={{ display: 'flex', alignItems: 'center', height: 20, paddingLeft: 7, paddingRight: 7, borderRadius: 999, flexShrink: 0, backgroundColor: k.c.acc(k.t.variant === 'light' ? 0.1 : 0.2) }}>
+          <div style={{ display: 'flex', alignItems: 'center', height: 20, paddingLeft: 6, paddingRight: 6, borderRadius: 6, flexShrink: 0, backgroundColor: k.c.acc(k.t.variant === 'light' ? 0.1 : 0.2) }}>
             <Label color={k.highlightFg} size={11.5} lineHeight={14} weight={600} style={{ fontVariantNumeric: 'tabular-nums' } as never}>{badge}</Label>
           </div>
         )}
@@ -162,11 +171,12 @@ export function RequestHeader({ glyph, title, chip, chipGlyph, chipMark, badge, 
           ? <Label color={k.t.textTertiary} size={12} lineHeight={wrap ? 20 : 16} style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' } as never}>{aside}</Label>
           : aside)}
         {chip && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 5, height: 22, paddingLeft: chipGlyph || chipMark ? 7 : 9, paddingRight: 9, borderRadius: 999, flexShrink: 1, minWidth: 0, backgroundColor: k.chipBg }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, height: 20, flexShrink: 1, minWidth: 0 }}>
             {chipMark ?? (chipGlyph && <Icon source={chipGlyph} size={12} color={k.t.textTertiary} />)}
             <Label color={k.t.textSecondary} size={chip.mono ? 11 : 12} lineHeight={14} weight={500} font={chip.mono ? FONT_MONO : undefined} truncate>{chip.label}</Label>
           </div>
         )}
+        {onHide && <HideRequestControl onHide={onHide} />}
       </div>
       {meta && (
         <text style={{ color: k.t.textSecondary, fontSize: 12, lineHeight: 17, fontFamily: '.SystemUIFont', marginLeft: 34, marginTop: 4, minWidth: 0, ...proseDirectionStyle(meta) }}>{meta}</text>
@@ -189,7 +199,7 @@ export function StatusRow({ tone = 'wait', label, trailing, testId, live = true 
   const k = useCardTokens()
   const done = tone === 'done'
   return (
-    <div testId={testId} role={live ? 'status' : undefined} aria-label={live ? label : undefined} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 32, marginTop: 10, paddingLeft: 8, paddingRight: 10, borderRadius: 9, minWidth: 0, backgroundColor: done ? k.doneBg : k.c.ink(k.t.variant === 'light' ? 0.035 : 0.04) }}>
+    <div testId={testId} role={live ? 'status' : undefined} aria-label={live ? label : undefined} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 30, marginTop: 8, paddingLeft: 4, paddingRight: 4, minWidth: 0, borderTopWidth: 1, borderColor: k.t.borderLight }}>
       <div style={{ display: 'flex', width: 18, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
         {done ? <Icon source={RG.checkCircle} size={16} color={k.add} /> : <Spinner size={14} label={null} />}
       </div>
@@ -223,7 +233,7 @@ export function KeyValueWell({ rows, keyWidth = 92, testId }: { rows: { key: str
 export function Well({ children, indent = 0, style }: { children: ReactNode; indent?: number; style?: StyleDesc }) {
   const k = useCardTokens()
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, marginTop: 10, marginLeft: indent, paddingLeft: 10, paddingRight: 12, paddingTop: 9, paddingBottom: 9, borderRadius: 9, overflow: 'hidden', backgroundColor: k.wellFill, boxShadow: rimShadow(k.wellRim), ...style }}>
+    <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, marginTop: 10, marginLeft: indent, paddingLeft: 10, paddingRight: 12, paddingTop: 8, paddingBottom: 8, borderRadius: 8, overflow: 'hidden', backgroundColor: k.wellFill, boxShadow: rimShadow(k.wellRim), ...style }}>
       {children}
     </div>
   )
@@ -466,7 +476,7 @@ export function DigitKey({ n, highlighted }: { n: number | string; highlighted: 
 
 /**
  * One numbered row. Every request card shares its geometry (ADE-69..71 question card spec): the list bleeds 8 into the card's 16
- * gutter, so the tint runs from x 8 with radius 10 (18 − 8); the lead (digit, checkbox) is centred in a 24 column at x 16, and the
+ * gutter, so the tint runs from x 8 with radius 8; the lead (digit, checkbox) is centred in a 24 column at x 16, and the
  * label starts at x 50, the header title's edge; trailing glyphs end at W − 16.
  */
 export function OptionRow({ n, label, description, quiet = false, highlighted, dim, sending, sendingLive = true, onClick, testId, children, lead, disabled, enterHint = true, cursor = false, focused = false, field, muted = false, checked = false, role = 'radio', tag }: {
@@ -514,7 +524,7 @@ export function OptionRow({ n, label, description, quiet = false, highlighted, d
       onClick={disabled || editing ? undefined : onClick}
       paintTransform={pressTransform(!disabled && !children && !editing, SCALE.tiny)}
       style={{
-        display: 'flex', alignItems: 'flex-start', gap: 10, minHeight: 32, borderRadius: 10, minWidth: 0,
+        display: 'flex', alignItems: 'flex-start', gap: 10, minHeight: 32, borderRadius: 8, minWidth: 0,
         paddingLeft: 8, paddingRight: 8, paddingTop: 7, paddingBottom: tall ? 8 : 7,
         opacity: dim ? 0.38 : 1, cursor: disabled ? 'default' : editing ? 'text' : 'pointer',
         backgroundColor: editing ? k.editFill : highlighted ? (quiet ? k.c.acc(0.09) : k.highlight) : cursor ? k.hover : 'rgba(0, 0, 0, 0)',
@@ -532,7 +542,7 @@ export function OptionRow({ n, label, description, quiet = false, highlighted, d
             ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                 {labelNode}
-                <div testId={testId ? `${testId}-tag` : undefined} style={{ display: 'flex', alignItems: 'center', height: 18, paddingLeft: 7, paddingRight: 7, borderRadius: 999, flexShrink: 0, backgroundColor: highlighted ? k.c.acc(0.2) : k.chipBg, pointerEvents: 'none' }}>
+                <div testId={testId ? `${testId}-tag` : undefined} style={{ display: 'flex', alignItems: 'center', height: 18, paddingLeft: 6, paddingRight: 6, borderRadius: 5, flexShrink: 0, backgroundColor: highlighted ? k.c.acc(0.2) : k.chipBg, pointerEvents: 'none' }}>
                   <Label color={highlighted ? k.highlightFg : k.t.textSecondary} size={11} lineHeight={14} weight={500}>{tag}</Label>
                 </div>
               </div>
@@ -593,9 +603,9 @@ export function CancelLink({ onClick }: { onClick: () => void }) {
 export function Hints({ left, right, error, actions = false }: { left: ReactNode; right?: ReactNode; error?: string; actions?: boolean }) {
   const k = useCardTokens()
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-      {error && <text style={{ color: k.t.red, fontSize: 12, lineHeight: 17, fontFamily: '.SystemUIFont', marginTop: 6, minWidth: 0 }}>{error}</text>}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: actions ? 10 : 8, minHeight: actions ? 28 : 22, minWidth: 0 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderColor: k.t.borderLight }}>
+      {error && <text style={{ color: k.t.red, fontSize: 12, lineHeight: 17, fontFamily: '.SystemUIFont', marginBottom: 6, minWidth: 0 }}>{error}</text>}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minHeight: actions ? 28 : 22, minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexGrow: 1, flexShrink: 1, minWidth: 0, overflow: 'hidden' }}>{left}</div>
         {right}
       </div>
