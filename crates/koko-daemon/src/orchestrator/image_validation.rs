@@ -709,6 +709,8 @@ mod tests {
         meta.extend_from_slice(&[0; 12]);
         let payload = bmff_compat(b"miaf", &[b"mif1"], &meta);
         assert_eq!(validate(&payload), Err(ImageProblem::NotImage));
+    }
+
     #[test]
     fn the_error_label_strips_control_and_direction_marks_from_the_name() {
         // Escape sequences, line breaks and invisible marks in a client
