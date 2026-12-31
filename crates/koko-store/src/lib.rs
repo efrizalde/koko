@@ -6228,9 +6228,6 @@ mod orchestration_tests {
                 (Some(t3), delta(m2, "replacement")),
                 (Some(t3), page(replacement_page, "https://example.com/replacement")),
                 (Some(t2), visual(late_visual, "late")),
-                (None, delta(m2, " unscoped")),
-                (Some(t3), started("two, edited")),
-                (Some(t3), delta(m2, "replacement")),
                 (Some(t3), visual(replacement_visual, "replacement")),
                 (
                     Some(t2),
