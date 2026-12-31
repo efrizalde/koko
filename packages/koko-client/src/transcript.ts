@@ -503,8 +503,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
   // a replacement turn has started cannot be matched and is left as is.
   let removed: ReadonlySet<TurnId> | undefined
   if (
-    (isAssistantEvent(ev) || ev.kind === "browser_open_requested" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered" || ev.kind === "image_received") &&
-    (isAssistantEvent(ev) || ev.kind === "html_published" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered" || ev.kind === "image_received") &&
+    (isAssistantEvent(ev) || ev.kind === "browser_open_requested" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered" || ev.kind === "image_received" || ev.kind === "html_published") &&
     (!("origin" in ev) || !ev.origin || ev.origin.kind === "root")
   ) {
     removed = removedByHistory.get(blocks) ?? removedTurnIdSet(blocks)
