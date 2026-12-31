@@ -670,8 +670,10 @@ pub(super) fn agent_result_item(thread: &Thread) -> Option<AgentResultItem> {
     })
 }
 
-/// The JSON a tool returns for one delegation.
-fn delegation_view(thread: &Thread, result_cap: usize) -> Value {
+/// The JSON a tool returns for one delegation. `waiting_until` names a
+/// launch pause still holding a delegate that has not started (#918), so
+/// status and wait views do not read as plain running work.
+fn delegation_view(thread: &Thread, result_cap: usize, waiting_until: Option<DateTime<Utc>>) -> Value {
     let Some(info) = thread.delegation.as_ref() else { return json!({"thread_id": thread.id}) };
     let end = info.completed_at.unwrap_or_else(Utc::now);
     let elapsed_ms = (end - info.started_at).num_milliseconds().max(0);
@@ -699,6 +701,15 @@ fn delegation_view(thread: &Thread, result_cap: usize) -> Value {
     }
     if let Some(at) = info.completed_at {
         object.insert("completed_at".into(), json!(at));
+    }
+    if let Some(until) = waiting_until {
+        object.insert("waiting_until".into(), json!(until.to_rfc3339()));
+        object.insert(
+            "note".into(),
+            json!(
+                "The agent is waiting to start: its provider reported a rate or usage limit. It starts when the limit lifts and can be cancelled while it waits. End your turn instead of polling."
+            ),
+        );
     }
     if !info.files_touched.is_empty() {
         object.insert("files_touched".into(), json!(info.files_touched.iter().take(FILES_CAP_ITEM).collect::<Vec<_>>()));
@@ -828,7 +839,7 @@ impl Orchestrator {
     /// Claim this delegate's launch time: `None` to start now, or the time
     /// to wait until. While a pause holds, each launch claims the next
     /// staggered slot after it lifts, in claim order.
-    fn claim_delegate_launch(&self, provider: &ProviderInstance, model: Option<&str>) -> Option<DateTime<Utc>> {
+    pub(super) fn claim_delegate_launch(&self, provider: &ProviderInstance, model: Option<&str>) -> Option<DateTime<Utc>> {
         let now = Utc::now();
         let key = LaunchPauseKey::new(provider, model);
         let mut pauses = self.inner.delegation.launch_pauses.lock().unwrap_or_else(|error| error.into_inner());
@@ -837,7 +848,11 @@ impl Orchestrator {
             pauses.remove(&key);
             return None;
         }
-        let slot = pause.next_slot.unwrap_or(pause.until).max(pause.until);
+        // Floor the slot at now: a pause that lifted a while ago with no
+        // claims since would otherwise hand out slots in the past, and a
+        // burst of new delegates would all launch at once instead of
+        // staggering through the ramp window.
+        let slot = pause.next_slot.unwrap_or(pause.until).max(pause.until).max(now);
         pause.next_slot = Some(slot + chrono::TimeDelta::seconds(LAUNCH_RAMP_GAP_SECONDS));
         (slot > now).then_some(slot)
     }
@@ -1749,6 +1764,34 @@ impl Orchestrator {
 
     // ---- koko_agent_status / koko_agent_wait ----
 
+    /// When a delegate that has not started yet may launch, if a limit
+    /// pause still holds it (#918). A delegate with a bound session has
+    /// started, so a pause on its account is not its launch wait: a quota
+    /// recovery wait or a question must not read as waiting to start. The
+    /// pause keys on the account and model the delegate will run on, the
+    /// same target its first send resolves; a target that cannot resolve
+    /// falls back to the row.
+    fn delegate_waiting_until(&self, thread: &Thread) -> Option<DateTime<Utc>> {
+        let waiting = thread.status == ThreadStatus::Idle
+            && thread.provider_session_id.is_none()
+            && thread.delegation.as_ref().is_some_and(|info| info.status == DelegationStatus::Running);
+        if !waiting {
+            return None;
+        }
+        let (provider, model) = match self.thread_target(thread.id) {
+            Ok(state) => (state.target.provider, state.target.model),
+            Err(_) => (thread.provider.clone(), thread.model.clone()),
+        };
+        self.inner
+            .delegation
+            .launch_pauses
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&LaunchPauseKey::new(&provider, model.as_deref()))
+            .map(|pause| pause.until)
+            .filter(|until| *until > Utc::now())
+    }
+
     fn agent_status(&self, caller: &Thread, args: StatusArgs) -> Result<Value> {
         let (remote, local) = match &args.task_ids {
             Some(ids) => {
@@ -1763,7 +1806,8 @@ impl Orchestrator {
             Some(ids) => self.agent_threads(caller, Some(ids))?,
             None => self.agent_threads(caller, None)?,
         };
-        let mut agents: Vec<Value> = threads.iter().map(|thread| delegation_view(thread, STATUS_RESULT_CAP)).collect();
+        let mut agents: Vec<Value> =
+            threads.iter().map(|thread| delegation_view(thread, STATUS_RESULT_CAP, self.delegate_waiting_until(thread))).collect();
         agents.extend(remote.iter().take(STATUS_LIMIT).map(|child| self.remote_view(child, STATUS_RESULT_CAP)));
         Ok(json!({ "agents": agents }))
     }
@@ -1830,7 +1874,8 @@ impl Orchestrator {
         let (threads, remote, timed_out, questions) = self.wait_for_delegations(&task_ids, timeout).await?;
         self.mark_inline_delivered(&threads.iter().collect::<Vec<_>>());
         self.mark_task_delivered(&remote.iter().collect::<Vec<_>>());
-        let mut agents: Vec<Value> = threads.iter().map(|thread| delegation_view(thread, RESULT_CAP)).collect();
+        let mut agents: Vec<Value> =
+            threads.iter().map(|thread| delegation_view(thread, RESULT_CAP, self.delegate_waiting_until(thread))).collect();
         agents.extend(remote.iter().map(|child| self.remote_view(child, RESULT_CAP)));
         let mut response = json!({
             "agents": agents,
@@ -1942,7 +1987,7 @@ impl Orchestrator {
             tracing::debug!(thread_id = %child.id, %error, "stopped agent had no live session to interrupt");
         }
         let child = self.inner.store.thread_get(child.id)?.unwrap_or(child);
-        Ok(delegation_view(&child, STATUS_RESULT_CAP))
+        Ok(delegation_view(&child, STATUS_RESULT_CAP, self.delegate_waiting_until(&child)))
     }
 
     // ---- status changes ----
