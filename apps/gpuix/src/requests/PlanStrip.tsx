@@ -51,7 +51,7 @@ export const PlanStrip = memo(function PlanStrip({ threadId, turnId, steps }: { 
         onClick={() => toggle(false)}
         onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault(); toggle(true) } }}
         style={{
-          display: 'flex', alignItems: 'center', gap: 8, height: 28, marginTop: 4, marginBottom: 4, marginLeft: 4, marginRight: 4, paddingLeft: 10, paddingRight: 8, borderRadius: 9, minWidth: 0, cursor: 'pointer',
+          display: 'flex', alignItems: 'center', gap: 8, height: 28, margin: 4, paddingLeft: 10, paddingRight: 8, borderRadius: 8, minWidth: 0, cursor: 'pointer',
           hover: { backgroundColor: c.ghost.hover }, active: { backgroundColor: c.ghost.press }, focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 },
         }}
       >
@@ -59,10 +59,10 @@ export const PlanStrip = memo(function PlanStrip({ threadId, turnId, steps }: { 
           {current ? <ProgressRing done={done} total={total} /> : <StatusGlyph status="done" />}
         </div>
         <SwapOnChange active={line} style={{ justifyContent: 'flex-start', flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, overflow: 'hidden' }}>
-          <Label color={ink(t, 0.88)} size={13} lineHeight={18} weight={500} truncate>{line}</Label>
+          <Label color={t.text} size={13} lineHeight={18} weight={500} truncate>{line}</Label>
         </SwapOnChange>
-        <Label color={ink(t, 0.5)} size={12} lineHeight={16} style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' } as never}>{`${done}/${total}`}</Label>
-        <Chevron open={open} source={T.chevronDown} turn={180} size={12} color={ink(t, 0.45)} />
+        <Label color={t.textSecondary} size={12} lineHeight={16} style={{ flexShrink: 0, fontVariantNumeric: 'tabular-nums' } as never}>{`${done}/${total}`}</Label>
+        <Chevron open={open} source={T.chevronDown} turn={180} size={12} color={t.textSecondary} />
       </div>
       {keyboard ? (open ? list : null) : <Collapse open={open}>{list}</Collapse>}
     </div>
@@ -70,6 +70,7 @@ export const PlanStrip = memo(function PlanStrip({ threadId, turnId, steps }: { 
 }, (a, b) => a.threadId === b.threadId && a.turnId === b.turnId && a.steps === b.steps)
 
 function PlanList({ steps, current }: { steps: readonly PlanStep[]; current: PlanStep | null }) {
+  const t = useTheme()
   const { renderer } = useGpuix()
   const list = useRef<PublicInstance | null>(null)
   const first = useRef<PublicInstance | null>(null)
@@ -96,7 +97,7 @@ function PlanList({ steps, current }: { steps: readonly PlanStep[]; current: Pla
   return (
     <div ref={list} testId="plan-list" role="list" aria-label="Tasks"
       {...(EDGE_FADE ? { edgeFade: { top: edges.top ? FADE : 0, bottom: edges.bottom ? FADE : 0 } } : {})}
-      style={{ display: 'flex', flexDirection: 'column', maxHeight: LIST_MAX, overflowY: 'scroll', paddingLeft: 8, paddingRight: 8, marginBottom: 6 }}>
+      style={{ display: 'flex', flexDirection: 'column', maxHeight: LIST_MAX, overflowY: 'scroll', paddingLeft: 8, paddingRight: 8, paddingTop: 4, borderTopWidth: 1, borderColor: t.borderLight, marginBottom: 6 }}>
       {steps.map((step, i) => (
         <div key={step.id} ref={node => { if (i === 0) first.current = node; if (i === follow) target.current = node; if (i === steps.length - 1) last.current = node }} style={{ display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
           <PlanRow step={step} />

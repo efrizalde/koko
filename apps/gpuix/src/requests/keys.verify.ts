@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { isMacKeys } from '../platform/keys.ts'
 import { launchFixture } from './harness.ts'
 
 const out = process.env.KOKO_VERIFY_OUTPUT ?? '/Users/mymac/projects/ade/.koko-artifacts/ade-54-58/L4'
@@ -19,8 +20,15 @@ const settle = () => app.clock.fastForward(300)
 // The harness delivers a digit's text insertion after the composer's removal timer, so each case starts from an empty composer.
 const mode = async (name: string) => { await app.getByTestId(`fixture-${name}`).click(); await app.getByTestId('approval-row-1').waitFor({ timeoutMs: 10000 }); await app.getByTestId('composer').fill(''); await settle() }
 try {
-  // 1. A digit in the empty composer picks that visible row: 2 is the session option.
+  // Return on the header control must fold the request without accepting an option.
   await mode('approval')
+  await app.getByTestId('request-hide').press('enter')
+  await app.getByTestId('request-collapsed-bar').waitFor({ timeoutMs: 5000 })
+  await app.getByTestId('request-collapsed-bar').press('enter')
+  await app.getByTestId('request-hide').waitFor({ timeoutMs: 5000 })
+  assert.ok(!(await has('rpc-approvals.respond')), 'Folding and reopening an approval must not send a decision')
+
+  // 1. A digit in the empty composer picks that visible row: 2 is the session option.
   await app.getByTestId('composer').press('2')
   await app.getByTestId('responded-allow_always').waitFor({ timeoutMs: 5000 })
   console.log('ok: digit 2 in the composer = session')
@@ -92,16 +100,17 @@ try {
   await app.getByText('2 of 2').waitFor({ timeoutMs: 5000 })
   console.log('ok: question digit and Return')
 
-  // 8. ⌘E expands a clamped chain (all 8 lines), and again collapses it; a short command has nothing to expand.
+  // 8. The expand shortcut toggles a clamped chain (all 8 lines).
+  const expand = isMacKeys() ? 'cmd-e' : 'ctrl-e'
   await mode('long')
   assert.ok(await has('approval-expand'), 'a long chain clamps')
-  await app.getByTestId('approval-panel').press('cmd-e')
+  await app.getByTestId('approval-panel').press(expand)
   await settle()
   await app.screenshot({ path: `${out}/after-long-expanded-dark.png` })
   assert.equal(await app.getByTestId('approval-expand').count(), 1)
-  assert.ok((await app.call('getPaintedText', {})).text.join('\n').includes('Show less'), '⌘E expands the well')
-  await app.getByTestId('approval-panel').press('cmd-e')
+  assert.ok((await app.call('getPaintedText', {})).text.join('\n').includes('Show less'), 'the shortcut expands the well')
+  await app.getByTestId('approval-panel').press(expand)
   await settle()
-  assert.ok((await app.call('getPaintedText', {})).text.join('\n').includes('Show all 8 lines'), '⌘E collapses it again')
-  console.log('ok: ⌘E expands and collapses the long chain')
+  assert.ok((await app.call('getPaintedText', {})).text.join('\n').includes('Show all 8 lines'), 'the shortcut collapses it again')
+  console.log('ok: the shortcut expands and collapses the long chain')
 } finally { console.log(fixture.diagnostics().slice(-400)); await fixture.close(); rmSync(scratch, { recursive: true, force: true }) }

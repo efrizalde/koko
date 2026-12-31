@@ -105,15 +105,14 @@ export const PalConsultationRow = memo(function PalConsultationRow({
         display: 'flex',
         flexDirection: 'column',
         gap: 6,
-        paddingTop: 10,
-        paddingBottom: 14,
-        borderLeftWidth: 2,
+        padding: 12,
+        borderWidth: 1,
+        borderRadius: 12,
         borderColor: isFailed
           ? alpha(t.red, 0.55)
           : isRunning
             ? alpha(controls.accent, 0.65)
-            : alpha(t.border, 0.85),
-        paddingLeft: 12,
+            : t.borderLight,
         minWidth: 0,
       }}
     >
@@ -129,7 +128,7 @@ export const PalConsultationRow = memo(function PalConsultationRow({
             const k = e.key?.toLowerCase()
             if (k === 'enter' || k === 'space' || e.key === ' ') { e.preventDefault?.(); openDetails() }
           } : undefined}
-          style={{ display: 'flex', alignItems: 'center', flexShrink: 0, cursor: openDetails ? 'pointer' : 'default' }}
+          style={{ display: 'flex', alignItems: 'center', flexShrink: 0, cursor: openDetails ? 'pointer' : 'default', focusVisible: { outlineWidth: 2, outlineColor: controls.focus, outlineOffset: 1 } }}
         >
           {pal ? (
             <PalAvatar pal={pal} machineId={machineId} size={22} />
@@ -155,22 +154,7 @@ export const PalConsultationRow = memo(function PalConsultationRow({
           {displayName}
         </Label>
 
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            height: 18,
-            paddingLeft: 6,
-            paddingRight: 6,
-            borderRadius: 9,
-            backgroundColor: alpha(t.text, 0.06),
-            flexShrink: 0,
-          }}
-        >
-          <Label color={muted(t, 0.8)} size={11} lineHeight={14} weight={500}>
-            Pal
-          </Label>
-        </div>
+        <Label color={t.textSecondary} size={12} lineHeight={18}>Pal</Label>
 
         {block.at && (
           <Label color={muted(t, 0.55)} size={META.size} lineHeight={META.lineHeight} style={{ flexShrink: 0 }}>

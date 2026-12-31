@@ -205,7 +205,7 @@ export function ThreadVideo({ threadId, source, alt, poster, isVideo = false }: 
     </Tip>
   )
   return <Rise kind="row">
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 0, width: '100%', maxWidth: INLINE_WIDTH, marginTop: 12, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.buttonSecondary, overflow: 'hidden', position: 'relative' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 0, width: '100%', maxWidth: INLINE_WIDTH, marginTop: 12, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.codeSurface, overflow: 'hidden', position: 'relative' }}>
       <div style={{ position: 'relative', width: '100%', height: INLINE_HEIGHT, backgroundColor: playingInline && !failure ? '#000' : t.variant === 'dark' ? 'rgba(0, 0, 0, 0.45)' : 'rgba(13, 13, 13, 0.08)', overflow: 'hidden' }}>
         {playingInline && !failure ? (
           <InlineMediaFrame
@@ -237,7 +237,7 @@ export function ThreadVideo({ threadId, source, alt, poster, isVideo = false }: 
                   <div testId="thread-video-expand" role="button" aria-label={expandLabel} tabIndex={0}
                     onClick={expand}
                     onKeyDown={(e: { key?: string; preventDefault(): void }) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault(); expand() } }}
-                    style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 26, height: 26, borderRadius: 6, backgroundColor: 'rgba(13, 13, 13, 0.65)', cursor: 'pointer', focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }}>
+                    style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 26, height: 26, borderRadius: 8, backgroundColor: 'rgba(13, 13, 13, 0.65)', cursor: 'pointer', focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }}>
                     <Icon source={expandIcon} size={13} color="#ffffff" />
                   </div>
                 </Tip>
@@ -248,7 +248,7 @@ export function ThreadVideo({ threadId, source, alt, poster, isVideo = false }: 
       </div>
       <div
         {...(failure || playingInline ? {} : { role: 'button', 'aria-label': `Play ${title}`, onClick: play })}
-        style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 12, paddingRight: 8, paddingTop: 10, paddingBottom: 10, minWidth: 0, ...(failure || playingInline ? {} : { cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }) }}>
+        style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 12, paddingRight: 10, paddingTop: 12, paddingBottom: 12, borderTopWidth: 1, borderColor: t.borderLight, minWidth: 0, ...(failure || playingInline ? {} : { cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }) }}>
         <Icon source={VIDEO} size={15} color={muted(t)} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
           <Label color={t.text} size={13} weight={500} truncate>{title}</Label>
@@ -451,7 +451,7 @@ function VideoViewer({ threadId, path, label, doc, error, place, onClose, finalF
               boxShadow: { offsetX: 0, offsetY: 16, blurRadius: 50, spreadRadius: -12, color: 'rgba(0, 0, 0, 0.6)' } }}>
             {error && <div testId="video-viewer-error"><Label color="rgba(255, 255, 255, 0.8)" size={13} lineHeight={18}>{error}</Label></div>}
           </div>
-          <div testId="video-viewer-bar" style={{ position: 'absolute', left: bar.x, top: bar.y, width: bar.width, height: BAR, display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: 116, borderRadius: 14, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
+          <div testId="video-viewer-bar" style={{ position: 'absolute', left: bar.x, top: bar.y, width: bar.width, height: BAR, display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 14, paddingRight: 116, borderRadius: 12, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
             <Label color={t.text} size={13} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{label}</Label>
             <BarButton label="Copy file" testId="video-viewer-copy-file" right={80} onPress={() => void actOnThreadFile(threadId, path, 'copy')} icon={A.copyFile} />
             <BarButton label={osLabels().reveal.replace('Reveal', 'Show')} testId="video-viewer-reveal" right={44} onPress={() => void actOnThreadFile(threadId, path, 'reveal')} icon={N.folderOpen} />

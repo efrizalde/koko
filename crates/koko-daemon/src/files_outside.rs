@@ -231,7 +231,8 @@ pub async fn read_outside(
     let name = crate::read_gate::display_name(&file);
     crate::read_gate::blocking(&key, &name, move || -> Result<FilesReadResult> {
         let opened = open_verified(&file, &outside)?;
-        files::read_verified_handle(opened, max_bytes, if_version.as_deref(), true, encoding.as_deref())
+        let list_archive = files::is_zip_container(&file);
+        files::read_verified_handle(opened, max_bytes, if_version.as_deref(), true, encoding.as_deref(), list_archive)
     })
     .await
 }

@@ -7,7 +7,7 @@ import { folderSharedWithRunningThread } from '../../../../packages/koko-client/
 import type { ContentPart, ThreadId, TurnId } from '../../../../packages/koko-client/src/types.ts'
 import { AlertDialog, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../kit/AlertDialog.tsx'
 import { Button } from '../kit/Button.tsx'
-import { RADIUS, useControls } from '../kit/controls.ts'
+import { useControls } from '../kit/controls.ts'
 import { Radio } from '../kit/Radio.tsx'
 import { problemSentence } from '../problems/sentence.ts'
 import { useApp } from '../state.ts'
@@ -109,13 +109,13 @@ function Choice({ testId, label, detail, checked, disabled, onSelect }: { testId
         display: 'flex',
         alignItems: 'center',
         gap: 10,
-        paddingTop: 8,
-        paddingBottom: 8,
+        paddingTop: 10,
+        paddingBottom: 10,
         paddingLeft: 10,
         paddingRight: 10,
-        borderRadius: RADIUS.lg,
+        borderRadius: 12,
         borderWidth: 1,
-        borderColor: checked ? c.focus : c.ink(0.08),
+        borderColor: checked ? c.focus : t.borderLight,
         backgroundColor: checked ? c.optionSelected : 'rgba(0, 0, 0, 0)',
         cursor: disabled ? 'default' : 'pointer',
         opacity: disabled ? 0.55 : 1,

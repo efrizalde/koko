@@ -81,7 +81,7 @@ export function QuoteToolbar({ paneId, threadId, paneWidth }: { paneId: string; 
           clearNativeSelection()
         }
       }}
-      style={{ ...popoverStyle(t), padding: 4 }}
+      style={{ ...popoverStyle(t), padding: 4, borderRadius: 12, borderColor: t.borderLight }}
     >
       <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 2 }}>
         <BarAction testId="quote-selection" icon={T.quote} motion="quote" label="Quote" chord={citeChord} showHint={showHint} showLabel={showLabel} onClick={() => quoteSelection(selection)} />

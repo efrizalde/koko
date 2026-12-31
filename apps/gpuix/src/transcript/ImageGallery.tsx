@@ -152,7 +152,7 @@ function ReadyTile({ index, source, tabSource, label, image, away, viewerOpen, l
       aria-label={`Preview ${label}`}
       onClick={() => onOpen(index, true)}
       onKeyDown={event => { if (event.key === 'enter' || event.key === 'space') onOpen(index, false) }}
-      style={{ display: 'flex', width: GALLERY_TILE.width, height: GALLERY_TILE.height, cursor: 'pointer', flexShrink: 0, borderRadius: 12, backgroundColor: alpha(t.variant === 'dark' ? '#ffffff' : '#000000', 0.04), opacity: away ? 0 : 1 }}
+      style={{ display: 'flex', width: GALLERY_TILE.width, height: GALLERY_TILE.height, cursor: 'pointer', focusVisible: { outlineWidth: 2, outlineColor: t.link, outlineOffset: 2 }, flexShrink: 0, borderRadius: 12, backgroundColor: alpha(t.variant === 'dark' ? '#ffffff' : '#000000', 0.04), opacity: away ? 0 : 1 }}
     >
       {files && <img src={files.inline} alt={label} objectFit="cover" onLoad={decoded ? undefined : () => setDecoded(true)}
         style={{ width: GALLERY_TILE.width, height: GALLERY_TILE.height, borderRadius: 12, borderWidth: 1, borderColor: outline, pointerEvents: 'none' }} />}
@@ -164,7 +164,7 @@ function ReadyTile({ index, source, tabSource, label, image, away, viewerOpen, l
 function TileCard({ index, label, reason, loading = false, onRetry, onReveal }: { index: number; label: string; reason?: string; loading?: boolean; onRetry?: () => void; onReveal?: () => void }) {
   const t = useTheme()
   return <div testId={loading ? `gallery-tile-${index}-loading` : `gallery-tile-${index}-failed`}
-    style={{ display: 'flex', flexDirection: 'column', gap: 6, width: GALLERY_TILE.width, height: GALLERY_TILE.height, flexShrink: 0, padding: 10, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.buttonSecondary, overflow: 'hidden' }}>
+    style={{ display: 'flex', flexDirection: 'column', gap: 6, width: GALLERY_TILE.width, height: GALLERY_TILE.height, flexShrink: 0, padding: 10, borderRadius: 12, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.codeSurface, overflow: 'hidden' }}>
     <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
       <Icon source={T.eye} size={13} color={muted(t)} />
       <Label color={t.text} size={12} weight={500} truncate style={{ flexShrink: 1 }}>{label}</Label>

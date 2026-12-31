@@ -79,11 +79,11 @@ export function RequestRecordRow({ approval, decision, record }: { approval: App
   const ink = declined || record.tone === 'ended' ? muted(t) : t.textSecondary
   return (
     <div testId="request-record" aria-label={recordText(record)} style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
-      <RowIcon box={20} size={14} source={recordGlyph(record.glyph, approval)} color={t.textTertiary} />
+      <RowIcon box={20} size={14} source={recordGlyph(record.glyph, approval)} color={record.tone === 'done' ? t.green : record.tone === 'pending' ? t.warning : t.textTertiary} />
       <div style={{ display: 'flex', alignItems: 'center', flexGrow: 1, flexShrink: 1, minWidth: 0, overflow: 'hidden' }}>
         {record.parts.map((part, i) => part.code
-          ? <div key={i} style={{ display: 'flex', alignItems: 'center', height: 18, paddingLeft: 4, paddingRight: 4, borderRadius: 5, flexShrink: 0, backgroundColor: t.variant === 'light' ? 'rgba(13, 13, 13, 0.06)' : 'rgba(252, 252, 252, 0.06)' }}>
-              <Label color={t.text} size={11.5} lineHeight={16} font={FONT_MONO}>{part.text}</Label>
+          ? <div key={i} style={{ display: 'flex', alignItems: 'center', height: 20, paddingLeft: 6, paddingRight: 6, borderRadius: 6, flexShrink: 1, minWidth: 0, backgroundColor: t.codeSurface }}>
+              <Label color={t.text} size={12} lineHeight={16} font={FONT_MONO} truncate>{part.text}</Label>
             </div>
           : <Label key={i} color={part.strong ? t.text : ink} size={13} lineHeight={ROW_LINE} weight={part.strong ? 500 : undefined} truncate={part.strong} style={{ flexShrink: part.strong ? 1 : 0, minWidth: part.strong ? 24 : undefined }}>{part.text}</Label>)}
         {record.detail && <Label color={t.textTertiary} size={13} lineHeight={ROW_LINE} truncate style={{ flexShrink: 1, minWidth: 0 }}>{` · ${record.detail}`}</Label>}
