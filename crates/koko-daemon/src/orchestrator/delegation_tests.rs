@@ -882,9 +882,6 @@ fn background_process(id: &str) -> DriverRuntimeTask {
 }
 
 /// The task is still running, in the store and on the live session.
-}
-
-#[tokio::test]
 async fn still_running(fixture: &Fixture, thread: &Thread, live: &LiveSession, id: &str) {
     let stored = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
     assert!(stored.iter().any(|task| task.id == id && task.status.is_active()), "the background task stays listed: {stored:?}");
