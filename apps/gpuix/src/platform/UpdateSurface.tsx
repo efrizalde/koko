@@ -35,6 +35,7 @@ import { writeClipboardText } from './os.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { GargantuaBanner, gargantuaRimColor, gargantuaVoidBg } from '../onboarding/Gargantua.tsx'
 import { NOTIFICATION_INSET } from '../shell/toastPlacement.ts'
+import { useWebOcclusionRef } from '../native/web-occlusion.ts'
 
 const ICON = { download: glyph('download-04'), arrowRight: glyph('arrow-right-01'), arrowUpRight: glyph('arrow-up-right-01'), x: identityGlyph('cancel-01') }
 
@@ -235,11 +236,12 @@ function UpdateAnnouncement({ version, notes, leaving, onGone }: { version: stri
   const waiting = useAppUpdate(s => s.waitingForIdle)
   const installing = phase === 'installing'
   const percent = progress === null ? null : Math.round(progress * 100)
+  const occludeRef = useWebOcclusionRef(24, !leaving, 0, false, 'notice')
   // The card enters and leaves by paint (`t-toast`: 16px, scale 0.97 and a 2px blur, 350 / 250 ms) with no layout per frame. Reduce
   // Motion shows it at once and fades it out over 100 ms (`Presence`).
   return <anchored position={{ x: size.width - NOTIFICATION_INSET, y: size.height - NOTIFICATION_INSET }} anchor="bottomRight" fit="snap" snapMargin={NOTIFICATION_INSET} deferred priority={5} occlude style={{ borderRadius: 24 }}>
     <Presence show={!leaving} enter={TOAST_ENTER()} exit={TOAST_EXIT} onGone={onGone} style={{ borderRadius: 24 }}>
-    <div testId="update-announcement" aria-label="Koko update available" backdrop={frostBackdrop(g, 'menus', 24)} style={{ display: 'flex', flexDirection: 'column', position: 'relative', width: Math.min(352, size.width - 32), borderRadius: 24, borderWidth: 1, borderColor: g.on ? g.frostRim : t.border, backgroundColor: frostFill(g, 'menus', t.popover, 'frostMenu'), boxShadow: surfaceShadow(t), overflow: 'hidden' }}>
+    <div ref={occludeRef} testId="update-announcement" aria-label="Koko update available" backdrop={frostBackdrop(g, 'menus', 24)} style={{ display: 'flex', flexDirection: 'column', position: 'relative', width: Math.min(352, size.width - 32), borderRadius: 24, borderWidth: 1, borderColor: g.on ? g.frostRim : t.border, backgroundColor: frostFill(g, 'menus', t.popover, 'frostMenu'), boxShadow: surfaceShadow(t), overflow: 'hidden' }}>
       <ReleaseArtwork compact active={!leaving} />
       <ArtworkClose testId="update-announcement-dismiss" label="Dismiss update announcement" onClick={dismissUpdateAnnouncement} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 20 }}>

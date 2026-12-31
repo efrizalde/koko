@@ -4,7 +4,7 @@ import { useWebOcclusion } from '../native/web-occlusion.ts'
 import { beginPreviewResize } from './resize.tsx'
 export type MiniCorner = 'top-start' | 'top-end' | 'bottom-start' | 'bottom-end'
 export function MiniResize({ corner, size, bounds, onResize }: { corner: MiniCorner; size: PlayerSize; bounds?: PlayerSize; onResize(size: PlayerSize): void }) {
-  const layer = useWebOcclusion('preview-mini-resize', 0, 0, true)
+  const layer = useWebOcclusion('preview-mini-resize', 0, 0, true, 'preview')
   const right = corner.endsWith('end'), bottom = corner.startsWith('bottom')
   const down = (event: EventPayload) => {
     if (event.x === undefined || event.y === undefined) return

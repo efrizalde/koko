@@ -1,6 +1,7 @@
 // Offer cards: on opening, one non-blocking card at the top right (never a dialog); the same offers stay listed on
 // Settings › Accounts. "Not now" waits for the situation to change, "Never" ends it (`accounts_shared.offers`).
 import { useEffect, useState } from 'react'
+import type { PublicInstance } from '@gpuix/react'
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { RADIUS } from '../kit/controls.ts'
@@ -25,6 +26,7 @@ import { nextCard, offerCopy, type Offer } from './offers.ts'
 import { useAccountOfferSpoken } from './useAccountOfferSpoken.ts'
 import { useAccountsEverywhere, useOffers, type UnifiedView } from './store.ts'
 import { A } from '../motion/actionGlyphs.ts'
+import { useWebOcclusionRef } from '../native/web-occlusion.ts'
 
 const nameOf = (view: UnifiedView) => (key: string) => view.groups.flatMap((g) => g.accounts).find((a) => a.key === key)?.name ?? view.shared.profiles?.[key]?.name ?? key.slice(key.indexOf(':') + 1)
 
@@ -100,12 +102,13 @@ function Cards() {
     }) : '',
     show,
   )
+  const occludeRef = useWebOcclusionRef(RADIUS.xl, show, 0, false, 'card')
   if (!card) return null
   // The layer takes the card's radius and no blur of its own, as the toasts' layers do: without it the corners paint black.
   return <anchored position={{ x: size.width - 12, y: 54 }} anchor="topRight" fit="snap" snapMargin={8} deferred priority={4} occlude={show} backdrop={LAYER_BACKING} style={{ borderRadius: RADIUS.xl }}>
     <div testId="account-offer-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <Presence show={show} enter={REDUCED_MOTION ? fadeTransform() : { ...enterTransform('panel')!, initial: { opacity: 0, translateY: -8 } }} exit={{ to: { opacity: 0, translateY: -8 }, duration: 0.15 }}>
-      <OfferCard key={accountOfferKey(card)} offer={card} view={view}
+      <OfferCard key={accountOfferKey(card)} occludeRef={occludeRef} offer={card} view={view}
         onAccept={(answer) => { handle(card); void acceptOffer(view, card, answer) }}
         onLater={() => { handle(card); void answerOffer(card, 'later') }}
         onNever={() => { handle(card); void answerOffer(card, 'never') }} />
@@ -113,7 +116,7 @@ function Cards() {
   </anchored>
 }
 
-export function OfferCard({ offer, view, onAccept, onLater, onNever }: { offer: Offer; view: UnifiedView; onAccept: (answer: 'accept' | 'change') => void; onLater: () => void; onNever: () => void }) {
+export function OfferCard({ offer, view, onAccept, onLater, onNever, occludeRef }: { offer: Offer; view: UnifiedView; onAccept: (answer: 'accept' | 'change') => void; onLater: () => void; onNever: () => void; occludeRef?: (node: PublicInstance | null) => void }) {
   const t = useTheme()
   const g = useGlass()
   const copy = offerCopy(offer, nameOf(view))
@@ -125,7 +128,7 @@ export function OfferCard({ offer, view, onAccept, onLater, onNever }: { offer: 
     run()
   }
   // The toast's material: frosted in a glass window (no shadow under a translucent fill), else the popover surface.
-  return <div testId={`offer-card-${offer.kind}`} backdrop={frostBackdrop(g, 'pills', RADIUS.xl)} style={{ display: 'flex', flexDirection: 'column', gap: 12, width: 340, padding: 14, borderRadius: RADIUS.xl, borderWidth: 1, borderColor: g.on ? g.frostRim : t.border, backgroundColor: g.on ? g.denseFloat : t.popover, ...(g.on ? {} : { boxShadow: surfaceShadow(t) }) }}>
+  return <div ref={occludeRef} testId={`offer-card-${offer.kind}`} backdrop={frostBackdrop(g, 'pills', RADIUS.xl)} style={{ display: 'flex', flexDirection: 'column', gap: 12, width: 340, padding: 14, borderRadius: RADIUS.xl, borderWidth: 1, borderColor: g.on ? g.frostRim : t.border, backgroundColor: g.on ? g.denseFloat : t.popover, ...(g.on ? {} : { boxShadow: surfaceShadow(t) }) }}>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
       <Label color={t.text} size={14} lineHeight={20} weight={600}>{copy.title}</Label>
       {copy.body && <Label color={t.textSecondary} size={13} lineHeight={19}>{copy.body}</Label>}
