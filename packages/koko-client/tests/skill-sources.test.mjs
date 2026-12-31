@@ -4,10 +4,10 @@ import { skillSourceLabel, uniqueSkills } from '../src/skillSources.ts';
 
 const skill = (name, scope, extra = {}) => ({ name, scope, path: `/${scope}/${name}/SKILL.md`, enabled: true, ...extra });
 
-test('a plugin skill says Plugin, and a standalone copy of one says both', () => {
+test('a plugin skill says Plugin, with no combined label', () => {
   assert.equal(skillSourceLabel(skill('interfaces:better-colors', 'app', { plugin: 'interfaces' })), 'Plugin');
-  assert.equal(skillSourceLabel(skill('better-colors', 'user', { plugin: 'interfaces' })), 'Plugin · Personal');
-  assert.equal(skillSourceLabel(skill('better-colors', 'project', { plugin: 'interfaces' })), 'Plugin · Project');
+  assert.equal(skillSourceLabel(skill('better-colors', 'user', { plugin: 'interfaces' })), 'Plugin');
+  assert.equal(skillSourceLabel(skill('better-colors', 'project', { plugin: 'interfaces' })), 'Plugin');
 });
 
 test('skills without a plugin keep their own labels', () => {
@@ -15,7 +15,7 @@ test('skills without a plugin keep their own labels', () => {
   assert.deepEqual(labels, ['Project', 'Repo', 'Personal', 'App', 'Plugin', 'System', 'System', 'Provider']);
   // A scope named after an Object.prototype member is unknown, not a label.
   assert.equal(skillSourceLabel(skill('x', 'constructor')), 'Provider');
-  assert.equal(skillSourceLabel(skill('x', 'toString', { plugin: 'interfaces' })), 'Plugin · Provider');
+  assert.equal(skillSourceLabel(skill('x', 'toString', { plugin: 'interfaces' })), 'Plugin');
 });
 
 test('an older daemon\'s repeated plugin skills collapse to one row each', () => {
