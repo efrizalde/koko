@@ -6,7 +6,10 @@ import { Checkbox } from './Checkbox.tsx'
 import { Switch } from './Switch.tsx'
 import { ThemeProvider } from '../ui.tsx'
 
-test('checkbox and switch expose mixed, disabled and invalid state', () => {
+test('checkbox and switch expose mixed, disabled and invalid state', async () => {
+  // The app registers these at startup when the native build reports extended aria (`native/local-build.ts`).
+  const { UNIVERSAL_PROPS } = await import('@gpuix/native/host')
+  ;(UNIVERSAL_PROPS as Set<string>).add('aria-checked').add('aria-disabled').add('aria-invalid')
   const h = harness()
   h.render(
     <ThemeProvider>
