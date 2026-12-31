@@ -10244,6 +10244,12 @@ impl Orchestrator {
                 self.emit(thread_id, turn_id, EventPayload::ProviderSessionBound { session_id, model })?;
             }
             DriverEvent::ImageReceived { id, origin, source } => {
+                // Same serialized check as text: an image still in flight
+                // when its turn was rewound must not return after it.
+                let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if origin.is_root() && self.turn_was_removed(thread_id, turn_id.or(last_turn_id)) {
+                    return Ok(());
+                }
                 if source.len() <= 70_000_000 {
                     self.emit(thread_id, turn_id, EventPayload::ImageReceived { id, origin, source, media: None })?;
                 }
@@ -10971,7 +10977,10 @@ impl Orchestrator {
                 // A limit failure pauses new delegate launches for this
                 // account and model until its retry time (#918). This turn
                 // and foreground turns are not held by it.
-                self.note_limit_signal(&t, &error, problem.as_ref());
+                let limit_until = self.note_limit_signal(&t, &error, problem.as_ref());
+                if let (Some(problem), Some(until)) = (problem.as_mut(), limit_until) {
+                    delegation::name_limit_reset(problem, until);
+                }
                 self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: error.clone(), problem, usage, cost_usd })?;
                 // A failed turn may have hit a plan limit.
                 self.inner.usage.turn_finished(t.provider.kind);
@@ -11060,7 +11069,7 @@ impl Orchestrator {
                     self.inner.store.mcp_app_context_forget_delivery(thread_id)?;
                     live.mcp_context_offered.lock().unwrap_or_else(|poison| poison.into_inner()).take();
                 }
-                let problem = self.notice_problem(thread_id, level, &text);
+                let mut problem = self.notice_problem(thread_id, level, &text);
                 // A finished compaction: judge it against the waterline it
                 // started from (#1048). Cursor words its notice differently.
                 let compacted = background_compaction::is_compacted_notice(&text) || text == "Cursor compacted the conversation";
@@ -11076,7 +11085,10 @@ impl Orchestrator {
                 // A limit notice mid-turn (a retrying overload, say) pauses
                 // new delegate launches from the same signal (#918).
                 if let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) {
-                    self.note_limit_signal(&thread, &text, problem.as_ref());
+                    let limit_until = self.note_limit_signal(&thread, &text, problem.as_ref());
+                    if let (Some(problem), Some(until)) = (problem.as_mut(), limit_until) {
+                        delegation::name_limit_reset(problem, until);
+                    }
                 }
                 self.emit(thread_id, turn_id, EventPayload::ProviderNotice { level, text, data, problem })?;
                 if let Some(error) = trip {
@@ -18128,7 +18140,7 @@ mod tests {
         let notice = |level, text: &str| DriverEvent::Notice { level, text: text.into(), data: None };
         fixture
             .orchestrator
-            .handle_driver_event(thread.id, &live, notice(NoticeLevel::Error, "API Error: 429 rate_limit_error"))
+            .handle_driver_event(thread.id, &live, notice(NoticeLevel::Error, "API Error: 429 rate_limit_error, retry after 3600 seconds"))
             .await
             .unwrap();
         fixture
@@ -18147,6 +18159,19 @@ mod tests {
             })
             .collect();
         assert_eq!(problems, vec![(NoticeLevel::Error, Some(Some("rate_limit".to_string()))), (NoticeLevel::Warning, None)]);
+        // The limit notice names the reset time the provider gave, the
+        // same time delegate launches pause until (#918).
+        let hint = fixture
+            .store
+            .events_for_thread(thread.id)
+            .unwrap()
+            .into_iter()
+            .find_map(|event| match event.payload {
+                EventPayload::ProviderNotice { problem: Some(problem), .. } => problem.hint,
+                _ => None,
+            })
+            .expect("a hint");
+        assert!(hint.starts_with("Your limit resets at "), "{hint}");
     }
 
     #[tokio::test]

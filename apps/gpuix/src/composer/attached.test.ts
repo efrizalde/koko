@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { inPromptOrder, attachmentInsertion, attachmentQuery, withoutAttachment, alreadyAttachedText, attachmentView, contentHash, fileKey, hasToken, newFiles, removalEdit, standingTokens, tokenRanges, withoutTrigger } from './attached.ts'
+import { editableAttachmentText, inPromptOrder, attachmentInsertion, attachmentQuery, withoutAttachment, alreadyAttachedText, attachmentView, contentHash, fileKey, hasToken, newFiles, removalEdit, standingTokens, tokenRanges, withoutTrigger } from './attached.ts'
 
 const apply = (text: string, edit: { start: number; end: number; replacement: string } | null) => edit ? text.slice(0, edit.start) + edit.replacement + text.slice(edit.end) : text
 
@@ -129,4 +129,16 @@ test('the attachment picker is an exact, case-insensitive query', () => {
 test('the picker orders first uses, then unmentioned uploads, independent of network arrival', () => {
   const items = ['file1', 'image1', 'pasted2', 'pasted1'].map(label => ({ label }))
   expect(inPromptOrder('@pasted1 @image1 @pasted2 @image1', items).map(i => i.label)).toEqual(['pasted1', 'image1', 'pasted2', 'file1'])
+})
+
+test('editing an attachment requires the full, lossless text', () => {
+  const bytes = new TextEncoder().encode('\uFEFFhello\r\n🌴')
+  expect(editableAttachmentText(bytes, bytes.length)).toBe('\uFEFFhello\r\n🌴')
+  expect(() => editableAttachmentText(bytes.slice(0, 5), bytes.length)).toThrow('full file')
+  expect(() => editableAttachmentText(bytes.slice(0, -1), 0)).toThrow('UTF-8')
+  expect(() => editableAttachmentText(new Uint8Array(9000).fill(65).fill(0, 8999), 9000)).toThrow('text')
+})
+
+test('an edited file keeps its original name even when restored from draft bytes', () => {
+  expect(attachmentView({ label: 'file1', name: 'report.md', media_type: 'text/markdown', path: 'data:text/markdown;base64,AAAA' }).title).toBe('report.md')
 })

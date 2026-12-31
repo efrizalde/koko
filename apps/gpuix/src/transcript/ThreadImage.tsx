@@ -176,7 +176,7 @@ function LocalThreadImage({ threadId, source, label, at, maxWidth }: { maxWidth?
 export function ImageCard({ label, reason, loading = false, onRetry, onReveal, testId = 'thread-image' }: { label: string; reason?: string; loading?: boolean; onRetry?: () => void; onReveal?: () => void; testId?: string }) {
   const t = useTheme()
   return <Rise kind="row" play={!loading}>
-    <div testId={loading ? `${testId}-loading` : `${testId}-failed`} style={{ display: 'flex', flexDirection: 'column', gap: 8, width: 280, maxWidth: '100%', marginTop: 12, marginBottom: 12, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.buttonSecondary }}>
+    <div testId={loading ? `${testId}-loading` : `${testId}-failed`} style={{ display: 'flex', flexDirection: 'column', gap: 10, width: 320, maxWidth: '100%', marginTop: 12, marginBottom: 12, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.codeSurface }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
         <Icon source={T.eye} size={14} color={muted(t)} />
         <Label color={t.text} size={13} weight={500} truncate style={{ flexShrink: 1 }}>{label}</Label>

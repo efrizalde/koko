@@ -37,8 +37,8 @@ export function SavingPill({ before, after }: { before: number | null | undefine
   if (saving === null) return null
   const dark = t.variant === 'dark'
   return (
-    <div testId="compaction-saving" style={{ display: 'flex', alignItems: 'center', height: 16, paddingLeft: 6, paddingRight: 6, borderRadius: 8, flexShrink: 0, backgroundColor: brandAccent(t, dark ? 0.14 : 0.11) }}>
-      <Label color={brandAccent(t, dark ? 0.95 : 1)} size={10.5} lineHeight={14} weight={600}>{`−${saving}%`}</Label>
+    <div testId="compaction-saving" style={{ display: 'flex', alignItems: 'center', height: 18, paddingLeft: 6, paddingRight: 6, borderRadius: 5, flexShrink: 0, backgroundColor: brandAccent(t, dark ? 0.14 : 0.11) }}>
+      <Label color={brandAccent(t, dark ? 0.95 : 1)} size={11} lineHeight={14} weight={600}>{`−${saving}%`}</Label>
     </div>
   )
 }
@@ -83,7 +83,7 @@ export function CompactionMeter({ before, after, window, testId = 'compaction-me
   )
   return (
     <div testId={testId} style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-      <div testId={`${testId}-bar`} style={{ position: 'relative', height: 10, borderRadius: 5, borderWidth: 1, borderColor: muted(t, dark ? 0.4 : 0.45), overflow: 'hidden' }}>
+      <div testId={`${testId}-bar`} style={{ position: 'relative', height: 8, borderRadius: 4, backgroundColor: t.codeSurface, borderWidth: 1, borderColor: t.borderLight, overflow: 'hidden' }}>
         <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: pct(before), backgroundColor: freed }} />
         {after != null && <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: pct(Math.max(current, max * 0.012)), backgroundColor: accent }} />}
       </div>

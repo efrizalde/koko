@@ -27,11 +27,14 @@ function AccountCard({ testId, title, reason, onDismiss, children }: { testId: s
   return <div testId={testId} style={{ display: 'flex', flexDirection: 'column', padding: 8, paddingLeft: 14, paddingRight: 14, borderBottomWidth: 1, borderColor: t.borderLight, minWidth: 0 }}>
     <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
       <Icon source={N.alert} size={14} color={t.warning} />
-      <Para color={t.text} size={12} weight={500} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>{title}</Para>
+      <Para color={t.text} size={13} weight={600} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>{title}</Para>
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexShrink: 0 }}>{children}</div>
       {onDismiss && <Button size="sm" variant="ghost" testId={`${testId}-dismiss`} onClick={onDismiss}>Dismiss</Button>}
     </div>
-    {reason && <div testId={`${testId}-reason`} onClick={() => setExpanded(!expanded)} style={{ paddingLeft: 24, paddingTop: 2, cursor: 'pointer', minWidth: 0 }}>
+    {reason && <div testId={`${testId}-reason`} role="button" tabIndex={0} aria-expanded={expanded} aria-label={expanded ? 'Hide account details' : 'Show account details'}
+      onClick={() => setExpanded(!expanded)}
+      onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault(); setExpanded(!expanded) } }}
+      style={{ marginLeft: 24, marginTop: 2, cursor: 'pointer', minWidth: 0, borderRadius: 6, focusVisible: { outlineWidth: 2, outlineColor: t.link, outlineOffset: 1 } }}>
       <Para color={t.textSecondary} size={12} style={{ lineClamp: expanded ? 8 : 2 }}>{reason}</Para>
     </div>}
   </div>

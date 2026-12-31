@@ -33,7 +33,7 @@ import { reportError } from '../transcript/store.ts'
 import { T } from '../transcript/glyphs.ts'
 import { RG } from './glyphs.ts'
 import { Label, ProviderMark } from '../ui.tsx'
-import { CardShell, Hints, HintText, Kbd, StatusRow, useCardTokens, useExpandShortcut, Well } from './Card.tsx'
+import { CardShell, HideRequestControl, Hints, HintText, Kbd, StatusRow, useCardTokens, useExpandShortcut, Well } from './Card.tsx'
 import { agentLabel, permissionLabels, approvalHint, choices, editOrder, reviewOrder, facts, type InlineEdits, proposalDraft, retainedEdits, reviewedHash, reviewKey, scheduleKey, threadPolicies, validZone } from './scheduleProposal.ts'
 import { focusCard } from './ui.ts'
 import { beginScheduleDecision, endScheduleDecision, offerScheduleAsk, offerScheduleFailure, useScheduleBusy, useScheduleSpoken } from './scheduleProposalSpoken.ts'
@@ -213,16 +213,14 @@ export function ScheduleReview({ schedule: s, onHide, collapsed, error, busy, bu
             ? <TextField testId="schedule-name" label="Name" placeholder="Schedule name" value={draft.name} onChange={name => patch({ name })} />
             : <Tip label={s.name} rootStyle={{ minWidth: 0 }}>
                 <div style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}>
-                  <Label color={t.text} size={15} lineHeight={20} weight={500} truncate>{s.name}</Label>
+                  <Label color={t.text} size={14} lineHeight={20} weight={600} truncate>{s.name}</Label>
                 </div>
               </Tip>}
         </div>
         {editing && <Tip label="More options in Schedules" size={28}>
           <IconButton icon={A.scheduleMoreOptions} label="More options" onClick={() => { openSchedule(listKey(s.holder, s.id)); goPage('schedules') }} />
         </Tip>}
-        <Tip label="Hide while I read" size={28}>
-          <IconButton icon={N.chevronDown} testId="request-hide" label="Hide while I read" onClick={onHide} />
-        </Tip>
+        <HideRequestControl onHide={onHide} />
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: editing ? SPACE.lg : SPACE.sm, minWidth: 0, maxHeight: bodyHeight, overflowY: 'scroll' }}>
