@@ -817,42 +817,8 @@ impl Orchestrator {
         let until = named
             .unwrap_or(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_DEFAULT_SECONDS))
             .min(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_MAX_SECONDS));
-        for limit in full {
-            match crate::quota_forecast::model_scope(thread.provider.kind, &limit.name) {
-                Some(family) if thread.provider.kind != ProviderKind::Cursor => {
-                    self.pause_delegate_launches(&thread.provider, Some(&family), until);
-                }
-                Some(_) => self.pause_delegate_launches(&thread.provider, thread.model.as_deref(), until),
-                None => self.pause_delegate_launches(&thread.provider, Some(LAUNCH_PAUSE_ALL_MODELS), until),
-            }
-        }
+        self.pause_delegate_launches(&thread.provider, thread.model.as_deref(), until);
         named
-    }
-
-    /// Record full usage windows with a known reset, from a usage update.
-    /// Plan windows are account-wide unless the window names the model
-    /// family it covers, so each full window pauses what it actually
-    /// covers: an all-models week holds every model on the account, an
-    /// `Opus this week` window holds Opus launches only, and neither is
-    /// keyed on whichever model the reporting thread happened to run.
-    /// Cursor's meters are billing pools, not models, so they keep pausing
-    /// the reporting model as before.
-    pub(super) fn note_usage_limit(&self, thread: &Thread, limits: &[UsageLimit]) {
-        let now = Utc::now();
-        for limit in limits.iter().filter(|limit| limit.used_percent >= 100.0) {
-            let Some(until) = limit.resets_at.and_then(|reset| DateTime::from_timestamp(reset, 0)).filter(|at| *at > now) else {
-                continue;
-            };
-            // A minute past the reset, so the provider has counted it.
-            let until = (until + chrono::TimeDelta::seconds(60)).min(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_MAX_SECONDS));
-            match crate::quota_forecast::model_scope(thread.provider.kind, &limit.name) {
-                Some(family) if thread.provider.kind != ProviderKind::Cursor => {
-                    self.pause_delegate_launches(&thread.provider, Some(&family), until);
-                }
-                Some(_) => self.pause_delegate_launches(&thread.provider, thread.model.as_deref(), until),
-                None => self.pause_delegate_launches(&thread.provider, Some(LAUNCH_PAUSE_ALL_MODELS), until),
-            }
-        }
     }
 
     /// Record a full usage window from a usage update. A window whose reset
