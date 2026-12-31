@@ -12,7 +12,7 @@ import { findRowIndex, pageInTarget, type FindRowInfo } from './jump.ts'
 import { answerMatch, findRanges, matchesBefore, nthMatch, resolveSearchHit, searchHitPageDirection, searchJumpTarget, stepIndex, targetOf } from './model.ts'
 import { bloodMatch } from '../transcript/blood.ts'
 import { closeFind, findCount, findDay, findKey, findRange, getFind } from './store.ts'
-import { onFindKey } from './keys.ts'
+import { onFindKey, registerOutputFind } from './keys.ts'
 
 const hit = (seq: number, part: ThreadFindHit['part'], offset: number): ThreadFindHit => ({ seq, part, item_id: `item-${seq}`, offset, length: 5, snippet: '' })
 
@@ -193,6 +193,18 @@ describe('⌘F', () => {
   })
 
   test('opens find on the focused thread', () => {
+    expect(press('f', { cmd: true })).toBe(true)
+    expect(getFind(getFocusedPaneId())?.threadId).toBe('thread-1')
+  })
+
+  test('the output viewer takes Find only while open', () => {
+    let opened = false
+    const close = registerOutputFind(() => { opened = true })
+    try {
+      expect(press('f', { cmd: true })).toBe(true)
+      expect(opened).toBe(true)
+      expect(getFind(getFocusedPaneId())).toBeNull()
+    } finally { close() }
     expect(press('f', { cmd: true })).toBe(true)
     expect(getFind(getFocusedPaneId())?.threadId).toBe('thread-1')
   })
