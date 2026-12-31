@@ -7,7 +7,10 @@ import { Badge } from './Badge.tsx'
 import { PickerChip } from './PickerChip.tsx'
 import { ThemeProvider } from '../ui.tsx'
 
-test('picker chips expose closed and unselected state by mode', () => {
+test('picker chips expose closed and unselected state by mode', async () => {
+  // The app registers this at startup when the native build reports extended aria (`native/local-build.ts`).
+  const { UNIVERSAL_PROPS } = await import('@gpuix/native/host')
+  ;(UNIVERSAL_PROPS as Set<string>).add('aria-pressed')
   const h = harness()
   h.render(
     <ThemeProvider><div testId="root">
