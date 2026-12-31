@@ -2398,6 +2398,9 @@ async fn launches_stagger_after_a_pause_lifts_with_no_claims_since() {
     let third = claim().expect("the third launch waits for its slot");
     assert!(second > chrono::Utc::now(), "the second slot is in the future: {second}");
     assert_eq!((third - second).num_seconds(), 2, "slots keep the ramp gap");
+}
+
+#[tokio::test]
 async fn a_limit_pause_keys_on_the_account_the_delegate_will_run_on() {
     let t = Delegating::new().await;
     add_named_account(&t, ProviderKind::ClaudeCode, "work", "Work");
