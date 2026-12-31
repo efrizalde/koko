@@ -110,7 +110,7 @@
         "url": "https://github.com/efrizalde/koko/pull/2478"
       },
       {
-        "label": "[desktop] Revamp Projects settings with per-project accordions and global defaults",
+        "label": "Revamp Projects settings with per-project accordions and global defaults",
         "url": "https://github.com/efrizalde/koko/pull/2479"
       },
       {
@@ -3850,7 +3850,7 @@
         "url": "https://github.com/efrizalde/koko/pull/1487"
       },
       {
-        "label": "Show \u201cShow more\u201d immediately after sending long messages",
+        "label": "Show “Show more” immediately after sending long messages",
         "url": "https://github.com/efrizalde/koko/pull/1492"
       },
       {
@@ -4962,7 +4962,7 @@
         "url": "https://github.com/efrizalde/koko/pull/1028"
       },
       {
-        "label": "Diagram zoom: 50\u2013300% of fit, percentage resets, separate full-screen zoom",
+        "label": "Diagram zoom: 50–300% of fit, percentage resets, separate full-screen zoom",
         "url": "https://github.com/efrizalde/koko/pull/1029"
       },
       {
@@ -4974,7 +4974,7 @@
         "url": "https://github.com/efrizalde/koko/pull/1031"
       },
       {
-        "label": "Reach a project\u2019s folders from files, search, terminals and new chats",
+        "label": "Reach a project’s folders from files, search, terminals and new chats",
         "url": "https://github.com/efrizalde/koko/pull/1032"
       },
       {
@@ -7143,7 +7143,7 @@
     "version": "0.1.3",
     "channel": "Stable",
     "date": null,
-    "summary": "The published files and release notes describe this build. Use the 0.1.2 \u2192 0.1.3 comparison to inspect the source changes.",
+    "summary": "The published files and release notes describe this build. Use the 0.1.2 → 0.1.3 comparison to inspect the source changes.",
     "links": []
   },
   {
