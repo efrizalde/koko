@@ -10567,7 +10567,7 @@ impl Orchestrator {
                     questions: Vec::new(),
                 }
                 .with_questions();
-                live.pending.lock().await.insert(approval.id, request_id);
+                live.pending.lock().await.insert(approval.id, request_id.clone());
                 let event = if approval.is_user_input() {
                     EventPayload::UserInputRequested { approval: approval.clone() }
                 } else {
