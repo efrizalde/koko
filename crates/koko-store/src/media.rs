@@ -217,7 +217,10 @@ impl<'a> Externalizer<'a> {
                 let hint = mime_hint(map);
                 for (key, child) in map.iter_mut() {
                     match child {
-                        Value::String(text) if text.len() > MEDIA_INLINE_MAX_BASE64 => {
+                        // The marker would sit one level below this object.
+                        // Past MAX_DEPTH neither the reference scan nor the
+                        // restore walk would reach it, so leave it inline.
+                        Value::String(text) if depth < MAX_DEPTH && text.len() > MEDIA_INLINE_MAX_BASE64 => {
                             let made = match self.data_url(text)? {
                                 Some(media) => Some(media),
                                 None if BYTES_KEYS.contains(&key.as_str()) => self.base64(text, hint.as_deref())?,
@@ -481,5 +484,40 @@ mod tests {
         let before = serde_json::to_string(&received).unwrap();
         externalize_payload(&mut received, &media).unwrap();
         assert_eq!(serde_json::to_string(&received).unwrap(), before);
+    }
+
+    #[test]
+    fn media_at_the_depth_limit_stays_reachable_or_inline() {
+        let dir = tempfile::tempdir().unwrap();
+        let media = MediaDir::new(dir.path());
+        let image = BASE64.encode(png(30_000));
+        let leaf = json!({ "media_type": "image/png", "data": image });
+        let nested = |depth: usize| {
+            let mut value = leaf.clone();
+            for _ in 0..depth {
+                value = json!([value]);
+            }
+            value
+        };
+        // The object sits at MAX_DEPTH - 1, so its marker lands exactly at
+        // the limit the reference scan and restore walk still reach.
+        let original = nested(MAX_DEPTH - 1);
+        let mut value = original.clone();
+        let mut externalizer = Externalizer::new(&media);
+        externalizer.value(&mut value).unwrap();
+        assert_eq!(externalizer.made.len(), 1);
+        let mut refs = Vec::new();
+        value_refs(&value, &mut refs, 0);
+        assert_eq!(refs.len(), 1);
+        inline_value(&mut value, &media).unwrap();
+        assert_eq!(value, original);
+        // One level deeper the marker would fall past that limit, so the
+        // bytes stay inline instead of becoming an unreachable reference.
+        let original = nested(MAX_DEPTH);
+        let mut value = original.clone();
+        let mut externalizer = Externalizer::new(&media);
+        externalizer.value(&mut value).unwrap();
+        assert!(externalizer.made.is_empty());
+        assert_eq!(value, original);
     }
 }
