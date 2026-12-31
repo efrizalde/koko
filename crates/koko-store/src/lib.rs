@@ -6171,6 +6171,21 @@ mod orchestration_tests {
             text: text.into(),
             thinking: None,
         };
+        let (late_approval, replacement_approval) = (Uuid::now_v7(), Uuid::now_v7());
+        let approval = |id, turn_id| EventPayload::ApprovalRequested {
+            approval: ApprovalRequest {
+                id,
+                thread_id,
+                turn_id,
+                tool_call_id: None,
+                tool_name: "Bash".into(),
+                input: serde_json::json!({}),
+                summary: "Run".into(),
+                suggestions: vec![],
+                created_at: Utc::now(),
+                questions: Vec::new(),
+            },
+        };
         let last_seq = {
             let store = Store::open(&path).unwrap();
             let now = Utc::now();
@@ -6205,9 +6220,11 @@ mod orchestration_tests {
                     },
                 ),
                 (Some(t2), delta(m2, " resurrect")),
+                (Some(t2), approval(late_approval, t2)),
                 (None, delta(m2, " unscoped")),
                 (Some(t3), started("two, edited")),
                 (Some(t3), delta(m2, "replacement")),
+                (Some(t3), approval(replacement_approval, t3)),
                 (Some(t2), completed(m2, "")),
                 (Some(t3), completed(m2, "replacement")),
             ] {
@@ -6217,9 +6234,16 @@ mod orchestration_tests {
         };
         // Reopen (a daemon restart) and fold the whole log again.
         let store = Store::open(&path).unwrap();
-        let texts: Vec<(TurnId, String)> = store
-            .project_transcript_through(thread_id, last_seq)
-            .unwrap()
+        let entries = store.project_transcript_through(thread_id, last_seq).unwrap();
+        let approvals: Vec<(TurnId, Uuid)> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                TranscriptEntry::Approval { turn_id, approval, .. } => Some((*turn_id, approval.id)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(approvals, [(t3, replacement_approval)], "a late approval request for the removed turn does not return");
+        let texts: Vec<(TurnId, String)> = entries
             .into_iter()
             .filter_map(|entry| match entry {
                 TranscriptEntry::Assistant { turn_id, text, .. } => Some((turn_id, text)),

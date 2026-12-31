@@ -188,10 +188,11 @@ pub struct TranscriptFold {
     streams: ToolStreams,
 }
 
-/// Turns a rewind removed, as the fold has seen them so far. Assistant text
-/// and completions recorded after the rewind for one of these turns are
-/// obsolete output that was still in flight when the rewind committed: the
-/// fold skips them, so a rolled-back reply cannot reappear on replay and a
+/// Turns a rewind removed, as the fold has seen them so far. Assistant text,
+/// approval requests, and completions recorded after the rewind for one of
+/// these turns are obsolete output that was still in flight when the rewind
+/// committed: the fold skips them, so a rolled-back reply cannot reappear
+/// on replay and a
 /// late completion cannot empty a replacement that reused its message id.
 /// Output recorded before the rewind stays: it is the rewound history.
 #[derive(Default, Clone)]
@@ -576,9 +577,10 @@ fn apply_transcript_event(
             lookup.rewind.order.push(turn_id);
         }
         // Obsolete assistant output for a rewound turn, recorded after the
-        // rewind: skip only the text and completions. Everything else (the
-        // rewind row, notices, task settlement) still folds, and a fresh
-        // reply on a new turn is untouched even if it reuses a message id.
+        // rewind: skip only the text, approval requests, and completions.
+        // Everything else (the rewind row, notices, task settlement) still
+        // folds, and a fresh reply on a new turn is untouched even if it
+        // reuses a message id.
         if matches!(
             ev.payload,
             EventPayload::AssistantTextDelta { .. }
@@ -586,6 +588,9 @@ fn apply_transcript_event(
                 | EventPayload::AssistantThinkingCompleted { .. }
                 | EventPayload::AssistantMessageCompleted { .. }
                 | EventPayload::AssistantMessageBlocksRecovered { .. }
+                | EventPayload::ApprovalRequested { .. }
+                | EventPayload::UserInputRequested { .. }
+                | EventPayload::ApprovalAutoAllowed { .. }
         ) && lookup.rewind.is_removed(turn_id, last_turn_id_value)
         {
             continue;

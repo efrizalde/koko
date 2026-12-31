@@ -10424,6 +10424,15 @@ impl Orchestrator {
                 let _ = self.apply_runtime_task_update(thread_id, live, update, RuntimeTaskUpdateKind::Complete).await?;
             }
             DriverEvent::PermissionRequest { request_id, tool_call_id, tool_name, input, summary, suggestions } => {
+                // A request still in flight when its turn was rewound must
+                // not return as a card the person can approve (#556). Deny
+                // it, like a request outside a turn; the session is closing.
+                if self.turn_was_removed(thread_id, turn_id.or(last_turn_id)) {
+                    drop(turn_guard);
+                    let deny = ApprovalDecision::Deny { reason: Some("This turn was rewound.".into()) };
+                    let _ = live.session.respond_permission(&request_id, &deny).await;
+                    return Ok(());
+                }
                 // Full access never asks for a permission. Harnesses can still
                 // request one under their bypass mode (Claude Code's built-in
                 // safety checks, for one), so allow it here and record that.
@@ -10474,8 +10483,13 @@ impl Orchestrator {
                         )),
                     };
                     drop(turn_guard);
-                    self.inner.store.approval_insert(&approval)?;
-                    self.emit(thread_id, Some(turn_id), EventPayload::ApprovalRequested { approval: approval.clone() })?;
+                    {
+                        let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if !self.turn_was_removed(thread_id, Some(turn_id)) {
+                            self.inner.store.approval_insert(&approval)?;
+                            self.emit(thread_id, Some(turn_id), EventPayload::ApprovalRequested { approval: approval.clone() })?;
+                        }
+                    }
                     if let Err(error) = live.session.respond_permission(&request_id, &decision).await {
                         tracing::warn!(%thread_id, %error, "could not refuse a Plan mode permission request");
                     }
@@ -10513,7 +10527,10 @@ impl Orchestrator {
                             created_at: Utc::now(),
                             questions: Vec::new(),
                         };
-                        self.emit(thread_id, Some(turn_id), EventPayload::ApprovalAutoAllowed { approval })?;
+                        let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if !self.turn_was_removed(thread_id, Some(turn_id)) {
+                            self.emit(thread_id, Some(turn_id), EventPayload::ApprovalAutoAllowed { approval })?;
+                        }
                     }
                     return Ok(());
                 }
@@ -10550,14 +10567,32 @@ impl Orchestrator {
                     questions: Vec::new(),
                 }
                 .with_questions();
-                self.inner.store.approval_insert(&approval)?;
                 live.pending.lock().await.insert(approval.id, request_id);
                 let event = if approval.is_user_input() {
-                    EventPayload::UserInputRequested { approval }
+                    EventPayload::UserInputRequested { approval: approval.clone() }
                 } else {
-                    EventPayload::ApprovalRequested { approval }
+                    EventPayload::ApprovalRequested { approval: approval.clone() }
                 };
-                self.emit(thread_id, Some(turn_id), event)?;
+                // Serialized with recording a removal, like assistant text:
+                // a rewind that committed after the check above still wins,
+                // so no card, stored row, or status flip lands for it.
+                let recorded = {
+                    let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if self.turn_was_removed(thread_id, Some(turn_id)) {
+                        false
+                    } else {
+                        self.inner.store.approval_insert(&approval)?;
+                        self.emit(thread_id, Some(turn_id), event)?;
+                        true
+                    }
+                };
+                if !recorded {
+                    live.pending.lock().await.remove(&approval.id);
+                    drop(turn_guard);
+                    let deny = ApprovalDecision::Deny { reason: Some("This turn was rewound.".into()) };
+                    let _ = live.session.respond_permission(&request_id, &deny).await;
+                    return Ok(());
+                }
                 let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
                 if t.status != ThreadStatus::AwaitingApproval {
                     t.status = ThreadStatus::AwaitingApproval;
