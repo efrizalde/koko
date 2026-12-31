@@ -6245,7 +6245,8 @@ mod orchestration_tests {
             })
             .collect();
         assert_eq!(texts, [(t1, "kept".into()), (t2, "rolled back".into()), (t3, "replacement".into())]);
-        let questions: Vec<String> = store.pending_questions_through(thread_id, last_seq).unwrap().into_iter().map(|request| request.id).collect();
+        let questions: Vec<String> =
+            store.pending_questions_through(thread_id, last_seq).unwrap().into_iter().map(|request| request.id).collect();
         assert_eq!(questions, ["replacement-question"], "a late async question for the removed turn does not return");
         assert_eq!(store.removed_turn_ids_for_thread(thread_id).unwrap(), [t2]);
     }
