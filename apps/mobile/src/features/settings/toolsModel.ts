@@ -68,7 +68,17 @@ export function mcpStatusLine(view: McpGatewayServerView, gatewayOn: boolean, ma
   }
 }
 
-/** Checking starts the server, so only an on server under an on gateway can be checked. */
+/**
+ * Checking starts the server, so only an on server under an on gateway can
+ * be checked, and only once nothing it needs is missing. A missing secret
+ * or environment variable is added on the machine first, as the status
+ * line says; checking before that can only fail the same way.
+ */
 export function mcpCanCheck(view: McpGatewayServerView, gatewayOn: boolean): boolean {
-  return gatewayOn && view.server.enabled !== false && !view.status.missing_secrets?.length;
+  return (
+    gatewayOn &&
+    view.server.enabled !== false &&
+    !view.status.missing_secrets?.length &&
+    !view.status.missing_variables?.length
+  );
 }

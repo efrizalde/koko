@@ -47,4 +47,7 @@ test("only an on server under an on gateway can be checked", () => {
   assert.equal(mcpCanCheck(view("a"), false), false);
   assert.equal(mcpCanCheck(view("a", { state: "off" }, { enabled: false }), true), false);
   assert.equal(mcpCanCheck(view("a", { state: "unknown", missing_secrets: ["K"] }), true), false);
+  // A missing environment variable blocks the check the same way: it is set
+  // on the machine first, so checking now could only fail the same way.
+  assert.equal(mcpCanCheck(view("a", { state: "unknown", missing_variables: ["HOME_DIR"] }), true), false);
 });
