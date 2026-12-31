@@ -13,15 +13,15 @@ test('checkbox and switch expose mixed, disabled and invalid state', async () =>
   ;(UNIVERSAL_PROPS as Set<string>).add('aria-checked').add('aria-disabled').add('aria-invalid').add('aria-valuetext')
   const h = harness()
   h.render(
-    <ThemeProvider>
+    <ThemeProvider><div testId="root">
       <Checkbox testId="mixed" aria-label="Some" indeterminate disabled invalid />
       <Checkbox testId="plain" aria-label="Plain" checked />
       <Switch testId="off-switch" aria-label="Off switch" disabled />
-    </ThemeProvider>,
+    </div></ThemeProvider>,
   )
   const mixed = h.props(h.find('mixed')!)
   const dump = (id: number, depth = 0): string => `${' '.repeat(depth)}${id} ${JSON.stringify(h.props(id))}\n` + h.children(id).map((c) => dump(c, depth + 1)).join('')
-  console.log('toggle tree\n' + dump(h.find('off-switch')!))
+  console.log('toggle tree\n' + dump(h.find('root')!))
   expect(mixed['aria-checked']).toBeUndefined()
   expect(mixed['aria-valuetext']).toBe('mixed')
   expect(mixed['aria-disabled']).toBe(true)
