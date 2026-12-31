@@ -76,6 +76,8 @@ test("assistant output recorded after a rewind for a removed turn never reappear
     { seq: 11, turn_id: "t3", at, kind: "assistant_message_completed", message_id: "m2", origin: root, text: "replacement", thinking: null },
     { seq: 12, turn_id: "t2", at, kind: "async_questions_requested", request: { id: "late-question", questions: [] } },
     { seq: 13, turn_id: "t3", at, kind: "async_questions_requested", request: { id: "replacement-question", questions: [] } },
+    { seq: 12, turn_id: "t2", at, kind: "approval_requested", approval: { id: "late-approval" } },
+    { seq: 13, turn_id: "t3", at, kind: "approval_requested", approval: { id: "replacement-approval" } },
     { seq: 14, turn_id: "t2", at, kind: "browser_open_requested", request: { id: "late-page", url: "https://example.com/late", host: "example.com" } },
     { seq: 15, turn_id: "t3", at, kind: "browser_open_requested", request: { id: "replacement-page", url: "https://example.com/replacement", host: "example.com" } },
     { seq: 16, turn_id: "t2", at, kind: "html_published", visual: { id: "late-visual", title: "Late", height: 300 } },
@@ -89,6 +91,9 @@ test("assistant output recorded after a rewind for a removed turn never reappear
   const texts = state.blocks.filter((block) => block.kind === "assistant").map((block) => [block.turnId, block.text]);
   assert.deepEqual(texts, [["t1", "kept"], ["t2", "rolled back"], ["t3", "replacement"]]);
   assert.deepEqual(state.pendingQuestions.map((request) => request.id), ["replacement-question"], "a late async question for the removed turn does not return");
+  assert.deepEqual(state.pendingApprovals.map((a) => a.id), ["replacement-approval"], "a late approval request for the removed turn does not return");
+  const approvals = state.blocks.filter((block) => block.kind === "approval").map((block) => [block.turnId, block.approval.id]);
+  assert.deepEqual(approvals, [["t3", "replacement-approval"]]);
   const pages = state.blocks.filter((block) => block.kind === "browser_open").map((block) => [block.turnId, block.id]);
   assert.deepEqual(pages, [["t3", "replacement-page"]], "a late page request for the removed turn does not return");
   const visuals = state.blocks.filter((block) => block.kind === "visual").map((block) => [block.turnId, block.id]);
