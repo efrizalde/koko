@@ -88,10 +88,14 @@ impl Store {
                 });
             }
             if let Some(subject) = subject {
+                // An evicted outcome is still a settled ticket: its
+                // tombstone keeps the subject, so a second answerer is
+                // refused and the first answerer hears outcome-unknown
+                // instead of answering again.
                 let settled: Option<(String, Option<String>)> = c
                     .query_row(
                         "SELECT principal, outcome FROM command_ledger
-                         WHERE subject = ?1 AND state = 'done' ORDER BY finished_at LIMIT 1",
+                         WHERE subject = ?1 AND state IN ('done', 'evicted') ORDER BY finished_at LIMIT 1",
                         params![subject],
                         |r| Ok((r.get(0)?, r.get(1)?)),
                     )
@@ -100,9 +104,10 @@ impl Store {
                     if answerer != principal {
                         return Ok(CommandClaim::AlreadyResolved);
                     }
-                    if let Some(outcome) = outcome {
-                        return Ok(CommandClaim::Replay(outcome));
-                    }
+                    return Ok(match outcome {
+                        Some(outcome) => CommandClaim::Replay(outcome),
+                        None => CommandClaim::OutcomeUnknown,
+                    });
                 }
             }
             c.execute(
@@ -265,6 +270,25 @@ mod tests {
         );
         assert_eq!(claim(&store, "alice", "cmd-2", "fp"), CommandClaim::OutcomeUnknown, "interrupted mid-flight");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_evicted_answer_still_blocks_a_second_answerer() {
+        let store = Store::open_in_memory().unwrap();
+        let subject = Some("approvals.respond:ticket-2");
+        store.command_claim("alice", "cmd-1", "approvals.respond", "fp-a", subject, false).unwrap();
+        // An outcome too large to keep tombstones the row at once.
+        store.command_finish("alice", "cmd-1", None).unwrap();
+        assert_eq!(
+            store.command_claim("bob", "cmd-2", "approvals.respond", "fp-b", subject, false).unwrap(),
+            CommandClaim::AlreadyResolved,
+            "the evicted tombstone still names the settled ticket"
+        );
+        assert_eq!(
+            store.command_claim("alice", "cmd-3", "approvals.respond", "fp-a", subject, false).unwrap(),
+            CommandClaim::OutcomeUnknown,
+            "the first answerer must not answer again once the outcome is gone"
+        );
     }
 
     #[test]
