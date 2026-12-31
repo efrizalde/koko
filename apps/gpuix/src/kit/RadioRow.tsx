@@ -19,9 +19,10 @@ export function RadioRow({ checked, title, description, onSelect, disabled = fal
 }) {
   const t = useTheme()
   const c = useControls()
+  const spoken = description?.trim() ? `${title}. ${description.trim()}` : title
   return (
     <div
-      testId={testId} role="radio" aria-checked={checked} aria-label={title} aria-disabled={disabled || undefined} tabIndex={disabled ? -1 : 0}
+      testId={testId} role="radio" aria-checked={checked} aria-label={spoken} aria-disabled={disabled || undefined} tabIndex={disabled ? -1 : 0}
       onClick={disabled ? undefined : onSelect}
       onKeyDown={(e) => { if (!disabled && (e.key === 'enter' || e.key === 'space')) onSelect() }}
       style={{
