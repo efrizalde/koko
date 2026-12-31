@@ -4,11 +4,18 @@
 // before the pull request loads. The pull request is read with `github.pr.detail`
 // from the best checkout of its repository (#241): the thread's own project first, then its machine, then reachable machines,
 // then cached ones, each on its own machine until one answers. A read is kept per pull request for the app session; a failed
-// read retries once when a machine reconnects. Until a checkout answers, the card names the repository.
+// read retries once when a machine reconnects, unless every checkout answered a permanent miss (deleted or denied, #479):
+// that answer is remembered for the shared miss window, so reconnects and remounts do not re-probe it. Until a checkout
+// answers, the card names the repository.
 import * as Clipboard from "expo-clipboard";
 import { memo, useEffect, useMemo, useState } from "react";
 import { Linking, StyleSheet, View } from "react-native";
 import { OfflineError } from "../../../../packages/koko-client/src/machines";
+import {
+  permanentMissKind,
+  sharedNegativeCache,
+  type PermanentMissKind,
+} from "../../../../packages/koko-client/src/negativeCache";
 import { problemOf } from "../../../../packages/koko-client/src/problem";
 import {
   checksBrief,
@@ -20,7 +27,7 @@ import {
 import { connectivitySignature, prCandidates, readFromCandidates, repoSlug, type PrCheckout } from "../state/prCandidatesModel";
 import { PR_REVIEW_WORDS, prCardLabel } from "../state/prLinkCardModel";
 import type { PrChecksSummary, PullRequest, PullRequestLink } from "../state/protocol";
-import { getState, rpc, useApp, useMachineView } from "../state/runtime";
+import { activeEnvironment, getState, rpc, useApp, useMachineView } from "../state/runtime";
 import { useLists } from "../state/useLists";
 import { ContextMenu } from "../ui/ActionMenu";
 import { Icon, T, Tap } from "../ui/primitives";
@@ -31,6 +38,10 @@ import { prStateColor } from "./PullRequests";
 const read = new Map<string, PullRequest>();
 const failedAt = new Map<string, string>();
 const offlineLike = (error: unknown) => error instanceof OfflineError || problemOf(error)?.kind === "offline";
+// A GitHub rate limit reaches clients as a permission problem, but it is
+// transient: it keeps the reconnect retry and is never remembered (#479).
+const permanentMiss = (error: unknown): PermanentMissKind | null =>
+  problemOf(error)?.subject === "gh_rate_limit" ? null : permanentMissKind(error);
 
 function usePull(link: PullRequestLink, threadId: string): PullRequest | null {
   const app = useApp();
@@ -60,24 +71,62 @@ function usePull(link: PullRequestLink, threadId: string): PullRequest | null {
   const signature = connectivitySignature(view.version, app.status, candidates);
   useEffect(() => {
     if (read.has(key) || !candidates.length || failedAt.get(key) === signature) return;
+    // A pull request every checkout answered as deleted or denied is
+    // remembered for the shared miss window (#479), scoped to this account
+    // and the machines that answered: reconnects and remounts serve the
+    // miss instead of re-probing, hits never renew the window, and the
+    // first read after it expires asks again. A new machine in the
+    // candidate set is a new key, so it still gets its own probe.
+    const account = activeEnvironment()?.id ?? "local";
+    const missKey = `pr:${key}:${candidates.map((candidate) => candidate.machineId ?? "local").sort().join(",")}`;
+    if (sharedNegativeCache.lookup(account, missKey)) return;
+    const probe = sharedNegativeCache.begin(account);
     let live = true;
+    const misses: (PermanentMissKind | null)[] = [];
     const attemptOne = async (candidate: PrCheckout) => {
-      let repo = candidate.repo;
-      if (candidate.group && !repo) {
-        const members = await rpc("projects.members.status", { project_id: candidate.projectId }, candidate.machineId);
-        repo = members.members.find((member) => member.status === "ok" && repoSlug(member.remote_url) === slug)?.path;
-        if (!repo) throw new Error("This repository is not in that group project.");
+      let classified = false;
+      try {
+        let repo = candidate.repo;
+        if (candidate.group && !repo) {
+          const members = await rpc("projects.members.status", { project_id: candidate.projectId }, candidate.machineId);
+          repo = members.members.find((member) => member.status === "ok" && repoSlug(member.remote_url) === slug)?.path;
+          if (!repo) throw new Error("This repository is not in that group project.");
+        }
+        try {
+          const detail = await rpc("github.pr.detail", { project_id: candidate.projectId, number: link.number, ...(repo ? { repo } : {}) }, candidate.machineId);
+          return detail.pull_request;
+        } catch (error) {
+          misses.push(permanentMiss(error));
+          classified = true;
+          throw error;
+        }
+      } catch (error) {
+        // Only the detail read classifies a miss; a checkout that could not
+        // be resolved or reached is transient and keeps its retry.
+        if (!classified) misses.push(null);
+        throw error;
       }
-      const detail = await rpc("github.pr.detail", { project_id: candidate.projectId, number: link.number, ...(repo ? { repo } : {}) }, candidate.machineId);
-      return detail.pull_request;
     };
     void readFromCandidates(candidates, attemptOne, offlineLike).then(
       ({ value }) => {
         read.set(key, value);
         failedAt.delete(key);
+        // The pull request answered again: forget its miss at once, unless
+        // the account changed while the read was in flight.
+        if ((activeEnvironment()?.id ?? "local") === account) sharedNegativeCache.forget(account, missKey);
         if (live) setPr(value);
       },
-      () => failedAt.set(key, signature),
+      () => {
+        const kind = misses.length && misses.every((miss) => miss !== null) ? misses[0] : null;
+        if (kind) {
+          // No failed-at entry: the window alone gates the next probe, so
+          // expiry lets a restored pull request load without a reconnect.
+          sharedNegativeCache.record(probe, missKey, kind);
+          failedAt.delete(key);
+        } else {
+          failedAt.set(key, signature);
+        }
+      },
     );
     return () => {
       live = false;
