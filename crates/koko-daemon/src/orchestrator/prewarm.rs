@@ -136,6 +136,8 @@ impl Orchestrator {
                 return Err(reason);
             }
         };
+        // Warm first, bounded, so the fingerprint sees the index the spawn will read.
+        self.warm_project_memory(&predicted).await;
         let fingerprint = self.prewarm_fingerprint(&predicted).map_err(|error| error.to_string())?;
         // The same prediction again (the composer refreshing a long
         // composition, or re-rendering): keep the session, restart its
