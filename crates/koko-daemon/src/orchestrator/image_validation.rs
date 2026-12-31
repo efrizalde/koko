@@ -235,7 +235,14 @@ fn decode_fully(bytes: &[u8], format: ImageFormat) -> Result<(), ImageProblem> {
         _ => {
             let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|_| ImageProblem::NotImage)?;
             reader.limits(limits);
-            let decoder = reader.into_decoder().map_err(|_| ImageProblem::Corrupt)?;
+            // The limits ride into decoder creation, so an image past the
+            // dimension or decode budget fails here, not only while its
+            // pixels decode. That is too large, not corrupt, the same
+            // naming the GIF and WebP paths above already give it.
+            let decoder = reader.into_decoder().map_err(|error| match error {
+                image::ImageError::Limits(_) => ImageProblem::TooLarge,
+                _ => ImageProblem::Corrupt,
+            })?;
             let (width, height) = decoder.dimensions();
             if width == 0 || height == 0 {
                 return Err(ImageProblem::Corrupt);
@@ -573,6 +580,20 @@ mod tests {
         let mut torn = meta.clone();
         torn.truncate(torn.len() - 4);
         assert_eq!(validate(&bmff(b"avif", &[(b"meta", &torn), (b"mdat", &[1; 32])])), Err(ImageProblem::Corrupt));
+    }
+
+    #[test]
+    fn an_image_past_the_dimension_budget_is_too_large_not_corrupt() {
+        // One pixel past the dimension budget, in formats that decode
+        // through the shared path. The limit fires while the decoder is
+        // created, and the error must name the size, not corruption, so
+        // the person is not told to re-attach the same file.
+        for format in [ImageFormat::Jpeg, ImageFormat::Bmp] {
+            let source = DynamicImage::ImageRgba8(RgbaImage::from_pixel(MAX_DIMENSION + 1, 2, Rgba([200, 40, 90, 255])));
+            let mut bytes = Cursor::new(Vec::new());
+            source.write_to(&mut bytes, format).unwrap();
+            assert_eq!(validate(&bytes.into_inner()), Err(ImageProblem::TooLarge), "{format:?}");
+        }
     }
 
     #[test]
