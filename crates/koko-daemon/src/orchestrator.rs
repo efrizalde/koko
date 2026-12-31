@@ -1358,6 +1358,26 @@ impl std::error::Error for MissingAttachment {}
 const SPAWN_ATTEMPTS: usize = 3;
 const RELEASE_WAIT: Duration = Duration::from_secs(30);
 
+/// How long a spawn waits for a best-effort prelude (the project map
+/// refresh, the note stale check) before starting without it. Both only
+/// warm a cache the session reads if it is ready, and both run git: a
+/// hung repository or a map build queued behind another project's must
+/// not hold every later start on the thread. The prelude keeps running
+/// detached past the wait, so its cache still lands for the next start;
+/// it is never cancelled mid-write.
+const SPAWN_PRELUDE_WAIT: Duration = Duration::from_secs(10);
+
+/// Run a best-effort spawn prelude, waiting at most `limit` for it. Past
+/// the wait the spawn goes on without it and the prelude finishes in the
+/// background; dropping the join handle detaches it, it does not abort.
+async fn bounded_prelude(limit: Duration, what: &'static str, prelude: impl std::future::Future<Output = ()> + Send + 'static) {
+    match tokio::time::timeout(limit, tokio::spawn(prelude)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(prelude = what, %error, "spawn prelude stopped, starting without it"),
+        Err(_) => tracing::warn!(prelude = what, wait_ms = limit.as_millis() as u64, "spawn prelude over its wait, starting without it"),
+    }
+}
+
 /// Backoff before the next start attempt: 200 ms, then 800 ms, capped.
 fn spawn_backoff(attempt: usize) -> Duration {
     Duration::from_millis(200u64.saturating_mul(4u64.saturating_pow(u32::try_from(attempt).unwrap_or(u32::MAX))).min(2_000))
@@ -7429,14 +7449,21 @@ impl Orchestrator {
     ///
     /// The "before" snapshot holds up the turn's start, so it runs under the baseline budget: past it the snapshot is
     /// dropped (stopping git and removing its temporary index), nothing is recorded for the turn, and the thread says
-    /// so. The budget starts once the lock is held, so waiting for the previous turn's "after" snapshot is not counted.
+    /// so. The budget covers the whole wait, queueing for the checkpoint lock included: a previous turn's "after"
+    /// snapshot that hangs in git holds that lock without a budget of its own, and it must not hold this turn's start
+    /// past the budget either. The snapshot holding the lock is left to finish; only this baseline is skipped.
     async fn checkpoint(&self, thread: &Thread, turn_id: TurnId, which: &str) {
-        let _checkpoint = self.checkpoint_lock(thread.id).lock_owned().await;
         if which != "before" {
+            let _checkpoint = self.checkpoint_lock(thread.id).lock_owned().await;
             return self.checkpoint_locked(thread, turn_id, which).await;
         }
         let budget = Duration::from_millis(self.inner.checkpoint_baseline_budget_ms.load(Ordering::Relaxed));
-        if tokio::time::timeout(budget, self.checkpoint_locked(thread, turn_id, which)).await.is_err() {
+        let lock = self.checkpoint_lock(thread.id);
+        let baseline = async {
+            let _checkpoint = lock.lock_owned().await;
+            self.checkpoint_locked(thread, turn_id, which).await;
+        };
+        if tokio::time::timeout(budget, baseline).await.is_err() {
             tracing::warn!(thread_id = %thread.id, %turn_id, budget_ms = budget.as_millis() as u64, "checkpoint baseline over budget, skipped");
             self.announce_baseline_over_budget(thread.id, turn_id, budget);
         }
@@ -8770,12 +8797,14 @@ impl Orchestrator {
         let session_instance_id = Uuid::now_v7();
         let restrictions = self.native_tool_restrictions(thread)?;
         if thread.coordinator_project_id.is_some() {
-            self.refresh_project_map(thread.project_id).await;
+            let (this, project_id) = (self.clone(), thread.project_id);
+            bounded_prelude(SPAWN_PRELUDE_WAIT, "project map refresh", async move { this.refresh_project_map(project_id).await }).await;
             self.record_first_session_heads(thread).await;
         }
         if !is_free_chat_project(thread.project_id) {
             // The notes index states which notes may be outdated; check them off the runtime first.
-            self.warm_stale_flags(thread.project_id).await;
+            let (this, project_id) = (self.clone(), thread.project_id);
+            bounded_prelude(SPAWN_PRELUDE_WAIT, "note stale check", async move { this.warm_stale_flags(project_id).await }).await;
             self.warm_project_memory(thread).await;
         }
         let instructions = self.session_instructions(thread)?;
@@ -14909,6 +14938,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_baseline_queued_behind_a_slow_snapshot_is_skipped_at_its_budget() {
+        let fixture = Fixture::new();
+        let git =
+            |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&fixture.root).args(args).status().unwrap().success());
+        git(&["init", "-q"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+        let thread = fixture.thread(ThreadStatus::Idle);
+        // The previous turn's "after" snapshot still holds the lock, as a
+        // git that never answers would: it has no budget of its own.
+        let slow = fixture.orchestrator.checkpoint_lock(thread.id).lock_owned().await;
+        fixture.orchestrator.inner.checkpoint_baseline_budget_ms.store(50, Ordering::Relaxed);
+        let turn = Uuid::now_v7();
+        tokio::time::timeout(Duration::from_secs(2), fixture.orchestrator.checkpoint(&thread, turn, "before"))
+            .await
+            .expect("the baseline wait ends at its budget, lock or no lock");
+        assert!(fixture.store.checkpoint_get(thread.id, turn).unwrap().is_none(), "no baseline is recorded for the turn");
+        let said = fixture
+            .store
+            .events_for_thread(thread.id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match event.payload {
+                EventPayload::ProviderNotice { level: NoticeLevel::Warning, text, .. } if text.starts_with("No checkpoint") => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("The next turn tries again."), "{said:?}");
+        // Once the slow snapshot lets go, the next turn gets its baseline.
+        drop(slow);
+        fixture
+            .orchestrator
+            .inner
+            .checkpoint_baseline_budget_ms
+            .store(super::CHECKPOINT_BASELINE_BUDGET.as_millis() as u64, Ordering::Relaxed);
+        let next = Uuid::now_v7();
+        fixture.orchestrator.checkpoint(&thread, next, "before").await;
+        assert!(fixture.store.checkpoint_get(thread.id, next).unwrap().is_some());
+    }
+
+    #[tokio::test]
     async fn a_turn_ends_before_its_after_checkpoint_and_the_next_snapshot_waits_for_it() {
         let fixture = Fixture::new();
         let git =
@@ -17712,6 +17782,36 @@ mod tests {
         let (done, waiting) = tokio::sync::watch::channel(());
         drop(done);
         Orchestrator::wait_for_release(vec![waiting], Duration::from_secs(1)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_hung_spawn_prelude_does_not_hold_the_start() {
+        // A prelude that finishes inside its wait is done before the spawn
+        // goes on, so the cache it warmed is the one the session reads.
+        let warmed = Arc::new(AtomicBool::new(false));
+        let flag = warmed.clone();
+        super::bounded_prelude(Duration::from_secs(1), "test prelude", async move { flag.store(true, Ordering::SeqCst) }).await;
+        assert!(warmed.load(Ordering::SeqCst), "a fast prelude lands before the start");
+        // A hung prelude stops holding the start once its wait runs out,
+        // and is detached rather than aborted: it still finishes later,
+        // so the next start reads the cache it warmed.
+        let release = Arc::new(tokio::sync::Notify::new());
+        let finished = Arc::new(AtomicBool::new(false));
+        let (gate, flag) = (release.clone(), finished.clone());
+        super::bounded_prelude(Duration::from_millis(20), "test prelude", async move {
+            gate.notified().await;
+            flag.store(true, Ordering::SeqCst);
+        })
+        .await;
+        assert!(!finished.load(Ordering::SeqCst), "the start went on without the hung prelude");
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !finished.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the detached prelude still finishes");
     }
 
     #[tokio::test]

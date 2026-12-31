@@ -41,7 +41,9 @@ async fn memories(fixture: &Fixture, count: usize) -> Vec<String> {
     titles
 }
 
-fn starts_with(fixture: &Fixture, thread: &Thread) -> String {
+async fn starts_with(fixture: &Fixture, thread: &Thread) -> String {
+    // As a spawn does: warm the index first, then read the instructions.
+    fixture.orchestrator.warm_project_memory(thread).await;
     fixture.orchestrator.session_instructions(thread).unwrap().map(|instructions| instructions.text).unwrap_or_default()
 }
 
@@ -52,7 +54,7 @@ async fn project_memory_is_off_until_the_user_turns_it_on() {
     memory_turn(&fixture, &thread, "never round before tax");
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert!(!fixture.root.join("memory").join("projects.sqlite").exists(), "nothing is learned or written");
-    assert_eq!(starts_with(&fixture, &thread), "");
+    assert_eq!(starts_with(&fixture, &thread).await, "");
     let (live, _) = fixture.active_app_tool_session(&thread).await;
     let error = fixture.tool(&thread, &live, "one", "koko_project_memory", json!({ "action": "search", "query": "tax" })).await.unwrap_err();
     assert!(error.to_string().contains("Project memory is off"), "{error}");
@@ -67,7 +69,7 @@ async fn what_one_agent_learns_every_agent_in_the_project_starts_with() {
     assert_eq!(memories(&fixture, 1).await, ["never round before tax"]);
 
     let codex = fixture.thread_with_provider(ThreadStatus::Idle, ProviderKind::Codex);
-    let text = starts_with(&fixture, &codex);
+    let text = starts_with(&fixture, &codex).await;
     assert!(text.contains("never round before tax") && text.contains("koko_project_memory"), "{text}");
     assert!(!Orchestrator::without_project_memory_tool(text).contains("koko_project_memory"), "a session without the tool is not told of it");
     let (live, _) = fixture.active_app_tool_session(&codex).await;
@@ -78,11 +80,11 @@ async fn what_one_agent_learns_every_agent_in_the_project_starts_with() {
     let pal = codex_pal(&fixture, "Mira");
     let pal_thread = fixture.orchestrator.pal_open(pal.id).await.unwrap().thread_id;
     let pal_thread = fixture.store.thread_get(pal_thread).unwrap().unwrap();
-    assert!(!starts_with(&fixture, &pal_thread).contains("never round"));
+    assert!(!starts_with(&fixture, &pal_thread).await.contains("never round"));
 
     // Turned off, sessions stop starting with it, and what was saved stays for the user.
     turn_project_memory(&fixture, false);
-    assert_eq!(starts_with(&fixture, &codex), "");
+    assert_eq!(starts_with(&fixture, &codex).await, "");
     assert_eq!(memories(&fixture, 1).await.len(), 1);
     fixture.orchestrator.shutdown().await;
 }

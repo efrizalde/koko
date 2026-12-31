@@ -10,9 +10,25 @@ impl Store {
 
     pub fn subagent_messages(&self, thread_id: ThreadId) -> Result<Vec<SubagentMessage>> {
         let conn = self.conn.lock().unwrap();
-        let mut query = conn.prepare("SELECT record FROM subagent_messages WHERE thread_id=?1 ORDER BY rowid DESC LIMIT 100")?;
-        let records = query.query_map([thread_id.to_string()], |r| r.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        records.into_iter().rev().map(|s| serde_json::from_str(&s).map_err(Into::into)).collect()
+        let mut query = conn.prepare("SELECT id,record FROM subagent_messages WHERE thread_id=?1 ORDER BY rowid DESC LIMIT 100")?;
+        let records = query
+            .query_map([thread_id.to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // One damaged record must not hide every other message on the thread.
+        // It stays stored untouched; the log line carries its row id.
+        let mut messages = Vec::with_capacity(records.len());
+        for (id, record) in records.into_iter().rev() {
+            match serde_json::from_str(&record) {
+                Ok(message) => messages.push(message),
+                Err(error) => tracing::warn!(
+                    target: "koko::store",
+                    id = %id,
+                    %error,
+                    "skipped a subagent message record that could not be read"
+                ),
+            }
+        }
+        Ok(messages)
     }
 
     pub fn subagent_message_insert(&self, record: &SubagentMessage) -> Result<()> {
@@ -63,9 +79,12 @@ impl Store {
 
     /// Lifecycle batches are independent of the newest-message UI window.
     /// Filter by the original child/process so another owner cannot be settled.
+    /// A pending record that no longer decodes is settled as failed by its row
+    /// id and logged, so it cannot block the batch or stay pending forever.
+    /// Database errors still surface; only the damaged record is isolated.
     pub fn subagent_messages_pending(&self, thread_id: Option<ThreadId>, owner: Option<Uuid>) -> Result<Vec<SubagentMessage>> {
         let conn = self.conn.lock().unwrap();
-        let mut sql = String::from("SELECT record FROM subagent_messages WHERE status='pending'");
+        let mut sql = String::from("SELECT id,record FROM subagent_messages WHERE status='pending'");
         let mut values = Vec::new();
         if let Some(thread_id) = thread_id {
             sql.push_str(" AND thread_id=?");
@@ -76,11 +95,28 @@ impl Store {
             values.push(owner.to_string());
         }
         sql.push_str(" ORDER BY rowid LIMIT 100");
-        let mut query = conn.prepare(&sql)?;
-        query
-            .query_map(rusqlite::params_from_iter(values), |r| r.get::<_, String>(0))?
-            .map(|r| serde_json::from_str(&r?).map_err(Into::into))
-            .collect()
+        let records = {
+            let mut query = conn.prepare(&sql)?;
+            query
+                .query_map(rusqlite::params_from_iter(values), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut messages = Vec::with_capacity(records.len());
+        for (id, record) in records {
+            match serde_json::from_str(&record) {
+                Ok(message) => messages.push(message),
+                Err(error) => {
+                    tracing::warn!(
+                        target: "koko::store",
+                        id = %id,
+                        %error,
+                        "settled a pending subagent message as failed because its record could not be read"
+                    );
+                    conn.execute("UPDATE subagent_messages SET status='failed' WHERE id=?1 AND status='pending'", [&id])?;
+                }
+            }
+        }
+        Ok(messages)
     }
 
     pub fn subagent_message_parent_queued(&self, id: MessageId) -> Result<SubagentMessage> {
@@ -212,5 +248,47 @@ mod tests {
         assert!(!forward.parent_queued);
         assert_eq!(store.subagent_message_parent_id(failed.id).unwrap().parent_message_id, forward.parent_message_id);
         assert!(store.subagent_message_parent_queued(failed.id).unwrap().parent_queued);
+    }
+
+    #[test]
+    fn one_damaged_record_does_not_block_the_pending_batch_or_the_thread_list() {
+        let store = Store::open_in_memory().unwrap();
+        let first = message();
+        store.subagent_message_insert(&first).unwrap();
+        let damaged_id = Uuid::now_v7();
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO subagent_messages(id,thread_id,session_instance_id,task_id,status,record) VALUES(?1,?2,?3,?4,'pending',?5)",
+                params![
+                    damaged_id.to_string(),
+                    first.thread_id.to_string(),
+                    first.session_instance_id.to_string(),
+                    first.task_id,
+                    "{not a record"
+                ],
+            )
+            .unwrap();
+        let mut second = first.clone();
+        second.id = Uuid::now_v7();
+        store.subagent_message_insert(&second).unwrap();
+
+        let pending = store.subagent_messages_pending(Some(first.thread_id), Some(first.session_instance_id)).unwrap();
+        assert_eq!(pending.iter().map(|m| m.id).collect::<Vec<_>>(), vec![first.id, second.id]);
+        // The damaged row is settled by row identity, so a later batch neither
+        // returns it nor spins on it.
+        let status: String = store
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT status FROM subagent_messages WHERE id=?1", [damaged_id.to_string()], |r| r.get(0))
+            .unwrap();
+        assert_eq!(status, "failed");
+        assert_eq!(store.subagent_messages_pending(Some(first.thread_id), None).unwrap().len(), 2);
+
+        let listed = store.subagent_messages(first.thread_id).unwrap();
+        assert_eq!(listed.iter().map(|m| m.id).collect::<Vec<_>>(), vec![first.id, second.id]);
     }
 }
