@@ -2292,3 +2292,54 @@ async fn a_waiting_delegate_can_be_cancelled_before_it_starts() {
         assert!(!agent.transcript().await.contains("never starts"), "a cancelled waiting delegate started");
     }
 }
+
+#[tokio::test]
+async fn a_full_all_models_window_holds_every_model_on_the_account() {
+    let t = Delegating::new().await;
+    // The reporting thread names no model, but the window covers the whole
+    // account, so a delegate on a named model waits too (#918).
+    t.fixture.orchestrator.note_usage_limit(
+        &t.parent,
+        &[UsageLimit {
+            name: "This week".into(),
+            used_percent: 100.0,
+            window_minutes: Some(10080),
+            resets_at: Some(chrono::Utc::now().timestamp() + 3600),
+            resets_text: None,
+        }],
+    );
+    let held = t.delegate(json!({"task": "held opus job", "model": "claude-opus-5-5"})).await;
+    assert!(held.get("waiting_until").is_some(), "the delegate waits for the reset: {held}");
+    for agent in t.spawned.lock().unwrap().clone() {
+        assert!(!agent.transcript().await.contains("held opus job"), "the held brief was sent early");
+    }
+    let cancelled = t.tool("koko_agent_cancel", json!({"task_id": held["task_id"]})).await.unwrap();
+    assert_eq!(cancelled["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn a_full_model_window_holds_only_that_model_family() {
+    let t = Delegating::new().await;
+    t.fixture.orchestrator.note_usage_limit(
+        &t.parent,
+        &[UsageLimit {
+            name: "Opus this week".into(),
+            used_percent: 100.0,
+            window_minutes: None,
+            resets_at: Some(chrono::Utc::now().timestamp() + 3600),
+            resets_text: None,
+        }],
+    );
+    // Another family on the same account keeps running.
+    let sonnet = t.delegate(json!({"task": "sonnet job", "model": "claude-sonnet-4-5"})).await;
+    assert!(sonnet.get("waiting_until").is_none(), "sonnet is not held by the opus window: {sonnet}");
+    t.agent("sonnet job").await;
+    // The covered family waits, named by its canonical id or its alias.
+    let held = t.delegate(json!({"task": "held opus job", "model": "opus"})).await;
+    assert!(held.get("waiting_until").is_some(), "the opus delegate waits for the reset: {held}");
+    for agent in t.spawned.lock().unwrap().clone() {
+        assert!(!agent.transcript().await.contains("held opus job"), "the held brief was sent early");
+    }
+    let cancelled = t.tool("koko_agent_cancel", json!({"task_id": held["task_id"]})).await.unwrap();
+    assert_eq!(cancelled["status"], "cancelled");
+}
