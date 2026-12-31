@@ -484,11 +484,7 @@ impl Orchestrator {
 
         // The thread row follows the task snapshot.
         let removed = self.turn_was_removed(root, Some(task.origin_turn_id));
-        let final_text = if removed {
-            None
-        } else {
-            router.children.get(&child_thread.id).and_then(|child| child.terminal_text.clone())
-        };
+        let final_text = if removed { None } else { router.children.get(&child_thread.id).and_then(|child| child.terminal_text.clone()) };
         let mut info = subagent_info(root, task, provider, final_text.as_deref());
         if removed {
             // The launching turn was rewound: no result or progress from it
@@ -742,12 +738,7 @@ impl Orchestrator {
                 | DriverEvent::MessageCompleted { .. }
                 | DriverEvent::ImageReceived { .. }
         );
-        if prose
-            && router
-                .children
-                .get(&child_id)
-                .is_some_and(|child| self.turn_was_removed(child.root, Some(child.parent_turn_id)))
-        {
+        if prose && router.children.get(&child_id).is_some_and(|child| self.turn_was_removed(child.root, Some(child.parent_turn_id))) {
             if let Some(child) = router.children.get_mut(&child_id) {
                 child.terminal_text = None;
                 child.terminal_message = None;
