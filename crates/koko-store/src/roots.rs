@@ -15,7 +15,7 @@ use koko_protocol::{MemberStatus, Project, ProjectId, ProjectRoot, ProjectRootId
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::groups::status_str;
-use crate::{Store, other};
+use crate::Store;
 
 /// Why a [`Store::project_roots_apply`] saved nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,6 +166,10 @@ fn row_to_root(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<ProjectRoot
 }
 
 /// Fill `roots` for `projects` with one query. Projects without additions stay empty.
+/// One folder record that no longer decodes (a damaged id, for example after a
+/// partial write or a hand-edited database) is skipped and logged by its stored
+/// id, so it cannot hide every project from the list. Database errors still
+/// surface; only the damaged record is isolated, and it stays stored untouched.
 pub(crate) fn attach_roots(c: &Connection, projects: &mut [Project]) -> Result<()> {
     if projects.is_empty() {
         return Ok(());
@@ -175,10 +179,17 @@ pub(crate) fn attach_roots(c: &Connection, projects: &mut [Project]) -> Result<(
         "SELECT project_id, id, alias, path, is_git, git_top_level, access, status FROM project_roots
          WHERE removed_at IS NULL ORDER BY project_id, position",
     )?;
-    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, row_to_root(r, 1)?)))?;
-    for row in rows {
-        let (project, root) = row.map_err(other)?;
-        by_project.entry(project).or_default().push(root);
+    let rows = st
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, row_to_root(r, 1))))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (project, id, row) in rows {
+        match row {
+            Ok(root) => by_project.entry(project).or_default().push(root),
+            Err(rusqlite::Error::FromSqlConversionFailure(_, _, error)) => {
+                tracing::warn!(target: "koko::store", id = %id, %error, "skipped a project folder record that could not be read");
+            }
+            Err(error) => return Err(error.into()),
+        }
     }
     for project in projects.iter_mut() {
         project.roots = by_project.remove(&project.id.to_string()).unwrap_or_default();
@@ -254,6 +265,23 @@ mod tests {
         assert_eq!(read.roots_revision, 1);
         assert_eq!(read.path, "/work/web", "the main folder never changes");
         assert_eq!(store.projects_list().unwrap().iter().find(|p| p.id == project.id).unwrap().roots.len(), 2);
+    }
+
+    #[test]
+    fn one_damaged_folder_record_does_not_block_the_rest() {
+        let (store, project) = store_with_project();
+        let good = root("api", "/srv/api");
+        let damaged = root("specs", "/design/specs");
+        store.project_roots_apply(project.id, 0, &[good.clone(), damaged.clone()]).unwrap().unwrap();
+        store
+            .with(|c| {
+                c.execute("UPDATE project_roots SET id = 'damaged' WHERE id = ?1", params![damaged.id.to_string()])?;
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(store.project_get(project.id).unwrap().unwrap().roots, vec![good]);
+        assert_eq!(store.projects_list().unwrap().len(), 1, "the project itself still lists");
     }
 
     #[test]
