@@ -3,7 +3,8 @@ import { isPdfFile } from '../../../../packages/koko-client/src/mediaTypes.ts'
 import { PdfPreview } from './PdfPreview.tsx'
 import { MarkdownPreview } from './MarkdownPreview.tsx'
 import { HtmlPreview, RtfPreview, SvgFilePreview, TablePreview } from './FilePreview.tsx'
-import { binaryFileNote, opensOutsideOnOpen, previewKind } from './previewFiles.ts'
+import { binaryFileNote, breakablePath, fileSizeLabel, isZipContainer, middleTruncateName, opensOutsideOnOpen, previewKind } from './previewFiles.ts'
+import { useBoxWidth } from '../usage/useBoxWidth.ts'
 import { VirtualCode, type SyntaxDocument } from '../native/syntax.tsx'
 import { acquireSyntax, cachedRead, forgetRead, peekSyntax, rememberRead } from './fileCache.ts'
 import { adoptRead, bufferKey, discardBuffer, EDITABLE_BYTES, getBuffer, noteFileReloading, noteGone, openBuffer, overwriteBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
@@ -22,7 +23,7 @@ import { isWindowVisible } from '../native/visibility.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { useGpuix, useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { FileContentMatch, FileEntry, FilesReadResult, ThreadRoot } from '../../../../packages/koko-client/src/types.ts'
+import type { ArchiveListing, FileContentMatch, FileEntry, FilesReadResult, ThreadRoot } from '../../../../packages/koko-client/src/types.ts'
 import { FILES_SEARCH_CONTENT_FEATURE, PROJECT_ROOTS_FILES_FEATURE } from '../../../../packages/koko-client/src/types.ts'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { G } from '../composer/glyphs.ts'
@@ -34,7 +35,7 @@ import { directoryMissKey, permanentMissKind, sharedNegativeCache } from '../../
 import { toastProblem } from '../problems/toast.ts'
 import { toast } from '../shell/toasts.tsx'
 import { N } from '../nav/glyphs.ts'
-import { ContextMenu, Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator, MenuSub } from '../nav/overlay.tsx'
+import { ContextMenu, Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator, MenuSub, Tip } from '../nav/overlay.tsx'
 import { sendTargets } from '../../../../packages/koko-client/src/machineUtilities.ts'
 import { useMachines } from '../machines/index.ts'
 import { sendPath } from '../machines/utilities.ts'
@@ -497,7 +498,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     void readFile(root, path).then((result) => {
       if (!current) return
       const cached = cachedRead(owner, path)
-      const same = cached && cached.content === result.content && cached.truncated === result.truncated && cached.binary === result.binary && cached.encoding === result.encoding
+      const same = cached && cached.content === result.content && cached.truncated === result.truncated && cached.binary === result.binary && cached.encoding === result.encoding && JSON.stringify(cached.archive ?? null) === JSON.stringify(result.archive ?? null)
       if (!same) rememberRead(owner, path, result)
       setFile(same ? cached : result)
       if (result.binary || result.truncated || result.read_only || result.size > EDITABLE_BYTES) return
@@ -531,7 +532,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
         if (!current || result.unchanged) return
         const editableNow = !result.binary && !result.truncated && !result.read_only && result.size <= EDITABLE_BYTES
         const beforeFile = fileRef.current
-        const sameShown = beforeFile && beforeFile.content === result.content && beforeFile.binary === result.binary && beforeFile.truncated === result.truncated && beforeFile.size === result.size && beforeFile.read_only === result.read_only && beforeFile.encoding === result.encoding
+        const sameShown = beforeFile && beforeFile.content === result.content && beforeFile.binary === result.binary && beforeFile.truncated === result.truncated && beforeFile.size === result.size && beforeFile.read_only === result.read_only && beforeFile.encoding === result.encoding && JSON.stringify(beforeFile.archive ?? null) === JSON.stringify(result.archive ?? null)
         if (editableNow) {
           const before = getBuffer(key)
           openBuffer(root, path, result)
@@ -591,6 +592,13 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   }, [isPdf, file?.binary, threadId, path, absolutePath])
   // A truncated read is incomplete text: previewing it would present a partial table or drawing as whole.
   const binaryNote = file?.binary ? binaryFileNote(path, file.size) : null
+  // The unreadable note keeps the deliberate open-outside step (#48). A listed
+  // archive opens from the file menu instead, so the action shows once.
+  const openOutsideAction = threadId && !opensOutsideOnOpen(path) ? <Button size="sm" variant="secondary" testId="file-open-outside" busy={openingOutside === path} onClick={() => {
+    if (openingOutside === path) return
+    setOpeningOutside(path)
+    void actOnThreadFile(threadId, absolutePath ?? path, 'open').finally(() => setOpeningOutside((current) => current === path ? null : current))
+  }}>Open outside Koko</Button> : undefined
   const canPreview = !!kind && !!file && !file.binary && !file.truncated
   const showPreview = preview && canPreview
   const showPreviewRef = useRef(showPreview)
@@ -625,7 +633,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
         ) : (
           <>
             <MenuItem id="save" label="Save" shortcut="⌘S" disabled={!buffer?.dirty || buffer.saving} onSelect={save} testId="file-action-save" />
-            <MenuCheckboxItem id="wrap" label="Wrap lines" checked={wrap} onCheckedChange={setWrapLines} testId="file-action-wrap" />
+            <MenuCheckboxItem id="wrap" label="Wrap lines" checked={wrap} disabled={!!file?.binary} onCheckedChange={setWrapLines} testId="file-action-wrap" />
             {file && !file.binary && <MenuSub id="encoding" label="Reopen as" width={180}>
               {['UTF-8', 'GBK', 'Shift_JIS', 'CP949', 'Windows-1252'].map((encoding) => <MenuItem key={encoding} id={`encoding-${encoding}`} label={encoding} disabled={!!buffer?.dirty || buffer?.saving} onSelect={() => reopenAs(encoding)} testId={`file-encoding-${encoding}`} />)}
             </MenuSub>}
@@ -664,11 +672,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     </div>}
     {/* The conflict bar is the failure notice while it shows; the error line never duplicates it. */}
     <ErrorLine error={error ?? (buffer?.conflict || (buffer?.gone && buffer.dirty) ? null : buffer?.error ?? null)} action={error ? 'open the file' : `save ${path.split('/').pop()}`} retry={error ? reloadFile : save} />
-    {isPdf ? <PdfPreview threadId={threadId} path={path} externalPath={absolutePath ?? path} root={projectId ? 'project' : 'thread'} name={path.split('/').pop() ?? path} reloadKey={pdfReload} /> : file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary ? <DockEmpty icon={N.file} title={binaryNote!.title} body={binaryNote!.body} action={threadId && !opensOutsideOnOpen(path) ? <Button size="sm" variant="secondary" testId="file-open-outside" busy={openingOutside === path} onClick={() => {
-          if (openingOutside === path) return
-          setOpeningOutside(path)
-          void actOnThreadFile(threadId, absolutePath ?? path, 'open').finally(() => setOpeningOutside((current) => current === path ? null : current))
-        }}>Open outside Koko</Button> : undefined} /> : <>
+    {isPdf ? <PdfPreview threadId={threadId} path={path} externalPath={absolutePath ?? path} root={projectId ? 'project' : 'thread'} name={path.split('/').pop() ?? path} reloadKey={pdfReload} /> : file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary && file.archive && isZipContainer(path) ? <ArchiveListingView listing={file.archive} size={file.size} /> : file.binary ? <DockEmpty icon={N.file} title={binaryNote!.title} body={binaryNote!.body} action={openOutsideAction} /> : <>
       {!editable && <ReadOnlyNote size={file.size} outside={file.read_only} />}
       {showPreview ? kind === 'table' ? <TablePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
         : kind === 'svg' ? <SvgFilePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
@@ -692,6 +696,39 @@ function SendToMenu({ thread, path, separated = false }: { thread?: { id: string
       {targets.map((target) => <MenuItem key={target.machineId} id={`send-${target.machineId}`} testId={`file-send-${target.machineId}`} label={target.name} detail={target.online ? undefined : 'Offline · sends when it returns'} onSelect={() => { if (client) void sendPath(client, ownProjectId(thread), path, target) }} />)}
     </MenuSub>
   </>
+}
+
+
+/** ZIP contents as a plain list (#48): names and sizes only, nothing unpacked or opened. */
+function ArchiveListingView({ listing, size }: { listing: ArchiveListing; size: number }) {
+  const t = useTheme()
+  const [box, paneWidth] = useBoxWidth()
+  const shown = listing.entries.length
+  const total = listing.total_entries
+  const summary = listing.truncated
+    ? `Showing first ${shown.toLocaleString()} of ${total.toLocaleString()} entries · ${fileSizeLabel(size)} · nothing has been unpacked`
+    : `${total.toLocaleString()} ${total === 1 ? 'entry' : 'entries'} · ${fileSizeLabel(size)} · nothing has been unpacked`
+  // Characters that fit beside the size at 12px, so a long name can cut from the
+  // middle and keep its file name. Until the pane measures, a mid width stands in.
+  const nameBudget = Math.max(24, Math.floor(((paneWidth || 480) - 24 - 72) / 6.4))
+  return <div ref={box} testId="dock-archive-listing" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
+    {/* The summary wraps in a narrow pane instead of truncating the safety phrase mid word. */}
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 32, paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
+      <Label color={t.textSecondary} size={12} lineHeight={16} style={{ flexGrow: 1, minWidth: 0 }}>{summary}</Label>
+    </div>
+    <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, overflowY: 'scroll', overflowX: 'hidden', paddingTop: 4, paddingBottom: 8 }}>
+      {listing.entries.map((entry, index) => {
+        const shownName = entry.name || 'Unnamed entry'
+        const meta = entry.directory ? entry.encrypted ? 'locked' : '' : `${fileSizeLabel(entry.size)}${entry.encrypted ? ' · locked' : ''}`
+        return <div key={`${index}-${entry.name}`} style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', minHeight: 24, paddingLeft: 12, paddingRight: 12, minWidth: 0 }}>
+          <Tip label={breakablePath(shownName)} align="start" rootStyle={{ flexGrow: 1, minWidth: 0, flexShrink: 1 }}><div style={{ display: 'flex', flexGrow: 1, minWidth: 0 }}><Label color={entry.directory ? t.textSecondary : t.text} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{middleTruncateName(shownName, nameBudget)}</Label></div></Tip>
+          {meta && <Label color={t.textSecondary} size={12} style={{ flexShrink: 0, paddingLeft: 12 }}>{meta}</Label>}
+        </div>
+      })}
+      {/* An empty archive takes the archive glyph; the document glyph stays for a file Koko could not list. */}
+      {shown === 0 && <DockEmpty icon={N.archive} title="This archive is empty" />}
+    </div>
+  </div>
 }
 
 /** Why a file opened read-only. */
