@@ -2021,18 +2021,24 @@ impl Orchestrator {
     }
 
     async fn delegation_finish_turn(&self, thread_id: ThreadId, turn_id: TurnId, outcome: TurnOutcome) -> Result<()> {
-        // A response can settle while a native subagent it launched is still
-        // running; its report reopens the turn as its own segment. The
-        // delegation (and any question this turn consumed) reports only when
-        // that segment settles, never with the holding text.
-        let agents_still_running = self
-            .inner
-            .store
-            .runtime_tasks_for_thread(thread_id)
-            .map(|tasks| {
-                tasks.iter().any(|task| task.origin_turn_id == turn_id && task.kind == RuntimeTaskKind::Agent && task.status.is_active())
-            })
-            .unwrap_or(false);
+        // A clean ending can still be restarted: a native subagent it launched
+        // reports back as its own segment, a queued follow-up starts the next
+        // turn, and an agent this child delegated to delivers its result into
+        // a new turn. The delegation reports only when that later turn
+        // settles, never with the holding text. A failed or interrupted turn
+        // ends the delegation at once, whatever is still running.
+        let clean = matches!(outcome, TurnOutcome::Completed { stop_reason: StopReason::Completed | StopReason::MaxTurns, .. });
+        let agents_still_running = clean
+            && self
+                .inner
+                .store
+                .runtime_tasks_for_thread(thread_id)
+                .map(|tasks| {
+                    tasks
+                        .iter()
+                        .any(|task| task.origin_turn_id == turn_id && task.kind == RuntimeTaskKind::Agent && task.status.is_active())
+                })
+                .unwrap_or(false);
         if agents_still_running {
             return Ok(());
         }
@@ -2045,11 +2051,25 @@ impl Orchestrator {
         // before this bookkeeping ran) reports when that turn ends instead.
         let next_turn_running = matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval);
         if !next_turn_running && thread.delegation.as_ref().is_some_and(|info| info.status == DelegationStatus::Running) {
+            if clean && self.delegation_restart_pending(thread_id) {
+                return Ok(());
+            }
             self.delegation_complete_child(&thread, turn_id, outcome).await?;
         }
         // A finished parent turn is when merged child branches get cleaned up.
         self.delegation_cleanup_children(thread_id).await;
         Ok(())
+    }
+
+    /// Work already lined up that will start this thread again: a queued
+    /// follow-up that has not started yet (a paused one will not start, so it
+    /// never holds), or an agent this thread delegated to whose result has
+    /// not reached it. A store error reads as nothing pending, so a broken
+    /// read settles the delegation instead of holding it forever.
+    fn delegation_restart_pending(&self, thread_id: ThreadId) -> bool {
+        let queued =
+            self.inner.store.queue_list(Some(thread_id)).map(|queued| queued.iter().any(|message| !message.paused)).unwrap_or(false);
+        queued || self.inner.store.delegation_active_count(thread_id).unwrap_or(0) > 0
     }
 
     async fn delegation_complete_child(&self, child: &Thread, turn_id: TurnId, outcome: TurnOutcome) -> Result<()> {
