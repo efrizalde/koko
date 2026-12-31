@@ -74,16 +74,20 @@ test("assistant output recorded after a rewind for a removed turn never reappear
     { seq: 9, turn_id: "t3", at, kind: "assistant_text_delta", message_id: "m2", origin: root, delta: "replacement" },
     { seq: 10, turn_id: "t2", at, kind: "assistant_message_completed", message_id: "m2", origin: root, text: "", thinking: null },
     { seq: 11, turn_id: "t3", at, kind: "assistant_message_completed", message_id: "m2", origin: root, text: "replacement", thinking: null },
-    { seq: 12, turn_id: "t2", at, kind: "html_published", visual: { id: "late-visual", title: "Late", height: 300 } },
-    { seq: 13, turn_id: "t3", at, kind: "html_published", visual: { id: "replacement-visual", title: "Replacement", height: 300 } },
-    { seq: 14, turn_id: "t2", at, kind: "image_received", id: "late-image", origin: root, source: "data:image/png;base64,AA==", media: null },
-    { seq: 15, turn_id: "t3", at, kind: "image_received", id: "replacement-image", origin: root, source: "data:image/png;base64,AA==", media: null },
+    { seq: 12, turn_id: "t2", at, kind: "browser_open_requested", request: { id: "late-page", url: "https://example.com/late", host: "example.com" } },
+    { seq: 13, turn_id: "t3", at, kind: "browser_open_requested", request: { id: "replacement-page", url: "https://example.com/replacement", host: "example.com" } },
+    { seq: 14, turn_id: "t2", at, kind: "html_published", visual: { id: "late-visual", title: "Late", height: 300 } },
+    { seq: 15, turn_id: "t3", at, kind: "html_published", visual: { id: "replacement-visual", title: "Replacement", height: 300 } },
+    { seq: 16, turn_id: "t2", at, kind: "image_received", id: "late-image", origin: root, source: "data:image/png;base64,AA==", media: null },
+    { seq: 17, turn_id: "t3", at, kind: "image_received", id: "replacement-image", origin: root, source: "data:image/png;base64,AA==", media: null },
   ];
   let state = emptyThreadState();
   for (const event of events) state = applyEvent(state, event);
-  assert.equal(state.lastSeq, 15, "the cursor advances past skipped events");
+  assert.equal(state.lastSeq, 17, "the cursor advances past skipped events");
   const texts = state.blocks.filter((block) => block.kind === "assistant").map((block) => [block.turnId, block.text]);
   assert.deepEqual(texts, [["t1", "kept"], ["t2", "rolled back"], ["t3", "replacement"]]);
+  const pages = state.blocks.filter((block) => block.kind === "browser_open").map((block) => [block.turnId, block.id]);
+  assert.deepEqual(pages, [["t3", "replacement-page"]], "a late page request for the removed turn does not return");
   const visuals = state.blocks.filter((block) => block.kind === "visual").map((block) => [block.turnId, block.id]);
   assert.deepEqual(visuals, [["t3", "replacement-visual"]], "a late visual for the removed turn does not return");
   const images = state.blocks.filter((block) => block.kind === "image").map((block) => [block.turnId, block.id]);

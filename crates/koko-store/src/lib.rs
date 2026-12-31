@@ -6173,6 +6173,18 @@ mod orchestration_tests {
             text: text.into(),
             thinking: None,
         };
+        let (late_page, replacement_page) = (Uuid::now_v7(), Uuid::now_v7());
+        let page = |id, url: &str| EventPayload::BrowserOpenRequested {
+            request: BrowserOpenRequest {
+                id,
+                url: url.into(),
+                host: "example.com".into(),
+                machine_id: None,
+                machine_name: None,
+                opener: None,
+                callback: None,
+            },
+        };
         let (late_visual, replacement_visual) = (Uuid::now_v7(), Uuid::now_v7());
         let visual = |id, title: &str| EventPayload::HtmlPublished {
             visual: HtmlVisual { id, title: title.into(), height: 300, heights: Vec::new(), ask: None },
@@ -6211,10 +6223,12 @@ mod orchestration_tests {
                     },
                 ),
                 (Some(t2), delta(m2, " resurrect")),
-                (Some(t2), visual(late_visual, "late")),
+                (Some(t2), page(late_page, "https://example.com/late")),
                 (None, delta(m2, " unscoped")),
                 (Some(t3), started("two, edited")),
                 (Some(t3), delta(m2, "replacement")),
+                (Some(t3), page(replacement_page, "https://example.com/replacement")),
+                (Some(t2), visual(late_visual, "late")),
                 (Some(t3), visual(replacement_visual, "replacement")),
                 (
                     Some(t2),
@@ -6244,6 +6258,14 @@ mod orchestration_tests {
         // Reopen (a daemon restart) and fold the whole log again.
         let store = Store::open(&path).unwrap();
         let entries = store.project_transcript_through(thread_id, last_seq).unwrap();
+        let pages: Vec<(TurnId, Uuid)> = entries
+            .iter()
+            .filter_map(|entry| match entry {
+                TranscriptEntry::BrowserOpen { turn_id, request, .. } => Some((*turn_id, request.id)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pages, [(t3, replacement_page)], "a late page request for the removed turn does not return");
         let visuals: Vec<(TurnId, Uuid)> = entries
             .iter()
             .filter_map(|entry| match entry {

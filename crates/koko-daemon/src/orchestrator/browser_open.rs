@@ -136,6 +136,13 @@ impl Orchestrator {
         let request =
             BrowserOpenRequest { id, url, host, machine_id, machine_name, opener: opener.filter(|name| !name.is_empty()), callback };
         let turn_id = live.turn.lock().await.as_ref().filter(|turn| !turn.completed && turn.internal.is_none()).map(|turn| turn.id);
+        // Same serialized check as assistant text: a page request still in
+        // flight when its turn was rewound must not return after it (#556).
+        let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if self.turn_was_removed(thread_id, turn_id) {
+            lock().entry(thread_id).or_default().retain(|(pending, _)| *pending != id);
+            return BrowserOpenReply::Refused("This agent session has ended. Open the page yourself.".into());
+        }
         if self.emit(thread_id, turn_id, EventPayload::BrowserOpenRequested { request }).is_err() {
             lock().entry(thread_id).or_default().retain(|(pending, _)| *pending != id);
             return BrowserOpenReply::Refused("Koko could not show the page. Open it yourself.".into());

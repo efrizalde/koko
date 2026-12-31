@@ -2504,6 +2504,26 @@ async fn a_full_model_window_holds_only_that_model_family() {
     let spawned = t.spawned.lock().unwrap().clone();
     for agent in spawned {
         assert!(!agent.transcript().await.contains("held opus job"), "the held brief was sent early");
+async fn a_full_usage_window_without_a_reset_time_still_holds_launches() {
+    let t = Delegating::new().await;
+    // The window is full, but its reset is only named in words, so no reset
+    // time is known. Launches still pause instead of piling into the full
+    // window (#918).
+    t.fixture.orchestrator.note_usage_limit(
+        &t.parent,
+        &[UsageLimit {
+            name: "weekly".into(),
+            used_percent: 100.0,
+            window_minutes: Some(10080),
+            resets_at: None,
+            resets_text: Some("Dec 25, 4pm".into()),
+        }],
+    );
+    let held = t.delegate(json!({"task": "held by a full window"})).await;
+    assert!(held.get("waiting_until").is_some(), "the delegate waits out the full window: {held}");
+    let spawned = t.spawned.lock().unwrap().clone();
+    for agent in spawned {
+        assert!(!agent.transcript().await.contains("held by a full window"), "the held brief was sent early");
     }
 }
 
