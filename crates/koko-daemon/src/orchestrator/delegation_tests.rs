@@ -2320,6 +2320,11 @@ fn limit_signals_name_their_retry_time() {
         super::delegation::limit_retry_at("rate limit will reset at 2027-01-15T12:30:00Z", now).map(|at| at.to_rfc3339()),
         Some("2027-01-15T12:30:00+00:00".to_string())
     );
+    assert_eq!(at("You've hit your usage limit. Upgrade to Pro or try again in 4 days."), Some(4 * 86_400));
+    assert_eq!(
+        super::delegation::limit_retry_at("Claude AI usage limit reached|1800003600", now).map(|at| at.timestamp() - now.timestamp()),
+        Some(3600)
+    );
     assert_eq!(at("usage limit reached, no time named"), None);
     assert!(super::delegation::is_limit_signal("API overloaded, retrying", None));
     assert!(!super::delegation::is_limit_signal("the parser failed", None));
@@ -2380,4 +2385,23 @@ async fn a_waiting_delegate_can_be_cancelled_before_it_starts() {
     for agent in spawned {
         assert!(!agent.transcript().await.contains("never starts"), "a cancelled waiting delegate started");
     }
+}
+
+#[test]
+fn a_limit_problem_hint_names_the_reset_time_once() {
+    let until = chrono::DateTime::from_timestamp(1_800_003_600, 0).unwrap();
+    let mut problem = koko_protocol::rpc::Problem::new(koko_protocol::rpc::ProblemKind::Permission, "429")
+        .with_subject("rate_limit")
+        .with_copy("Usage limit reached", "Wait for the limit to reset.");
+    super::delegation::name_limit_reset(&mut problem, until);
+    let hint = problem.hint.clone().unwrap();
+    assert!(hint.starts_with("Your limit resets at "), "{hint}");
+    // A hint already naming a reset, and a problem about something else,
+    // both stay untouched.
+    super::delegation::name_limit_reset(&mut problem, until + chrono::TimeDelta::hours(2));
+    assert_eq!(problem.hint.as_deref(), Some(hint.as_str()));
+    let mut other = koko_protocol::rpc::Problem::new(koko_protocol::rpc::ProblemKind::Offline, "down")
+        .with_copy("Offline", "Check the connection.");
+    super::delegation::name_limit_reset(&mut other, until);
+    assert_eq!(other.hint.as_deref(), Some("Check the connection."));
 }
