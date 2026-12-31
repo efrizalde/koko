@@ -2026,9 +2026,6 @@ async fn a_child_out_of_limit_waits_for_its_own_reset_and_says_so() {
 
 
 /// A delegated Codex child held by a quota recovery wait, with its wait armed.
-}
-
-#[tokio::test]
 async fn held_quota_child(task: &str) -> (Delegating, Thread, serde_json::Value) {
     let t = Delegating::new().await;
     add_named_account(&t, ProviderKind::Codex, "spare", "Spare");
