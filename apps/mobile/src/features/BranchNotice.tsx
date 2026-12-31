@@ -5,7 +5,9 @@
 // checkout's branch is read from the thread's machine through
 // `git.branches`, cached briefly per project and refreshed when the app
 // becomes active again and on a slow tick while settled, never on a
-// keystroke and never during a running turn.
+// keystroke and never during a running turn. A denied or gone checkout
+// is remembered for the shared miss window (#479) instead of re-probed
+// on every tick and app-active refresh.
 import { useEffect, useState } from "react";
 import { AppState, View } from "react-native";
 import {
@@ -14,7 +16,11 @@ import {
   branchNoticeText,
 } from "../../../../packages/koko-client/src/branchNotice";
 import { isFreeChatProject, type Thread } from "../state/protocol";
-import { rpc } from "../state/runtime";
+import { activeEnvironment, rpc } from "../state/runtime";
+import {
+  permanentMissKind,
+  sharedNegativeCache,
+} from "../../../../packages/koko-client/src/negativeCache";
 import { Icon, T } from "../ui/primitives";
 import { space, useTheme } from "../ui/theme";
 
@@ -25,12 +31,35 @@ const inflight = new Map<string, Promise<string | null>>();
 
 function readCurrentBranch(projectId: string, force: boolean): Promise<string | null> {
   const hit = cache.get(projectId);
+  // A denied or gone checkout is remembered for the miss window (#479):
+  // the app-active refresh and the slow tick share that one deadline
+  // instead of re-probing every 15 seconds, and no stale branch is shown
+  // for it. Hits never renew the window, so restored access is picked up
+  // on the first read after it expires. There is no explicit refresh
+  // here to bypass it.
+  const account = activeEnvironment()?.id ?? "local";
+  const missKey = `branches:${projectId}`;
+  if (sharedNegativeCache.lookup(account, missKey)) return Promise.resolve(null);
   if (!force && hit && Date.now() - hit.at < CACHE_MS) return Promise.resolve(hit.branch);
   const pending = inflight.get(projectId);
   if (pending) return pending;
+  const probe = sharedNegativeCache.begin(account);
   const read = rpc("git.branches", { project_id: projectId })
-    .then((result) => result.current ?? null)
-    .catch(() => hit?.branch ?? null)
+    .then((result) => {
+      // The checkout answered again: forget its miss at once, unless the
+      // account changed while the read was in flight.
+      if ((activeEnvironment()?.id ?? "local") === account)
+        sharedNegativeCache.forget(account, missKey);
+      return result.current ?? null;
+    })
+    .catch((error) => {
+      // Only a permanent miss is remembered; transient failures keep
+      // showing the last known branch and retry on the next tick.
+      const miss = permanentMissKind(error);
+      if (!miss) return hit?.branch ?? null;
+      sharedNegativeCache.record(probe, missKey, miss);
+      return null;
+    })
     .then((branch) => {
       cache.set(projectId, { branch, at: Date.now() });
       inflight.delete(projectId);
