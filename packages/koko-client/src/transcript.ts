@@ -508,7 +508,6 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
   let removed: ReadonlySet<TurnId> | undefined
   if (
     (isAssistantEvent(ev) || ev.kind === "approval_requested" || ev.kind === "user_input_requested" || ev.kind === "approval_auto_allowed" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered" || ev.kind === "image_received" || ev.kind === "html_published" || ev.kind === "browser_open_requested") &&
-    (isAssistantEvent(ev) || ev.kind === "browser_open_requested" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered" || ev.kind === "image_received" || ev.kind === "html_published") &&
     (!("origin" in ev) || !ev.origin || ev.origin.kind === "root")
   ) {
     removed = removedByHistory.get(blocks) ?? removedTurnIdSet(blocks)
