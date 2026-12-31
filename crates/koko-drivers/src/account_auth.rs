@@ -120,22 +120,7 @@ async fn claude_identity(context: &ProbeContext) -> (AccountStatus, Option<Accou
     let Ok(binary) = crate::binary::resolve(ProviderKind::ClaudeCode, context.binary.as_ref()) else {
         return (AccountStatus::Unknown, None);
     };
-    // A login due for refresh must never meet a kill-timed `auth status`: the command can redeem
-    // the single-use refresh token and be stopped before saving the replacement, signing the
-    // account out. Answer from the stored plan and the config file instead, starting nothing.
-    // Only plan and expiry metadata are read; no credential leaves this probe.
-    if let Some(oauth) = crate::claude_config::login_due_for_refresh(context).await {
-        let direct = crate::login_refresh::has_direct_credential(context);
-        let plan = if direct {
-            Some("API key".to_string())
-        } else {
-            oauth.get("subscriptionType").and_then(Value::as_str).map(|plan| claude_plan_label(&plan.to_ascii_lowercase()))
-        };
-        let identity = AccountIdentity { email: None, plan, organization: None };
-        let identity = if direct { identity } else { with_claude_config_account(identity, claude_config_file(context).as_deref()) };
-        return (AccountStatus::SignedIn, Some(identity));
-    }
-    let Some((_, status)) = run_json(&binary, &["auth", "status", "--json"], context).await else {
+    let Some((_, status)) = crate::login_refresh::auth_status(context, &binary, PROBE_TIMEOUT).await else {
         return (AccountStatus::Unknown, None);
     };
     let (status, identity) = claude_identity_from_status(&status, false);
@@ -151,8 +136,7 @@ fn claude_config_file(context: &ProbeContext) -> Option<PathBuf> {
 }
 
 /// Fills a missing email and organisation from the `oauthAccount` Claude Code keeps in its config file. A
-/// login read from the Keychain or one due for a refresh carries no email; reading this file never touches
-/// the login (#107). Without the email the same account can't be matched across machines.
+/// CLI response can omit those fields. Matching accounts across machines requires the email.
 pub fn with_claude_config_account(mut identity: AccountIdentity, config: Option<&Path>) -> AccountIdentity {
     if identity.email.is_some() && identity.organization.is_some() {
         return identity;
@@ -645,43 +629,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_identity_never_runs_the_cli_while_a_login_is_due_for_refresh() {
-        // The fake CLI would report signed out; a due login must not run it at all, because the
-        // real command can redeem the refresh token under the probe timeout and lose the login.
+    async fn claude_identity_uses_native_status_even_with_stale_credentials() {
         let temp = tempfile::tempdir().unwrap();
         std::fs::write(temp.path().join(".claude.json"), r#"{"oauthAccount":{"emailAddress":"me@example.com","organizationName":"Org"}}"#)
             .unwrap();
-        let context_for = |credentials: &str, extra: &[(&str, &str)]| {
-            std::fs::write(temp.path().join(".credentials.json"), credentials).unwrap();
-            let mut env: std::collections::BTreeMap<String, String> = [
-                ("CLAUDE_CONFIG_DIR".to_string(), temp.path().to_string_lossy().into_owned()),
-                ("FIXTURE_CLAUDE_AUTH_STATUS".to_string(), r#"{"loggedIn":false,"authMethod":"none"}"#.into()),
-            ]
-            .into();
-            // Named accounts suppress inherited direct credentials; do the same here.
-            for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"] {
-                env.entry(key.to_string()).or_default();
-            }
-            env.extend(extra.iter().map(|(key, value)| (key.to_string(), value.to_string())));
-            ProbeContext { binary: Some(crate::test_process::binary().to_path_buf()), cwd: None, env }
-        };
-        let due = r#"{"claudeAiOauth":{"accessToken":"must-not-be-read","refreshToken":"must-not-be-used","expiresAt":1,"subscriptionType":"max"}}"#;
-        let (status, identity) = claude_identity(&context_for(due, &[])).await;
+        std::fs::write(
+            temp.path().join(".credentials.json"),
+            r#"{"claudeAiOauth":{"refreshToken":"unused","expiresAt":1,"subscriptionType":"max"}}"#,
+        )
+        .unwrap();
+        let mut context = ProbeContext { binary: Some(crate::test_process::binary().to_path_buf()), cwd: None, env: Default::default() };
+        context.env.insert("CLAUDE_CONFIG_DIR".into(), temp.path().to_string_lossy().into_owned());
+        context.env.insert("FIXTURE_CLAUDE_AUTH_STATUS".into(), r#"{"loggedIn":false,"authMethod":"none"}"#.into());
+        assert_eq!(claude_identity(&context).await, (AccountStatus::SignedOut, None));
+        context
+            .env
+            .insert("FIXTURE_CLAUDE_AUTH_STATUS".into(), r#"{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}"#.into());
+        let (status, identity) = claude_identity(&context).await;
         assert_eq!(status, AccountStatus::SignedIn);
         let identity = identity.unwrap();
-        assert_eq!(identity.plan.as_deref(), Some("Max"));
+        assert_eq!(identity.plan.as_deref(), Some("Pro"));
         assert_eq!(identity.email.as_deref(), Some("me@example.com"));
         assert_eq!(identity.organization.as_deref(), Some("Org"));
-        assert!(!format!("{identity:?}").contains("must-not"));
-        // A direct credential answers as an API key, with no config-file identity attached.
-        let (status, identity) = claude_identity(&context_for(due, &[("ANTHROPIC_API_KEY", "sk-test")])).await;
-        assert_eq!(status, AccountStatus::SignedIn);
-        assert_eq!(identity.unwrap(), AccountIdentity { email: None, plan: Some("API key".into()), organization: None });
-        // Not due, and due without a refresh token to lose: the CLI answer stands, as before.
-        let fresh = r#"{"claudeAiOauth":{"refreshToken":"r","expiresAt":9999999999999,"subscriptionType":"max"}}"#;
-        assert_eq!(claude_identity(&context_for(fresh, &[])).await, (AccountStatus::SignedOut, None));
-        let no_refresh = r#"{"claudeAiOauth":{"expiresAt":1,"subscriptionType":"max"}}"#;
-        assert_eq!(claude_identity(&context_for(no_refresh, &[])).await, (AccountStatus::SignedOut, None));
     }
 
     #[test]

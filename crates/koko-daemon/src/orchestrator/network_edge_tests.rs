@@ -144,14 +144,14 @@ async fn a_real_credential_failure_and_a_bare_403_never_take_the_edge_retry() {
     assert_eq!(problem.kind, koko_protocol::rpc::ProblemKind::SignedOut);
 
     // A bare 403 under the auth label, with no challenge marker, keeps its
-    // current handling: this fixture's login is due, so the expired-login
-    // recovery refreshes it and continues, with no edge retry notice.
+    // current handling: this fixture's CLI confirms sign-in,
+    // so the turn continues, with no edge retry notice.
     let setup = expired_login_fixture(true, "0").await;
     setup.fail_with("authentication_failed: API Error: 403 Forbidden", 10, 0.5).await;
     setup.wait_for_messages(1).await;
     assert!(setup.retry_notices().is_empty(), "no edge retry for a bare 403");
     assert_eq!(setup.runs(), 1, "the existing login refresh ran instead");
-    assert!(setup.messages.lock().await[0].plain_text().contains("login token had expired"));
+    assert!(setup.messages.lock().await[0].plain_text().contains("Claude Code reports you are signed in"));
     assert_eq!(setup.count("turn_failed"), 0);
 }
 
