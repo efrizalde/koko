@@ -90,13 +90,15 @@ pub(crate) fn claims_image(name: &str, media_type: &str) -> bool {
             | "image/avif"
             | "image/heic"
             | "image/heif"
+            | "image/heic-sequence"
+            | "image/heif-sequence"
             | "image/bmp"
             | "image/tiff"
     ) {
         return true;
     }
     let extension = std::path::Path::new(name).extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
-    matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "jfif" | "gif" | "webp" | "avif" | "heic" | "heif" | "bmp" | "tif" | "tiff")
+    matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "jfif" | "gif" | "webp" | "avif" | "avifs" | "heic" | "heics" | "heif" | "heifs" | "hif" | "bmp" | "tif" | "tiff")
 }
 
 /// The real media type of `bytes` once they are known to decode, or why
@@ -217,7 +219,7 @@ fn iso_bmff_image(bytes: &[u8]) -> Option<&'static str> {
     }
     match &bytes[8..12] {
         b"avif" | b"avis" | b"avio" => Some("image/avif"),
-        b"heic" | b"heix" | b"hevc" | b"heim" | b"heis" | b"hevm" | b"hevs" | b"mif1" | b"mif2" | b"msf1" => Some("image/heic"),
+        b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs" | b"mif1" | b"mif2" | b"msf1" => Some("image/heic"),
         _ => None,
     }
 }
@@ -341,6 +343,9 @@ mod tests {
         assert_eq!(validate(&avif), Ok("image/avif"));
         let heic = bmff(b"heic", &[(b"meta", &[0; 16]), (b"mdat", &[1; 32])]);
         assert_eq!(validate(&heic), Ok("image/heic"));
+        // The HEVC sequence brand is a HEIC image too, not a video.
+        let sequence = bmff(b"hevx", &[(b"meta", &[0; 16]), (b"mdat", &[1; 32])]);
+        assert_eq!(validate(&sequence), Ok("image/heic"));
         // Header only, missing image data, and a box running past the end.
         assert_eq!(validate(&bmff(b"avif", &[])), Err(ImageProblem::Corrupt));
         assert_eq!(validate(&bmff(b"avif", &[(b"meta", &[0; 16])])), Err(ImageProblem::Corrupt));
@@ -354,6 +359,14 @@ mod tests {
         assert!(claims_image("photo.png", "application/octet-stream"));
         assert!(claims_image("photo", "image/jpeg"));
         assert!(claims_image("scan.jfif", "application/octet-stream"));
+        // Sequence names and the .hif name claim the same byte check, so an
+        // empty or pointer sequence file cannot slip in unclassified.
+        assert!(claims_image("burst.avifs", "application/octet-stream"));
+        assert!(claims_image("burst.heics", "application/octet-stream"));
+        assert!(claims_image("live.heifs", "application/octet-stream"));
+        assert!(claims_image("shot.hif", "application/octet-stream"));
+        assert!(claims_image("burst", "image/heic-sequence"));
+        assert!(claims_image("live", "image/heif-sequence"));
         assert!(!claims_image("diagram.svg", "image/svg+xml"));
         assert!(!claims_image("notes.md", "text/markdown"));
         assert!(!claims_image("clip.mp4", "video/mp4"));
