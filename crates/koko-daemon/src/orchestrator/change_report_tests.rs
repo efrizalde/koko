@@ -30,6 +30,14 @@ async fn report(t: &LeadRepo) -> Option<String> {
 }
 
 #[tokio::test]
+async fn a_hung_change_report_read_is_given_up_on() {
+    let ready = super::change_report::git_within(async { Some("abc") }, Duration::from_secs(5)).await;
+    assert_eq!(ready, Some(Some("abc")));
+    let hung = super::change_report::git_within(std::future::pending::<Option<&str>>(), Duration::from_millis(10)).await;
+    assert_eq!(hung, None);
+}
+
+#[tokio::test]
 async fn a_deletion_a_rename_and_counts_are_reported_once_and_only_after_they_were_seen() {
     let t = LeadRepo::new().await;
     std::fs::write(t.repo.join("gone.txt"), "g\n").unwrap();

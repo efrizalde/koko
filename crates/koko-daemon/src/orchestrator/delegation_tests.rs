@@ -2320,9 +2320,26 @@ fn limit_signals_name_their_retry_time() {
         super::delegation::limit_retry_at("rate limit will reset at 2027-01-15T12:30:00Z", now).map(|at| at.to_rfc3339()),
         Some("2027-01-15T12:30:00+00:00".to_string())
     );
+    assert_eq!(at("You've hit your usage limit. Upgrade to Pro or try again in 4 days."), Some(4 * 86_400));
+    assert_eq!(
+        super::delegation::limit_retry_at("Claude AI usage limit reached|1800003600", now).map(|at| at.timestamp() - now.timestamp()),
+        Some(3600)
+    );
     assert_eq!(at("usage limit reached, no time named"), None);
     assert!(super::delegation::is_limit_signal("API overloaded, retrying", None));
+    // Warning retry notices carry no classified problem, so their wording
+    // alone must pause delegate launches.
+    for text in [
+        "quota exhausted, try again in 5 minutes",
+        "You've hit your limit, resets in 2 hours",
+        "weekly limit reached, retrying",
+        "API Error: 429, retrying in 30 seconds",
+        "insufficient_quota, retry after 60 seconds",
+    ] {
+        assert!(super::delegation::is_limit_signal(text, None), "{text}");
+    }
     assert!(!super::delegation::is_limit_signal("the parser failed", None));
+    assert!(!super::delegation::is_limit_signal("quota at 80 percent for this week", None));
 }
 
 #[tokio::test]
@@ -2361,6 +2378,43 @@ async fn a_limit_pause_holds_delegate_launches_but_not_other_providers() {
     t.agent("other provider job").await;
     // Once the pause lifts the held delegate starts on its own.
     t.agent("held job").await;
+}
+
+#[tokio::test]
+async fn a_limit_pause_keys_on_the_account_the_delegate_will_run_on() {
+    let t = Delegating::new().await;
+    add_named_account(&t, ProviderKind::ClaudeCode, "work", "Work");
+    // Unpinned children follow the default account, here Work, while their
+    // rows store the parent's account. The pause must follow the account
+    // the child will run on, not the row (#918).
+    let mut settings = t.fixture.orchestrator.inner.settings.get();
+    settings.providers.entry(ProviderKind::ClaudeCode).or_default().default_account = Some("work".into());
+    t.fixture.orchestrator.inner.settings.set(settings).unwrap();
+    let work = ProviderInstance { kind: ProviderKind::ClaudeCode, instance: "work".into() };
+
+    // A limit on the parent's account does not hold a child running on Work.
+    t.fixture.orchestrator.pause_delegate_launches_for_test(
+        &t.parent.provider,
+        t.parent.model.as_deref(),
+        chrono::Utc::now() + chrono::TimeDelta::seconds(60),
+    );
+    let free = t.delegate(json!({"task": "runs on work"})).await;
+    assert!(free.get("waiting_until").is_none(), "held by the wrong account: {free}");
+    t.agent("runs on work").await;
+
+    // A limit on Work holds the next unpinned child until it lifts.
+    t.fixture.orchestrator.pause_delegate_launches_for_test(
+        &work,
+        t.parent.model.as_deref(),
+        chrono::Utc::now() + chrono::TimeDelta::milliseconds(1_200),
+    );
+    let held = t.delegate(json!({"task": "waits for work"})).await;
+    assert!(held.get("waiting_until").is_some(), "not held by its own account: {held}");
+    let spawned = t.spawned.lock().unwrap().clone();
+    for agent in spawned {
+        assert!(!agent.transcript().await.contains("waits for work"), "the held brief was sent early");
+    }
+    t.agent("waits for work").await;
 }
 
 #[tokio::test]
@@ -2406,4 +2460,21 @@ async fn a_full_usage_window_without_a_reset_time_still_holds_launches() {
     }
     let cancelled = t.tool("koko_agent_cancel", json!({"task_id": held["task_id"]})).await.unwrap();
     assert_eq!(cancelled["status"], "cancelled");
+#[test]
+fn a_limit_problem_hint_names_the_reset_time_once() {
+    let until = chrono::DateTime::from_timestamp(1_800_003_600, 0).unwrap();
+    let mut problem = koko_protocol::rpc::Problem::new(koko_protocol::rpc::ProblemKind::Permission, "429")
+        .with_subject("rate_limit")
+        .with_copy("Usage limit reached", "Wait for the limit to reset.");
+    super::delegation::name_limit_reset(&mut problem, until);
+    let hint = problem.hint.clone().unwrap();
+    assert!(hint.starts_with("Your limit resets at "), "{hint}");
+    // A hint already naming a reset, and a problem about something else,
+    // both stay untouched.
+    super::delegation::name_limit_reset(&mut problem, until + chrono::TimeDelta::hours(2));
+    assert_eq!(problem.hint.as_deref(), Some(hint.as_str()));
+    let mut other = koko_protocol::rpc::Problem::new(koko_protocol::rpc::ProblemKind::Offline, "down")
+        .with_copy("Offline", "Check the connection.");
+    super::delegation::name_limit_reset(&mut other, until);
+    assert_eq!(other.hint.as_deref(), Some("Check the connection."));
 }

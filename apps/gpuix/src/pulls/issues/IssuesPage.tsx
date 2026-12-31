@@ -5,7 +5,8 @@ import { PixelRefresh } from '../../kit/PixelRefresh.tsx'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { repoKey } from '../../../../../packages/koko-client/src/actions.ts'
-import { asError } from '../../../../../packages/koko-client/src/problem.ts'
+import { asError, problemOf } from '../../../../../packages/koko-client/src/problem.ts'
+import { permanentMissKind, sharedNegativeCache } from '../../../../../packages/koko-client/src/negativeCache.ts'
 import type { Issue, IssueListResult, PrLabel } from '../../../../../packages/koko-client/src/types.ts'
 import { Icon, glyph } from '../../icons.tsx'
 import { Button } from '../../kit/Button.tsx'
@@ -20,6 +21,7 @@ import { Menu, MenuItem, MenuLabel, MenuSeparator } from '../../nav/overlay.tsx'
 import { useNav } from '../../nav/store.ts'
 import { addWindowKeyHandler } from '../../nav/keys.ts'
 import { isPrimaryNotAltGr } from '../../platform/keys.ts'
+import { activeEnvironment } from '../../shell/environment.ts'
 import { useSpaceProjects } from '../../spaces/current.ts'
 import { useApp } from '../../state.ts'
 import { Label, useTheme } from '../../ui.tsx'
@@ -77,6 +79,9 @@ export function IssuesPage() {
   const [labels, setLabels] = useState<string[]>([])
   const [assignee, setAssignee] = useState('')
   const [revision, refresh] = useState(0)
+  // A refresh the user asked for bypasses the remembered miss below; a remount and a reconnect do not (#479).
+  const explicitRefresh = useRef(false)
+  const manualRefresh = () => { explicitRefresh.current = true; refresh(n => n + 1) }
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [pending, setPending] = useState(false)
   const [paging, setPaging] = useState(false)
@@ -112,16 +117,41 @@ export function IssuesPage() {
     project_id: choice!.projectId, ...member, state, limit: PAGE, offset,
     ...(search ? { search } : {}), ...(labels.length ? { labels } : {}), ...(assignee ? { assignee } : {}),
   }), [loadKey])
+  const lastLoadKey = useRef<string | null>(null)
   useEffect(() => {
     if (!choice || !connected) return
+    // Picking a repository or changing the filter is the user asking; the first read, a remount and a reconnect
+    // are not. A deleted or denied repository answers the same way to all of those, so its permanent miss is
+    // remembered for the shared window instead of re-probed (#479).
+    const explicit = explicitRefresh.current || (lastLoadKey.current !== null && lastLoadKey.current !== loadKey)
+    explicitRefresh.current = false
+    lastLoadKey.current = loadKey
+    const account = activeEnvironment().id
+    const missKey = `issues:${key}`
+    const remembered = sharedNegativeCache.lookup(account, missKey, explicit)
+    if (remembered) {
+      const failure = Object.assign(Error(remembered.kind === 'permission' ? 'Permission denied' : 'No such repository'), {
+        data: { problem: { kind: remembered.kind, detail: choice.name } },
+      })
+      setLoaded({ key: loadKey, issues: [], hasMore: false, error: failure }); setPending(false)
+      return
+    }
+    const probe = sharedNegativeCache.begin(account)
     let canceled = false
     setPending(true)
     void ask(0).then(result => {
+      if (activeEnvironment().id === account) sharedNegativeCache.forget(account, missKey)
       if (canceled) return
       setLoaded({ key: loadKey, issues: result.issues, hasMore: !!result.has_more })
       if (result.labels?.length) setRepoLabels({ key, labels: result.labels })
       setPending(false)
-    }, e => { if (!canceled) { setLoaded({ key: loadKey, issues: [], hasMore: false, error: asError(e) }); setPending(false) } })
+    }, e => {
+      // A rate limit reaches clients as a permission problem; it is transient and never remembered.
+      const miss = problemOf(e)?.subject === 'gh_rate_limit' ? null : permanentMissKind(e)
+      if (miss) sharedNegativeCache.record(probe, missKey, miss)
+      else if (activeEnvironment().id === account) sharedNegativeCache.forget(account, missKey)
+      if (!canceled) { setLoaded({ key: loadKey, issues: [], hasMore: false, error: asError(e) }); setPending(false) }
+    })
     return () => { canceled = true }
   }, [loadKey, revision, connected])
   const shown = loaded?.key === loadKey ? loaded : null
@@ -181,7 +211,7 @@ export function IssuesPage() {
     {showList && <div style={{ ...column, width: wide ? list.width : '100%', flexShrink: 0, position: 'relative', borderRightWidth: wide ? 1 : 0, borderColor: t.border }}>
       <PullsHeader>
         <RepoPicker testId="issues-repo" choices={choices} current={choice} onPick={pick} compact={listWidth < HEADER_COMPACT_ISSUES} />
-        <IconButton testId="issues-refresh" icon={A.refreshIssues} motion="refreshIssues" label="Refresh" disabled={pending} onClick={() => refresh(n => n + 1)}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 19, height: 19 }}>{pending ? <PixelRefresh testId="issues-refresh-spinner" /> : <Icon source={N.refresh} size={16} color={t.iconSecondary} />}</SwapOnChange></IconButton>
+        <IconButton testId="issues-refresh" icon={A.refreshIssues} motion="refreshIssues" label="Refresh" disabled={pending} onClick={manualRefresh}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 19, height: 19 }}>{pending ? <PixelRefresh testId="issues-refresh-spinner" /> : <Icon source={N.refresh} size={16} color={t.iconSecondary} />}</SwapOnChange></IconButton>
       </PullsHeader>
       <div style={{ ...column, gap: 8, paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 10 }}>
         <div testId="issues-toolbar" style={{ ...row, gap: 6 }}>
@@ -205,7 +235,7 @@ export function IssuesPage() {
       </div>
       <div testId="issues-announcer" role="status" aria-live="polite" aria-label={spoken} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <virtual-list {...PR_SCROLL_LAYOUT} testId="issues-list" estimatedItemHeight={72} style={{ flexGrow: 1, minHeight: 0 }}>
-        {failure ? <div key="error" style={{ padding: 20 }}><Problem error={failure} projectId={choice.projectId} noun="issues" refresh={() => refresh(n => n + 1)} /></div>
+        {failure ? <div key="error" style={{ padding: 20 }}><Problem error={failure} projectId={choice.projectId} noun="issues" refresh={manualRefresh} /></div>
           : !shown ? <div key="loading" style={{ padding: 24 }}><PrLoading label="Loading issues…" kind="list" rows={5} /></div>
           : <>
             {issues.length === 0 && <div key="empty" style={{ ...column, gap: 10, padding: 24, paddingTop: 64 }}>

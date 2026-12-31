@@ -39,7 +39,9 @@ import { openTab } from '../tabs/open.ts'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
 import { revealTransform, Rise } from '../motion/kit.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
-import { copyText, useRowState } from './store.ts'
+import { writeClipboardText } from '../platform/os.ts'
+import { toastProblem } from '../problems/toast.ts'
+import { useRowState } from './store.ts'
 import { SwapOnChange, useFresh } from './motion.tsx'
 import { claimFlight, reportFlightTarget, useFlightHidden } from '../draft/store.ts'
 import { observeElementBounds, type LayoutRect } from '../native/layout.ts'
@@ -65,24 +67,28 @@ import { A } from '../motion/actionGlyphs.ts'
 
 /** `MessageActionButton` + `CopyAction`: a 2em square, copy glyph swapping to a
  *  green check for 1.4s through `IconSwap` (here the kit's `Swap`, 250 ms). */
-export function CopyAction({ text, testId, code = false }: { text: string; testId?: string; code?: boolean }) {
+export function CopyAction({ text, testId, code = false, label }: { text: string; testId?: string; code?: boolean; label?: string }) {
   const t = useTheme()
   const [copied, setCopied] = useState(false)
+  const reset = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(reset.current), [])
   useTranscriptRowLease(copied)
+  const copy = () => {
+    void writeClipboardText(text).then(() => {
+      clearTimeout(reset.current)
+      setCopied(true)
+      reset.current = setTimeout(() => setCopied(false), 1400)
+    }, error => toastProblem(error, { action: 'copy the text', retry: copy }))
+  }
   return (
     <MessageAction
-      tipLabel={copied ? 'Copied' : code ? 'Copy code' : 'Copy message'}
       testId={testId}
-      label={copied ? 'Copied' : code ? 'Copy code' : 'Copy message'}
+      label={copied ? 'Copied' : label ?? (code ? 'Copy code' : 'Copy message')}
       icon={T.copy}
-      motion={code ? 'copyCode' : 'copyMessage'}
+      motion={code ? 'copyCode' : label ? 'copyOutput' : 'copyMessage'}
       size="sm"
       disabled={!text}
-      onClick={() => {
-        copyText(text)
-        setCopied(true)
-        setTimeout(() => setCopied(false), 1400)
-      }}
+      onClick={copy}
     >
       <SwapOnChange kind="icon" active={copied ? 'check' : 'copy'}>
         <Icon source={copied ? T.check : T.copy} size={13.5} color={copied ? t.green : t.iconSecondary} style={{ pointerEvents: 'none' }} />
@@ -315,11 +321,11 @@ export const UserBubble = memo(function UserBubble({ steered, parts, at, id, pen
                   flexDirection: 'column',
                   paddingLeft: 12,
                   paddingRight: 12,
-                  paddingTop: 6,
-                  paddingBottom: 6,
-                  borderRadius: 12.8,
+                  paddingTop: 9,
+                  paddingBottom: 9,
+                  borderRadius: 12,
                   borderWidth: 1,
-                  borderColor: 'rgba(0, 0, 0, 0)',
+                  borderColor: g.on ? g.rim : t.borderLight,
                   // Whole-window glass: the raised tint over the coat, not the composer's near-opaque fill.
                   backgroundColor: bubbleFill,
                 }}
@@ -385,7 +391,7 @@ export const UserBubble = memo(function UserBubble({ steered, parts, at, id, pen
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: 8,
+                gap: 3,
                 minHeight: FOOTER_HEIGHT,
                 paddingTop: 4,
                 paddingRight: 2,
@@ -398,7 +404,7 @@ export const UserBubble = memo(function UserBubble({ steered, parts, at, id, pen
                   {interactionMode === 'plan' ? 'Plan' : 'Debug'}
                 </Label>
               )}
-              <Label color={muted(t, 0.45)} size={META.size} lineHeight={META.lineHeight}>
+              <Label color={t.textSecondary} size={META.size} lineHeight={META.lineHeight}>
                 {clockTime(at)}
               </Label>
               {edit && (
@@ -430,7 +436,7 @@ export const UserBubble = memo(function UserBubble({ steered, parts, at, id, pen
         </Rise>
       )}
       {previewImage && <ChipImagePreview part={previewImage} close={() => setPreviewImage(null)} />}
-      {textPreview && <AttachmentTextPreview assetId={textPreview.assetId} name={textPreview.name} size={textPreview.size} onClose={() => setTextPreview(null)} />}
+      {textPreview && <AttachmentTextPreview key={textPreview.assetId} draftThreadId={pending ? undefined : threadId ?? source?.threadId} assetId={textPreview.assetId} name={textPreview.name} size={textPreview.size} onClose={() => setTextPreview(null)} />}
     </div>
   )
 })
@@ -462,7 +468,7 @@ function FileChip({ name, assetId, onPreview, durationMs, audio }: { name: strin
   // The chip row is capped at 240 px, so a trailing duration label takes
   // its width plus the gap out of the name budget. Without that, the
   // fitted name is cut again by the label and the extension is lost.
-  const nameMaxWidth = duration ? 202 - 6 - duration.length * 7 : 202
+  const nameMaxWidth = 200 - (duration ? 6 + duration.length * 7 : 0) - (onPreview ? 18 : 0)
   return (
     <div
       {...(onPreview ? {
@@ -476,7 +482,7 @@ function FileChip({ name, assetId, onPreview, durationMs, audio }: { name: strin
           if (k === 'enter' || k === 'space' || e.key === ' ') { e.preventDefault?.(); onPreview() }
         },
       } : {})}
-      style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, maxWidth: 256, paddingLeft: 8, paddingRight: 8, borderRadius: 14, borderWidth: 1, borderColor: t.border, backgroundColor: raisedFill(g, t.composer), cursor: onPreview ? 'pointer' : undefined }}
+      style={{ display: 'flex', alignItems: 'center', gap: 6, height: 34, maxWidth: 240, paddingLeft: 9, paddingRight: 9, borderRadius: 9, borderWidth: 1, borderColor: t.borderLight, backgroundColor: raisedFill(g, t.composer), ...(onPreview ? { cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover }, focusVisible: { outlineWidth: 2, outlineColor: t.link } } : {}) }}
     >
       <Icon source={T.file} size={14} color={t.text} />
       <AttachmentName name={name} color={t.text} size={13} weight={500} maxWidth={nameMaxWidth} />
@@ -485,6 +491,7 @@ function FileChip({ name, assetId, onPreview, durationMs, audio }: { name: strin
           {duration}
         </Label>
       )}
+      {onPreview && <Icon source={T.expand} size={12} color={t.textSecondary} />}
     </div>
   )
 }
