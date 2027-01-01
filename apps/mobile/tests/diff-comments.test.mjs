@@ -255,3 +255,21 @@ test("the queue rechecks turn comments against the thread patch only", () => {
   );
   clearDiffComments("t2");
 });
+
+test("CRLF file lines quote without carriage returns", () => {
+  const crlf = PATCH
+    .replace(" keep\n", " keep\r\n")
+    .replace("-const x = 1\n", "-const x = 1\r\n")
+    .replace("+const x = 2\n", "+const x = 2\r\n");
+  assert.deepEqual(quoteRange(parsePatchLines(crlf), "new", 10, 12), [
+    { kind: "ctx", text: "keep" },
+    { kind: "add", text: "const x = 2" },
+    { kind: "ctx", text: "tail" },
+  ]);
+  assert.deepEqual(quoteRange(parsePatchLines(crlf), "old", 11, 11), [
+    { kind: "del", text: "const x = 1" },
+  ]);
+  assert.ok(parsePatchLines(crlf).every((line) => !line.raw.includes("\r") && !line.text.includes("\r")));
+  // A comment quoted from the same lines without CRLF stays anchored.
+  assert.equal(reanchorComment(comment(), crlf).stale, false);
+});
