@@ -73,7 +73,7 @@ export const PRESETS: { value: Exclude<Preset, 'cron'>; label: string }[] = [
 ]
 
 export function presetOf(timing: ScheduleTiming): Preset {
-  if (timing.kind === 'weekly') return [...timing.days].sort().join() === WEEKDAYS ? 'weekdays' : 'days'
+  if (timing.kind === 'weekly') return [...new Set(timing.days)].sort().join() === WEEKDAYS ? 'weekdays' : 'days'
   return timing.kind
 }
 
