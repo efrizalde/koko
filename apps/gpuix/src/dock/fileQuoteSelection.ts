@@ -16,7 +16,8 @@ export function editorLineSelection(text: string, start: number, end: number): L
   const endAt = end > start && text[end - 1] === '\n' ? end - 1 : end
   const lineEnd = text.indexOf('\n', Math.max(endAt - 1, from))
   const to = lineEnd < 0 ? text.length : lineEnd
-  const excerpt = text.slice(from, to)
+  // A CRLF file's lines end in \r before the \n the offsets count; the quote carries the lines, not their endings.
+  const excerpt = text.slice(from, to).replace(/\r\n/g, '\n').replace(/\r$/, '')
   if (!excerpt.trim()) return null
   return { startLine: lineOf(text, from), endLine: lineOf(text, Math.max(from, to - 1)), text: excerpt }
 }
@@ -48,6 +49,6 @@ export function previewLineSelection(
   return {
     startLine: best + 1,
     endLine: best + picked.length,
-    text: lines.slice(best, best + picked.length).join('\n'),
+    text: lines.slice(best, best + picked.length).map((line) => line.replace(/\r$/, '')).join('\n'),
   }
 }
