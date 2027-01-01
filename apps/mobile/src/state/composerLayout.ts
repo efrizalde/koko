@@ -1,6 +1,6 @@
 // The chat composer's layout and icon rules, kept pure so they are testable
 // without React Native.
-import { isPdfAttachment, isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes.ts";
+import { baseMediaType, isPdfAttachment, isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes.ts";
 import type { IconName } from "../ui/icons";
 
 export type ComposerHeightCaps = {
@@ -108,7 +108,7 @@ export function draftPartIcon(part: PartLike, stale = false): IconName {
       const name = part.name ?? "";
       const mediaType = part.media_type ?? "";
       if (isTextAttachment(name, mediaType) || isPdfAttachment(name, mediaType)) return "doc.plaintext";
-      if (mediaType.startsWith("image/")) return "photo";
+      if (baseMediaType(mediaType).startsWith("image/")) return "photo";
       return "paperclip";
     }
     default:
