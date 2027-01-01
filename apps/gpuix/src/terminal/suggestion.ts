@@ -42,7 +42,7 @@ const CARET_KEYS = new Set(['left', 'right', 'home', 'end', 'pageup', 'pagedown'
 export function keyEndsSuggestion(event: { key?: string; modifiers?: { ctrl?: boolean; alt?: boolean } }): boolean {
   const key = event.key ?? ''
   if (CARET_KEYS.has(key)) return false
-  // Ctrl-A and Ctrl-E only move to the start or end of the line.
-  if (event.modifiers?.ctrl && !event.modifiers.alt && (key === 'a' || key === 'e')) return false
+  // Ctrl-A and Ctrl-E move to the start or end of the line, Ctrl-B and Ctrl-F one character.
+  if (event.modifiers?.ctrl && !event.modifiers.alt && (key === 'a' || key === 'e' || key === 'b' || key === 'f')) return false
   return true
 }
