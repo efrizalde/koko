@@ -129,6 +129,16 @@ test("toggling a criterion changes only that checkbox", () => {
   assert.equal(model.toggleCriterion(body, 5), body, "a missing index leaves the body alone");
 });
 
+test("toggling a criterion in a CRLF body keeps its line endings", () => {
+  const body = "Intro\r\n- [ ] one\r\n- [x] two\r\n";
+  assert.deepEqual(model.splitTaskBody(body).criteria, [
+    { checked: false, text: "one" },
+    { checked: true, text: "two" },
+  ]);
+  assert.equal(model.toggleCriterion(body, 0), "Intro\r\n- [x] one\r\n- [x] two\r\n");
+  assert.equal(model.toggleCriterion(body, 1), "Intro\r\n- [ ] one\r\n- [ ] two\r\n");
+});
+
 test("the prompt reads as title, description, Done when and the saved follow-up", () => {
   const prompt = model.buildTaskPrompt({
     title: "Show a conflict banner",
