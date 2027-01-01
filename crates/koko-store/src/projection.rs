@@ -189,10 +189,17 @@ pub struct TranscriptFold {
 }
 
 /// Turns a rewind removed, as the fold has seen them so far. Assistant text,
-/// app attachments, and completions recorded after the rewind for one of
-/// these turns are obsolete output that was still in flight when the rewind committed: the
+/// app attachments, approval and page requests, visuals, images, and
+/// completions recorded after the rewind for one of these turns are obsolete
+/// output that was still in flight when the rewind committed: the
 /// fold skips them, so a rolled-back reply cannot reappear on replay and a
 /// late completion cannot empty a replacement that reused its message id.
+/// Turns a rewind removed, as the fold has seen them so far. Assistant
+/// text, images, and completions recorded after the rewind for one of
+/// these turns are obsolete output still in flight when the rewind
+/// committed: the fold skips them, so a rolled-back reply cannot
+/// return on replay and a late completion cannot empty a replacement
+/// that reused its message id.
 /// Output recorded before the rewind stays: it is the rewound history.
 #[derive(Default, Clone)]
 struct RewindState {
@@ -576,17 +583,26 @@ fn apply_transcript_event(
             lookup.rewind.order.push(turn_id);
         }
         // Obsolete assistant output for a rewound turn, recorded after the
-        // rewind: skip only the text, app attachments, and completions.
-        // Everything else (the
+        // rewind: skip only the text, app attachments, approval and page
+        // requests, visuals, images, and completions. Everything else (the
         // rewind row, notices, task settlement) still folds, and a fresh
         // reply on a new turn is untouched even if it reuses a message id.
+        // rewind: skip only the text, images, and completions. Everything
+        // else (the rewind row, notices, task settlement) still folds, and
+        // a fresh reply on a new turn is untouched even if it reuses an id.
         if matches!(
             ev.payload,
             EventPayload::AssistantTextDelta { .. }
+                | EventPayload::ImageReceived { .. }
                 | EventPayload::AssistantThinkingDelta { .. }
                 | EventPayload::AssistantThinkingCompleted { .. }
                 | EventPayload::AssistantMessageCompleted { .. }
                 | EventPayload::AssistantMessageBlocksRecovered { .. }
+                | EventPayload::ApprovalRequested { .. }
+                | EventPayload::UserInputRequested { .. }
+                | EventPayload::ApprovalAutoAllowed { .. }
+                | EventPayload::BrowserOpenRequested { .. }
+                | EventPayload::HtmlPublished { .. }
                 | EventPayload::McpAppAttached { .. }
         ) && lookup.rewind.is_removed(turn_id, last_turn_id_value)
         {
@@ -1676,14 +1692,34 @@ pub fn project_provider_usage(events: &[ThreadEvent]) -> ProviderUsage {
     result
 }
 
-/// Async questions survive turn completion, session release, and client reload.
+/// Async questions survive turn completion, session release, and client
+/// reload. One recorded after a rewind for a removed turn was still in
+/// flight when the rewind committed: it stays out, so a question from a
+/// turn the person undid never returns as a card they can answer. A
+/// question recorded before the rewind stays, like the rewound history.
 pub fn project_pending_questions(events: &[ThreadEvent]) -> Vec<AsyncQuestionRequest> {
     let mut requests = Vec::<AsyncQuestionRequest>::new();
     let mut answered = std::collections::HashSet::new();
+    let mut rewind = RewindState::default();
+    let mut last_turn_id = None;
     for event in events {
         match &event.payload {
+            EventPayload::TurnStarted { .. } => {
+                if let Some(turn_id) = event.turn_id {
+                    if !rewind.order.contains(&turn_id) {
+                        rewind.order.push(turn_id);
+                    }
+                    last_turn_id = Some(turn_id);
+                }
+            }
+            EventPayload::WorkspaceReverted { to_turn_id, removed_turn_ids, .. } => {
+                let _ = rewind.record(*to_turn_id, removed_turn_ids);
+            }
             EventPayload::AsyncQuestionsRequested { request } => {
-                if !answered.contains(&request.id) && !requests.iter().any(|r| r.id == request.id) {
+                if !rewind.is_removed(event.turn_id, last_turn_id)
+                    && !answered.contains(&request.id)
+                    && !requests.iter().any(|r| r.id == request.id)
+                {
                     requests.push(request.clone());
                 }
             }

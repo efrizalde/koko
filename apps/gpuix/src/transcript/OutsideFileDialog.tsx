@@ -24,12 +24,12 @@ export function OutsideFileDialog() {
   return (
     <>
       {announcer}
-      <AlertDialog open={!!request} onOpenChange={(open) => { if (!open) answer(null) }} width={448} testId="outside-file">
+      <AlertDialog open={!!request} onOpenChange={(open) => { if (!open) answer(null) }} width={520} testId="outside-file">
         <AlertDialogHeader>
           <AlertDialogTitle>{outsideFileTitle(current.path)}</AlertDialogTitle>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogClose variant="outline" testId="outside-file-cancel">Cancel</AlertDialogClose>
+          <AlertDialogClose variant="ghost" testId="outside-file-cancel">Cancel</AlertDialogClose>
           {second && <AlertDialogClose variant="outline" testId={`outside-file-${second}`} onClick={choose(second)}>{OUTSIDE_FILE_CHOICE_LABEL[second]}</AlertDialogClose>}
           <AlertDialogClose variant="primary" testId={`outside-file-${first}`} onClick={choose(first!)}>{OUTSIDE_FILE_CHOICE_LABEL[first!]}</AlertDialogClose>
         </AlertDialogFooter>

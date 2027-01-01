@@ -4,7 +4,6 @@
 //! layered configuration problem, so probing must follow the same inputs the
 //! spawned CLI receives instead of inventing an "auto" value.
 
-use koko_protocol::process::NoWindow;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -155,133 +154,6 @@ pub(crate) fn config_dir(context: &ProbeContext) -> Option<PathBuf> {
         .or_else(|| non_empty("HOME").or_else(|| non_empty("USERPROFILE")).map(|home| PathBuf::from(home).join(".claude")))
 }
 
-/// Whether Claude Code's stored login is due for a refresh, so the next
-/// Claude Code process would rotate its OAuth tokens. Claude Code refreshes
-/// five minutes before the access token expires. Only the expiry is used.
-/// Linux and Windows keep the login in `.credentials.json`; macOS keeps it in
-/// the Keychain. Windows Credential Manager logins (behind a Claude Code flag)
-/// are not read and count as not due.
-pub(crate) async fn login_needs_refresh(context: &ProbeContext) -> bool {
-    stored_login(context).await.as_deref().and_then(login_expiry).is_some_and(refresh_due)
-}
-
-/// Claude Code's stored OAuth login (`claudeAiOauth`) when starting Claude
-/// Code would redeem its refresh token: the login is due for a refresh and
-/// holds one. `claude auth status` can redeem it and exit before saving the
-/// replacement, which loses the login (#107), so informational probes read
-/// this instead of running Claude Code.
-pub(crate) async fn login_due_for_refresh(context: &ProbeContext) -> Option<Value> {
-    let login = decode_login(&stored_login(context).await?)?;
-    let oauth = login.get("claudeAiOauth")?;
-    let due = oauth.get("expiresAt").and_then(Value::as_u64).is_some_and(refresh_due);
-    (due && non_empty_string(oauth.get("refreshToken")).is_some()).then(|| oauth.clone())
-}
-
-/// Whether an access token expiring at `expires_at` (Unix milliseconds) is
-/// inside Claude Code's five-minute refresh margin.
-fn refresh_due(expires_at: u64) -> bool {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_millis() as u64);
-    now + 5 * 60 * 1000 >= expires_at
-}
-
-/// A stored login's JSON. The Keychain item may hold the JSON itself or its hex encoding.
-pub(crate) fn decode_login(bytes: &[u8]) -> Option<serde_json::Value> {
-    let text = std::str::from_utf8(bytes).ok()?.trim();
-    if let Ok(value) = serde_json::from_str(text) {
-        return Some(value);
-    }
-    let decoded = (0..text.len())
-        .step_by(2)
-        .map(|index| text.get(index..index + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok()))
-        .collect::<Option<Vec<u8>>>()?;
-    serde_json::from_slice(&decoded).ok()
-}
-
-/// When a stored login's access token expires, in Unix milliseconds.
-fn login_expiry(bytes: &[u8]) -> Option<u64> {
-    decode_login(bytes)?.pointer("/claudeAiOauth/expiresAt")?.as_u64()
-}
-
-/// Claude Code's stored login JSON: `.credentials.json` on Linux and Windows,
-/// the Keychain item on macOS. Read only; Koko never refreshes it, because
-/// Anthropic rotates the single-use refresh token on every redemption.
-///
-/// A Mac can have both: a file left by an older Claude Code or copied from
-/// another machine sits beside the Keychain item Claude Code keeps current.
-/// The login that expires last is the live one; reading the file alone would
-/// see an expired token forever and never read usage again.
-pub(crate) async fn stored_login(context: &ProbeContext) -> Option<Vec<u8>> {
-    let file = config_dir(context).and_then(|dir| std::fs::read(dir.join(".credentials.json")).ok());
-    fresher_login(file, keychain_login(context).await)
-}
-
-/// Of the credentials file and the Keychain item, the login that expires last
-/// (the Keychain item when neither says).
-fn fresher_login(file: Option<Vec<u8>>, keychain: Option<Vec<u8>>) -> Option<Vec<u8>> {
-    match (file, keychain) {
-        (Some(file), Some(keychain)) => Some(if login_expiry(&file) > login_expiry(&keychain) { file } else { keychain }),
-        (file, keychain) => file.or(keychain),
-    }
-}
-
-/// Claude Code's macOS login item, read the way Claude Code reads it: the
-/// plain service for the default config directory, and the per-directory
-/// hashed service (`Claude Code-credentials-<8 hex>`) for an account folder
-/// set through `CLAUDE_CONFIG_DIR` (#107: named accounts were never read).
-async fn keychain_login(context: &ProbeContext) -> Option<Vec<u8>> {
-    let (account, service) = keychain_item(context)?;
-    #[cfg(test)]
-    if let Some(found) = test_keychain::find(&account, &service) {
-        return Some(found);
-    }
-    read_keychain(&account, &service).await
-}
-
-/// The Keychain account and service Claude Code keeps this context's login under. `None` when the
-/// item can't be named: no user, or a secure-storage override whose naming Koko doesn't derive.
-fn keychain_item(context: &ProbeContext) -> Option<(String, String)> {
-    let non_empty = |key| environment_value(context, key).filter(|value| !value.trim().is_empty());
-    if non_empty("CLAUDE_SECURESTORAGE_CONFIG_DIR").is_some() {
-        return None;
-    }
-    let account = non_empty("USER")?;
-    let service = crate::login_lend::claude_keychain_service(non_empty("CLAUDE_CONFIG_DIR").as_deref());
-    Some((account, service))
-}
-
-#[cfg(target_os = "macos")]
-async fn read_keychain(account: &str, service: &str) -> Option<Vec<u8>> {
-    let mut command = tokio::process::Command::new("/usr/bin/security").no_window();
-    command.args(["find-generic-password", "-a", account, "-w", "-s", service]);
-    let output = tokio::time::timeout(Duration::from_secs(2), crate::process_tree::output(&mut command)).await.ok()?.ok()?;
-    output.status.success().then_some(output.stdout)
-}
-
-#[cfg(not(target_os = "macos"))]
-async fn read_keychain(_account: &str, _service: &str) -> Option<Vec<u8>> {
-    None
-}
-
-/// Keychain items tests plant by account and service, so the macOS read path runs on every platform.
-#[cfg(test)]
-pub(crate) mod test_keychain {
-    use std::collections::HashMap;
-    use std::sync::Mutex;
-
-    /// Secrets by (account, service).
-    type Items = HashMap<(String, String), Vec<u8>>;
-
-    static ITEMS: Mutex<Option<Items>> = Mutex::new(None);
-
-    pub(crate) fn plant(account: &str, service: &str, secret: &[u8]) {
-        ITEMS.lock().unwrap().get_or_insert_with(HashMap::new).insert((account.into(), service.into()), secret.to_vec());
-    }
-
-    pub(super) fn find(account: &str, service: &str) -> Option<Vec<u8>> {
-        ITEMS.lock().unwrap().as_ref()?.get(&(account.to_string(), service.to_string())).cloned()
-    }
-}
-
 pub(super) fn settings_paths(context: &ProbeContext) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     if let Some(config_dir) = config_dir(context) {
@@ -322,21 +194,10 @@ fn managed_settings_path(context: &ProbeContext) -> Option<PathBuf> {
 }
 
 async fn account_default_model(context: &ProbeContext, binary: &Path) -> Option<String> {
-    // The stored login carries the plan, so a login that is due never runs `auth status`.
-    if let Some(oauth) = login_due_for_refresh(context).await {
-        return account_default_from_status(&oauth);
-    }
-    let mut command = crate::binary::command(binary).no_window();
-    command.args(["auth", "status", "--json"]);
-    if let Some(cwd) = context.cwd.as_deref() {
-        command.current_dir(cwd);
-    }
-    koko_protocol::process::apply_spawn_env(&mut command, &context.env);
-    let output = tokio::time::timeout(Duration::from_secs(2), crate::process_tree::output(&mut command)).await.ok()?.ok()?;
-    if !output.status.success() {
+    let (success, status) = crate::login_refresh::auth_status(context, binary, Duration::from_secs(2)).await?;
+    if !success {
         return None;
     }
-    let status: Value = serde_json::from_slice(&output.stdout).ok()?;
     account_default_from_status(&status)
 }
 
@@ -418,115 +279,11 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn reads_only_the_login_expiry_to_decide_whether_a_refresh_is_due() {
-        let temp = tempfile::tempdir().unwrap();
-        let context = ProbeContext {
-            binary: None,
-            cwd: None,
-            env: [("CLAUDE_CONFIG_DIR".to_string(), temp.path().to_string_lossy().into_owned())].into(),
-        };
-        let credentials = temp.path().join(".credentials.json");
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-        let write = |expires_at: u64| {
-            let login = serde_json::json!({ "claudeAiOauth": { "accessToken": "a", "refreshToken": "r", "expiresAt": expires_at } });
-            std::fs::write(&credentials, login.to_string()).unwrap();
-        };
-        assert!(!login_needs_refresh(&context).await, "no stored login");
-        write(now + 8 * 60 * 60 * 1000);
-        assert!(!login_needs_refresh(&context).await);
-        write(now + 60 * 1000);
-        assert!(login_needs_refresh(&context).await, "inside Claude Code's five-minute refresh margin");
-        write(now - 1);
-        assert!(login_needs_refresh(&context).await);
-        std::fs::write(&credentials, "{").unwrap();
-        assert!(!login_needs_refresh(&context).await, "unreadable credentials");
-    }
-
-    #[tokio::test]
-    async fn a_login_due_for_refresh_infers_the_default_model_without_running_claude() {
-        let temp = tempfile::tempdir().unwrap();
-        let context = ProbeContext {
-            binary: None,
-            cwd: None,
-            env: [("CLAUDE_CONFIG_DIR".to_string(), temp.path().to_string_lossy().into_owned())].into(),
-        };
-        // Not a program: running it fails, so a default can only come from the stored login.
-        let binary = temp.path().join("claude.txt");
-        std::fs::write(&binary, "not a program").unwrap();
-        let credentials = temp.path().join(".credentials.json");
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-        let write = |oauth: Value| std::fs::write(&credentials, serde_json::json!({ "claudeAiOauth": oauth }).to_string()).unwrap();
-
-        write(serde_json::json!({ "accessToken": "a", "refreshToken": "r", "expiresAt": now - 1, "subscriptionType": "max" }));
-        assert_eq!(login_due_for_refresh(&context).await.unwrap()["subscriptionType"], "max");
-        assert_eq!(account_default_model(&context, &binary).await.as_deref(), Some("opus"));
-
-        write(serde_json::json!({ "accessToken": "a", "refreshToken": "r", "expiresAt": now + 60 * 1000, "subscriptionType": "pro" }));
-        assert_eq!(account_default_model(&context, &binary).await.as_deref(), Some("sonnet"), "inside the refresh margin");
-
-        let later = now + 8 * 60 * 60 * 1000;
-        write(serde_json::json!({ "accessToken": "a", "refreshToken": "r", "expiresAt": later, "subscriptionType": "max" }));
-        assert!(login_due_for_refresh(&context).await.is_none());
-        assert_eq!(account_default_model(&context, &binary).await, None, "a login that is not due still asks Claude Code");
-
-        write(serde_json::json!({ "accessToken": "a", "expiresAt": now - 1, "subscriptionType": "max" }));
-        assert!(login_due_for_refresh(&context).await.is_none(), "no refresh token to lose");
-    }
-
-    #[tokio::test]
-    async fn a_named_accounts_keychain_login_due_for_refresh_is_read_without_running_claude() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path().join("accounts/claude_code/work").to_string_lossy().into_owned();
-        let user = format!("koko-test-{}", uuid::Uuid::now_v7());
-        let context = ProbeContext {
-            binary: None,
-            cwd: None,
-            env: [("CLAUDE_CONFIG_DIR".to_string(), dir.clone()), ("USER".to_string(), user.clone())].into(),
-        };
-        assert_eq!(keychain_item(&context), Some((user.clone(), crate::login_lend::claude_keychain_service(Some(&dir)))));
-        assert!(login_due_for_refresh(&context).await.is_none(), "no login anywhere");
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
-        let login = serde_json::json!({
-            "claudeAiOauth": { "accessToken": "a", "refreshToken": "r", "expiresAt": now - 1, "subscriptionType": "max" }
-        });
-        // Planted under the account folder's hashed service, the way Claude Code saves a named account on macOS.
-        test_keychain::plant(&user, &crate::login_lend::claude_keychain_service(Some(&dir)), login.to_string().as_bytes());
-        assert_eq!(login_due_for_refresh(&context).await.unwrap()["subscriptionType"], "max");
-        assert!(login_needs_refresh(&context).await);
-
-        // The plain service belongs to the terminal login, never to a named account.
-        let other = temp.path().join("accounts/claude_code/other").to_string_lossy().into_owned();
-        test_keychain::plant(&user, "Claude Code-credentials", login.to_string().as_bytes());
-        let named = ProbeContext {
-            binary: None,
-            cwd: None,
-            env: [("CLAUDE_CONFIG_DIR".to_string(), other), ("USER".to_string(), user.clone())].into(),
-        };
-        assert!(login_due_for_refresh(&named).await.is_none());
-    }
-
-    #[test]
-    fn a_leftover_credentials_file_never_shadows_a_fresher_keychain_login() {
-        let login = |expires_at: u64| {
-            serde_json::json!({ "claudeAiOauth": { "accessToken": expires_at.to_string(), "expiresAt": expires_at } }).to_string()
-        };
-        let hex = |text: String| text.bytes().map(|byte| format!("{byte:02x}")).collect::<String>().into_bytes();
-        let old = login(1_000).into_bytes();
-        let fresh = login(9_000).into_bytes();
-        assert_eq!(
-            fresher_login(Some(old.clone()), Some(fresh.clone())),
-            Some(fresh.clone()),
-            "the Keychain item Claude Code keeps current"
-        );
-        assert_eq!(fresher_login(Some(fresh.clone()), Some(old.clone())), Some(fresh.clone()), "a file Claude Code still writes");
-        assert_eq!(
-            fresher_login(Some(old.clone()), Some(hex(login(9_000)))),
-            Some(hex(login(9_000))),
-            "hex-encoded Keychain items compare by expiry too"
-        );
-        assert_eq!(fresher_login(Some(old.clone()), None), Some(old.clone()));
-        assert_eq!(fresher_login(None, Some(fresh.clone())), Some(fresh));
-        assert_eq!(login_expiry(&hex(login(9_000))), Some(9_000));
+    async fn account_default_comes_from_native_status() {
+        let mut context = ProbeContext::default();
+        context.env.insert("CLAUDE_CONFIG_DIR".into(), "default-model-test".into());
+        context.env.insert("FIXTURE_CLAUDE_AUTH_STATUS".into(), r#"{"loggedIn":true,"subscriptionType":"max"}"#.into());
+        assert_eq!(account_default_model(&context, crate::test_process::binary()).await.as_deref(), Some("opus"));
     }
 
     #[test]

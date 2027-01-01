@@ -63,11 +63,11 @@ export function AccountNoticeRow({ threadId, text, notice, wave, at }: { threadI
   )
 }
 
-/** The quiet pill beside a transcript line, like a fork notice's "Open". */
+/** The quiet action beside a transcript line, like a fork notice's "Open". */
 function RowAction({ testId, label, aria, busy, onClick }: { testId: string; label: string; aria: string; busy: boolean; onClick: () => void }) {
   const t = useTheme()
   return <div testId={testId} role="button" aria-label={aria} aria-disabled={busy || undefined} tabIndex={0} onClick={onClick} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { keyboardAnswer(); onClick() } }}
-    style={{ display: 'flex', alignItems: 'center', height: 20, paddingLeft: 8, paddingRight: 8, borderRadius: 10, backgroundColor: fg(t, 0.06), cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.6 : 1, hover: { backgroundColor: fg(t, 0.1) } }}>
-    <Label color={fg(t, 0.85)} size={12} lineHeight={16}>{label}</Label>
+    style={{ display: 'flex', alignItems: 'center', height: 20, paddingLeft: 8, paddingRight: 8, borderRadius: 6, backgroundColor: fg(t, 0.05), focusVisible: { outlineWidth: 2, outlineColor: t.link, outlineOffset: 1 }, cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.6 : 1, hover: { backgroundColor: fg(t, 0.1) } }}>
+    <Label color={t.text} weight={500} size={12} lineHeight={16}>{label}</Label>
   </div>
 }

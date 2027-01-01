@@ -22,7 +22,12 @@ export const TEXT = { size: 14, lineHeight: 22.75 }
 export const META = { size: 12, lineHeight: 19.5 }
 /** Tool and work rows: CHAT_FONT at `leading-6`. */
 export const ROW_LINE = 24
-export const CODE = { size: 13, lineHeight: 21.125, font: FONT_MONO, radius: 10.4 } // kit.css: .65rem
+export const CODE = { size: 13, lineHeight: 21.125, font: FONT_MONO, radius: 12 }
+export const codeBar = (t: Theme) => ({
+  display: 'flex', alignItems: 'center', gap: 6, minHeight: 38, minWidth: 0,
+  paddingLeft: 12, paddingRight: 8, paddingTop: 5, paddingBottom: 5,
+  borderBottomWidth: 1, borderColor: t.borderLight,
+} as const)
 
 /** `text-muted-foreground` at an extra opacity (`/65` → 0.65). */
 export function muted(t: Theme, alpha = 1): string {

@@ -76,14 +76,34 @@ test("assistant output recorded after a rewind for a removed turn never reappear
     { seq: 11, turn_id: "t3", at, kind: "assistant_text_delta", message_id: "m2", origin: root, delta: "replacement" },
     { seq: 12, turn_id: "t2", at, kind: "assistant_message_completed", message_id: "m2", origin: root, text: "", thinking: null },
     { seq: 13, turn_id: "t3", at, kind: "assistant_message_completed", message_id: "m2", origin: root, text: "replacement", thinking: null },
-    { seq: 14, turn_id: "t3", at, kind: "tool_call_started", call: { id: "kept-app", name: "app", input: null }, origin: root },
-    { seq: 15, turn_id: "t3", at, kind: "mcp_app_attached", tool_call_id: "kept-app", app: { id: "a2" } },
+    { seq: 14, turn_id: "t2", at, kind: "async_questions_requested", request: { id: "late-question", questions: [] } },
+    { seq: 15, turn_id: "t3", at, kind: "async_questions_requested", request: { id: "replacement-question", questions: [] } },
+    { seq: 16, turn_id: "t2", at, kind: "approval_requested", approval: { id: "late-approval" } },
+    { seq: 17, turn_id: "t3", at, kind: "approval_requested", approval: { id: "replacement-approval" } },
+    { seq: 18, turn_id: "t2", at, kind: "browser_open_requested", request: { id: "late-page", url: "https://example.com/late", host: "example.com" } },
+    { seq: 19, turn_id: "t3", at, kind: "browser_open_requested", request: { id: "replacement-page", url: "https://example.com/replacement", host: "example.com" } },
+    { seq: 20, turn_id: "t2", at, kind: "html_published", visual: { id: "late-visual", title: "Late", height: 300 } },
+    { seq: 21, turn_id: "t3", at, kind: "html_published", visual: { id: "replacement-visual", title: "Replacement", height: 300 } },
+    { seq: 22, turn_id: "t2", at, kind: "image_received", id: "late-image", origin: root, source: "data:image/png;base64,AA==", media: null },
+    { seq: 23, turn_id: "t3", at, kind: "image_received", id: "replacement-image", origin: root, source: "data:image/png;base64,AA==", media: null },
+    { seq: 24, turn_id: "t3", at, kind: "tool_call_started", call: { id: "kept-app", name: "app", input: null }, origin: root },
+    { seq: 25, turn_id: "t3", at, kind: "mcp_app_attached", tool_call_id: "kept-app", app: { id: "a2" } },
   ];
   let state = emptyThreadState();
   for (const event of events) state = applyEvent(state, event);
-  assert.equal(state.lastSeq, 15, "the cursor advances past skipped events");
+  assert.equal(state.lastSeq, 25, "the cursor advances past skipped events");
   const texts = state.blocks.filter((block) => block.kind === "assistant").map((block) => [block.turnId, block.text]);
   assert.deepEqual(texts, [["t1", "kept"], ["t2", "rolled back"], ["t3", "replacement"]]);
+  assert.deepEqual(state.pendingQuestions.map((request) => request.id), ["replacement-question"], "a late async question for the removed turn does not return");
+  assert.deepEqual(state.pendingApprovals.map((a) => a.id), ["replacement-approval"], "a late approval request for the removed turn does not return");
+  const approvals = state.blocks.filter((block) => block.kind === "approval").map((block) => [block.turnId, block.approval.id]);
+  assert.deepEqual(approvals, [["t3", "replacement-approval"]]);
+  const pages = state.blocks.filter((block) => block.kind === "browser_open").map((block) => [block.turnId, block.id]);
+  assert.deepEqual(pages, [["t3", "replacement-page"]], "a late page request for the removed turn does not return");
+  const visuals = state.blocks.filter((block) => block.kind === "visual").map((block) => [block.turnId, block.id]);
+  assert.deepEqual(visuals, [["t3", "replacement-visual"]], "a late visual for the removed turn does not return");
+  const images = state.blocks.filter((block) => block.kind === "image").map((block) => [block.turnId, block.id]);
+  assert.deepEqual(images, [["t3", "replacement-image"]], "a late image for the removed turn does not return");
   const apps = state.blocks.filter((block) => block.kind === "tool" && block.mcpApp).map((block) => block.call.id);
   assert.deepEqual(apps, ["kept-app"], "a late app attachment for the removed turn does not return");
 });

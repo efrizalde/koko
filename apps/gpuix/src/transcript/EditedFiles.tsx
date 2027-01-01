@@ -37,7 +37,7 @@ import { MONO_ADVANCE, over, type Theme } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { useMessageColumnWidth } from './columnWidth.ts'
 import { T } from './glyphs.ts'
-import { alpha, Chevron, fg, muted, Para, TEXT } from './kit.tsx'
+import { alpha, Chevron, CODE, fg, muted, Para, TEXT } from './kit.tsx'
 import { ShowInExplorerItem } from './ShowInExplorerItem.tsx'
 import { filePatch, loadFilePatch, reportError, revertTo, useRowState } from './store.ts'
 import { actOnThreadFile } from './threadFiles.ts'
@@ -45,7 +45,7 @@ import { useTranscriptRowLease } from './Window.tsx'
 import { A } from '../motion/actionGlyphs.ts'
 
 export const MAX_VISIBLE_CHANGED_FILES = 5
-const CARD_RADIUS = 10.4
+const CARD_RADIUS = CODE.radius
 const DIFF_FONT_SIZE = 13
 const INLINE_DIFF_BOUNDED_ROWS = 200
 const INLINE_DIFF_BOUNDED_HEIGHT = 360
@@ -235,7 +235,7 @@ function inlineDiffTheme(t: Theme, glass: boolean): DiffThemeValue {
   return theme
 }
 
-const cardBorder = (t: Theme) => (t.variant === 'dark' ? alpha(t.borderLight, 0.55) : t.borderLight)
+const cardBorder = (t: Theme) => t.borderLight
 
 // ---- shared visual atoms ----
 
@@ -349,10 +349,10 @@ export const EditedFilesHeader = memo(function EditedFilesHeader({
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-        <Icon source={T.changes} size={14} color={muted(t, 0.7)} />
+        <Icon source={T.changes} size={16} color={t.textSecondary} />
         <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-            <Label color={discarded ? muted(t) : fg(t, 0.92)} lineHeight={TEXT.lineHeight} truncate>
+            <Label weight={600} color={discarded ? muted(t) : fg(t, 0.92)} lineHeight={TEXT.lineHeight} truncate>
               {groups ? editedFilesTitle(files.length, groups.map((group) => group.repo.name)) : `Edited ${plural(diff.files.length, 'file')}`}
             </Label>
             {discarded && (
@@ -631,7 +631,7 @@ export const EditedFileRow = memo(function EditedFileRow({
           paddingBottom: 10,
           minWidth: 0,
           cursor: 'pointer',
-          hover: { backgroundColor: t.variant === 'dark' ? 'rgba(0, 0, 0, 0)' : t.buttonSecondaryHover },
+          hover: { backgroundColor: t.hover },
         }}
       >
         <div

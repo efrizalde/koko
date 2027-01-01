@@ -51,7 +51,7 @@ impl ImageProblem {
         match self {
             Self::Empty => "the file is empty",
             Self::Pointer => "it is a large-file-storage pointer, not the image itself; fetch the real file first, then attach it again",
-            Self::NotImage => "it does not contain a supported image (PNG, JPEG, GIF, WebP, AVIF or HEIC)",
+            Self::NotImage => "it does not contain a supported image (PNG, JPEG, GIF, WebP, AVIF, HEIC, BMP or TIFF)",
             Self::Corrupt => "it is corrupt or truncated and could not be decoded",
             Self::TooLarge => "it is too large to send as an image",
         }
@@ -69,31 +69,53 @@ pub(crate) fn error_text(name: Option<&str>, problem: ImageProblem) -> String {
     }
 }
 
-/// A file name safe to show in a message: basename only, no brackets or
-/// line breaks, bounded.
+/// A file name safe to show in a message: basename only, no brackets,
+/// control characters or invisible direction marks, bounded. A name is
+/// client-supplied, so an escape sequence or a right-to-left override in
+/// it must not reach the message the person and the model read.
 fn file_label(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    base.chars().filter(|c| !matches!(c, '[' | ']' | '\n' | '\r')).take(120).collect::<String>().trim().to_string()
+    base.chars()
+        .filter(|c| {
+            !matches!(c, '[' | ']')
+                && !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{00ad}' | '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}'
+                )
+        })
+        .take(120)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 /// Whether an attachment claims to be an image the model path would inline:
-/// a supported image media type, or a name whose extension is one. SVG is
-/// deliberately absent: it is not an attachment type clients send to models,
-/// and it keeps travelling as a file the agent can read.
+/// a supported image media type, or a name whose extension is one. Legacy
+/// names for the same formats (`.dib`, `image/x-ms-bmp`, `image/x-png`,
+/// `image/pjpeg`) claim too, so an empty or pointer file under one reaches
+/// validation instead of being stored unclassified. SVG is deliberately
+/// absent: it is not an attachment type clients send to models, and it keeps
+/// travelling as a file the agent can read.
 pub(crate) fn claims_image(name: &str, media_type: &str) -> bool {
     let base = media_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     if matches!(
         base.as_str(),
         "image/png"
+            | "image/x-png"
             | "image/apng"
             | "image/jpeg"
             | "image/jpg"
+            | "image/pjpeg"
             | "image/gif"
             | "image/webp"
             | "image/avif"
             | "image/heic"
             | "image/heif"
+            | "image/heic-sequence"
+            | "image/heif-sequence"
             | "image/bmp"
+            | "image/x-ms-bmp"
             | "image/tiff"
     ) {
         return true;
@@ -101,7 +123,25 @@ pub(crate) fn claims_image(name: &str, media_type: &str) -> bool {
     let extension = std::path::Path::new(name).extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
     matches!(
         extension.as_str(),
-        "png" | "apng" | "jpg" | "jpeg" | "jpe" | "jfif" | "gif" | "webp" | "avif" | "heic" | "heif" | "bmp" | "tif" | "tiff"
+        "png"
+            | "apng"
+            | "jpg"
+            | "jpeg"
+            | "jpe"
+            | "jfif"
+            | "gif"
+            | "webp"
+            | "avif"
+            | "avifs"
+            | "heic"
+            | "heics"
+            | "heif"
+            | "heifs"
+            | "hif"
+            | "bmp"
+            | "dib"
+            | "tif"
+            | "tiff"
     )
 }
 
@@ -221,7 +261,14 @@ fn decode_fully(bytes: &[u8], format: ImageFormat) -> Result<(), ImageProblem> {
         _ => {
             let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format().map_err(|_| ImageProblem::NotImage)?;
             reader.limits(limits);
-            let decoder = reader.into_decoder().map_err(|_| ImageProblem::Corrupt)?;
+            // The limits ride into decoder creation, so an image past the
+            // dimension or decode budget fails here, not only while its
+            // pixels decode. That is too large, not corrupt, the same
+            // naming the GIF and WebP paths above already give it.
+            let decoder = reader.into_decoder().map_err(|error| match error {
+                image::ImageError::Limits(_) => ImageProblem::TooLarge,
+                _ => ImageProblem::Corrupt,
+            })?;
             let (width, height) = decoder.dimensions();
             if width == 0 || height == 0 {
                 return Err(ImageProblem::Corrupt);
@@ -259,16 +306,41 @@ fn decode_frames(frames: image::Frames<'_>) -> Result<(), ImageProblem> {
 }
 
 /// The media type an ISO-BMFF image brand claims, if the bytes start with
-/// an `ftyp` box naming one.
+/// an `ftyp` box naming one. A specific major brand decides. A generic
+/// major brand (`mif1`, `miaf`, and kin) names only the container family,
+/// so the compatible brands in the same box decide instead: an AVIF file
+/// from an encoder that leads with `mif1` is AVIF, not the HEIC the
+/// generic brand alone would report, and the real format wins (#535).
 fn iso_bmff_image(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() < 16 || &bytes[4..8] != b"ftyp" {
         return None;
     }
     match &bytes[8..12] {
-        b"avif" | b"avis" | b"avio" => Some("image/avif"),
-        b"heic" | b"heix" | b"hevc" | b"heim" | b"heis" | b"hevm" | b"hevs" | b"mif1" | b"mif2" | b"msf1" => Some("image/heic"),
-        _ => None,
+        b"avif" | b"avis" | b"avio" => return Some("image/avif"),
+        b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs" => return Some("image/heic"),
+        _ => {}
     }
+    // Compatible brands follow the major brand and minor version, inside
+    // the `ftyp` box only. A declared size of 0 runs to the end of the
+    // file and the container walk rejects that shape; the large-size
+    // form (1) puts no brands where this scan reads.
+    let declared = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+    let end = match declared {
+        0 => bytes.len(),
+        1 => 16,
+        size => size.min(bytes.len()),
+    };
+    for brand in bytes.get(16..end).unwrap_or(&[]).as_chunks::<4>().0 {
+        match brand {
+            b"avif" | b"avis" | b"avio" => return Some("image/avif"),
+            b"heic" | b"heix" | b"hevc" => return Some("image/heic"),
+            _ => {}
+        }
+    }
+    // A generic major brand with no specific one beside it keeps the HEIC
+    // reading it has today. A major brand naming no image family at all
+    // is not an image here, however the later boxes look.
+    matches!(&bytes[8..12], b"heim" | b"heis" | b"hevm" | b"hevs" | b"mif1" | b"mif2" | b"msf1").then_some("image/heic")
 }
 
 /// Walk the top-level boxes of an AVIF/HEIC file: they must tile the file
@@ -413,6 +485,10 @@ mod tests {
         assert_eq!(validate(b"version https://git-lfs.github.com/spec/v1 notes\n"), Err(ImageProblem::NotImage));
         assert!(error_text(Some("empty.png"), ImageProblem::Empty).contains("empty.png"));
         assert!(error_text(Some("shot.png"), ImageProblem::Pointer).contains("fetch the real file first"));
+        // The not-an-image error names every supported format, BMP and TIFF
+        // included, so a rejected bitmap does not read as unsupported.
+        let text = error_text(Some("drawing.bmp"), ImageProblem::NotImage);
+        assert!(text.contains("BMP") && text.contains("TIFF"), "{text}");
         // Filename only, never a path.
         let text = error_text(Some("/home/me/private/shot.png"), ImageProblem::Corrupt);
         assert!(text.contains("shot.png") && !text.contains("/home/me"), "{text}");
@@ -544,6 +620,9 @@ mod tests {
         assert_eq!(validate(&avif), Ok("image/avif"));
         let heic = bmff(b"heic", &[(b"meta", &meta), (b"mdat", &[1; 32])]);
         assert_eq!(validate(&heic), Ok("image/heic"));
+        // The HEVC sequence brand is a HEIC image too, not a video.
+        let sequence = bmff(b"hevx", &[(b"meta", &meta), (b"mdat", &[1; 32])]);
+        assert_eq!(validate(&sequence), Ok("image/heic"));
         // Header only, missing image data, and a box running past the end.
         assert_eq!(validate(&bmff(b"avif", &[])), Err(ImageProblem::Corrupt));
         assert_eq!(validate(&bmff(b"avif", &[(b"meta", &meta)])), Err(ImageProblem::Corrupt));
@@ -562,10 +641,37 @@ mod tests {
     }
 
     #[test]
+    fn an_image_past_the_dimension_budget_is_too_large_not_corrupt() {
+        // One pixel past the dimension budget, in formats that decode
+        // through the shared path. The limit fires while the decoder is
+        // created, and the error must name the size, not corruption, so
+        // the person is not told to re-attach the same file.
+        for format in [ImageFormat::Jpeg, ImageFormat::Bmp] {
+            let source = DynamicImage::ImageRgba8(RgbaImage::from_pixel(MAX_DIMENSION + 1, 2, Rgba([200, 40, 90, 255])));
+            let mut bytes = Cursor::new(Vec::new());
+            source.write_to(&mut bytes, format).unwrap();
+            assert_eq!(validate(&bytes.into_inner()), Err(ImageProblem::TooLarge), "{format:?}");
+        }
+    }
+
+    #[test]
     fn claims_follow_the_name_or_the_reported_type_but_never_svg() {
         assert!(claims_image("photo.png", "application/octet-stream"));
         assert!(claims_image("photo", "image/jpeg"));
         assert!(claims_image("scan.jfif", "application/octet-stream"));
+        // Sequence names and the .hif name claim the same byte check, so an
+        // empty or pointer sequence file cannot slip in unclassified.
+        assert!(claims_image("burst.avifs", "application/octet-stream"));
+        assert!(claims_image("burst.heics", "application/octet-stream"));
+        assert!(claims_image("live.heifs", "application/octet-stream"));
+        assert!(claims_image("shot.hif", "application/octet-stream"));
+        assert!(claims_image("burst", "image/heic-sequence"));
+        assert!(claims_image("live", "image/heif-sequence"));
+        // Legacy names for supported formats claim the same byte check.
+        assert!(claims_image("drawing.dib", "application/octet-stream"));
+        assert!(claims_image("drawing", "image/x-ms-bmp"));
+        assert!(claims_image("photo", "image/x-png"));
+        assert!(claims_image("photo", "image/pjpeg"));
         // Animated PNG and the short JPEG name claim their real formats too,
         // so their bytes are checked like any other image (#535).
         assert!(claims_image("sticker.apng", "application/octet-stream"));
@@ -574,5 +680,63 @@ mod tests {
         assert!(!claims_image("diagram.svg", "image/svg+xml"));
         assert!(!claims_image("notes.md", "text/markdown"));
         assert!(!claims_image("clip.mp4", "video/mp4"));
+    }
+
+    fn bmff_compat(major: &[u8; 4], compatible: &[&[u8; 4]], meta_payload: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut push = |kind: &[u8; 4], payload: &[u8]| {
+            bytes.extend_from_slice(&((payload.len() + 8) as u32).to_be_bytes());
+            bytes.extend_from_slice(kind);
+            bytes.extend_from_slice(payload);
+        };
+        let mut ftyp = major.to_vec();
+        ftyp.extend_from_slice(&[0, 0, 0, 0]);
+        for brand in compatible {
+            ftyp.extend_from_slice(*brand);
+        }
+        push(b"ftyp", &ftyp);
+        push(b"meta", meta_payload);
+        push(b"mdat", &[1; 32]);
+        bytes
+    }
+
+    #[test]
+    fn a_generic_major_brand_lets_the_compatible_brands_name_the_format() {
+        // An AVIF encoder leading with the generic HEIF brand: the file is
+        // AVIF, not the HEIC the major brand alone reports.
+        let meta = meta_declaring(640, 480);
+        let avif = bmff_compat(b"mif1", &[b"avif", b"mif1", b"miaf"], &meta);
+        assert_eq!(validate(&avif), Ok("image/avif"));
+        // A generic MIAF lead with a HEIC compatible brand is a HEIC image.
+        let heic = bmff_compat(b"miaf", &[b"mif1", b"heic"], &meta);
+        assert_eq!(validate(&heic), Ok("image/heic"));
+        // Generic brands alone name no codec, so nothing is claimed.
+        let generic = bmff_compat(b"miaf", &[b"mif1", b"miaf"], &[0; 16]);
+        assert_eq!(validate(&generic), Err(ImageProblem::NotImage));
+        // A specific major brand decides over the compatible list.
+        let specific = bmff_compat(b"avif", &[b"heic"], &meta);
+        assert_eq!(validate(&specific), Ok("image/avif"));
+        // Brands are read inside the ftyp box only: the same four bytes in
+        // the next box are payload, not a claim.
+        let mut meta = b"avif".to_vec();
+        meta.extend_from_slice(&[0; 12]);
+        let payload = bmff_compat(b"miaf", &[b"mif1"], &meta);
+        assert_eq!(validate(&payload), Err(ImageProblem::NotImage));
+    }
+
+    #[test]
+    fn the_error_label_strips_control_and_direction_marks_from_the_name() {
+        // Escape sequences, line breaks and invisible marks in a client
+        // supplied name never reach the message; the readable name does.
+        let text = error_text(Some("shot\u{1b}[31m\n\u{202e}gnp\u{2066}.png\u{200b}\u{061c}\u{2069}"), ImageProblem::Corrupt);
+        assert!(text.contains("shot31mgnp.png"), "{text}");
+        assert!(!text.chars().any(|c| c.is_control()), "{text:?}");
+        assert!(!text.contains('\u{202e}') && !text.contains('\u{200b}'), "{text:?}");
+        assert!(!text.contains('\u{2066}') && !text.contains('\u{2069}') && !text.contains('\u{061c}'), "{text:?}");
+        // A name that is only marks leaves no label at all.
+        assert_eq!(
+            error_text(Some("\u{202e}\u{200b}\u{2066}\u{061c}"), ImageProblem::Empty),
+            "[attached image could not be sent: the file is empty.]"
+        );
     }
 }

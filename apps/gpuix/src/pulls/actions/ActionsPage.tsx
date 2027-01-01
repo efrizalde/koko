@@ -4,7 +4,8 @@
 // (as you type); the selected run, or the form that starts a workflow, beside it. Lists refresh every 10 s while a run in them is in progress, every 60 s otherwise, and not at
 // all while the window is hidden (`refreshDelay`). Every list read also feeds the finished-run notices (`watch.ts`).
 import { PixelRefresh } from '../../kit/PixelRefresh.tsx'
-import { asError } from '../../../../../packages/koko-client/src/problem.ts'
+import { asError, problemOf } from '../../../../../packages/koko-client/src/problem.ts'
+import { permanentMissKind, sharedNegativeCache } from '../../../../../packages/koko-client/src/negativeCache.ts'
 import { useGpuix } from '@gpuix/react'
 import { Profiler, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { isActive, isPipelineRun, refreshDelay, repoKey, type ActionsRepo } from '../../../../../packages/koko-client/src/actions.ts'
@@ -22,6 +23,7 @@ import { isWindowVisible, onWindowVisibility } from '../../native/visibility.ts'
 import { N } from '../../nav/glyphs.ts'
 import { Menu, MenuItem, MenuLabel, MenuSeparator } from '../../nav/overlay.tsx'
 import { useNav } from '../../nav/store.ts'
+import { activeEnvironment } from '../../shell/environment.ts'
 import { useSpaceProjects } from '../../spaces/current.ts'
 import { useApp } from '../../state.ts'
 import { Label, useTheme } from '../../ui.tsx'
@@ -97,6 +99,9 @@ function ActionsTab() {
   const [branch, setBranch] = useState('')
   const [limit, setLimit] = useState(PAGE)
   const [revision, refresh] = useState(0)
+  // A refresh the user asked for bypasses the remembered miss below; the timer and the window showing again do not (#479).
+  const explicitRefresh = useRef(false)
+  const manualRefresh = () => { explicitRefresh.current = true; refresh(n => n + 1) }
   const [data, setData] = useState<{ key: string; result?: ActionsRunsResult; error?: Error } | null>(null)
   const [pending, setPending] = useState(false)
   const [workflows, setWorkflows] = useState<{ key: string; result: ActionsWorkflowsResult } | null>(null)
@@ -134,24 +139,52 @@ function ActionsTab() {
   useEffect(() => {
     if (!choice || !connected) return
     let canceled = false
-    void prCall(choice.projectId, 'github.actions.workflows', { project_id: choice.projectId, ...member }).then(result => { if (!canceled) setWorkflows({ key, result }) }, () => {})
+    // A repository already remembered as gone or denied is not asked for its workflows again either.
+    if (!sharedNegativeCache.lookup(activeEnvironment().id, `actions:${key}`)) {
+      void prCall(choice.projectId, 'github.actions.workflows', { project_id: choice.projectId, ...member }).then(result => { if (!canceled) setWorkflows({ key, result }) }, () => {})
+    }
     void prCall(choice.projectId, 'git.branches', { project_id: choice.projectId, ...member }).then(r => { if (!canceled) setCurrent({ key, branch: r.current ?? null }) }, () => {})
     return () => { canceled = true }
   }, [key, connected])
   const ownBranch = current?.key === key ? current.branch : undefined
 
+  const lastLoadKey = useRef<string | null>(null)
   useEffect(() => {
     if (!choice || !connected) return
+    // Picking a repository, filter or page size is the user asking; the first read, the timer, the window
+    // showing again and a reconnect are not. A deleted or denied repository answers the same way to all of
+    // those, so its permanent miss is remembered for the shared window instead of re-probed (#479).
+    const explicit = explicitRefresh.current || (lastLoadKey.current !== null && lastLoadKey.current !== loadKey)
+    explicitRefresh.current = false
+    lastLoadKey.current = loadKey
+    const account = activeEnvironment().id
+    const missKey = `actions:${key}`
+    const remembered = sharedNegativeCache.lookup(account, missKey, explicit)
+    if (remembered) {
+      const failure = Object.assign(Error(remembered.kind === 'permission' ? 'Permission denied' : 'No such repository'), {
+        data: { problem: { kind: remembered.kind, detail: choice.name } },
+      })
+      setData({ key: loadKey, error: failure }); setPending(false)
+      return
+    }
+    const probe = sharedNegativeCache.begin(account)
     let canceled = false
     setPending(true)
     void prCall(choice.projectId, 'github.actions.runs', {
       project_id: choice.projectId, ...member, per_page: PAGE, pages: Math.ceil(Math.min(limit, MAX_RUNS) / PAGE), pulls: true,
       ...(workflow ? { workflow } : {}), ...(status ? { status } : {}),
     }).then(result => {
+      if (activeEnvironment().id === account) sharedNegativeCache.forget(account, missKey)
       if (canceled) return
       setData({ key: loadKey, result }); setPending(false)
       observe(choice, result.runs, result.viewer, ownBranch)
-    }, e => { if (!canceled) { setData({ key: loadKey, error: asError(e) }); setPending(false) } })
+    }, e => {
+      // A rate limit reaches clients as a permission problem; it is transient and never remembered.
+      const miss = problemOf(e)?.subject === 'gh_rate_limit' ? null : permanentMissKind(e)
+      if (miss) sharedNegativeCache.record(probe, missKey, miss)
+      else if (activeEnvironment().id === account) sharedNegativeCache.forget(account, missKey)
+      if (!canceled) { setData({ key: loadKey, error: asError(e) }); setPending(false) }
+    })
     return () => { canceled = true }
   }, [loadKey, revision, connected])
 
@@ -208,7 +241,7 @@ function ActionsTab() {
       <PullsHeader>
         <RepoPicker choices={choices} current={choice} onPick={pick} compact={listWidth < HEADER_COMPACT_ACTIONS} />
         <IconButton testId="actions-dispatch-open" icon={PLAY} motion="runWorkflow" glyph={PLAY_SIZE} style={PLAY_NUDGE} label={pipeline ? 'Run pipeline' : 'Run workflow'} active={dispatching} onClick={() => { setDispatching(true); setSelected(null) }} />
-        <IconButton testId="actions-refresh" icon={A.refreshActions} motion="refreshActions" label="Refresh" disabled={pending} onClick={() => refresh(n => n + 1)}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 19, height: 19 }}>{pending ? <PixelRefresh /> : <Icon source={N.refresh} size={16} color={t.iconSecondary} />}</SwapOnChange></IconButton>
+        <IconButton testId="actions-refresh" icon={A.refreshActions} motion="refreshActions" label="Refresh" disabled={pending} onClick={manualRefresh}><SwapOnChange kind="icon" active={pending ? 'busy' : 'idle'} style={{ width: 19, height: 19 }}>{pending ? <PixelRefresh /> : <Icon source={N.refresh} size={16} color={t.iconSecondary} />}</SwapOnChange></IconButton>
       </PullsHeader>
       <div style={{ ...column, gap: 8, paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 10 }}>
         <Segmented size="sm" fill aria-label="Status" testId="actions-status" value={status} options={STATUSES.map(([value, label]) => ({ value, label }))} onChange={v => { setStatus(v as Status); setLimit(PAGE) }} />
@@ -224,7 +257,7 @@ function ActionsTab() {
         </div>
       </div>
       <virtual-list {...PR_SCROLL_LAYOUT} testId="actions-list" estimatedItemHeight={96} style={{ flexGrow: 1, minHeight: 0, paddingTop: 2, paddingBottom: 12 }}>
-        {failure ? <div key="error" style={{ padding: 20 }}><Problem error={failure} projectId={choice?.projectId} noun={runsLabel} refresh={() => refresh(n => n + 1)} /></div>
+        {failure ? <div key="error" style={{ padding: 20 }}><Problem error={failure} projectId={choice?.projectId} noun={runsLabel} refresh={manualRefresh} /></div>
           : !shown ? <div key="loading" style={{ padding: 24 }}><PrLoading label={`Loading ${runsLabel}…`} kind="list" rows={6} /></div>
           : <>
             {!main && branches.length === 0 && <div key="empty" style={{ ...column, gap: 10, padding: 24, paddingTop: 64 }}>
@@ -243,8 +276,8 @@ function ActionsTab() {
         onKeyDown={e => { const step = e.modifiers?.shift ? 64 : 16; if (e.key === 'left') list.setWidth(list.width - step); else if (e.key === 'right') list.setWidth(list.width + step) }} />}
     </div>}
     {dispatching ? <Dispatch key={`dispatch-${key}`} target={choice} workflows={workflowList} defaultBranch={workflows?.key === key ? workflows.result.default_branch ?? '' : ''} ownBranch={ownBranch ?? null} initial={workflow} showBack={!wide}
-        onClose={() => setDispatching(false)} onStarted={() => { setDispatching(false); refresh(n => n + 1) }} />
-      : selected !== null ? <RunDetail key={`${key}:${selected}${opened ? `:${focusSeq}` : ''}`} target={choice} runId={selected} {...(opened ? { initial: opened } : {})} listed={selectedRun} {...(reference ? { reference } : {})} usual={usual} width={detailWidth} height={windowHeight} showBack={!wide} visible={visible} onBack={() => setSelected(null)} onActive={setSelectedActive} onChanged={() => refresh(n => n + 1)} onOpenRun={open} />
+        onClose={() => setDispatching(false)} onStarted={() => { setDispatching(false); manualRefresh() }} />
+      : selected !== null ? <RunDetail key={`${key}:${selected}${opened ? `:${focusSeq}` : ''}`} target={choice} runId={selected} {...(opened ? { initial: opened } : {})} listed={selectedRun} {...(reference ? { reference } : {})} usual={usual} width={detailWidth} height={windowHeight} showBack={!wide} visible={visible} onBack={() => setSelected(null)} onActive={setSelectedActive} onChanged={manualRefresh} onOpenRun={open} />
       : wide && <div style={{ ...column, flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: 16, padding: 24 }}>
         <Icon source={PLAY} size={24} color={t.textSecondary} />
         <Label color={t.text} size={16} weight={500}>{pipeline ? 'Select a pipeline' : 'Select a run'}</Label>

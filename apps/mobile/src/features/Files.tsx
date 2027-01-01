@@ -6,7 +6,12 @@ import Animated, {
   ReduceMotion,
 } from "react-native-reanimated";
 import type { FileEntry, Project } from "../state/protocol";
-import { errorText, rpc } from "../state/runtime";
+import { activeEnvironment, errorText, rpc, threadMachine } from "../state/runtime";
+import {
+  directoryMissKey,
+  permanentMissKind,
+  sharedNegativeCache,
+} from "../../../../packages/koko-client/src/negativeCache";
 import { Empty, ErrorBanner, T } from "../ui/primitives";
 import { SearchField } from "../ui/Search";
 import { gutter, space } from "../ui/theme";
@@ -61,11 +66,46 @@ export function Files({
   // on screen stay, with no spinner, and only fresh contents replace them.
   // A failed read keeps the previous listing and reports through the same
   // error banner either way.
-  function load(path: string, silent = false): Promise<boolean> {
+  function load(
+    path: string,
+    silent = false,
+    explicit = false,
+  ): Promise<boolean> {
     const forProject = project.id;
     const key = `${forProject}\0${path}`;
     const pending = inflight.current.get(key);
     if (pending) return pending;
+    // A deleted or denied folder is remembered at directory level for a
+    // short window (#479), scoped to this account, device and project
+    // path: focus, tab and foreground catch-ups serve the same error
+    // instead of re-probing, while Retry and revealing a folder
+    // (explicit) always ask again. Hits never renew the window, so a
+    // restored folder is picked up on the first read after it expires.
+    const account = activeEnvironment()?.id ?? "local";
+    const missKey = directoryMissKey(
+      threadMachine(threadId) ?? "local",
+      `${forProject}/${path}`,
+    );
+    const remembered = sharedNegativeCache.lookup(account, missKey, explicit);
+    if (remembered) {
+      if (projectId.current === forProject) {
+        const failure = Object.assign(
+          new Error(
+            remembered.kind === "permission"
+              ? "Permission denied"
+              : "No such directory",
+          ),
+          {
+            data: {
+              problem: { kind: remembered.kind, detail: path || forProject },
+            },
+          },
+        );
+        setError(errorText(failure, "open that folder"));
+      }
+      return Promise.resolve(false);
+    }
+    const probe = sharedNegativeCache.begin(account);
     lastStartedAt.current.set(path, Date.now());
     if (!silent) setLoading((s) => new Set(s).add(path));
     const read = (async () => {
@@ -74,12 +114,20 @@ export function Files({
           project_id: forProject,
           path,
         });
+        // The folder answered again: forget its miss at once, unless the
+        // account changed while the read was in flight.
+        if ((activeEnvironment()?.id ?? "local") === account)
+          sharedNegativeCache.forget(account, missKey);
         if (projectId.current === forProject) {
           foldersRef.current = { ...foldersRef.current, [path]: result.entries };
           setFolders(foldersRef.current);
         }
         return true;
       } catch (e) {
+        // Only a permanent miss is remembered; transient failures keep
+        // their normal catch-up retry.
+        const miss = permanentMissKind(e);
+        if (miss) sharedNegativeCache.record(probe, missKey, miss);
         if (projectId.current === forProject)
           setError(errorText(e, "open that folder"));
         return false;
@@ -108,7 +156,9 @@ export function Files({
       : staleFileFolders(expandedRef.current, lastStartedAt.current, Date.now());
     if (!due.length) return;
     setError("");
-    if (due.includes("") && !(await load("", true))) return;
+    // A forced refresh is the error banner's Retry: it always asks, even
+    // inside a remembered miss window. Catch-up rereads serve the window.
+    if (due.includes("") && !(await load("", true, force))) return;
     const reachable = reachableExpandedFolders(
       foldersRef.current,
       expandedRef.current,
@@ -116,7 +166,7 @@ export function Files({
     await Promise.all(
       due
         .filter((path) => path && reachable.has(path))
-        .map((path) => load(path, true)),
+        .map((path) => load(path, true, force)),
     );
   }
   const refreshRef = useRef(refresh);
@@ -129,7 +179,9 @@ export function Files({
     if (reveal) {
       setExpanded(new Set([reveal]));
       setSelected(reveal);
-      void load(reveal);
+      // Revealing a folder is an explicit action: it asks even inside a
+      // remembered miss window.
+      void load(reveal, false, true);
     }
     // First read per project; catch-up rereads run from the focus, tab,
     // and foreground effects below.

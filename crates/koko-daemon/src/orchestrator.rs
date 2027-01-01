@@ -5869,6 +5869,9 @@ impl Orchestrator {
                 }
                 // The whole chain: "start claude: program not found", not just the outermost context.
                 let (text, problem) = (crate::problem::detail(&error), crate::problem::turn_problem(thread.provider.kind, &error));
+                // A limit that stops the session starting pauses new
+                // delegate launches like any other limit signal (#918).
+                self.note_limit_signal(&thread, &text, problem.as_ref());
                 self.emit(
                     thread.id,
                     Some(turn_id),
@@ -6238,6 +6241,9 @@ impl Orchestrator {
             if model_catalog::is_catalog_failure(thread.provider.kind, &text, problem.as_ref()) {
                 self.retire_catalog_broken(thread.id, &live).await;
             }
+            // A limit that stops delivery pauses new delegate launches
+            // like any other limit signal (#918).
+            self.note_limit_signal(&thread, &text, problem.as_ref());
             self.emit(thread.id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem, usage: None, cost_usd: None })?;
             let thread_id = thread.id;
             let mut t = thread;
@@ -9874,6 +9880,11 @@ impl Orchestrator {
             });
         }
         let problem = Some(problem);
+        // A limit in the exit words pauses new delegate launches like
+        // any other limit signal (#918).
+        if let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) {
+            self.note_limit_signal(&thread, &text, problem.as_ref());
+        }
         // Figures an earlier attempt of this turn reported settle here,
         // on the row and on the failure alike.
         let (usage, cost_usd) = self.record_failed_accounting(thread_id, turn_id, carried, None);
@@ -10233,6 +10244,12 @@ impl Orchestrator {
                 self.emit(thread_id, turn_id, EventPayload::ProviderSessionBound { session_id, model })?;
             }
             DriverEvent::ImageReceived { id, origin, source } => {
+                // Same serialized check as text: an image still in flight
+                // when its turn was rewound must not return after it.
+                let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if origin.is_root() && self.turn_was_removed(thread_id, turn_id.or(last_turn_id)) {
+                    return Ok(());
+                }
                 if source.len() <= 70_000_000 {
                     self.emit(thread_id, turn_id, EventPayload::ImageReceived { id, origin, source, media: None })?;
                 }
@@ -10268,6 +10285,14 @@ impl Orchestrator {
                 }
             }
             DriverEvent::AsyncQuestions(request) => {
+                // A question still in flight when its turn was rewound must
+                // not return as a card the person can answer (#556). The
+                // gate serializes this check against recording a removal,
+                // like assistant text.
+                let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if self.turn_was_removed(thread_id, turn_id.or(last_turn_id)) {
+                    return Ok(());
+                }
                 let events = self.inner.store.events_for_thread(thread_id)?;
                 if !events.iter().any(|event| matches!(&event.payload, EventPayload::AsyncQuestionsRequested { request: previous } if previous.id == request.id)) {
                     self.emit(thread_id, turn_id, EventPayload::AsyncQuestionsRequested { request })?;
@@ -10453,6 +10478,15 @@ impl Orchestrator {
                 let _ = self.apply_runtime_task_update(thread_id, live, update, RuntimeTaskUpdateKind::Complete).await?;
             }
             DriverEvent::PermissionRequest { request_id, tool_call_id, tool_name, input, summary, suggestions } => {
+                // A request still in flight when its turn was rewound must
+                // not return as a card the person can approve (#556). Deny
+                // it, like a request outside a turn; the session is closing.
+                if self.turn_was_removed(thread_id, turn_id.or(last_turn_id)) {
+                    drop(turn_guard);
+                    let deny = ApprovalDecision::Deny { reason: Some("This turn was rewound.".into()) };
+                    let _ = live.session.respond_permission(&request_id, &deny).await;
+                    return Ok(());
+                }
                 // Full access never asks for a permission. Harnesses can still
                 // request one under their bypass mode (Claude Code's built-in
                 // safety checks, for one), so allow it here and record that.
@@ -10503,8 +10537,13 @@ impl Orchestrator {
                         )),
                     };
                     drop(turn_guard);
-                    self.inner.store.approval_insert(&approval)?;
-                    self.emit(thread_id, Some(turn_id), EventPayload::ApprovalRequested { approval: approval.clone() })?;
+                    {
+                        let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if !self.turn_was_removed(thread_id, Some(turn_id)) {
+                            self.inner.store.approval_insert(&approval)?;
+                            self.emit(thread_id, Some(turn_id), EventPayload::ApprovalRequested { approval: approval.clone() })?;
+                        }
+                    }
                     if let Err(error) = live.session.respond_permission(&request_id, &decision).await {
                         tracing::warn!(%thread_id, %error, "could not refuse a Plan mode permission request");
                     }
@@ -10542,7 +10581,10 @@ impl Orchestrator {
                             created_at: Utc::now(),
                             questions: Vec::new(),
                         };
-                        self.emit(thread_id, Some(turn_id), EventPayload::ApprovalAutoAllowed { approval })?;
+                        let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if !self.turn_was_removed(thread_id, Some(turn_id)) {
+                            self.emit(thread_id, Some(turn_id), EventPayload::ApprovalAutoAllowed { approval })?;
+                        }
                     }
                     return Ok(());
                 }
@@ -10579,14 +10621,32 @@ impl Orchestrator {
                     questions: Vec::new(),
                 }
                 .with_questions();
-                self.inner.store.approval_insert(&approval)?;
-                live.pending.lock().await.insert(approval.id, request_id);
+                live.pending.lock().await.insert(approval.id, request_id.clone());
                 let event = if approval.is_user_input() {
-                    EventPayload::UserInputRequested { approval }
+                    EventPayload::UserInputRequested { approval: approval.clone() }
                 } else {
-                    EventPayload::ApprovalRequested { approval }
+                    EventPayload::ApprovalRequested { approval: approval.clone() }
                 };
-                self.emit(thread_id, Some(turn_id), event)?;
+                // Serialized with recording a removal, like assistant text:
+                // a rewind that committed after the check above still wins,
+                // so no card, stored row, or status flip lands for it.
+                let recorded = {
+                    let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if self.turn_was_removed(thread_id, Some(turn_id)) {
+                        false
+                    } else {
+                        self.inner.store.approval_insert(&approval)?;
+                        self.emit(thread_id, Some(turn_id), event)?;
+                        true
+                    }
+                };
+                if !recorded {
+                    live.pending.lock().await.remove(&approval.id);
+                    drop(turn_guard);
+                    let deny = ApprovalDecision::Deny { reason: Some("This turn was rewound.".into()) };
+                    let _ = live.session.respond_permission(&request_id, &deny).await;
+                    return Ok(());
+                }
                 let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
                 if t.status != ThreadStatus::AwaitingApproval {
                     t.status = ThreadStatus::AwaitingApproval;
@@ -10960,7 +11020,10 @@ impl Orchestrator {
                 // A limit failure pauses new delegate launches for this
                 // account and model until its retry time (#918). This turn
                 // and foreground turns are not held by it.
-                self.note_limit_signal(&t, &error, problem.as_ref());
+                let limit_until = self.note_limit_signal(&t, &error, problem.as_ref());
+                if let (Some(problem), Some(until)) = (problem.as_mut(), limit_until) {
+                    delegation::name_limit_reset(problem, until);
+                }
                 self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: error.clone(), problem, usage, cost_usd })?;
                 // A failed turn may have hit a plan limit.
                 self.inner.usage.turn_finished(t.provider.kind);
@@ -11049,7 +11112,7 @@ impl Orchestrator {
                     self.inner.store.mcp_app_context_forget_delivery(thread_id)?;
                     live.mcp_context_offered.lock().unwrap_or_else(|poison| poison.into_inner()).take();
                 }
-                let problem = self.notice_problem(thread_id, level, &text);
+                let mut problem = self.notice_problem(thread_id, level, &text);
                 // A finished compaction: judge it against the waterline it
                 // started from (#1048). Cursor words its notice differently.
                 let compacted = background_compaction::is_compacted_notice(&text) || text == "Cursor compacted the conversation";
@@ -11065,7 +11128,10 @@ impl Orchestrator {
                 // A limit notice mid-turn (a retrying overload, say) pauses
                 // new delegate launches from the same signal (#918).
                 if let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) {
-                    self.note_limit_signal(&thread, &text, problem.as_ref());
+                    let limit_until = self.note_limit_signal(&thread, &text, problem.as_ref());
+                    if let (Some(problem), Some(until)) = (problem.as_mut(), limit_until) {
+                        delegation::name_limit_reset(problem, until);
+                    }
                 }
                 self.emit(thread_id, turn_id, EventPayload::ProviderNotice { level, text, data, problem })?;
                 if let Some(error) = trip {
@@ -11099,6 +11165,11 @@ impl Orchestrator {
                     // The headline says what happened; the harness's own words
                     // (a stderr tail) and the exit code are only its details.
                     let problem = self.exited_problem(thread_id, Some(&exit_detail(code, &error)), false);
+                    // A limit in the exit words pauses new delegate
+                    // launches like any other limit signal (#918).
+                    if let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) {
+                        self.note_limit_signal(&thread, &error, Some(&problem));
+                    }
                     self.emit(
                         thread_id,
                         turn_id,
@@ -18112,7 +18183,7 @@ mod tests {
         let notice = |level, text: &str| DriverEvent::Notice { level, text: text.into(), data: None };
         fixture
             .orchestrator
-            .handle_driver_event(thread.id, &live, notice(NoticeLevel::Error, "API Error: 429 rate_limit_error"))
+            .handle_driver_event(thread.id, &live, notice(NoticeLevel::Error, "API Error: 429 rate_limit_error, retry after 3600 seconds"))
             .await
             .unwrap();
         fixture
@@ -18131,6 +18202,19 @@ mod tests {
             })
             .collect();
         assert_eq!(problems, vec![(NoticeLevel::Error, Some(Some("rate_limit".to_string()))), (NoticeLevel::Warning, None)]);
+        // The limit notice names the reset time the provider gave, the
+        // same time delegate launches pause until (#918).
+        let hint = fixture
+            .store
+            .events_for_thread(thread.id)
+            .unwrap()
+            .into_iter()
+            .find_map(|event| match event.payload {
+                EventPayload::ProviderNotice { problem: Some(problem), .. } => problem.hint,
+                _ => None,
+            })
+            .expect("a hint");
+        assert!(hint.starts_with("Your limit resets at "), "{hint}");
     }
 
     #[tokio::test]
