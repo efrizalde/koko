@@ -59,7 +59,7 @@ import { N } from '../nav/glyphs.ts'
 import { newThread, openThread } from '../nav/history.ts'
 import { noteThreadRowPress } from '../nav/openThreadFocus.ts'
 import { registerThreadRename } from './renameThread.ts'
-import { ContextMenu, Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator, muted, Tip } from '../nav/overlay.tsx'
+import { ContextMenu, Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator, MenuSub, muted, Tip } from '../nav/overlay.tsx'
 import { DEFAULT_FILTER, getNav, setNav, useNav } from '../nav/store.ts'
 import { openSessionScope } from '../nav/sessionSource.ts'
 import { parentMachineOf } from '../nav/remoteChildren.ts'
@@ -493,25 +493,27 @@ export const SectionLabel = memo(function SectionLabel({ text }: { text?: string
                     onCheckedChange={(checked) => setNav({ groupByWorktree: checked })} />
                 </>
               )}
+              {/* Agent and Tag each stay one row showing the current choice; their lists open beside the
+                  menu, capped and scrolling, so this menu never grows with the number of agents or tags
+                  and Clear filters stays in reach. */}
               {agents.length > 1 && (
                 <>
                   <MenuSeparator />
-                  <MenuLabel>Agent</MenuLabel>
-                  <MenuItem id="agent-all" label="All agents" checked={!filter.agent} onSelect={() => setNav({ filter: { ...getNav().filter, agent: null } })} />
-                  {agents.map((kind) => (
-                    <MenuItem key={kind} id={`agent-${kind}`} label={providerLabel(kind)} checked={filter.agent === kind} onSelect={() => setNav({ filter: { ...getNav().filter, agent: kind } })} />
-                  ))}
+                  <MenuSub id="agent" testId="filter-agent" label="Agent" hint={filter.agent ? providerLabel(filter.agent) : 'All agents'}>
+                    <MenuItem id="agent-all" label="All agents" checked={!filter.agent} onSelect={() => setNav({ filter: { ...getNav().filter, agent: null } })} />
+                    {agents.map((kind) => (
+                      <MenuItem key={kind} id={`agent-${kind}`} label={providerLabel(kind)} checked={filter.agent === kind} onSelect={() => setNav({ filter: { ...getNav().filter, agent: kind } })} />
+                    ))}
+                  </MenuSub>
                 </>
               )}
               {tags.length > 0 && (
-                <>
-                  <MenuSeparator />
-                  <MenuLabel>Tag</MenuLabel>
+                <MenuSub id="tag" testId="filter-tag" icon={N.tag} motion="tagFilter" label="Tag" hint={filter.tag ?? 'All tags'}>
                   <MenuItem id="tag-all" label="All tags" checked={!filter.tag} onSelect={() => setNav({ filter: { ...getNav().filter, tag: null } })} />
                   {tags.map((tag) => (
                     <MenuItem key={tag} id={`tag-${tag}`} testId={`filter-tag-${tag}`} icon={N.tag} motion="tagFilter" label={tag} checked={filter.tag === tag} onSelect={() => setNav({ filter: { ...getNav().filter, tag } })} />
                   ))}
-                </>
+                </MenuSub>
               )}
               {filtering && (
                 <>

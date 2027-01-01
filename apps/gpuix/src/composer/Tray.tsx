@@ -295,6 +295,7 @@ export function BranchTrayChip({
       align="start"
       sideOffset={8}
       width={288}
+      maxHeight={440}
       open={menuOpen}
       onOpenChange={(open) => {
         setMenuOpen(open)

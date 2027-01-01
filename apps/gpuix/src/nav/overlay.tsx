@@ -39,7 +39,7 @@ import { TOOLTIP_DELAY_MS, TOOLTIP_SKIP_MS } from '../kit/hoverController.ts'
 import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { N } from './glyphs.ts'
-import { containsPoint, submenuCorridor, submenuOverlapsParent, type Point } from './menuGeometry.ts'
+import { containsPoint, CONTEXT_MENU_VISIBLE_ROWS, MENU_ROW_HEIGHT, menuPanelMaxHeight, submenuCorridor, submenuOverlapsParent, type Point } from './menuGeometry.ts'
 import { pointerNav } from './store.ts'
 import { noteDialogOpen, noteMenuOpen } from './overlayState.ts'
 export { navDialogOpen, navMenuOpen } from './overlayState.ts'
@@ -68,6 +68,10 @@ interface Entry {
   key: string
   disabled: boolean
   keepOpen: boolean
+  /** The current choice of a radio group: a capped list opens scrolled to it. Checkboxes do not count. */
+  checked?: boolean
+  /** The row's element, so arrow keys can scroll it into view inside a capped panel. */
+  element?: () => PublicInstance | null
   onSelect: () => void
   /** A submenu trigger: open its menu (by key: focus moves into it and its first item lights up). */
   openSub?: (byKey: boolean) => void
@@ -169,7 +173,7 @@ function useMenuTree(close: (instant?: boolean) => void): MenuTree {
   return tree.current
 }
 
-function useMenuLevel(tree: MenuTree, depth: number, closeSelf: () => void) {
+function useMenuLevel(tree: MenuTree, depth: number, closeSelf: () => void, shown = true) {
   const { renderer } = useGpuix()
   const [active, setActive] = useState<string | null>(null)
   const activeRef = useRef<string | null>(null)
@@ -208,6 +212,10 @@ function useMenuLevel(tree: MenuTree, depth: number, closeSelf: () => void) {
     },
     [tree, depth],
   )
+  const reveal = useCallback((entry: Entry | undefined) => {
+    const el = entry?.element?.()
+    if (el) renderer?.scrollIntoView?.(el.id)
+  }, [renderer])
   const move = (step: 1 | -1) => {
     const enabled = entries.current.filter((e) => !e.disabled)
     if (!enabled.length) return
@@ -215,11 +223,19 @@ function useMenuLevel(tree: MenuTree, depth: number, closeSelf: () => void) {
     const next = at < 0 ? (step > 0 ? 0 : enabled.length - 1) : (at + step + enabled.length) % enabled.length
     child.current?.close()
     setActive(enabled[next]!.key)
+    reveal(enabled[next])
   }
   const first = useCallback(() => {
     const enabled = entries.current.find((e) => !e.disabled)
-    if (enabled) setActive(enabled.key)
-  }, [])
+    if (enabled) { setActive(enabled.key); reveal(enabled) }
+  }, [reveal])
+  // A capped list opens on its current choice. Child layout effects register the rows before this parent
+  // effect runs; scrollIntoView is a no-op for a choice already in view, so short menus open as they did.
+  const wasShown = useRef(false)
+  useLayoutEffect(() => {
+    if (shown && !wasShown.current) reveal(entries.current.find((e) => e.checked && !e.keepOpen && !e.disabled))
+    wasShown.current = shown
+  }, [shown, reveal])
   const focus = useCallback(() => {
     tree.owner.current = depth
     const el = panelRef.current
@@ -254,18 +270,29 @@ function useMenuLevel(tree: MenuTree, depth: number, closeSelf: () => void) {
 }
 
 /**
- * A menu panel never outgrows the window: its width caps at the window width less the layer's 8px snap margin on
- * each side (the tooltip's cap), so at a narrow window the panel shrinks and its rows' labels truncate instead of
- * the border and submenu chevrons sliding off screen. A panel that already fits keeps its width and minimum.
+ * A menu panel never outgrows the window. Its width caps at the window width less the layer's 8px snap margin
+ * on each side (the tooltip's cap), so at a narrow window the panel shrinks and its rows' labels truncate
+ * instead of the border and submenu chevrons sliding off screen. Its height caps at about twelve rows (half
+ * of the next row showing) and the rows scroll inside it, so a long list stays reachable by pointer and keys.
+ * A panel that already fits keeps its width, minimum, and height.
  */
-function panelStyle(t: ReturnType<typeof useTheme>, width?: number, minWidth = 128, windowWidth?: number): StyleDesc {
-  const cap = windowWidth ? Math.max(1, windowWidth - 16) : undefined
+function panelStyle(
+  t: ReturnType<typeof useTheme>,
+  width?: number,
+  minWidth = 128,
+  windowSize?: { width: number; height: number },
+  rows?: number,
+): StyleDesc {
+  const cap = windowSize?.width ? Math.max(1, windowSize.width - 16) : undefined
   const capped = (value: number) => (cap === undefined ? value : Math.min(value, cap))
   return {
     ...popoverStyle(t),
     display: 'flex',
     flexDirection: 'column',
     padding: 4,
+    maxHeight: menuPanelMaxHeight(windowSize?.height, rows),
+    overflowY: 'scroll',
+    overflowX: 'hidden',
     ...(cap === undefined ? {} : { maxWidth: cap }),
     ...(width ? { width: capped(width), minWidth: capped(width) } : { minWidth: capped(minWidth) }),
   }
@@ -331,7 +358,7 @@ export function Menu({
     if (instant) setPresent(false)
   }, [setOpen])
   const tree = useMenuTree(close)
-  const menu = useMenuLevel(tree, 0, close)
+  const menu = useMenuLevel(tree, 0, close, open)
   // GPUI's own `switch` mirrors the popup around one point (the trigger edge plus the gap), which lands it
   // on top of the trigger. Instead: after the first paint, a popup that was pushed above the trigger's
   // bottom did not fit below, so it opens on the top side when there is room there.
@@ -411,7 +438,7 @@ export function Menu({
           onMouseMove={tree.note}
           onMouseLeave={(e) => tree.left(0, e)}
           onMouseDown={pointerNav}
-          style={panel ? { ...panelStyle(t, width, minWidth, renderer?.getWindowSize?.()?.width), ...panel } : panelStyle(t, width, minWidth, renderer?.getWindowSize?.()?.width)}
+          style={panel ? { ...panelStyle(t, width, minWidth, renderer?.getWindowSize?.()), ...panel } : panelStyle(t, width, minWidth, renderer?.getWindowSize?.())}
         >
           <MenuLeaving.Provider value={leaving}>
             <MenuContext.Provider value={menu.context}>{children}</MenuContext.Provider>
@@ -469,7 +496,7 @@ export function ContextMenu({
       onMouseMove={tree.note}
       onMouseLeave={(e) => tree.left(0, e)}
       onMouseDown={pointerNav}
-      style={panelStyle(t, undefined, width, renderer?.getWindowSize?.()?.width)}
+      style={panelStyle(t, undefined, width, renderer?.getWindowSize?.(), CONTEXT_MENU_VISIBLE_ROWS)}
     >
       <MenuLeaving.Provider value={leaving}>
         <MenuContext.Provider value={menu.context}>{children}</MenuContext.Provider>
@@ -532,15 +559,17 @@ export function MenuItem({
   const menu = useContext(MenuContext)!
   const select = useRef(onSelect)
   select.current = onSelect
+  const row = useRef<PublicInstance | null>(null)
   useLayoutEffect(
-    () => menu.register({ key: id, disabled, keepOpen, onSelect: () => select.current() }),
-    [menu.register, id, disabled, keepOpen],
+    () => menu.register({ key: id, disabled, keepOpen, checked, element: () => row.current, onSelect: () => select.current() }),
+    [menu.register, id, disabled, keepOpen, checked],
   )
   const active = menu.active === id && !disabled
   const color = disabled ? t.textTertiary : destructive ? t.red : t.text
   const described = menuDescription(description)
   return (
     <div
+      ref={row}
       testId={testId}
       {...(described || checked !== undefined
         ? {
@@ -562,6 +591,7 @@ export function MenuItem({
       onClick={() => menu.pick(id)}
       style={{
         display: 'flex',
+        flexShrink: 0,
         alignItems: described ? 'flex-start' : 'center',
         gap: 8,
         minHeight: 26,
@@ -667,7 +697,7 @@ export function MenuSub({
   const menu = useMenuLevel(parent.tree, parent.depth + 1, () => {
     close()
     parent.setActive(id)
-  })
+  }, open)
   const protects = (point: Point) => {
     const el = menu.panelRef.current
     return submenuCorridor(origin.current, el ? renderer?.getElementBounds?.(el.id) : null, point)
@@ -756,11 +786,11 @@ export function MenuSub({
         }}
       >
         {icon && <Icon source={icon} size={16} color={ink(t, 0.8)} paintTransform={iconMotionTransform?.(motion, lit && !disabled)} />}
-        <Label color={t.text} truncate style={{ flexGrow: hint ? 0 : 1, flexShrink: 1, pointerEvents: 'none' }}>
+        <Label color={t.text} truncate style={{ flexGrow: hint ? 0 : 1, flexShrink: hint ? 0 : 1, pointerEvents: 'none' }}>
           {label}
         </Label>
         {hint && (
-          <Label color={muted(t, 0.6)} size={12} style={{ flexGrow: 1, flexShrink: 0, pointerEvents: 'none' }}>
+          <Label color={muted(t, 0.6)} size={12} truncate style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, pointerEvents: 'none' }}>
             {hint}
           </Label>
         )}
@@ -789,11 +819,11 @@ export function MenuSub({
           }}
           onMouseLeave={(e) => parent.tree.left(parent.depth + 1, e)}
           onMouseDown={pointerNav}
-          style={panelStyle(t, width, 128, renderer?.getWindowSize?.()?.width)}
+          style={panelStyle(t, width, 128, renderer?.getWindowSize?.(), maxHeight ? maxHeight / MENU_ROW_HEIGHT : undefined)}
         >
           <MenuLeaving.Provider value={parentLeaving}>
             <MenuContext.Provider value={menu.context}>
-              {maxHeight ? <div style={{ display: 'flex', flexDirection: 'column', maxHeight, overflow: 'scroll' }}>{children}</div> : children}
+              {children}
             </MenuContext.Provider>
           </MenuLeaving.Provider>
         </PopupLayer>
@@ -829,7 +859,7 @@ export function MenuCheckboxItem({
 export function MenuLabel({ children }: { children: string }) {
   const t = useTheme()
   return (
-    <div style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 6 }}>
+    <div style={{ display: 'flex', flexShrink: 0, paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 6 }}>
       <Label color={muted(t, 0.45)} size={12} lineHeight={16}>
         {children}
       </Label>
@@ -840,7 +870,7 @@ export function MenuLabel({ children }: { children: string }) {
 /** `MenuSeparator`. */
 export function MenuSeparator() {
   const t = useTheme()
-  return <div style={{ height: 1, marginTop: 4, marginBottom: 4, marginLeft: 8, marginRight: 8, backgroundColor: t.border }} />
+  return <div style={{ height: 1, flexShrink: 0, marginTop: 4, marginBottom: 4, marginLeft: 8, marginRight: 8, backgroundColor: t.border }} />
 }
 
 // ---- tooltips ----

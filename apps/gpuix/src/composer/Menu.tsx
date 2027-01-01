@@ -43,6 +43,7 @@ import type { PaintTransformProps } from '@gpuix/native/host'
 import { useIconMotion, type IconMotion } from '../motion/iconMotion.ts'
 import { G } from './glyphs.ts'
 import { WebLayer, useWebOcclusion } from '../native/web-occlusion.ts'
+import { clampMenuPanelHeight, menuPanelMaxHeight } from '../nav/menuGeometry.ts'
 
 /** `rounded-[0.65rem]` panels, `rounded-[0.5rem]` rows. */
 export const PICKER_RADIUS = 10.4
@@ -324,6 +325,8 @@ interface Entry {
   key: string
   disabled: boolean
   keepOpen: boolean
+  /** The row's element, so arrow keys can scroll it into view inside a capped panel. */
+  element?: () => PublicInstance | null
   onSelect: () => void
 }
 
@@ -332,7 +335,12 @@ interface MenuContextValue {
   setActive: (key: string | null) => void
   register: (entry: Entry) => () => void
   pick: (key: string) => void
+  /** A visible `CheckMark` names its row as the current choice: a capped list opens scrolled to it. */
+  noteChecked: (key: string, checked: boolean) => void
 }
+
+/** The row a `CheckMark` sits in, so the mark can name the current choice without new props at every caller. */
+const PickerItemKey = createContext<string | null>(null)
 
 const MenuContext = createContext<MenuContextValue | null>(null)
 
@@ -359,6 +367,8 @@ export interface PickerMenuProps {
   alignOffset?: number
   /** Fixed panel width (`w-[26rem]`); otherwise `minWidth` and content decide. */
   width?: number
+  /** Panel height cap in px. Defaults to about twelve rows; a picker with its own search and list passes its full height. */
+  maxHeight?: number
   minWidth?: number
   /** `--picker-menu-body-p`. */
   padding?: number
@@ -384,6 +394,7 @@ export function PickerMenu({
   sideOffset = 4,
   alignOffset,
   width,
+  maxHeight,
   minWidth = 128,
   padding = 4,
   gap = 0,
@@ -401,6 +412,11 @@ export function PickerMenu({
   useEffect(() => { if (open && instantClose) setInstantClose(false) }, [open, instantClose])
   const [active, setActive] = useState<string | null>(null)
   const entries = useRef<Entry[]>([])
+  const checkedKeys = useRef(new Set<string>())
+  const noteChecked = useCallback((key: string, checked: boolean) => {
+    if (checked) checkedKeys.current.add(key)
+    else checkedKeys.current.delete(key)
+  }, [])
   const triggerRef = useRef<PublicInstance | null>(null)
   const pressedWhileOpen = useRef(false)
   const dismissedByOutside = useRef(false)
@@ -439,15 +455,29 @@ export function PickerMenu({
     [setOpen],
   )
 
+  const reveal = useCallback((entry: Entry | undefined) => {
+    const el = entry?.element?.()
+    if (el) renderer?.scrollIntoView?.(el.id)
+  }, [renderer])
+
   const move = (step: 1 | -1) => {
     const enabled = entries.current.filter((e) => !e.disabled)
     if (!enabled.length) return
     const at = enabled.findIndex((e) => e.key === active)
     const next = at < 0 ? (step > 0 ? 0 : enabled.length - 1) : (at + step + enabled.length) % enabled.length
     setActive(enabled[next]!.key)
+    reveal(enabled[next])
   }
 
-  const context = useMemo<MenuContextValue>(() => ({ active, setActive, register, pick }), [active, register, pick])
+  // A capped list opens on its current choice. Child layout effects register the rows and the check mark
+  // before this parent effect runs; a choice already in view does not move, so short menus open as they did.
+  const wasOpen = useRef(false)
+  useLayoutEffect(() => {
+    if (open && !wasOpen.current) reveal(entries.current.find((e) => checkedKeys.current.has(e.key) && !e.disabled))
+    wasOpen.current = open
+  }, [open, reveal])
+
+  const context = useMemo<MenuContextValue>(() => ({ active, setActive, register, pick, noteChecked }), [active, register, pick, noteChecked])
 
   return (
     <div style={{ display: 'flex', position: 'relative', minWidth: 0, ...rootStyle }}>
@@ -518,6 +548,9 @@ export function PickerMenu({
             flexDirection: 'column',
             gap,
             padding,
+            maxHeight: clampMenuPanelHeight(maxHeight ?? menuPanelMaxHeight(undefined), renderer?.getWindowSize?.()?.height),
+            overflowY: 'scroll',
+            overflowX: 'hidden',
             ...(width ? { width, minWidth: width } : { minWidth }),
           }}
         >
@@ -556,13 +589,15 @@ export function PickerItem({
   const menu = useContext(MenuContext)!
   const select = useRef(onSelect)
   select.current = onSelect
+  const row = useRef<PublicInstance | null>(null)
   useLayoutEffect(
-    () => menu.register({ key: id, disabled, keepOpen, onSelect: () => select.current() }),
+    () => menu.register({ key: id, disabled, keepOpen, element: () => row.current, onSelect: () => select.current() }),
     [menu.register, id, disabled, keepOpen],
   )
   const active = menu.active === id && !disabled
   return (
     <div
+      ref={row}
       testId={testId}
       role="menuitem"
       aria-disabled={disabled || undefined}
@@ -572,6 +607,7 @@ export function PickerItem({
       onClick={() => menu.pick(id)}
       style={{
         display: 'flex',
+        flexShrink: 0,
         alignItems: 'center',
         gap: 8,
         minHeight: 26,
@@ -587,7 +623,7 @@ export function PickerItem({
       }}
     >
       {icon && <Icon source={icon} size={16} color={t.text} paintTransform={iconMotionTransform?.(motion, active, id)} style={{ opacity: 0.8, pointerEvents: 'none' }} />}
-      {typeof children === 'function' ? children({ active }) : children}
+      <PickerItemKey.Provider value={id}>{typeof children === 'function' ? children({ active }) : children}</PickerItemKey.Provider>
     </div>
   )
 }
@@ -596,7 +632,7 @@ export function PickerItem({
 export function PickerLabel({ children }: { children: string }) {
   const t = useTheme()
   return (
-    <div style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 6 }}>
+    <div style={{ display: 'flex', flexShrink: 0, paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 6 }}>
       <Label color={muted(t, 0.45)} size={12} lineHeight={16}>
         {children}
       </Label>
@@ -625,11 +661,18 @@ export const SECTION_LABEL = { firstTop: 4, top: 10, bottom: 4, line: 13 * 1.618
 /** `MenuSeparator`: 1px `bg-border`, `--picker-separator-my/mx`. */
 export function PickerSeparator() {
   const t = useTheme()
-  return <div style={{ height: 1, marginTop: 4, marginBottom: 4, marginLeft: 8, marginRight: 8, backgroundColor: t.border }} />
+  return <div style={{ height: 1, flexShrink: 0, marginTop: 4, marginBottom: 4, marginLeft: 8, marginRight: 8, backgroundColor: t.border }} />
 }
 
 /** The radio indicator: a 12px check (put it after a `flexGrow: 1` label). */
 export function CheckMark({ color, visible = true }: { color: string; visible?: boolean }) {
+  const menu = useContext(MenuContext)
+  const itemKey = useContext(PickerItemKey)
+  useLayoutEffect(() => {
+    if (!itemKey || !menu) return
+    menu.noteChecked(itemKey, visible)
+    return () => menu.noteChecked(itemKey, false)
+  }, [menu, itemKey, visible])
   return (
     <div style={{ display: 'flex', width: 12, height: 12, flexShrink: 0 }}>
       {visible && <Icon source={G.check} size={12} color={color} />}
