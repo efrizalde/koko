@@ -47,8 +47,9 @@ function replaceThread(thread: Thread, machineId?: MachineId | null) {
     : getState().threads.find((t) => t.id === thread.id && t.machineId === (machineId ?? undefined))) as StateThread | undefined
   // Another machine's row lives in the set: patch it there, so a list read of
   // that machine in flight replays the position instead of putting it back.
-  if (listed?.machineId) machineHub().set.patchThread(listed.machineId, thread)
-  else if (!machineId) noteConfirmedThread(thread)
+  const owner = machineId ?? listed?.machineId
+  if (owner) machineHub().set.patchThread(owner, thread)
+  else noteConfirmedThread(thread)
   if (listed) set({ threads: replaceListed(getState().threads, listed, thread) })
 }
 
