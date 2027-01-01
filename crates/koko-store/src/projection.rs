@@ -194,12 +194,6 @@ pub struct TranscriptFold {
 /// output that was still in flight when the rewind committed: the
 /// fold skips them, so a rolled-back reply cannot reappear on replay and a
 /// late completion cannot empty a replacement that reused its message id.
-/// Turns a rewind removed, as the fold has seen them so far. Assistant
-/// text, images, and completions recorded after the rewind for one of
-/// these turns are obsolete output still in flight when the rewind
-/// committed: the fold skips them, so a rolled-back reply cannot
-/// return on replay and a late completion cannot empty a replacement
-/// that reused its message id.
 /// Output recorded before the rewind stays: it is the rewound history.
 #[derive(Default, Clone)]
 struct RewindState {
@@ -587,9 +581,6 @@ fn apply_transcript_event(
         // requests, visuals, images, and completions. Everything else (the
         // rewind row, notices, task settlement) still folds, and a fresh
         // reply on a new turn is untouched even if it reuses a message id.
-        // rewind: skip only the text, images, and completions. Everything
-        // else (the rewind row, notices, task settlement) still folds, and
-        // a fresh reply on a new turn is untouched even if it reuses an id.
         if matches!(
             ev.payload,
             EventPayload::AssistantTextDelta { .. }
