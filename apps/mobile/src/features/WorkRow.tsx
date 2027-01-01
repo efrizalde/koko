@@ -32,7 +32,7 @@ import { count } from "../state/format";
 import type { JsonValue, RuntimeTask, Thread } from "../state/protocol";
 import { useRemoteRecord, useRemoteRecords } from "../state/remoteDelegations";
 import { errorText, getState, rpc, useListedThread } from "../state/runtime";
-import { shortDuration } from "../state/tasksModel";
+import { settledDuration } from "../state/tasksModel";
 import { useLoadedChildThreads } from "./ChildThreads";
 import { runtimeStatus } from "../state/status";
 import type { Block } from "../state/transcript";
@@ -468,7 +468,7 @@ export const DelegationRow = memo(function DelegationRow({ block, threadId }: { 
   const state = launchState(child, block, record, result?.status);
   const openId = child?.id ?? result?.threadId;
   const endedAt = child ? childEndedAt(child) : null;
-  const duration = endedAt && state.phase !== "working" ? shortDuration(endedAt - childStartedAt(child!)) : null;
+  const duration = child && state.phase !== "working" ? settledDuration(childStartedAt(child), endedAt) : null;
   const meta = duration ? `${state.word} · ${duration}` : state.word;
   return (
     <WorkLine
