@@ -7,7 +7,7 @@
 // (removing one mid-page would renumber the set under the finger), and parts
 // with no preview today (audio, binary files) stay out rather than gaining a
 // blank page.
-import { isPdfAttachment, isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes.ts";
+import { baseMediaType, isPdfAttachment, isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes.ts";
 
 /** The part shapes the pager reads; the full part type lives in the client package. */
 export type PagerPart =
@@ -28,12 +28,12 @@ export function previewableAttachments(parts: readonly PagerPart[]): PagerItem[]
   const items: PagerItem[] = [];
   parts.forEach((part, partIndex) => {
     if (part.type === "image") items.push({ partIndex, kind: "image", name: "Attached image" });
-    else if (part.type === "media" && "media" in part && part.media.mime.startsWith("image/"))
+    else if (part.type === "media" && "media" in part && baseMediaType(part.media.mime).startsWith("image/"))
       items.push({ partIndex, kind: "image", name: "Attached image" });
     else if (part.type === "media" && "media" in part && isPdfAttachment("", part.media.mime))
       items.push({ partIndex, kind: "pdf", name: "Document.pdf" });
     else if (part.type === "attachment" && "name" in part && "media_type" in part) {
-      if (part.media_type.startsWith("image/"))
+      if (baseMediaType(part.media_type).startsWith("image/"))
         items.push({ partIndex, kind: "image", name: part.name });
       else if (isPdfAttachment(part.name, part.media_type))
         items.push({ partIndex, kind: "pdf", name: part.name });
