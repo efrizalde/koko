@@ -58,6 +58,12 @@ export function combine(rows: UsageRow[], provider: string, keyOf = (r: UsageRow
 }
 
 export type Bucket = { key: string; label: string; parts: Map<string, number>; value: number; incomplete: boolean; missingProviders?: Set<string> }
+// A timeline key's month (`YYYY-MM` or a day in it), or null when the key
+// does not name one, so one damaged row cannot poison the whole range.
+const monthOf = (key: string): number | null => {
+  const match = /^(\d{4})-(0[1-9]|1[0-2])(?:-|$)/.exec(key)
+  return match ? Number(match[1]) * 12 + Number(match[2]) - 1 : null
+}
 const monthDay = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
 const monthYear = new Intl.DateTimeFormat(undefined, { month: 'short', year: '2-digit', timeZone: 'UTC' })
 
@@ -69,7 +75,9 @@ export function activity(rows: UsageRow[], period: Period, now: number, metric: 
   const lastMonth = end.getUTCFullYear() * 12 + end.getUTCMonth()
   let firstMonth = lastMonth
   if (monthly) for (const r of rows) {
-    if (r.key !== 'unknown') firstMonth = Math.min(firstMonth, Number(r.key.slice(0, 4)) * 12 + Number(r.key.slice(5, 7)) - 1)
+    if (provider && r.provider !== provider) continue
+    const month = monthOf(r.key)
+    if (month !== null) firstMonth = Math.min(firstMonth, month)
   }
   const stride = Math.ceil((lastMonth - firstMonth + 1) / 30)
   const size = monthly ? Math.floor((lastMonth - firstMonth) / stride) + 1 : hourly ? 25 : Number(period)
@@ -86,7 +94,8 @@ export function activity(rows: UsageRow[], period: Period, now: number, metric: 
   for (const r of rows) {
     if (provider && r.provider !== provider) continue
     if (r.key === 'unknown') { unknown += r.turns; continue }
-    const month = monthly ? Number(r.key.slice(0, 4)) * 12 + Number(r.key.slice(5, 7)) - 1 : 0
+    const month = monthly ? monthOf(r.key) : 0
+    if (month === null) continue
     const bucket = monthly ? buckets[Math.floor((month - firstMonth) / stride)] : byKey.get(r.key)
     if (!bucket) continue
     const id = r.provider ?? ''
