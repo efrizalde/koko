@@ -3112,7 +3112,7 @@ export function ComposerView(input: ComposerViewProps) {
     })
     if (action === 'none') return
     e.preventDefault()
-    e.stopPropagation?.()
+    (e as { stopPropagation?: () => void }).stopPropagation?.()
     if (action === 'keep-secret') keepSecret(false)
     else if (action === 'cancel-secret-name') { setHeadPhase('detected'); focusEditor() }
     // 'secret-storing': consumed above, the pending store is left alone.
@@ -3205,8 +3205,9 @@ export function ComposerView(input: ComposerViewProps) {
           card.current = el
         }}
         testId="composer-drop-zone"
-        onFileDragChange={(e) => setDragOver(!!e.hovered && !props.readOnly)}
+        onFileDragChange={(e) => { (e as { stopPropagation?: () => void }).stopPropagation?.(); setDragOver(!!e.hovered && !props.readOnly) }}
         onFileDrop={(e) => {
+          (e as { stopPropagation?: () => void }).stopPropagation?.()
           setDragOver(false)
           if (props.readOnly || !e.paths?.length) return
           void addFiles(e.paths)
