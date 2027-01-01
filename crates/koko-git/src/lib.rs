@@ -1135,6 +1135,18 @@ impl Repo {
         self.git_checked(&["rev-parse", "--verify", "HEAD"], PLUMBING_TIMEOUT).await.ok().map(|out| out.stdout)
     }
 
+    /// The empty tree id in this repository's object format: the parent of
+    /// a root commit, and the base of a repository with no commits yet. The
+    /// SHA-1 and SHA-256 ids differ, so ask the repository which format it
+    /// uses. A Git too old to report the format, or any other answer, falls
+    /// back to the SHA-1 id, which is what such a Git creates.
+    pub async fn empty_tree(&self) -> String {
+        match self.git_checked(&["rev-parse", "--show-object-format"], PLUMBING_TIMEOUT).await {
+            Ok(out) if out.stdout.trim() == "sha256" => "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321".to_string(),
+            _ => "4b825dc642cb6eb9a060e54bf8d69288fbee4904".to_string(),
+        }
+    }
+
     /// The tree the index would commit (`git write-tree`): the staged state,
     /// exactly. Fails while the index holds unmerged entries.
     pub async fn index_tree(&self) -> Result<String> {
