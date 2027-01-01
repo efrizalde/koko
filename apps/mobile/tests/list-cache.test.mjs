@@ -87,3 +87,28 @@ test("unreadable contents block writes, wipe while blocked stays wiped, clear re
   assert.deepEqual(JSON.parse(text), { v: 1, machines: {} }, "clear is the bounded manual reset");
   assert.equal(damaged.health().blocked, false);
 });
+
+test("a fresh list after a blocked wipe does not resurrect the wiped lists", () => {
+  let text = saved;
+  let failRead = true;
+  const cache = new ListCache({
+    read: () => {
+      if (failRead) throw new Error("storage hiccup");
+      return text;
+    },
+    write: (next) => {
+      text = next;
+    },
+  }, 60_000);
+
+  // The machine leaves while its saved lists cannot be read, then rejoins
+  // and a fresh notes list lands before the file recovers. The wiped tasks
+  // must stay gone; only the fresh list is this machine's now.
+  cache.wipeMachine("pc");
+  cache.put("pc", "notes", [{ id: "fresh" }]);
+  failRead = false;
+  cache.flush();
+  assert.deepEqual(cache.get("pc", "notes"), [{ id: "fresh" }]);
+  assert.equal(cache.get("pc", "tasks"), undefined);
+  assert.deepEqual(cache.get("mac", "notes"), [{ id: "n1" }], "other machines still recover");
+});
