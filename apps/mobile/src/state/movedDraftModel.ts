@@ -57,7 +57,10 @@ function unionAttachments(
     ...held,
     ...carried.filter((entry) => {
       const id = assetId(entry);
-      return id === null || !seen.has(id);
+      if (id === null) return true;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
     }),
   ];
 }
