@@ -5,6 +5,7 @@ import {
   diffCommentTruncated,
   firstChangedLine,
   firstLineOnSide,
+  MAX_DIFF_COMMENT_THREADS,
   MAX_QUOTED_LINES,
   quoteRange,
   reanchorComment,
@@ -318,6 +319,15 @@ test('queued comments survive a restart through the saved state', () => {
   restarted.store.remove('t2', 'c2')
   restarted.store.clear('t1')
   expect(restarted.saved()).toBeUndefined()
+})
+
+test('the thread cap drops the oldest queue from the live store too', () => {
+  const { store, saved } = queueStore()
+  for (let i = 0; i <= MAX_DIFF_COMMENT_THREADS; i++) store.queue(`t${i}`, comment({ id: `c${i}` }))
+  expect(store.commentsFor('t0')).toEqual([])
+  expect(store.commentsFor(`t${MAX_DIFF_COMMENT_THREADS}`)).toHaveLength(1)
+  expect(Object.keys(saved() ?? {})).toHaveLength(MAX_DIFF_COMMENT_THREADS)
+  expect(saved()?.t0).toBeUndefined()
 })
 
 test('saved comments that do not match the shape are dropped, not trusted', () => {
