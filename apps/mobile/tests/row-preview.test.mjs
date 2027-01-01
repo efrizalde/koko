@@ -60,6 +60,14 @@ test("the preview cuts on a word boundary at the cap", () => {
   assert.equal(reply[kept.length], " ", "the cut lands between words, never inside one");
 });
 
+test("a word ending exactly at the cap stays in the cut", () => {
+  assert.equal(cutAtWord("alpha beta gamma", 10), "alpha beta\u2026");
+  assert.equal(cutAtWord("say hello, world again", 9), "say hello\u2026");
+  // A cap inside a word still backtracks to the word before it.
+  assert.equal(cutAtWord("alpha beta gamma", 9), "alpha\u2026");
+  assert.equal(cutAtWord("alpha\nbeta gamma", 9), "alpha\u2026");
+});
+
 test("one unbroken word is cut hard at the cap", () => {
   const cut = cutAtWord("x".repeat(300), ROW_PREVIEW_CHARS);
   assert.equal(cut.length, ROW_PREVIEW_CHARS + 1);
