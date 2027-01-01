@@ -49,4 +49,7 @@ test('the VS Code family opens through its URL scheme with the Windows path in U
   expect(editorUrl('cursor', 'D:\\x.ts', 1, 'win32')).toBe('cursor://file/D:/x.ts:1:1')
   expect(editorUrl('windsurf', 'C:\\a&b.ts', 3, 'win32')).toBe('windsurf://file/C:/a&b.ts:3:1')
   expect(editorUrl('vscode', '/home/ada/a b.ts', 7, 'linux')).toBe('vscode://file/home/ada/a%20b.ts:7:1')
+  // A # or ? in the name is part of the path, not a fragment or query that swallows the line.
+  expect(editorUrl('vscode', 'C:\\Users\\ada\\a#b?.ts', 12, 'win32')).toBe('vscode://file/C:/Users/ada/a%23b%3F.ts:12:1')
+  expect(editorUrl('vscode', '/home/ada/a#b.ts', 7, 'linux')).toBe('vscode://file/home/ada/a%23b.ts:7:1')
 })
