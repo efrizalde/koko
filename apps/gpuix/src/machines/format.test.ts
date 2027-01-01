@@ -17,6 +17,10 @@ test('offline machines say when they were last seen', () => {
   expect(statusText({ status: 'offline', lastSeenAt: now - 10_000 }, now)).toBe('Offline · last seen just now')
   expect(statusText({ status: 'offline' }, now)).toBe('Offline · last seen unknown')
   expect(lastSeen(now - 3 * 86400_000, now)).toBe('last seen 3d ago')
+  // A damaged stored time (not a real date) reads unknown, never throws.
+  expect(lastSeen(Number.NaN, now)).toBe('last seen unknown')
+  expect(lastSeen(Number.POSITIVE_INFINITY, now)).toBe('last seen unknown')
+  expect(statusText({ status: 'offline', lastSeenAt: 1e20 }, now)).toBe('Offline · last seen unknown')
 })
 test('relaying names the member, paused and unpaired say so', () => {
   expect(statusText({ status: 'relaying', via: 'VPS' })).toBe('Relaying via VPS')
