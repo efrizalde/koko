@@ -3112,7 +3112,7 @@ export function ComposerView(input: ComposerViewProps) {
     })
     if (action === 'none') return
     e.preventDefault()
-    (e as { stopPropagation?: () => void }).stopPropagation?.()
+    e.stopPropagation?.()
     if (action === 'keep-secret') keepSecret(false)
     else if (action === 'cancel-secret-name') { setHeadPhase('detected'); focusEditor() }
     // 'secret-storing': consumed above, the pending store is left alone.
