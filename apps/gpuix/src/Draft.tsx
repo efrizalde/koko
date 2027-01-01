@@ -10,9 +10,10 @@ import { isGroupProject } from '../../../packages/koko-client/src/groups.ts'
 // settled.
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { TaskItem, Thread } from '../../../packages/koko-client/src/types.ts'
+import { isFreeChatProject, type TaskItem, type Thread } from '../../../packages/koko-client/src/types.ts'
 import { DraftComposer, useDraftTarget, type ComposerSnapshot } from './Composer.tsx'
-import { selectDraft, useApp, usePaneAccess, usePaneCompact } from './state.ts'
+import { addRepository } from './groups/add.ts'
+import { selectDraft, useApp, useMachineView, useMachines, usePaneAccess, usePaneCompact } from './state.ts'
 import { useSpaceProjects } from './spaces/current.ts'
 import { COLUMN, GUTTER } from './Transcript.tsx'
 import { useMessageColumnWidth } from './transcript/columnWidth.ts'
@@ -25,6 +26,8 @@ import { openThread } from './nav/history.ts'
 import { observeElementBounds, type LayoutRect } from './native/layout.ts'
 import { useTasks } from './tasks/store.ts'
 import { Headline } from './draft/Headline.tsx'
+import { orderPickerProjects } from './draft/projectPicker.ts'
+import { recentAtByProjectId, useRecentProjects } from './draft/recentProjects.ts'
 import { InstructionsOffer } from './draft/InstructionsOffer.tsx'
 import { draftLayoutShell } from './draft/layout.ts'
 import { attachedForProject, continueThreads, MORPH_MAX_IMAGES, MORPH_MAX_LINES, pickupRowsFor, upNextTasks } from './draft/model.ts'
@@ -64,11 +67,22 @@ export function Draft() {
   const coordinator = useApp((s) => s.draft.purpose === 'coordinator')
   const projects = useSpaceProjects()
   const { projectId, project, useWorktree, machine } = useDraftTarget()
-  const list = useMemo(() => [...projects].sort((a, b) => a.name.localeCompare(b.name)), [projects])
   const [enter] = useState(shouldEnter)
 
   // ---- the pick-up's data ----
   const threads = useApp((s) => s.threads)
+  // The picker lists the active space's projects, most recently used first.
+  const recorded = useRecentProjects()
+  const logical = useMachineView().projects
+  const machines = useMachines()
+  const list = useMemo(() => {
+    const listed = projects.filter((p) => !isFreeChatProject(p.id))
+    const machineNameOf = (id: string) => {
+      const owner = logical.find((item) => item.instances.some((instance) => instance.project.id === id))?.primary.machineId
+      return machines.find((row) => row.machineId === owner)?.name
+    }
+    return orderPickerProjects(listed, threads, recentAtByProjectId(listed, logical, recorded), machineNameOf)
+  }, [projects, threads, logical, machines, recorded])
   const tasksById = useTasks((s) => s.tasks)
   const tasksReady = useTasks((s) => s.loaded)
   const recent = useMemo(() => continueThreads(threads, projectId), [threads, projectId])
@@ -125,7 +139,7 @@ export function Draft() {
     [pane.id],
   )
   const returnToEditor = useCallback(() => focusEditor.current(), [])
-  const headline = (frozen: boolean) => <Headline projects={list} projectId={projectId} name={project?.name ?? null} coordinator={coordinator} onPick={pick} frozen={frozen} />
+  const headline = (frozen: boolean) => <Headline projects={list} projectId={projectId} name={project?.name ?? null} coordinator={coordinator} onPick={pick} onAddProject={() => void addRepository(renderer)} frozen={frozen} />
   const pickupView = (frozen: boolean, data: { recent: Thread[]; upNext: TaskItem[] } = { recent, upNext }) => (
     <PickUp
       threads={data.recent}

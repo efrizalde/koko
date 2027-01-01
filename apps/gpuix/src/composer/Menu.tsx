@@ -324,6 +324,8 @@ interface Entry {
   key: string
   disabled: boolean
   keepOpen: boolean
+  /** Keyboard order when the rows filter or reorder; registration order otherwise. */
+  order?: number
   onSelect: () => void
 }
 
@@ -352,6 +354,8 @@ export interface PickerMenuProps {
   /** Focus entering/leaving the trigger, for owners that react to keyboard focus (e.g. a pill that expands on focus). */
   onTriggerFocus?: () => void
   onTriggerBlur?: () => void
+  /** The highlighted row, for a search field whose Enter picks it. */
+  onActiveChange?: (id: string | null) => void
   side?: 'top' | 'bottom'
   align?: 'start' | 'center' | 'end'
   sideOffset?: number
@@ -379,6 +383,7 @@ export function PickerMenu({
   onOpenChange,
   onTriggerFocus,
   onTriggerBlur,
+  onActiveChange,
   side = 'top',
   align = 'start',
   sideOffset = 4,
@@ -399,7 +404,11 @@ export function PickerMenu({
   // How the last dismissal arrived: keyboard closes at once, pointer plays the exit.
   const [instantClose, setInstantClose] = useState(false)
   useEffect(() => { if (open && instantClose) setInstantClose(false) }, [open, instantClose])
-  const [active, setActive] = useState<string | null>(null)
+  const [active, setActiveState] = useState<string | null>(null)
+  const setActive = useCallback((id: string | null) => {
+    setActiveState(id)
+    onActiveChange?.(id)
+  }, [onActiveChange])
   const entries = useRef<Entry[]>([])
   const triggerRef = useRef<PublicInstance | null>(null)
   const pressedWhileOpen = useRef(false)
@@ -419,7 +428,7 @@ export function PickerMenu({
       setActive(null)
       if (!next && triggerRef.current) renderer?.focusElement?.(triggerRef.current.id)
     },
-    [openProp, onOpenChange, renderer],
+    [openProp, onOpenChange, renderer, setActive],
   )
 
   const register = useCallback((entry: Entry) => {
@@ -440,14 +449,20 @@ export function PickerMenu({
   )
 
   const move = (step: 1 | -1) => {
-    const enabled = entries.current.filter((e) => !e.disabled)
+    // Rows that name their order (a filtered list) move in that order; the
+    // rest keep registration order, which is their visual order.
+    const enabled = entries.current
+      .map((entry, index) => ({ entry, index }))
+      .filter(({ entry }) => !entry.disabled)
+      .sort((a, b) => (a.entry.order ?? a.index) - (b.entry.order ?? b.index) || a.index - b.index)
+      .map(({ entry }) => entry)
     if (!enabled.length) return
     const at = enabled.findIndex((e) => e.key === active)
     const next = at < 0 ? (step > 0 ? 0 : enabled.length - 1) : (at + step + enabled.length) % enabled.length
     setActive(enabled[next]!.key)
   }
 
-  const context = useMemo<MenuContextValue>(() => ({ active, setActive, register, pick }), [active, register, pick])
+  const context = useMemo<MenuContextValue>(() => ({ active, setActive, register, pick }), [active, setActive, register, pick])
 
   return (
     <div style={{ display: 'flex', position: 'relative', minWidth: 0, ...rootStyle }}>
@@ -536,6 +551,7 @@ export function PickerItem({
   onSelect,
   disabled = false,
   keepOpen = false,
+  order,
   children,
   style,
   testId,
@@ -547,6 +563,8 @@ export function PickerItem({
   onSelect: () => void
   disabled?: boolean
   keepOpen?: boolean
+  /** Keyboard order in a filtered or reordered list; see `Entry.order`. */
+  order?: number
   children: ReactNode | ((state: { active: boolean }) => ReactNode)
   style?: StyleDesc
   testId?: string
@@ -557,8 +575,8 @@ export function PickerItem({
   const select = useRef(onSelect)
   select.current = onSelect
   useLayoutEffect(
-    () => menu.register({ key: id, disabled, keepOpen, onSelect: () => select.current() }),
-    [menu.register, id, disabled, keepOpen],
+    () => menu.register({ key: id, disabled, keepOpen, order, onSelect: () => select.current() }),
+    [menu.register, id, disabled, keepOpen, order],
   )
   const active = menu.active === id && !disabled
   return (

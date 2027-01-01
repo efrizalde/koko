@@ -27,6 +27,8 @@ import { getNav } from './nav/store.ts'
 import { pendingFor, removePending } from './composer/pending.ts'
 import { advanceToNextThread, waitForSendSettlement } from './composer/sendAdvance.ts'
 import { goPage, openThread } from './nav/history.ts'
+import { preselectedProjectId } from './draft/projectPicker.ts'
+import { recentAtByProjectId, recordProjectUse, useRecentProjects } from './draft/recentProjects.ts'
 import { setComposerDrafts, setNav } from './nav/store.ts'
 import { openSessionScope, registerDraftSessionScope } from './nav/sessionSource.ts'
 import { N } from './nav/glyphs.ts'
@@ -463,14 +465,16 @@ export function useDraftTarget(stayLocal = false) {
   const draft = useComposer((d) => d.draft)
   const projects = useApp((s) => s.projects)
   const entry = useApp(s => s.draft)
-  // The most recently active thread's project, or the first project; skipped once a project is chosen.
+  // The project last opened or written in, in the active space; before any
+  // use is recorded, the newest thread's project. Skipped once a project
+  // is chosen, so an explicit pick is never overridden.
   const spaceId = useCurrentSpaceId()
+  const recorded = useRecentProjects()
   const needRecent = !entry.projectId && draft.projectId === undefined
   const recentProject = useApp((s) => {
     if (!needRecent) return null
     const here = s.projects.filter((p) => !isFreeChatProject(p.id) && (spaceId === null || p.space_id === spaceId))
-    const ids = new Set(here.map((p) => p.id))
-    return s.threads.find((th) => ids.has(th.project_id))?.project_id ?? here[0]?.id
+    return preselectedProjectId(here, s.threads, recentAtByProjectId(here, machineHub().view().projects, recorded))
   })
   const projectId = entry.projectId ? entry.projectId : draft.projectId === undefined ? recentProject ?? null : draft.projectId
   const listed = projectId ? projects.find((p) => p.id === projectId) : undefined
@@ -700,6 +704,8 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       } : undefined}
       onAdvance={() => backgroundNote.current}
       onSend={async (message, _delivery, snapshot, advance) => {
+        // Writing the first message is use: the next new chat starts here.
+        recordProjectUse(projectId, machineHub().view().projects)
         backgroundNote.current = undefined
         // The draft instance this send owns; late drops below leave a newer draft alone.
         const sentToken = drafts.token(`${pane.id}:${coordinator ? 'coordinator' : 'project'}:${projectId ?? 'free'}`)
