@@ -38,7 +38,12 @@ export function applyIndexEvent<S extends ThreadIndex>(
         ],
       };
     }
-    case "thread_archived":
+    case "thread_archived": {
+      // A replayed archive older than the listed row is stale: the thread
+      // lives again past it, so its current cards must stay. The row guard
+      // below already refuses to re-archive it; the cards follow the same rule.
+      const owner = state.threads.find((t) => t.id === event.thread_id);
+      if (owner && owner.last_seq > event.seq) return state;
       // Archiving is terminal for its requests too: its cards leave the
       // index at once instead of counting as needing attention.
       return {
@@ -50,6 +55,7 @@ export function applyIndexEvent<S extends ThreadIndex>(
         ),
         approvals: state.approvals.filter((a) => a.thread_id !== event.thread_id),
       };
+    }
     case "turn_started":
     case "turn_resumed":
     case "turn_completed":
