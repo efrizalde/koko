@@ -32,5 +32,5 @@ export function uncataloguedName(model: string): string {
   return `Claude ${claude[1]![0]!.toUpperCase()}${claude[1]!.slice(1)} ${claude[2]}${claude[3] ? `.${claude[3]}` : ''}`
 }
 
-/** A model's name in `models`, else its id made readable. */
-export const modelNameIn = (models: readonly ProviderModel[], model: string): string => findModel(models, model)?.display_name ?? uncataloguedName(model)
+/** A model's name in `models`, else its id made readable. A blank catalog name counts as no name. */
+export const modelNameIn = (models: readonly ProviderModel[], model: string): string => findModel(models, model)?.display_name.trim() || uncataloguedName(model)
