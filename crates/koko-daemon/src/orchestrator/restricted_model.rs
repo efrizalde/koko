@@ -30,10 +30,16 @@ pub(super) fn restricted_substitute(text: &str, data: Option<&Value>) -> Option<
         return None;
     }
     for marker in ["using ", "switched to ", "falling back to ", "running on "] {
-        let Some(at) = lower.find(marker) else { continue };
-        let rest = &text[at + marker.len()..];
-        if let Some(model) = named_model(rest) {
-            return Some(model);
+        // An earlier mention can name a model for something else; keep
+        // looking at later mentions of the same marker.
+        let mut search = 0;
+        while let Some(offset) = lower[search..].find(marker) {
+            let at = search + offset;
+            let rest = &text[at + marker.len()..];
+            if let Some(model) = named_model(rest) {
+                return Some(model);
+            }
+            search = at + marker.len();
         }
     }
     None
@@ -131,6 +137,16 @@ mod tests {
         }
         assert_eq!(
             restricted_substitute("Restricted by your organization. Using claude-sonnet-4-5 instead.", None).as_deref(),
+            Some("claude-sonnet-4-5")
+        );
+        // An earlier mention naming a model for something else does not
+        // hide the substitute a later mention names.
+        assert_eq!(
+            restricted_substitute(
+                "This model is restricted by your organization. It was using claude-opus-4-5 for summaries. Using claude-sonnet-4-5 instead.",
+                None,
+            )
+            .as_deref(),
             Some("claude-sonnet-4-5")
         );
     }
