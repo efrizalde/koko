@@ -13,7 +13,8 @@ static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 fn parse_suggestions(text: &str) -> Result<Vec<String>> {
     let text = text.trim();
     // A fence language tag reads the same in any case, so ```JSON wraps the array like ```json.
-    let fenced = if text.get(..7).is_some_and(|head| head.eq_ignore_ascii_case("```json")) { Some(&text[7..]) } else { text.strip_prefix("```") };
+    let fenced =
+        if text.get(..7).is_some_and(|head| head.eq_ignore_ascii_case("```json")) { Some(&text[7..]) } else { text.strip_prefix("```") };
     let json = fenced.and_then(|body| body.strip_suffix("```")).unwrap_or(text);
     let values: Vec<String> = serde_json::from_str(json.trim())?;
     let mut replies = Vec::new();
