@@ -77,13 +77,15 @@ impl<T: Clone + RetainedSize> Sender<T> {
         }
         let sequence = queue.next;
         queue.next += 1;
-        while !queue.values.is_empty() && (queue.values.len() >= queue.capacity || queue.bytes.saturating_add(bytes) > queue.byte_limit) {
-            let (_, removed, _) = queue.values.pop_front().unwrap();
-            queue.bytes -= removed;
-        }
-        // An individual oversized event is not retained. All subscribers see
-        // the sequence gap and recover it from durable history, never silence.
+        // An individual oversized event is not retained, so it must not evict
+        // retained neighbours to make room it never uses. All subscribers
+        // see the sequence gap and recover it from durable history, never
+        // silence.
         if bytes <= queue.byte_limit {
+            while queue.values.len() >= queue.capacity || queue.bytes.saturating_add(bytes) > queue.byte_limit {
+                let (_, removed, _) = queue.values.pop_front().unwrap();
+                queue.bytes -= removed;
+            }
             queue.bytes += bytes;
             queue.values.push_back((sequence, bytes, value));
         }
