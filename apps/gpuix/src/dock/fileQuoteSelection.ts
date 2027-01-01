@@ -39,9 +39,13 @@ export function previewLineSelection(
   if (!picked.some((line) => line.trim())) return null
   const lines = content.split('\n')
   let best: number | null = null
+  let bestDistance = Infinity
   for (let i = chunkStart; i + picked.length <= Math.min(chunkEnd, lines.length); i++) {
     if (picked.every((line, j) => lines[i + j]!.trimEnd() === line)) {
-      if (best === null || Math.abs(i + picked.length - hintLine) < Math.abs(best + picked.length - hintLine)) best = i
+      // Distance to the occurrence's whole line range: a pointer inside it wins
+      // even near its first line, as when dragging up over a repeated block.
+      const distance = hintLine <= i ? i + 1 - hintLine : Math.max(0, hintLine - (i + picked.length))
+      if (distance < bestDistance) { best = i; bestDistance = distance }
     }
   }
   if (best === null) return null
