@@ -179,7 +179,15 @@ fn inline_text(line: &str) -> String {
                     i += 1;
                 }
             }
-            '*' | '~' => i += 1,
+            '*' => i += 1,
+            '~' => {
+                // Only a pair strikes text out. A lone tilde is content, as in ~/notes or ~5 minutes.
+                let run = chars[i..].iter().take_while(|&&c| c == '~').count();
+                if run == 1 {
+                    out.push('~');
+                }
+                i += run;
+            }
             '_' => {
                 let run = chars[i..].iter().take_while(|&&c| c == '_').count();
                 let before = i.checked_sub(1).map(|j| chars[j]);
@@ -303,6 +311,10 @@ mod tests {
             "Then check snake_case_names, 2 * 3 and a < b."
         );
         assert_eq!(reply_preview("```\nonly code\n```").unwrap(), "Code");
+        assert_eq!(
+            reply_preview("Saved to ~/notes in ~5 minutes, ~~old plan~~ dropped.").unwrap(),
+            "Saved to ~/notes in ~5 minutes, old plan dropped."
+        );
         assert_eq!(reply_preview("  \n\n---\n"), None);
     }
 
