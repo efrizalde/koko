@@ -21,4 +21,7 @@ test('the tab says the machine for a terminal on another machine', () => {
   expect(terminalTabLabel('build', 'satyamas')).toBe('build')
   expect(terminalTabLabel('cmd')).toBe('cmd')
   expect(terminalTabLabel(undefined)).toBe('Terminal')
+  // A stored machine name can be blank or padded; the tab never dangles a separator after the shell.
+  expect(terminalTabLabel('cmd', '   ')).toBe('cmd')
+  expect(terminalTabLabel('C:\\WINDOWS\\system32\\cmd.exe', ' satyamas ')).toBe('cmd · satyamas')
 })

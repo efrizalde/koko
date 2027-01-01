@@ -15,7 +15,8 @@ export function shellExecutableLabel(raw: string): string | null {
 /** A tab's label: the shell's friendly name for a default title, with the machine's name for a terminal on another machine. */
 export function terminalTabLabel(raw: string | undefined, machineName?: string): string {
   const title = raw?.trim() ?? ''
-  const shell = shellExecutableLabel(title) ?? (FRIENDLY.has(title) && machineName ? title : null)
-  if (shell) return machineName ? `${shell} · ${machineName}` : shell
+  const machine = machineName?.trim() ?? ''
+  const shell = shellExecutableLabel(title) ?? (FRIENDLY.has(title) && machine ? title : null)
+  if (shell) return machine ? `${shell} · ${machine}` : shell
   return title || 'Terminal'
 }
