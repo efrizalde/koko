@@ -74,6 +74,7 @@ import { Spinner } from './kit/Spinner.tsx'
 import { upsert as upsertTask } from './tasks/store.ts'
 import { localClient, requireThreadClient, ownProjectId, machineOfThreadId, threadClientOrNull, projectClientOrNull, cachedThreadBlocks, type StateThread, getState, refreshLists, setThreadOpen, threadSyncKey, usePaneCompact, focusPane, getFocusedPaneId, usePaneAccess, getPane, selectPaneThread, setPane, set, subscribe, useApp } from './state.ts'
 import { withOwnerMachine } from './composer/threadMachine.ts'
+import { asListed, replaceListed } from './machines/merged.ts'
 import { useCurrentSpaceId } from './spaces/current.ts'
 import { FONT_UI } from './theme.ts'
 import { ink, Label, REDUCED_MOTION, useTheme } from './ui.tsx'
@@ -364,8 +365,12 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
     const switched = await requireThreadClient(threadId, thread.machineId).call('coordinator.switch_harness', { project_id: thread.coordinator_project_id!, provider: next, model, effort, permission_mode: permission })
     if (owner !== activeEnvironment()) return
     const state = pane.get()
-    set({ threads: state.threads.map(t => t.id === switched.id ? switched : t) })
-    if (state.open.thread?.id === switched.id) setThreadOpen(switched.id, { ...state.open, thread: switched })
+    // The answer names no machine or merged project: list it in listed form,
+    // replacing only this machine's row, never a same-id row of another.
+    const listed = state.threads.find(t => t.id === switched.id && t.machineId === thread.machineId) ?? thread
+    const row = asListed(listed, switched)
+    set({ threads: replaceListed(state.threads, listed, switched) })
+    if (state.open.thread?.id === switched.id) setThreadOpen(switched.id, { ...state.open, thread: row })
     await loadTarget(switched.id)
   }
 

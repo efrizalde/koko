@@ -965,7 +965,7 @@ export const ThreadRow = memo(function ThreadRow({
   const rename = useInlineRename({
     identity: thread.id,
     current: () => thread.title,
-    save: (next) => updateThread(thread.id, { title: next }),
+    save: (next) => updateThread(thread.id, { title: next }, thread as StateThread),
     onFailure: (e) => toastProblem(e, { action: 'rename the thread', projectId: thread.project_id }),
   })
   const renaming = rename.open
@@ -1052,7 +1052,7 @@ export const ThreadRow = memo(function ThreadRow({
     setTagging(false)
     const next = parseThreadTags(tagText)
     if (formatThreadTags(next) !== formatThreadTags(thread.tags))
-      void updateThread(thread.id, { tags: next }).catch((e) => toastProblem(e, { action: 'tag the thread', projectId: thread.project_id }))
+      void updateThread(thread.id, { tags: next }, remote).catch((e) => toastProblem(e, { action: 'tag the thread', projectId: thread.project_id }))
   }
   // Keep Activity View's trailing reserve matched between resting (time + glyph) and
   // hover (Pin + Settle/Wake) so hovering never shifts or squeezes the title.
@@ -1442,7 +1442,7 @@ function ThreadRowContextMenu({
         />
       )}
       {!thread.coordinator_project_id && (
-        <MenuItem id="keep-out-of-older" testId="thread-menu-keep-out-of-older" icon={N.neverSettle} motion="neverSettle" label="Never auto-settle" checked={!!thread.keep_out_of_older} onSelect={() => void updateThread(thread.id, { keep_out_of_older: !thread.keep_out_of_older }).catch((e) => toastProblem(e, { action: 'update the thread', projectId: thread.project_id }))} />
+        <MenuItem id="keep-out-of-older" testId="thread-menu-keep-out-of-older" icon={N.neverSettle} motion="neverSettle" label="Never auto-settle" checked={!!thread.keep_out_of_older} onSelect={() => void updateThread(thread.id, { keep_out_of_older: !thread.keep_out_of_older }, remote).catch((e) => toastProblem(e, { action: 'update the thread', projectId: thread.project_id }))} />
       )}
       <MenuItem id="copy-reference" testId="thread-menu-copy-reference" icon={A.copyReference} motion="copyReference" label="Copy reference" onSelect={() => copyText(threadCopyReference(thread, remote.machineId))} />
       <MenuItem id="export" testId="thread-menu-export" icon={N.download} motion="exportThread" label="Export thread…" onSelect={() => showDialog({ kind: 'export', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />

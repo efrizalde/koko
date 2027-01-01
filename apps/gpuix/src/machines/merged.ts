@@ -178,3 +178,32 @@ export const byPinnedThenNewest = byPinnedThenNewestLive
 
 /** A thread's project on the machine that owns it. */
 export const ownProjectOf = (thread: Pick<StateThread, 'project_id' | 'ownProjectId'>) => thread.ownProjectId ?? thread.project_id
+
+/**
+ * A daemon's answer in listed form: the answer's fields, with the mapping only the listed row
+ * knows kept from it (its machine, the merged `project_id`, `ownProjectId`, `ownProjectName`).
+ * The answer names none of those, so listing it raw reads as a local thread in its own project.
+ * Clearings stay explicit: an absent diff layout or tag list clears the remembered choice, and
+ * the reply preview and next-turn target survive only when the answer is the listed thread
+ * itself and carries neither. A created thread (hand off) inherits the mapping, never those.
+ */
+export function asListed(listed: StateThread, answer: Thread): StateThread {
+  const same = listed.id === answer.id
+  return {
+    ...answer,
+    project_id: listed.project_id,
+    ...(listed.machineId ? { machineId: listed.machineId } : {}),
+    ...(listed.ownProjectId ? { ownProjectId: listed.ownProjectId } : {}),
+    ...(listed.ownProjectName ? { ownProjectName: listed.ownProjectName } : {}),
+    diff_layout: answer.diff_layout ?? null,
+    tags: answer.tags ?? [],
+    ...(same && answer.latest_reply_preview == null && listed.latest_reply_preview != null ? { latest_reply_preview: listed.latest_reply_preview } : {}),
+    ...(same && answer.next_turn_target == null && listed.next_turn_target != null ? { next_turn_target: listed.next_turn_target } : {}),
+  }
+}
+
+/** Replace the listed row an answer belongs to: same id on the same machine, never a same-id row of another machine. */
+export function replaceListed(threads: readonly StateThread[], listed: StateThread, answer: Thread): StateThread[] {
+  const row = asListed(listed, answer)
+  return threads.map((t) => (t.id === answer.id && t.machineId === listed.machineId ? row : t))
+}
