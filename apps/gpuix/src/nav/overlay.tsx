@@ -231,10 +231,26 @@ function useMenuLevel(tree: MenuTree, depth: number, closeSelf: () => void, show
   }, [reveal])
   // A capped list opens on its current choice. Child layout effects register the rows before this parent
   // effect runs; scrollIntoView is a no-op for a choice already in view, so short menus open as they did.
+  // The first call can land before the opening panel's capped layout settles and scroll nowhere (seen in
+  // capture: a tag submenu opened at the top), so repeat it each frame while the panel opens. Moving the
+  // active row, by pointer or keys, takes over and stops the repeats.
   const wasShown = useRef(false)
   useLayoutEffect(() => {
-    if (shown && !wasShown.current) reveal(entries.current.find((e) => e.checked && !e.keepOpen && !e.disabled))
+    let timer: ReturnType<typeof setTimeout> | undefined
+    if (shown && !wasShown.current) {
+      const target = entries.current.find((e) => e.checked && !e.keepOpen && !e.disabled)
+      const activeAtOpen = activeRef.current
+      reveal(target)
+      let tries = 0
+      const again = () => {
+        if (activeRef.current !== activeAtOpen) return
+        reveal(target)
+        if (++tries < 12) timer = setTimeout(again, 16)
+      }
+      if (target) timer = setTimeout(again, 16)
+    }
     wasShown.current = shown
+    return () => { if (timer) clearTimeout(timer) }
   }, [shown, reveal])
   const focus = useCallback(() => {
     tree.owner.current = depth

@@ -305,7 +305,7 @@ export function BranchTrayChip({
       }}
       trigger={(open) => <PickerChip testId="tray-branch-chip" bare icon={A.branchPicker} motion="branchPicker" open={open} chevron={!inline} truncate maxWidth={inline ? 132 : 256}>{shown}</PickerChip>}
     >
-      <div style={{ display: 'flex', alignItems: 'center' }}>
+      <div style={{ display: 'flex', flexShrink: 0, alignItems: 'center' }}>
         <PickerLabel>{useWorktree ? 'Fork the worktree from' : 'Branch'}</PickerLabel>
         <div style={{ flexGrow: 1 }} />
         {fetching && (
@@ -315,7 +315,7 @@ export function BranchTrayChip({
         )}
       </div>
       {branches !== null && branches.branches.length > 0 && (
-        <div style={{ display: 'flex', paddingLeft: 4, paddingRight: 4, paddingBottom: 4 }}>
+        <div style={{ display: 'flex', flexShrink: 0, paddingLeft: 4, paddingRight: 4, paddingBottom: 4 }}>
           <SearchField testId="tray-branch-search" label="Search branches" placeholder="Search branches" autoFocus width="100%" value={query} onChange={value => { setPage(0); setQuery(value) }}
             onSubmit={() => {
               const first = matches[start]
@@ -345,7 +345,7 @@ export function BranchTrayChip({
         </PickerItem>
       ) : (
         // Only the current page registers menu items, regardless of repository size.
-        <div key={start} style={{ display: 'flex', flexDirection: 'column', maxHeight: LIST_HEIGHT, overflowY: 'scroll' }}>
+        <div key={start} style={{ display: 'flex', flexShrink: 0, flexDirection: 'column', maxHeight: LIST_HEIGHT, overflowY: 'scroll' }}>
           {matches.slice(start, start + PAGE_SIZE).map((b) => (
             <PickerItem key={b.name} testId={`tray-branch-item-${b.name}`} id={`branch:${b.name}`} onSelect={() => onBranch(b.name)}>
               <Icon source={G.branch} size={14} color={t.text} />
@@ -360,7 +360,7 @@ export function BranchTrayChip({
           ))}
         </div>
       )}
-      {matches.length > PAGE_SIZE && <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+      {matches.length > PAGE_SIZE && <div style={{ display: 'flex', flexShrink: 0, alignItems: 'center', justifyContent: 'space-between' }}>
         <PickerItem id="__prev" keepOpen disabled={start === 0} onSelect={() => setPage(start / PAGE_SIZE - 1)}><Label color={t.text}>Previous</Label></PickerItem>
         <Label color={t.textSecondary} size={12}>{`${start + 1}–${Math.min(start + PAGE_SIZE, matches.length)} of ${matches.length}`}</Label>
         <PickerItem testId="tray-branch-next" id="__next" keepOpen disabled={start + PAGE_SIZE >= matches.length} onSelect={() => setPage(start / PAGE_SIZE + 1)}><Label color={t.text}>Next</Label></PickerItem>

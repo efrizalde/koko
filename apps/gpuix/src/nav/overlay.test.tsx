@@ -278,7 +278,7 @@ test('only the bare Right arrow opens a submenu and only the bare Left arrow lea
   } finally { h.close() }
 })
 
-test('a long menu caps at about twelve rows and scrolls, opens on its checked choice, and arrows reveal the active row', () => {
+test('a long menu caps at about twelve rows and scrolls, opens on its checked choice, and arrows reveal the active row', async () => {
   const h = harness()
   try {
     h.render(<ThemeProvider><Menu testId="long" open trigger={() => <div />}>
@@ -295,6 +295,9 @@ test('a long menu caps at about twelve rows and scrolls, opens on its checked ch
     expect(h.revealed.slice(1)).toEqual([h.find('row-0'), h.find('row-1')])
     h.fire(root, { eventType: 'keyDown', key: 'up' })
     expect(h.revealed.at(-1)).toBe(h.find('row-0'))
+    // Arrowing during the opening repeats takes over: no late scroll back to the checked row.
+    await Bun.sleep(250)
+    expect(h.revealed).toEqual([h.find('row-20'), h.find('row-0'), h.find('row-1'), h.find('row-0')])
   } finally { h.close() }
 })
 
@@ -331,7 +334,9 @@ test('a submenu caps and scrolls by default, keeps an explicit taller cap, and o
     h.fire(h.find('tags'), { eventType: 'click', x: 100, y: 80 })
     await pause()
     expect(h.styles.get(h.find('tags-menu'))).toMatchObject({ maxHeight: 335, overflowY: 'scroll' })
-    expect(h.revealed).toEqual([h.find('tag-25')])
+    // The open scroll repeats while the panel settles, always to the checked tag.
+    expect(h.revealed.length).toBeGreaterThan(1)
+    expect(new Set(h.revealed)).toEqual(new Set([h.find('tag-25')]))
     h.fire(h.find('events'), { eventType: 'click', x: 100, y: 110 })
     await pause()
     // The explicit cap named the rows' height; the panel adds its padding and border back.
@@ -343,6 +348,10 @@ test('a picker caps and scrolls, opens on its check-marked choice, and arrows re
   const h = harness()
   try {
     h.render(<ThemeProvider><PickerMenu testId="pick" trigger={() => <div />}>
+      <PickerItem id="toggle" testId="toggle" keepOpen onSelect={() => {}}>
+        <div>Toggle</div>
+        <CheckMark color="#000" visible />
+      </PickerItem>
       {Array.from({ length: 30 }, (_, i) => (
         <PickerItem key={i} id={`opt-${i}`} testId={`opt-${i}`} onSelect={() => {}}>
           <div>{`Option ${i}`}</div>
@@ -352,8 +361,9 @@ test('a picker caps and scrolls, opens on its check-marked choice, and arrows re
     </PickerMenu></ThemeProvider>)
     h.fire(h.find('pick'), { eventType: 'click' })
     expect(h.styles.get(h.find('pick-menu'))).toMatchObject({ maxHeight: 335, overflowY: 'scroll', overflowX: 'hidden' })
+    // The checked keepOpen toggle is not the choice; the list opens on the check-marked option.
     expect(h.revealed).toEqual([h.find('opt-18')])
     h.fire(h.find('pick-menu'), { eventType: 'keyDown', key: 'down' })
-    expect(h.revealed.at(-1)).toBe(h.find('opt-0'))
+    expect(h.revealed.at(-1)).toBe(h.find('toggle'))
   } finally { h.close() }
 })

@@ -411,6 +411,8 @@ export function PickerMenu({
   const [instantClose, setInstantClose] = useState(false)
   useEffect(() => { if (open && instantClose) setInstantClose(false) }, [open, instantClose])
   const [active, setActive] = useState<string | null>(null)
+  const activeRef = useRef<string | null>(null)
+  activeRef.current = active
   const entries = useRef<Entry[]>([])
   const checkedKeys = useRef(new Set<string>())
   const noteChecked = useCallback((key: string, checked: boolean) => {
@@ -471,10 +473,26 @@ export function PickerMenu({
 
   // A capped list opens on its current choice. Child layout effects register the rows and the check mark
   // before this parent effect runs; a choice already in view does not move, so short menus open as they did.
+  // A keepOpen toggle carrying a check mark is not the choice, so it never pulls the list to itself. The
+  // first scroll can land before the opening panel's capped layout settles, so repeat it each frame while
+  // the panel opens, until the active row moves by pointer or keys.
   const wasOpen = useRef(false)
   useLayoutEffect(() => {
-    if (open && !wasOpen.current) reveal(entries.current.find((e) => checkedKeys.current.has(e.key) && !e.disabled))
+    let timer: ReturnType<typeof setTimeout> | undefined
+    if (open && !wasOpen.current) {
+      const target = entries.current.find((e) => checkedKeys.current.has(e.key) && !e.keepOpen && !e.disabled)
+      const activeAtOpen = activeRef.current
+      reveal(target)
+      let tries = 0
+      const again = () => {
+        if (activeRef.current !== activeAtOpen) return
+        reveal(target)
+        if (++tries < 12) timer = setTimeout(again, 16)
+      }
+      if (target) timer = setTimeout(again, 16)
+    }
     wasOpen.current = open
+    return () => { if (timer) clearTimeout(timer) }
   }, [open, reveal])
 
   const context = useMemo<MenuContextValue>(() => ({ active, setActive, register, pick, noteChecked }), [active, register, pick, noteChecked])

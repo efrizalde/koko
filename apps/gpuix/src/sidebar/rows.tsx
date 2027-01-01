@@ -503,17 +503,20 @@ export const SectionLabel = memo(function SectionLabel({ text }: { text?: string
                     <MenuItem id="agent-all" label="All agents" checked={!filter.agent} onSelect={() => setNav({ filter: { ...getNav().filter, agent: null } })} />
                     {agents.map((kind) => (
                       <MenuItem key={kind} id={`agent-${kind}`} label={providerLabel(kind)} checked={filter.agent === kind} onSelect={() => setNav({ filter: { ...getNav().filter, agent: kind } })} />
-                    ))}
+                      ))}
                   </MenuSub>
                 </>
               )}
               {tags.length > 0 && (
-                <MenuSub id="tag" testId="filter-tag" icon={N.tag} motion="tagFilter" label="Tag" hint={filter.tag ?? 'All tags'}>
-                  <MenuItem id="tag-all" label="All tags" checked={!filter.tag} onSelect={() => setNav({ filter: { ...getNav().filter, tag: null } })} />
-                  {tags.map((tag) => (
-                    <MenuItem key={tag} id={`tag-${tag}`} testId={`filter-tag-${tag}`} icon={N.tag} motion="tagFilter" label={tag} checked={filter.tag === tag} onSelect={() => setNav({ filter: { ...getNav().filter, tag } })} />
-                  ))}
-                </MenuSub>
+                <>
+                  {agents.length <= 1 && <MenuSeparator />}
+                  <MenuSub id="tag" testId="filter-tag" label="Tag" hint={filter.tag ?? 'All tags'}>
+                    <MenuItem id="tag-all" label="All tags" checked={!filter.tag} onSelect={() => setNav({ filter: { ...getNav().filter, tag: null } })} />
+                    {tags.map((tag) => (
+                      <MenuItem key={tag} id={`tag-${tag}`} testId={`filter-tag-${tag}`} icon={N.tag} motion="tagFilter" label={tag} checked={filter.tag === tag} onSelect={() => setNav({ filter: { ...getNav().filter, tag } })} />
+                    ))}
+                  </MenuSub>
+                </>
               )}
               {filtering && (
                 <>
