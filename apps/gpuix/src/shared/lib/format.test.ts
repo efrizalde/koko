@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { tokens, usd } from "./format.ts"
+import { hasOutputText, outputText, tokens, usd } from "./format.ts"
 
 test("a token count that rounds up to the next unit takes that unit", () => {
   expect(tokens(999)).toBe("999")
@@ -20,4 +20,13 @@ test("a zero cost reads as zero, not as a fraction of a cent", () => {
   expect(usd(0.004)).toBe("<$0.01")
   expect(usd(0.01)).toBe("$0.01")
   expect(usd(12.5)).toBe("$12.50")
+})
+
+test("a blank tool output field does not hide later text or the stream", () => {
+  expect(hasOutputText({ output: "", stdout: "hi" }, "")).toBe(true)
+  expect(outputText({ output: "", stdout: "hi" }, "")).toBe("hi")
+  expect(hasOutputText({ output: "  " }, "streamed")).toBe(true)
+  expect(outputText("", "streamed")).toBe("streamed")
+  expect(outputText({ output: "  " }, "")).toBe("")
+  expect(outputText({ count: 1 }, "")).toContain('"count": 1')
 })
