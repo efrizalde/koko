@@ -46,3 +46,10 @@ test("a thread listed twice gets one reminder and the newest marker", () => {
   assert.equal(flipped.wakes.length, 1);
   assert.deepEqual(flipped.seen, { a: later });
 });
+
+test("an unreadable wake time never reminds or records a marker", () => {
+  assert.equal(planSnoozeWakes([thread("a", "not-a-date"), thread("b", "  ")], {}, closed), null);
+  const plan = planSnoozeWakes([thread("a", "not-a-date"), thread("b")], {}, closed);
+  assert.deepEqual(plan.wakes.map((w) => w.thread.id), ["b"]);
+  assert.deepEqual(plan.seen, { b: wake });
+});

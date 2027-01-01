@@ -31,14 +31,17 @@ export function planSnoozeWakes(
   for (const thread of threads) {
     const wokeAt = thread.snooze_woke_at;
     if (!wokeAt) continue;
+    // An unreadable wake time is no wake: reminding for it would also
+    // persist the damaged value as the seen marker.
+    const wokeMs = Date.parse(wokeAt);
+    if (!Number.isFinite(wokeMs)) continue;
     const recorded = next[thread.id];
     if (recorded === wokeAt) continue;
     // A stale copy of the thread can carry an older wake than the one
     // already reminded about. Reminding again would also move the marker
     // backwards, so the newer wake would remind again after it.
     const recordedMs = recorded ? Date.parse(recorded) : NaN;
-    const wokeMs = Date.parse(wokeAt);
-    if (Number.isFinite(recordedMs) && Number.isFinite(wokeMs) && wokeMs <= recordedMs) continue;
+    if (Number.isFinite(recordedMs) && wokeMs <= recordedMs) continue;
     if (next === seen) next = { ...seen };
     next[thread.id] = wokeAt;
     // One reminder per thread per scan, even if the list carries it twice.
