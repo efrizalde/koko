@@ -8,7 +8,25 @@ use super::DEFAULT_TITLE;
 
 pub(super) fn clean_title(text: &str) -> String {
     let trim = |s: &str| {
-        s.trim_matches(|c: char| c == '"' || c == '\'' || c == '*' || c == '#' || c == '`').trim_end_matches('.').trim().to_string()
+        let wrapper = |c: char| c == '"' || c == '\'' || c == '*' || c == '#' || c == '`';
+        let base = |s: &str| s.trim_matches(wrapper).trim_end_matches('.').trim().to_string();
+        let s = s.trim();
+        // A period after the closing quote or emphasis (`"Fix login".`) blocks
+        // the wrapper trim at the end, leaving the closing mark in the title,
+        // so drop that period first when a wrapper opens the title. A quoted
+        // word at the end of an unwrapped title keeps its closing quote.
+        let s = if s.starts_with(wrapper) { s.trim_end_matches('.') } else { s };
+        let mut cleaned = base(s);
+        // A heading mark can hide a quoted title behind a space (`# "Fix login".`):
+        // keep trimming while a wrapper pair still surrounds the whole title.
+        while cleaned.starts_with(wrapper) && cleaned.ends_with(wrapper) {
+            let next = base(&cleaned);
+            if next == cleaned {
+                break;
+            }
+            cleaned = next;
+        }
+        cleaned
     };
     let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
     let line = trim(&strip_title_preamble(&trim(line)));
@@ -51,6 +69,18 @@ pub fn title_from_message(message: &UserMessage) -> String {
 #[cfg(test)]
 mod tests {
     use super::clean_title;
+
+    #[test]
+    fn a_period_after_the_closing_quote_does_not_keep_the_quote() {
+        assert_eq!(clean_title("\"Fix the login\"."), "Fix the login");
+        assert_eq!(clean_title("'Fix the login'."), "Fix the login");
+        assert_eq!(clean_title("**Fix the login**."), "Fix the login");
+        assert_eq!(clean_title("# \"Fix the login\"."), "Fix the login");
+        // A period inside the quotes already trimmed, and a quoted word at
+        // the end of an unwrapped title keeps its closing quote.
+        assert_eq!(clean_title("\"Fix the login.\""), "Fix the login");
+        assert_eq!(clean_title("Fix the \"login\"."), "Fix the \"login\"");
+    }
 
     #[test]
     fn a_shortened_title_keeps_a_character_whole() {
