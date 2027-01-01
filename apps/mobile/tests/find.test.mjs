@@ -171,3 +171,23 @@ test("sent previews never split a character at the clip", async () => {
   assert.equal(entries[0].preview, family.repeat(100));
   assert.equal(entries[1].preview, `${"a".repeat(159)}${family}`);
 });
+
+test("a blank stored source label still names where a sent message came from", async () => {
+  const { sentEntries } = await import("../src/state/findModel.ts");
+  const user = (id, parts) => ({
+    kind: "block", key: id, nested: false, thinking: false,
+    block: { kind: "user", id, turnId: id, at: "2026-12-24T00:00:00Z", seq: 1, message: { parts } },
+  });
+  const entries = sentEntries([
+    user("a", [{ type: "system_row", kind: "schedule", text: "   " }, { type: "text", text: "run it" }]),
+    user("b", [{ type: "thread_message", message_id: "m", from_title: "  ", purpose: "note", body: "hi" }]),
+    user("c", [{ type: "system_row", kind: "coordinator_setup", text: "" }]),
+    user("d", [{ type: "thread_message", message_id: "m2", from_title: " Planner ", purpose: "note", body: "hi" }]),
+  ]);
+  assert.deepEqual(entries.map((e) => [e.source, e.mine]), [
+    ["Schedule", false],
+    ["From another thread", false],
+    ["Koko", false],
+    ["From Planner", false],
+  ]);
+});
