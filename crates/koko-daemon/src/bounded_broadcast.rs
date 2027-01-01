@@ -113,16 +113,28 @@ impl<T> Drop for Receiver<T> {
 impl<T: Clone> Receiver<T> {
     pub fn try_recv(&mut self) -> Result<T, TryRecvError> {
         let mut queue = self.queue.lock().unwrap();
-        let first = queue.values.front().map_or(queue.next, |(sequence, _, _)| *sequence);
-        if self.next < first {
-            let missed = first - self.next;
-            self.next = first;
-            queue.receivers.insert(self.id, self.next);
-            queue.release_consumed();
-            return Err(TryRecvError::Lagged(missed));
-        }
         if self.next < queue.next {
-            let value = queue.values[(self.next - first) as usize].2.clone();
+            // Retained sequences are not always contiguous: an oversized
+            // event leaves a gap between its neighbours, and another
+            // receiver can keep the older neighbour retained. Look the
+            // sequence up instead of indexing by offset, so a gap reads
+            // as lag rather than the wrong value, then a panic.
+            let retained =
+                queue.values.iter().find(|(sequence, _, _)| *sequence >= self.next).map(|(sequence, _, value)| (*sequence, value.clone()));
+            let Some((sequence, value)) = retained else {
+                let missed = queue.next - self.next;
+                self.next = queue.next;
+                queue.receivers.insert(self.id, self.next);
+                queue.release_consumed();
+                return Err(TryRecvError::Lagged(missed));
+            };
+            if sequence > self.next {
+                let missed = sequence - self.next;
+                self.next = sequence;
+                queue.receivers.insert(self.id, self.next);
+                queue.release_consumed();
+                return Err(TryRecvError::Lagged(missed));
+            }
             self.next += 1;
             queue.receivers.insert(self.id, self.next);
             queue.release_consumed();
@@ -192,6 +204,23 @@ mod tests {
         assert_eq!(sender.queue.lock().unwrap().bytes, 0);
         drop(sender);
         assert!(matches!(slow.recv().await, Err(RecvError::Closed)));
+    }
+
+    #[tokio::test]
+    async fn an_oversized_event_between_retained_ones_reads_as_lag() {
+        let (sender, mut slow) = channel(100, 10);
+        let mut fast = sender.subscribe();
+        sender.send(vec![0; 4]).unwrap();
+        assert_eq!(fast.recv().await.unwrap(), vec![0; 4]);
+        // The slow receiver keeps the first event retained, so the
+        // oversized second event leaves a gap inside the queue.
+        sender.send(vec![1; 11]).unwrap();
+        sender.send(vec![2; 4]).unwrap();
+        assert!(matches!(fast.recv().await, Err(RecvError::Lagged(1))));
+        assert_eq!(fast.recv().await.unwrap(), vec![2; 4]);
+        assert_eq!(slow.recv().await.unwrap(), vec![0; 4]);
+        assert!(matches!(slow.recv().await, Err(RecvError::Lagged(1))));
+        assert_eq!(slow.recv().await.unwrap(), vec![2; 4]);
     }
 
     #[tokio::test]
