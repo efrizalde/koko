@@ -9,24 +9,29 @@ use super::DEFAULT_TITLE;
 pub(super) fn clean_title(text: &str) -> String {
     let trim = |s: &str| {
         let wrapper = |c: char| c == '"' || c == '\'' || c == '*' || c == '#' || c == '`';
-        let base = |s: &str| s.trim_matches(wrapper).trim_end_matches('.').trim().to_string();
-        let s = s.trim();
+        let mut s = s.trim();
         // A period after the closing quote or emphasis (`"Fix login".`) blocks
         // the wrapper trim at the end, leaving the closing mark in the title,
-        // so drop that period first when a wrapper opens the title. A quoted
-        // word at the end of an unwrapped title keeps its closing quote.
-        let s = if s.starts_with(wrapper) { s.trim_end_matches('.') } else { s };
-        let mut cleaned = base(s);
-        // A heading mark can hide a quoted title behind a space (`# "Fix login".`):
-        // keep trimming while a wrapper pair still surrounds the whole title.
-        while cleaned.starts_with(wrapper) && cleaned.ends_with(wrapper) {
-            let next = base(&cleaned);
-            if next == cleaned {
+        // so drop the period and trim wrapper marks only as a pair around
+        // the whole title. A quoted word at the end of an unwrapped title is
+        // not a pair, so its closing quote stays. Loop because a heading
+        // mark can hide a quoted title behind a space (`# "Fix login".`), and
+        // a period can sit inside the quotes (`"Fix login."`).
+        loop {
+            let before = s;
+            s = s.trim().trim_end_matches('.').trim_end();
+            if s.starts_with('#') {
+                s = s.trim_start_matches('#').trim_start();
+            } else if s.starts_with(wrapper) && s.ends_with(wrapper) {
+                s = s.trim_matches(wrapper).trim();
+            } else if s.starts_with(wrapper) {
+                s = s.trim_start_matches(wrapper).trim_start();
+            }
+            if s == before {
                 break;
             }
-            cleaned = next;
         }
-        cleaned
+        s.to_string()
     };
     let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
     let line = trim(&strip_title_preamble(&trim(line)));
@@ -80,6 +85,7 @@ mod tests {
         // the end of an unwrapped title keeps its closing quote.
         assert_eq!(clean_title("\"Fix the login.\""), "Fix the login");
         assert_eq!(clean_title("Fix the \"login\"."), "Fix the \"login\"");
+        assert_eq!(clean_title("# Fix the \"login\"."), "Fix the \"login\"");
     }
 
     #[test]
