@@ -31,3 +31,10 @@ test("nothing live leaves the paired computer, offline", () => {
   assert.deepEqual(resolveChoice({ picked: null, machines: down, primaryId: "mac", primaryOpen: false }), { machineId: "mac", name: "Mac", primary: true, live: false });
   assert.equal(resolveChoice({ picked: null, machines: [], primaryId: undefined, primaryOpen: false }), undefined);
 });
+
+test("a blank or padded machine name still names the choice", () => {
+  const blank = machines.map((m) => (m.machineId === "pc" ? { ...m, name: "  " } : m));
+  assert.equal(resolveChoice({ picked: null, machines: blank, primaryId: "mac", primaryOpen: false }).name, "Machine");
+  const padded = machines.map((m) => (m.machineId === "pc" ? { ...m, name: " SatyaMas " } : m));
+  assert.equal(resolveChoice({ picked: null, machines: padded, primaryId: "mac", primaryOpen: false }).name, "SatyaMas");
+});
