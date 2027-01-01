@@ -246,7 +246,10 @@ export function answerForQuestion(
 ): string | null {
   const value = text.trim();
   if (!value) return null;
-  if (question.options.some((option) => option.label === value)) return value;
+  // The card shows each option trimmed, so a label padded by the agent still
+  // matches the choice that was tapped; the exact label is what sends.
+  const option = question.options.find((candidate) => candidate.label.trim() === value);
+  if (option) return option.label;
   return question.custom ? value : null;
 }
 
