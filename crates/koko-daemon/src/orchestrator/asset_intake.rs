@@ -39,7 +39,10 @@ pub(super) fn validated_image_part(name: Option<&str>, bytes: Vec<u8>) -> Conten
 pub(super) fn asset_extension(name: &str, media_type: &str) -> Option<String> {
     // A validated image's real type beats its name (#535): a JPEG saved as
     // `.png` is handed over as `.jpg`, the extension agents read it by.
-    let by_type = match media_type.split(';').next().unwrap_or("").trim() {
+    // Media types are case insensitive, so `IMAGE/JPEG` names the same real
+    // type as `image/jpeg` and must still beat the name's own extension.
+    let media_type = media_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let by_type = match media_type.as_str() {
         "image/png" => Some("png"),
         "image/jpeg" => Some("jpg"),
         "image/gif" => Some("gif"),
@@ -55,7 +58,7 @@ pub(super) fn asset_extension(name: &str, media_type: &str) -> Option<String> {
     if let Some(ext) = own.filter(|ext| (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric())) {
         return Some(if ext == "jfif" { "jpg".into() } else { ext });
     }
-    let ext = match media_type.split(';').next().unwrap_or("").trim() {
+    let ext = match media_type.as_str() {
         "image/png" => "png",
         "image/jpeg" => "jpg",
         "image/gif" => "gif",
@@ -66,4 +69,16 @@ pub(super) fn asset_extension(name: &str, media_type: &str) -> Option<String> {
         _ => return None,
     };
     Some(ext.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::asset_extension;
+
+    #[test]
+    fn a_media_type_in_another_case_still_names_the_real_type() {
+        assert_eq!(asset_extension("Shot.PNG", "IMAGE/JPEG").as_deref(), Some("jpg"), "the real type beats the name in any case");
+        assert_eq!(asset_extension("attachment", "Application/PDF").as_deref(), Some("pdf"));
+        assert_eq!(asset_extension("attachment", "Text/Plain; charset=utf-8").as_deref(), Some("txt"));
+    }
 }
