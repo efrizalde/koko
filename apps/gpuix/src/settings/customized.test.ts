@@ -13,6 +13,9 @@ test('arrays and records compare by content, not identity', () => {
   expect(isCustomizedValue(['a', 'b'], ['a'])).toBe(true)
   expect(isCustomizedValue({ layout: 'unified' }, { layout: 'unified' })).toBe(false)
   expect(isCustomizedValue({ layout: 'split' }, { layout: 'unified' })).toBe(true)
+  expect(isCustomizedValue([], {})).toBe(true)
+  expect(isCustomizedValue(['a'], { 0: 'a' })).toBe(true)
+  expect(isCustomizedValue({ 0: 'a' }, ['a'])).toBe(true)
 })
 test('the prop names customization and restores the default', () => {
   const restored: boolean[] = []
