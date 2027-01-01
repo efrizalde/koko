@@ -18,13 +18,13 @@ const LAST_DIR = 'koko.save.directory'
 /** Desktop `markdown_file_name`: no separators or control characters, never empty, always `.md`. */
 export function markdownFileName(requested: string): string {
   const cleaned = [...requested.replace(/[/\\:]/g, '-')].filter(c => !/[\u0000-\u001f\u007f-\u009f]/.test(c)).join('').trim().replace(/^\.+/, '').trim()
-  const stem = [...(cleaned.endsWith('.md') ? cleaned.slice(0, -3) : cleaned).trim()].slice(0, 120).join('')
+  const stem = [...cleaned.replace(/\.(?:md|markdown)$/i, '').trim()].slice(0, 120).join('')
   return stem ? `${stem}.md` : 'Untitled.md'
 }
 /** Desktop `html_file_name`. */
 export function htmlFileName(requested: string): string {
   const cleaned = [...requested.replace(/[/\\:*?"<>|]/g, ' ')].filter(c => !/[\u0000-\u001f\u007f-\u009f]/.test(c)).join('').trim().replace(/^\.+/, '').trim()
-  const stem = [...(cleaned.endsWith('.html') ? cleaned.slice(0, -5) : cleaned).trim()].slice(0, 120).join('')
+  const stem = [...cleaned.replace(/\.(?:html|htm)$/i, '').trim()].slice(0, 120).join('')
   return stem ? `${stem}.html` : 'Visual.html'
 }
 /** Desktop `image_file_name`. */
