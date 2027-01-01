@@ -1,7 +1,7 @@
 // Large pastes attach as a file; small ones and typing stay inline. The
 // threshold counts UTF-8 bytes, and the undo puts the text back where it was.
 import { expect, test } from 'bun:test'
-import { LARGE_PASTE_BYTES, pastePreview, pastedTextName, restorePastedText, scanLargePaste, withPasteInline, withPasteToken, withoutPaste } from './largePaste.ts'
+import { LARGE_PASTE_BYTES, pasteLineCount, pastePreview, pastedTextName, restorePastedText, scanLargePaste, withPasteInline, withPasteToken, withoutPaste } from './largePaste.ts'
 import { insertedRange } from './secretCatcher.ts'
 
 const big = 'x'.repeat(LARGE_PASTE_BYTES)
@@ -77,6 +77,14 @@ test('the preview shows the first lines, clipped', () => {
   expect(pastePreview('a'.repeat(100))).toBe(`${'a'.repeat(71)}…`)
   expect(pastePreview('\n\nfirst\nsecond\nthird')).toBe('first ⏎ second')
   expect(pastePreview('\n  \n')).toBe('')
+})
+
+test('the notice counts lines, not line breaks, and previews Windows text without carriage returns', () => {
+  expect(pasteLineCount('one')).toBe(1)
+  expect(pasteLineCount('one\ntwo\n')).toBe(2)
+  expect(pasteLineCount('one\r\ntwo\r\n')).toBe(2)
+  expect(pasteLineCount('one\n\n')).toBe(2)
+  expect(pastePreview('one\r\ntwo\r\nthree')).toBe('one ⏎ two')
 })
 
 test('short edits inside large existing text return null without false negatives near threshold', () => {

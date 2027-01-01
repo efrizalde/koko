@@ -95,9 +95,16 @@ export function pastedTextName(existing: Iterable<string>): string {
   }
 }
 
+/** Lines in the pasted text: a final line break ends the last line, it does not start another one. */
+export function pasteLineCount(text: string): number {
+  if (!text) return 0
+  const all = text.split(/\r\n|\r|\n/)
+  return all[all.length - 1] === '' ? all.length - 1 : all.length
+}
+
 /** The notice's preview: the first lines with content, each clipped, so a log reads as itself without flooding the strip. */
 export function pastePreview(text: string, lines = 2, width = 72): string {
-  const all = text.split('\n')
+  const all = text.split(/\r\n|\r|\n/)
   const first = all.findIndex((line) => line.trim())
   if (first < 0) return ''
   return all.slice(first, first + lines).map((line) => line.length > width ? `${line.slice(0, width - 1)}…` : line).join(' ⏎ ')
