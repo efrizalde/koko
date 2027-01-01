@@ -5,6 +5,7 @@
 //! decoded only for its public claims, with no signature check.
 
 use koko_protocol::process::NoWindow;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -26,7 +27,20 @@ fn env_value(context: &ProbeContext, key: &str) -> Option<String> {
 }
 
 fn home_dir(context: &ProbeContext) -> Option<PathBuf> {
-    env_value(context, "HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+    home_dir_with(&context.env, |key| std::env::var(key).ok())
+}
+
+/// The home folder account probes read login files from. Windows names it
+/// `USERPROFILE` and usually leaves `HOME` unset, so both keys count: the
+/// home named in the provider settings first (`HOME`, then `USERPROFILE`),
+/// then this machine's own. An explicitly empty value in the provider
+/// settings suppresses the probe instead of falling back to the machine
+/// home, the same suppression named accounts already get.
+fn home_dir_with(env: &BTreeMap<String, String>, machine: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    if env.contains_key("HOME") || env.contains_key("USERPROFILE") {
+        return ["HOME", "USERPROFILE"].iter().find_map(|key| env.get(*key).filter(|value| !value.is_empty())).map(PathBuf::from);
+    }
+    ["HOME", "USERPROFILE"].iter().find_map(|key| machine(key).filter(|value| !value.is_empty())).map(PathBuf::from)
 }
 
 async fn run_json(binary: &Path, args: &[&str], context: &ProbeContext) -> Option<(bool, Value)> {
@@ -590,6 +604,65 @@ mod tests {
     fn jwt(claims: &Value) -> String {
         let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
         format!("{}.{}.sig", engine.encode("{}"), engine.encode(claims.to_string()))
+    }
+
+    #[test]
+    fn home_resolution_prefers_provider_settings_then_machine_home() {
+        let machine = |key: &str| match key {
+            "HOME" => Some("/machine/home".to_string()),
+            "USERPROFILE" => Some("/machine/profile".to_string()),
+            _ => None,
+        };
+        let env =
+            |pairs: &[(&str, &str)]| pairs.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect::<BTreeMap<_, _>>();
+        // Provider settings win over the machine, HOME before USERPROFILE.
+        assert_eq!(home_dir_with(&env(&[("USERPROFILE", "/win"), ("HOME", "/unix")]), machine), Some(PathBuf::from("/unix")));
+        assert_eq!(home_dir_with(&env(&[("USERPROFILE", "/win")]), machine), Some(PathBuf::from("/win")));
+        // An empty HOME falls through to a named USERPROFILE, but empty
+        // values alone suppress the probe instead of using the machine home.
+        assert_eq!(home_dir_with(&env(&[("HOME", ""), ("USERPROFILE", "/win")]), machine), Some(PathBuf::from("/win")));
+        assert_eq!(home_dir_with(&env(&[("HOME", ""), ("USERPROFILE", "")]), machine), None);
+        assert_eq!(home_dir_with(&env(&[("USERPROFILE", "")]), machine), None);
+        // Nothing named in the settings: the machine home, USERPROFILE when
+        // HOME is unset or empty, as on Windows.
+        assert_eq!(home_dir_with(&env(&[]), machine), Some(PathBuf::from("/machine/home")));
+        let windows = |key: &str| (key == "USERPROFILE").then(|| "/machine/profile".to_string());
+        assert_eq!(home_dir_with(&env(&[]), windows), Some(PathBuf::from("/machine/profile")));
+        let empty_home = |key: &str| match key {
+            "HOME" => Some(String::new()),
+            "USERPROFILE" => Some("/machine/profile".to_string()),
+            _ => None,
+        };
+        assert_eq!(home_dir_with(&env(&[]), empty_home), Some(PathBuf::from("/machine/profile")));
+    }
+
+    #[tokio::test]
+    async fn probes_read_the_terminal_login_when_only_userprofile_names_home() {
+        let root = tempfile::tempdir().unwrap();
+        let codex = root.path().join(".codex");
+        std::fs::create_dir_all(&codex).unwrap();
+        let token = jwt(&json!({"email": "win@example.com", "https://api.openai.com/auth": {"chatgpt_plan_type": "plus"}}));
+        std::fs::write(codex.join("auth.json"), json!({"tokens": {"id_token": token}}).to_string()).unwrap();
+        let pi = root.path().join(".pi/agent");
+        std::fs::create_dir_all(&pi).unwrap();
+        std::fs::write(pi.join("auth.json"), r#"{"anthropic":{}}"#).unwrap();
+        let opencode = root.path().join(".local/share/opencode");
+        std::fs::create_dir_all(&opencode).unwrap();
+        std::fs::write(opencode.join("auth.json"), r#"{"openai":{}}"#).unwrap();
+
+        // Only USERPROFILE names the home, as on Windows. The missing binary
+        // keeps the Codex probe on the login file alone.
+        let context = ProbeContext {
+            binary: Some(root.path().join("missing-codex")),
+            cwd: None,
+            env: BTreeMap::from([("USERPROFILE".into(), root.path().display().to_string())]),
+        };
+        let (status, identity) = identity(ProviderKind::Codex, &context).await;
+        assert_eq!(status, AccountStatus::SignedIn);
+        assert_eq!(identity.and_then(|identity| identity.email).as_deref(), Some("win@example.com"));
+        assert_eq!(pi_identity(&context).0, AccountStatus::SignedIn);
+        assert_eq!(opencode_identity(&context).0, AccountStatus::SignedIn);
+        assert_eq!(claude_config_file(&context), Some(root.path().join(".claude.json")));
     }
 
     #[test]

@@ -74,14 +74,23 @@ fn is_executable(path: &Path) -> bool {
 }
 
 fn common_dirs() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    common_dirs_with(|key| std::env::var_os(key))
+}
+
+fn common_dirs_with(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    // Windows names the home folder `USERPROFILE` and usually leaves `HOME`
+    // unset. With neither set there is no home to look in: skip the per-user
+    // folders rather than searching paths relative to the working folder.
+    let home = ["HOME", "USERPROFILE"].iter().find_map(|key| var(key).filter(|value| !value.is_empty())).map(PathBuf::from);
     let mut dirs: Vec<PathBuf> = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].into_iter().map(PathBuf::from).collect();
-    dirs.extend([".local/bin", ".volta/bin", ".bun/bin", ".fly/bin", "google-cloud-sdk/bin", ".cargo/bin"].map(|dir| home.join(dir)));
-    // nvm keeps one bin folder per Node version; the newest name sorts last.
-    if let Ok(entries) = std::fs::read_dir(home.join(".nvm/versions/node")) {
-        let mut versions: Vec<PathBuf> = entries.flatten().map(|entry| entry.path().join("bin")).collect();
-        versions.sort();
-        dirs.extend(versions.into_iter().rev());
+    if let Some(home) = home {
+        dirs.extend([".local/bin", ".volta/bin", ".bun/bin", ".fly/bin", "google-cloud-sdk/bin", ".cargo/bin"].map(|dir| home.join(dir)));
+        // nvm keeps one bin folder per Node version; the newest name sorts last.
+        if let Ok(entries) = std::fs::read_dir(home.join(".nvm/versions/node")) {
+            let mut versions: Vec<PathBuf> = entries.flatten().map(|entry| entry.path().join("bin")).collect();
+            versions.sort();
+            dirs.extend(versions.into_iter().rev());
+        }
     }
     dirs
 }
@@ -316,6 +325,24 @@ mod tests {
         assert_eq!(screen.enters_owed(), 1);
         let (page, code) = screen.device();
         assert_eq!((page.as_deref(), code.as_deref()), (Some("https://github.com/login/device"), Some("77D8-15A5")));
+    }
+
+    #[test]
+    fn common_dirs_use_userprofile_when_home_is_missing() {
+        let only_profile = |key: &str| (key == "USERPROFILE").then(|| std::ffi::OsString::from("/home/win"));
+        let dirs = common_dirs_with(only_profile);
+        assert!(dirs.contains(&PathBuf::from("/home/win/.cargo/bin")));
+        assert!(dirs.contains(&PathBuf::from("/home/win/.local/bin")));
+        // An empty HOME does not shadow USERPROFILE either.
+        let empty_home = |key: &str| match key {
+            "HOME" => Some(std::ffi::OsString::new()),
+            "USERPROFILE" => Some(std::ffi::OsString::from("/home/win")),
+            _ => None,
+        };
+        assert!(common_dirs_with(empty_home).contains(&PathBuf::from("/home/win/.bun/bin")));
+        // With no home named at all, no folder is relative to the working folder.
+        let dirs = common_dirs_with(|_| None);
+        assert!(!dirs.iter().any(|dir| dir.starts_with(".local") || dir.starts_with(".cargo")), "{dirs:?}");
     }
 
     #[test]
