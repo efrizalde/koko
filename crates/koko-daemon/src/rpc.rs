@@ -2677,7 +2677,11 @@ async fn dispatch_part_13(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             if !t.members.is_empty() {
                 return ok(state.orchestrator.group_git_status(&t).await.map_err(internal)?);
             }
-            ok(crate::github::status(std::path::Path::new(&t.cwd)).await.map_err(internal)?)
+            // A client limited to specific projects is only offered files
+            // inside its project folder, even when that folder sits inside
+            // a larger repository whose top names every changed file.
+            let limit_to_folder = ctx.principal.allowed_projects.is_some();
+            ok(crate::github::status_for(std::path::Path::new(&t.cwd), limit_to_folder).await.map_err(internal)?)
         }
         GitLog::NAME => {
             let p: GitLogParams = parse(params)?;
@@ -2909,15 +2913,18 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 ));
             }
             let cwd = std::path::PathBuf::from(&t.cwd);
+            // Paths resolve from the repository top, so a client limited
+            // to specific projects stays bound to its project folder.
+            let limit_to_folder = ctx.principal.allowed_projects.is_some();
             let result = match (&p.patch, method) {
                 (Some(_), GitDiscard::NAME) => Err(anyhow::anyhow!("Discard works per file, not per hunk.")),
                 (Some(patch), GitStage::NAME | GitUnstage::NAME) if p.paths.len() == 1 => {
-                    crate::github::stage_patch(&cwd, &p.paths[0], patch, method == GitUnstage::NAME).await
+                    crate::github::stage_patch(&cwd, &p.paths[0], patch, method == GitUnstage::NAME, limit_to_folder).await
                 }
                 (Some(_), _) => Err(anyhow::anyhow!("A hunk patch names exactly one file.")),
-                (None, GitStage::NAME) => crate::github::stage_paths(&cwd, &p.paths).await,
-                (None, GitUnstage::NAME) => crate::github::unstage_paths(&cwd, &p.paths).await,
-                (None, _) => crate::github::discard_paths(&cwd, &p.paths).await,
+                (None, GitStage::NAME) => crate::github::stage_paths(&cwd, &p.paths, limit_to_folder).await,
+                (None, GitUnstage::NAME) => crate::github::unstage_paths(&cwd, &p.paths, limit_to_folder).await,
+                (None, _) => crate::github::discard_paths(&cwd, &p.paths, limit_to_folder).await,
             };
             ok(result.map_err(bad)?)
         }
