@@ -294,6 +294,7 @@ export function Select({
                   testId={testId ? `${testId}-option-${e.value}` : undefined}
                   role="option"
                   aria-selected={e.value === value}
+                  aria-disabled={e.disabled || undefined}
                   onMouseMove={() => { if (!e.disabled && active !== e.value) setActive(e.value) }}
                   onClick={() => { if (!e.disabled) pick(e.value) }}
                   style={{
