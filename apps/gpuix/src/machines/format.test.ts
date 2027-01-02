@@ -24,6 +24,10 @@ test('offline machines say when they were last seen', () => {
 })
 test('relaying names the member, paused and unpaired say so', () => {
   expect(statusText({ status: 'relaying', via: 'VPS' })).toBe('Relaying via VPS')
+  expect(statusText({ status: 'relaying', via: '   ' })).toBe('Relaying')
+  expect(statusText({ status: 'relaying', via: ' VPS ' })).toBe('Relaying via VPS')
+  expect(statusText({ status: 'unpaired', error: '   ' })).toBe('Not paired with this device')
+  expect(statusText({ status: 'unpaired', error: '' })).toBe('Not paired with this device')
   expect(statusText({ status: 'paused' })).toBe('Paused')
   expect(statusText({ status: 'unpaired', error: 'Pair this device with satyamas' })).toBe('Pair this device with satyamas')
   expect(statusText({ status: 'online' })).toBe('Online')

@@ -36,13 +36,14 @@ export function daemonLinkDown(connection: StatusInput['status'], daemon?: strin
 }
 
 export function statusText(machine: StatusInput, now = Date.now()): string {
+  const via = machine.via?.trim(), error = machine.error?.trim()
   switch (machine.status) {
     case 'online': return 'Online'
     case 'needs-update': return 'Online · needs an update'
-    case 'relaying': return machine.via ? `Relaying via ${machine.via}` : 'Relaying'
+    case 'relaying': return via ? `Relaying via ${via}` : 'Relaying'
     case 'reconnecting': return 'Reconnecting…'
     case 'paused': return 'Paused'
-    case 'unpaired': return machine.error ?? 'Not paired with this device'
+    case 'unpaired': return error || 'Not paired with this device'
     case 'offline': return `Offline · ${lastSeen(machine.lastSeenAt, now)}`
   }
 }
