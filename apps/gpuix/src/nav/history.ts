@@ -21,6 +21,7 @@ import { chooseMachine } from '../composer/machineTarget.ts'
 import { machineHub, machineRows } from '../machines/index.ts'
 import { orderProjects } from '../shared/state/sidebarOrganize.ts'
 import { getSpaces } from '../spaces/store.ts'
+import { lastUsedProjectId, recordProjectUse } from '../draft/recentProjects.ts'
 import { resolveNewThreadScope } from './newThreadScope.ts'
 import { getNav, setNav, subscribeNav, type NavEntry, type NavHistory, type Page } from './store.ts'
 import { clearThreadUnread } from './manualUnread.ts'
@@ -282,12 +283,20 @@ export function useNavigationAvailability(): { canBack: boolean; canForward: boo
 
 // ---- the actions the panel, rail, palette and shortcuts share ----
 
+/** Opening a thread is use: the next new chat starts in its project. */
+function recordThreadUse(id: string, machineId?: string) {
+  const machine = machineOfThreadId(id, machineId)
+  const thread = getState().threads.find((t) => t.id === id && t.machineId === machine) ?? getNav().children[id]
+  if (thread) recordProjectUse(ownProjectId(thread), machineHub().view().projects)
+}
+
 /**
  * Open a thread on Home (a history step like any other). With `jump` (a
  * search hit's matched message, #734) the thread opens at that message with
  * the match highlighted; a plain open supersedes any pending jump.
  */
 export function openThread(id: string, machineId?: string, jump?: SearchJumpTarget | null, ownerHint?: string) {
+  recordThreadUse(id, machineId)
   const machine = machineOfThreadId(id, machineId)
   const thread = getState().threads.find(t => t.id === id && t.machineId === machine)
   const owner = thread ? sideOwner(thread) : ownerHint
@@ -320,6 +329,7 @@ export function openThread(id: string, machineId?: string, jump?: SearchJumpTarg
 
 /** Explicit promotion and “Open in main” bypass side-chat routing. */
 export function openThreadInMain(id: string, machineId?: string, jump?: SearchJumpTarget | null) {
+  recordThreadUse(id, machineId)
   closeGroup()
   cancelSideNavigation()
   traceThreadClick(id)
@@ -395,9 +405,10 @@ function activeMachineFilter(): string | null {
 /**
  * `newThread()` (`state/nav.ts`): an explicit project's draft, or a generic New
  * Thread in the current scope (Option A: the thread on screen's project, then
- * the active Space, then the machine filter, then a free chat). The draft's
- * headline picker shows the resolved project, and a matching machine filter
- * pins the draft's machine so the chip shows it too.
+ * the project last opened or written in, then the active Space, then the
+ * machine filter, then a free chat). The draft's headline picker shows the
+ * resolved project, and a matching machine filter pins the draft's machine
+ * so the chip shows it too.
  */
 export function newThread(projectId?: string, purpose?: 'thread' | 'coordinator') {
   closeGroup()
@@ -415,9 +426,11 @@ export function newThread(projectId?: string, purpose?: 'thread' | 'coordinator'
     return machines.length ? machines.includes(machineFilter) : machineFilter === local
   }
   const ordered = orderProjects(s.projects.filter((p) => !isFreeChatProject(p.id)), getNav().projectOrder)
+  const inSpace = spaceId ? ordered.filter((p) => p.space_id === spaceId) : ordered
   const scope = resolveNewThreadScope({
     threadProjectId: currentThreadProjectId(),
-    spaceProjectIds: spaceId ? ordered.filter((p) => p.space_id === spaceId).map((p) => p.id) : [],
+    recentProjectId: lastUsedProjectId(inSpace, machineHub().view().projects),
+    spaceProjectIds: spaceId ? inSpace.map((p) => p.id) : [],
     machineFilter,
     machineProjectIds: ordered.filter((p) => onMachine(p.id)).map((p) => p.id),
     projectOnMachine: onMachine,

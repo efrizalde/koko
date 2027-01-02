@@ -180,3 +180,13 @@ test('thin strokes use a stable native mask while multicolour fills stay intact'
     expect(svg).toBe(id === 'pixel' ? mixed.replace('currentColor', '#123456') : mixed)
   }
 })
+
+test('Add project breaks the folder outline in Line and Duo, unlike the project folder', () => {
+  for (const set of ['line', 'duo'] as const) {
+    const { artwork } = require(`./artwork/${set}.ts`) as { artwork: Record<string, string> }
+    // The plus badge circle overlapping the corner is the distinct contour;
+    // the plain folder has no badge, so the two never read as one glyph.
+    expect(artwork['folder-add']).toContain('A4.75 4.75')
+    expect(artwork['folder-01']).not.toContain('A4.75 4.75')
+  }
+})

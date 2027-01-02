@@ -6,7 +6,7 @@ import type { ReactNode } from 'react'
 
 mock.module('../native/visibility.ts', () => ({ isWindowVisible: () => true, onWindowVisibility: () => () => {} }))
 const { PATCHED_NATIVE } = await import('../native/local-build.ts')
-const { PopupLayer, PopupPresence, popupGlassFill } = await import('./Menu.tsx')
+const { PickerItem, PickerMenu, PopupLayer, PopupPresence, popupGlassFill } = await import('./Menu.tsx')
 const { materialFor, themeFor } = await import('../theme.ts')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
@@ -108,4 +108,28 @@ test('a dense popup (a submenu over its parent picker) is near-opaque on translu
     expect(popupGlassFill('tooltip', false, g, t)).toBe(g.denseFloat)
     expect([g.frostMenu, g.denseFloat]).toContain(popupGlassFill('menu', false, g, t))
   }
+})
+
+test('highlightId highlights the search Enter target and clears with the query', () => {
+  const h = harness()
+  const seen: (string | null)[] = []
+  const view = (highlightId: string | null) => <ThemeProvider>
+    <PickerMenu testId="pick" open highlightId={highlightId} onActiveChange={(id) => seen.push(id)} trigger={() => <div />}>
+      <PickerItem id="first" testId="row-first" onSelect={() => {}}>{({ active }) => <div testId={active ? 'active-first' : 'idle-first'} />}</PickerItem>
+      <PickerItem id="second" testId="row-second" onSelect={() => {}}>{({ active }) => <div testId={active ? 'active-second' : 'idle-second'} />}</PickerItem>
+    </PickerMenu>
+  </ThemeProvider>
+  const fill = (testId: string) => h.find(testId.replace('row-', 'active-'))
+  h.render(view(null))
+  expect(fill('row-first')).toBeUndefined()
+  expect(fill('row-second')).toBeUndefined()
+  h.render(view('first'))
+  expect(fill('row-first')).toBeDefined()
+  expect(fill('row-second')).toBeUndefined()
+  h.render(view('second'))
+  expect(fill('row-first')).toBeUndefined()
+  expect(fill('row-second')).toBeDefined()
+  h.render(view(null))
+  expect(fill('row-second')).toBeUndefined()
+  expect(seen).toEqual([null, 'first', 'second', null])
 })
