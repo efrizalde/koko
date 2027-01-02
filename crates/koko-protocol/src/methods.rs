@@ -6866,6 +6866,71 @@ pub struct PrTimelineEvent {
     pub inline_count: Option<u32>,
 }
 method!(PrPage, "github.pr.page", Some(Scope::OrchestrationRead), PrPageParams, PrPageResult);
+
+/// One step of a guided review: a stop in the reading order, linked to the
+/// exact hunks it covers when it names a path and line range.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PrGuideStep {
+    pub title: String,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<u32>,
+    /// Risky or subtle: the reviewer should slow down here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub look_closely: bool,
+    /// Renames, formatting, generated output. The daemon stores mechanical
+    /// steps after every other step, in the order they were written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mechanical: bool,
+}
+
+/// An agent-written reading order for one pull request, tied to the head it
+/// was written for. Clients mark it stale when the head moves.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PrReviewGuide {
+    pub head_sha: String,
+    pub summary: String,
+    pub steps: Vec<PrGuideStep>,
+    pub written_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PrGuideGetParams {
+    pub project_id: ProjectId,
+    pub number: u64,
+    /// Group projects: the member repository the pull request belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// The head the client is looking at now. A guide written for another
+    /// head comes back with `stale` set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_head_sha: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PrGuideSetParams {
+    pub project_id: ProjectId,
+    pub number: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    pub head_sha: String,
+    pub summary: String,
+    pub steps: Vec<PrGuideStep>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PrGuideResult {
+    pub guide: Option<PrReviewGuide>,
+    /// The stored guide was written for a different head than the one asked
+    /// about. Always false when no current head was given.
+    pub stale: bool,
+}
+method!(PrGuideGet, "github.pr.guide.get", Some(Scope::OrchestrationRead), PrGuideGetParams, PrGuideResult);
+method!(PrGuideSet, "github.pr.guide.set", Some(Scope::OrchestrationOperate), PrGuideSetParams, PrGuideResult);
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PrActionKind {
@@ -7322,6 +7387,49 @@ pub struct ActionsLogResult {
 }
 method!(ActionsLog, "github.actions.log", Some(Scope::OrchestrationRead), ActionsLogParams, ActionsLogResult);
 
+/// Report artifacts a commit's checks published (#1070): list them, or read one artifact's Markdown and
+/// HTML reports. HTML is source text only, never rendered. No agent tool exposes this method.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ActionsArtifactsParams {
+    pub project_id: ProjectId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    /// The commit whose reports are listed; a read is refused for an artifact from any other commit.
+    pub head_sha: String,
+    /// 0 lists the commit's artifacts; otherwise the artifact whose report files are read.
+    #[serde(default)]
+    pub artifact_id: u64,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReportArtifact {
+    pub id: u64,
+    pub name: String,
+    pub size_bytes: u64,
+    pub run_id: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expired: bool,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ReportFile {
+    pub path: String,
+    /// `markdown` or `html`.
+    pub kind: String,
+    pub size_bytes: u64,
+    /// The file as text, capped; empty when `too_large`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub content: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub too_large: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ActionsArtifactsResult {
+    pub artifacts: Vec<ReportArtifact>,
+    /// The read artifact's report files; empty on a list call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ReportFile>,
+}
+method!(ActionsArtifacts, "github.actions.artifacts", Some(Scope::OrchestrationRead), ActionsArtifactsParams, ActionsArtifactsResult);
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Workflow {
     pub id: u64,
@@ -7741,6 +7849,32 @@ pub struct FilesReadParams {
 fn default_files_read_max() -> u64 {
     512 * 1024
 }
+/// One entry in a ZIP archive listing (#48). The name is shown as stored,
+/// traversal segments included, except control and text-direction
+/// characters, which the daemon replaces; nothing is extracted or opened.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ArchiveEntry {
+    pub name: String,
+    /// Uncompressed size in bytes, as the directory declares it.
+    pub size: u64,
+    pub compressed_size: u64,
+    pub directory: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encrypted: bool,
+}
+
+/// A bounded ZIP central-directory listing (#48): the daemon reads only the
+/// directory at the end of the file, capped, and never unpacks an entry.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ArchiveListing {
+    pub entries: Vec<ArchiveEntry>,
+    /// Entries the directory declares, before the shown cap.
+    pub total_entries: u64,
+    /// True when entries past the cap, or a malformed tail, were left out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FilesReadResult {
     /// Decoded text (UTF-8, or a detected legacy encoding), empty for binary files.
@@ -7765,6 +7899,9 @@ pub struct FilesReadResult {
     /// True for a file outside the workspace the user allowed Koko to open: no write reaches it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// For a binary file that is a ZIP container, its bounded entry listing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive: Option<ArchiveListing>,
 }
 method!(FilesRead, "files.read", Some(Scope::OrchestrationRead), FilesReadParams, FilesReadResult);
 
@@ -10072,6 +10209,8 @@ registry!(
     PrList,
     PrDetail,
     PrPage,
+    PrGuideGet,
+    PrGuideSet,
     PrAction,
     IssueList,
     IssueDetail,
@@ -10079,6 +10218,7 @@ registry!(
     ActionsRuns,
     ActionsRun,
     ActionsLog,
+    ActionsArtifacts,
     ActionsWorkflows,
     ActionsWorkflow,
     ActionsAction,

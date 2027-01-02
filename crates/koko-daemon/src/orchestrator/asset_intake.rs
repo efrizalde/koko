@@ -7,15 +7,28 @@ use super::{ContentPart, image_validation};
 /// One image part from raw bytes: the image itself under its real media
 /// type when the bytes decode, a readable text error naming only the file
 /// when they do not (#535). BMP and TIFF become PNG, as uploads already do,
-/// since providers do not take them.
+/// since providers do not take them. An oversized still shrinks to a
+/// provider-sized copy (#257): uploads already store that copy, and this
+/// covers inline images and assets stored before resizing existed, so no
+/// route hands a provider an image it rejects for size alone.
 pub(super) fn validated_image_part(name: Option<&str>, bytes: Vec<u8>) -> ContentPart {
     use base64::Engine;
+    let image_part = |bytes: Vec<u8>, mime: &str| ContentPart::Image {
+        media_type: mime.into(),
+        data: base64::engine::general_purpose::STANDARD.encode(bytes),
+    };
     match image_validation::validate(&bytes) {
         Ok("image/bmp" | "image/tiff") => match crate::thumbnail::portable_png(&bytes) {
-            Some(png) => ContentPart::Image { media_type: "image/png".into(), data: base64::engine::general_purpose::STANDARD.encode(png) },
+            Some(png) => match crate::thumbnail::resize_oversized(&png) {
+                Some((resized, mime)) => image_part(resized, mime),
+                None => image_part(png, "image/png"),
+            },
             None => ContentPart::Text { text: image_validation::error_text(name, image_validation::ImageProblem::Corrupt) },
         },
-        Ok(mime) => ContentPart::Image { media_type: mime.into(), data: base64::engine::general_purpose::STANDARD.encode(bytes) },
+        Ok(mime) => match crate::thumbnail::resize_oversized(&bytes) {
+            Some((resized, resized_mime)) => image_part(resized, resized_mime),
+            None => image_part(bytes, mime),
+        },
         Err(problem) => ContentPart::Text { text: image_validation::error_text(name, problem) },
     }
 }

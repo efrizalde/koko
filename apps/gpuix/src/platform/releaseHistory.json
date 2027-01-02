@@ -1,5 +1,225 @@
 [
   {
+    "version": "0.5.8",
+    "channel": "Stable",
+    "date": "2026-12-31",
+    "summary": "Projects settings and chat cards get a fresh pass, queued follow-ups hold while you edit them, and delegated launches wait out full usage windows on the model they cover. Rewound turns drop their late page, approval, and question requests, image formats read more names and brands honestly, and a long run of fixes keeps counts, labels, previews, and recovery notices true across 53 updates.",
+    "links": [
+      {
+        "label": "Long agent answers sent in one piece keep their end",
+        "url": "https://github.com/efrizalde/koko/pull/2449"
+      },
+      {
+        "label": "Plugin skill wins over standalone copies",
+        "url": "https://github.com/efrizalde/koko/pull/2450"
+      },
+      {
+        "label": "AVIF and HEIC must declare a real image size",
+        "url": "https://github.com/efrizalde/koko/pull/2451"
+      },
+      {
+        "label": "One damaged subagent message record must not block restart recovery",
+        "url": "https://github.com/efrizalde/koko/pull/2453"
+      },
+      {
+        "label": "Blank and pointer image stubs keep their specific errors",
+        "url": "https://github.com/efrizalde/koko/pull/2454"
+      },
+      {
+        "label": "Bound best-effort spawn preludes so a hung one cannot hold the start",
+        "url": "https://github.com/efrizalde/koko/pull/2455"
+      },
+      {
+        "label": "APNG and JPE names claim their image formats",
+        "url": "https://github.com/efrizalde/koko/pull/2456"
+      },
+      {
+        "label": "Bound the project memory warm so a hung index cannot hold the start",
+        "url": "https://github.com/efrizalde/koko/pull/2457"
+      },
+      {
+        "label": "Decode every animated PNG frame before sending",
+        "url": "https://github.com/efrizalde/koko/pull/2458"
+      },
+      {
+        "label": "Stay running while queued or delegated work will restart the agent",
+        "url": "https://github.com/efrizalde/koko/pull/2459"
+      },
+      {
+        "label": "Bound the baseline wait behind a slow snapshot",
+        "url": "https://github.com/efrizalde/koko/pull/2460"
+      },
+      {
+        "label": "Let Auto run purely read-only inspection without a card",
+        "url": "https://github.com/efrizalde/koko/pull/2461"
+      },
+      {
+        "label": "Remember denied Git status reads for the window",
+        "url": "https://github.com/efrizalde/koko/pull/2462"
+      },
+      {
+        "label": "Show a pull request's published reports beside its description",
+        "url": "https://github.com/efrizalde/koko/pull/2463"
+      },
+      {
+        "label": "List ZIP entries in the file pane without unpacking",
+        "url": "https://github.com/efrizalde/koko/pull/2464"
+      },
+      {
+        "label": "Strip control and direction marks from image error names",
+        "url": "https://github.com/efrizalde/koko/pull/2465"
+      },
+      {
+        "label": "Bound the upstream baseline read so a hung repository cannot hold the turn start",
+        "url": "https://github.com/efrizalde/koko/pull/2466"
+      },
+      {
+        "label": "Name the limit reset time in the thread",
+        "url": "https://github.com/efrizalde/koko/pull/2469"
+      },
+      {
+        "label": "Resize oversized still images at attach time",
+        "url": "https://github.com/efrizalde/koko/pull/2470"
+      },
+      {
+        "label": "Store guided review reading orders per pull request",
+        "url": "https://github.com/efrizalde/koko/pull/2471"
+      },
+      {
+        "label": "Sequence image names claim their formats",
+        "url": "https://github.com/efrizalde/koko/pull/2472"
+      },
+      {
+        "label": "Drop subagent prose from rewound turns",
+        "url": "https://github.com/efrizalde/koko/pull/2473"
+      },
+      {
+        "label": "Share the folder miss window with search refresh",
+        "url": "https://github.com/efrizalde/koko/pull/2475"
+      },
+      {
+        "label": "Key the limit pause on the account a delegate will run on",
+        "url": "https://github.com/efrizalde/koko/pull/2476"
+      },
+      {
+        "label": "Hold a queued follow-up while it is edited",
+        "url": "https://github.com/efrizalde/koko/pull/2477"
+      },
+      {
+        "label": "Clear a retry row once the retry lands",
+        "url": "https://github.com/efrizalde/koko/pull/2478"
+      },
+      {
+        "label": "Revamp Projects settings with per-project accordions and global defaults",
+        "url": "https://github.com/efrizalde/koko/pull/2479"
+      },
+      {
+        "label": "Revamp chat cards and make pasted text editable",
+        "url": "https://github.com/efrizalde/koko/pull/2480"
+      },
+      {
+        "label": "Pause launches on quota retry wording",
+        "url": "https://github.com/efrizalde/koko/pull/2481"
+      },
+      {
+        "label": "Leave stored credentials to Claude Code",
+        "url": "https://github.com/efrizalde/koko/pull/2482"
+      },
+      {
+        "label": "Stagger launches after a limit pause lifts",
+        "url": "https://github.com/efrizalde/koko/pull/2483"
+      },
+      {
+        "label": "Oversized still images say too large, not corrupt",
+        "url": "https://github.com/efrizalde/koko/pull/2484"
+      },
+      {
+        "label": "Bound the branch reads so a hung repository cannot hold the turn start",
+        "url": "https://github.com/efrizalde/koko/pull/2485"
+      },
+      {
+        "label": "Name a waiting delegate in status and wait views",
+        "url": "https://github.com/efrizalde/koko/pull/2486"
+      },
+      {
+        "label": "A label that spells another option id picks its own option",
+        "url": "https://github.com/efrizalde/koko/pull/2487"
+      },
+      {
+        "label": "Keep the after snapshot when a turn is resent",
+        "url": "https://github.com/efrizalde/koko/pull/2488"
+      },
+      {
+        "label": "Remember a permanently missing PDF attachment",
+        "url": "https://github.com/efrizalde/koko/pull/2489"
+      },
+      {
+        "label": "Compatible brands name AVIF and HEIC files",
+        "url": "https://github.com/efrizalde/koko/pull/2490"
+      },
+      {
+        "label": "Legacy image names claim their formats",
+        "url": "https://github.com/efrizalde/koko/pull/2491"
+      },
+      {
+        "label": "Remember a deleted or denied folder for the miss window",
+        "url": "https://github.com/efrizalde/koko/pull/2492"
+      },
+      {
+        "label": "Drop root images from rewound turns",
+        "url": "https://github.com/efrizalde/koko/pull/2493"
+      },
+      {
+        "label": "Drop published visuals from rewound turns",
+        "url": "https://github.com/efrizalde/koko/pull/2495"
+      },
+      {
+        "label": "Pause launches on limit exits and start failures",
+        "url": "https://github.com/efrizalde/koko/pull/2496"
+      },
+      {
+        "label": "Remember a deleted or denied pull request for the miss window",
+        "url": "https://github.com/efrizalde/koko/pull/2497"
+      },
+      {
+        "label": "Remember a denied branch read for the miss window",
+        "url": "https://github.com/efrizalde/koko/pull/2498"
+      },
+      {
+        "label": "Drop page requests from rewound turns",
+        "url": "https://github.com/efrizalde/koko/pull/2499"
+      },
+      {
+        "label": "Remember a denied branch read for the miss window",
+        "url": "https://github.com/efrizalde/koko/pull/2500"
+      },
+      {
+        "label": "Hold launches on a full usage window without a reset time",
+        "url": "https://github.com/efrizalde/koko/pull/2501"
+      },
+      {
+        "label": "Drop approval requests from rewound turns",
+        "url": "https://github.com/efrizalde/koko/pull/2502"
+      },
+      {
+        "label": "Drop async questions from rewound turns",
+        "url": "https://github.com/efrizalde/koko/pull/2503"
+      },
+      {
+        "label": "Remember a deleted or denied repository for the miss window",
+        "url": "https://github.com/efrizalde/koko/pull/2504"
+      },
+      {
+        "label": "Pause launches for the models a full usage window covers",
+        "url": "https://github.com/efrizalde/koko/pull/2506"
+      },
+      {
+        "label": "Remember a deleted or denied repository for the miss window",
+        "url": "https://github.com/efrizalde/koko/pull/2508"
+      }
+    ]
+  },
+  {
     "version": "0.5.7",
     "channel": "Stable",
     "date": "2026-12-30",

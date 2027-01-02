@@ -497,22 +497,35 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
   // anonymous "Worked" group.
   const turnId = ev.turn_id ?? (isAssistantEvent(ev) || ev.kind === "tool_call_started" ? latestTurnId(blocks) : "")
   // Assistant output recorded after a rewind for a turn the rewind removed
-  // was still in flight when the rewind committed. Skip only that text and
-  // those completions (the cursor still advances): a rolled-back reply
-  // must not reappear, and a late completion must not empty a replacement
-  // reply that reused its message id. Output with no turn attribution once
-  // a replacement turn has started cannot be matched and is left as is.
+  // was still in flight when the rewind committed. Skip only that text,
+  // those completions, and those async questions (the cursor still
+  // advances): a rolled-back reply must not reappear, a late completion
+  // must not empty a replacement reply that reused its message id, and a
+  // late question must not return as a card the person can answer. Output
+  // with no turn attribution once a replacement turn has started cannot be
+  // matched and is left as is.
   let removed: ReadonlySet<TurnId> | undefined
   if (
-    (isAssistantEvent(ev) || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered") &&
+    (isAssistantEvent(ev) || ev.kind === "async_questions_requested" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered" || ev.kind === "image_received" || ev.kind === "html_published" || ev.kind === "browser_open_requested" || ev.kind === "approval_requested" || ev.kind === "user_input_requested" || ev.kind === "approval_auto_allowed") &&
     (!("origin" in ev) || !ev.origin || ev.origin.kind === "root")
   ) {
     removed = removedByHistory.get(blocks) ?? removedTurnIdSet(blocks)
-    if (removed.has(turnId)) return { ...state, lastSeq: ev.seq }
+    const owner = ev.kind === "browser_open_requested" ? (ev.turn_id ?? latestTurnId(blocks)) : turnId
+    if (removed.has(owner)) return { ...state, lastSeq: ev.seq }
   }
   // Output after a settled response (a late background report, scoped or
   // from an older daemon without a turn id) opens its own segment in
   // `groupTurns`; the settled response keeps its answer and fold.
+  // A retry row is transient: the first root output after it, or the turn
+  // completing, means the retry landed, so the row clears instead of
+  // sitting in the thread as if the limit still held. A turn that gives
+  // up keeps its row beside the failure.
+  if (
+    (isAssistantEvent(ev) || ev.kind === "tool_call_started" || ev.kind === "turn_completed") &&
+    (!("origin" in ev) || !ev.origin || ev.origin.kind === "root")
+  ) {
+    blocks = clearRetryNotices(blocks, turnId)
+  }
   let pendingQuestions = state.pendingQuestions ?? []
   let pending = state.pendingApprovals
   let checkpoints = state.checkpoints
@@ -1309,10 +1322,19 @@ function retryIdentity(data: JsonValue | null | undefined): string | null {
   return typeof key === "string" ? `${kind}:${key}` : null
 }
 
+/** Drop a turn's provider retry rows once the retry has landed. */
+function clearRetryNotices(blocks: Block[], turnId: TurnId): Block[] {
+  if (!blocks.some((block) => block.kind === "notice" && block.turnId === turnId && noticeKind(block.data) === "provider_retry")) return blocks
+  return blocks.filter((block) => !(block.kind === "notice" && block.turnId === turnId && noticeKind(block.data) === "provider_retry"))
+}
+
 /** `appendNotice`'s retry merge over a list of rows, for a transcript read in
- * one piece (a page boundary can split repeats the projection merged). */
+ * one piece (a page boundary can split repeats the projection merged).
+ * A retry row followed by root output or a clean turn end in its turn
+ * already recovered, so it drops instead of returning on reload; a row
+ * whose turn failed stays beside the failure. */
 export function foldRetryNotices(blocks: readonly Block[]): Block[] {
-  if (!blocks.some((block) => block.kind === "notice" && retryIdentity(block.data))) return blocks as Block[]
+  if (!blocks.some((block) => block.kind === "notice" && (retryIdentity(block.data) || noticeKind(block.data) === "provider_retry"))) return blocks as Block[]
   const out: Block[] = []
   for (const block of blocks) {
     const identity = block.kind === "notice" ? retryIdentity(block.data) : null
@@ -1321,7 +1343,14 @@ export function foldRetryNotices(blocks: readonly Block[]): Block[] {
       out[out.length - 1] = { ...last, level: block.level, text: block.text, at: block.at, data: block.data }
     } else out.push(block)
   }
-  return out
+  return out.filter((block, index) => {
+    if (block.kind !== "notice" || noticeKind(block.data) !== "provider_retry") return true
+    return !out.slice(index + 1).some((later) =>
+      later.turnId === block.turnId &&
+      (((later.kind === "assistant" || later.kind === "tool") && later.origin.kind === "root") ||
+        (later.kind === "turn_end" && !later.error)),
+    )
+  })
 }
 
 function findHookRow(blocks: readonly Block[], turnId: TurnId, toolUseId: string | undefined): number {

@@ -87,7 +87,9 @@ pub(super) fn delivery_retry_delay(base: Duration, failures: u32) -> Duration {
 
 /// One provider account and model whose delegate launches are paused (#918).
 /// The account instance is part of the key: a limit on one account or model
-/// must not stall another. Foreground turns never read this map.
+/// must not stall another. The model is the exact model a limit named, a
+/// model family a usage window covers (`Opus`), or `*` for a window that
+/// covers every model on the account. Foreground turns never read this map.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct LaunchPauseKey {
     kind: ProviderKind,
@@ -102,6 +104,34 @@ impl LaunchPauseKey {
             instance: provider.instance.clone(),
             model: model.map(str::trim).filter(|model| !model.is_empty()).map(str::to_owned),
         }
+    }
+}
+
+/// Model key for a pause that holds every model on the account, such as a
+/// full all-models usage window. Never a real model id.
+const LAUNCH_PAUSE_ALL_MODELS: &str = "*";
+
+/// Whether a pause keyed on `paused` holds a launch on `model`. An exact
+/// model holds only itself. A family or alias (`opus`) also holds the
+/// canonical ids that name it (`claude-opus-5-5`), and a canonical pause
+/// holds a launch asked for by that alias, since both run the same model.
+fn launch_pause_model_matches(paused: Option<&str>, model: Option<&str>) -> bool {
+    fn family_in(family: &str, model: &str) -> bool {
+        family.len() >= 3
+            && !family.contains(['-', '_', '.', ' '])
+            && model.split(['-', '_', '.']).any(|part| part.eq_ignore_ascii_case(family))
+    }
+    match (paused, model) {
+        (Some(LAUNCH_PAUSE_ALL_MODELS), _) => true,
+        (None, None) => true,
+        (Some(paused), Some(model)) => paused.eq_ignore_ascii_case(model) || family_in(paused, model) || family_in(model, paused),
+        _ => false,
+    }
+}
+
+impl LaunchPauseKey {
+    fn matches(&self, provider: &ProviderInstance, model: Option<&str>) -> bool {
+        self.kind == provider.kind && self.instance == provider.instance && launch_pause_model_matches(self.model.as_deref(), model)
     }
 }
 
@@ -131,15 +161,42 @@ pub(super) fn is_limit_signal(text: &str, problem: Option<&koko_protocol::rpc::P
         return true;
     }
     let lower = text.to_ascii_lowercase();
-    ["overloaded", "overload", "529", "rate limit", "rate_limit", "usage limit", "too many requests", "resource_exhausted"]
-        .iter()
-        .any(|needle| lower.contains(needle))
+    // The wording providers use when a turn is retrying through a limit.
+    // A warning retry notice carries no classified problem, so this list
+    // is the only signal that pauses delegate launches for it: keep it as
+    // wide as the failure classifier, with quota phrases specific enough
+    // that a usage warning mentioning quota does not pause anything.
+    [
+        "overloaded",
+        "overload",
+        "529",
+        "rate limit",
+        "rate_limit",
+        "ratelimit",
+        "usage limit",
+        "hit your limit",
+        "limit reached",
+        "too many requests",
+        "resource_exhausted",
+        "quota exhausted",
+        "quota exceeded",
+        "quota limit",
+        "insufficient_quota",
+        "credit balance is too low",
+        "api error: 429",
+        "status 429",
+        "http 429",
+        "error 429",
+        "(429)",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
 }
 
 /// The retry or reset time a limit signal names, if it names one. Reads the
 /// shapes providers already send: an RFC 3339 reset stamp, a Go-style delay
-/// field, an epoch `resets_at`, and plain waits like "retry after 60
-/// seconds" or "resets in 2 hours".
+/// field, an epoch `resets_at`, a pipe epoch after a limit message, and
+/// plain waits like "retry after 60 seconds" or "resets in 2 hours".
 pub(super) fn limit_retry_at(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let lower = text.to_ascii_lowercase();
     // RFC 3339 stamp after a reset or retry marker.
@@ -172,6 +229,18 @@ pub(super) fn limit_retry_at(text: &str, now: DateTime<Utc>) -> Option<DateTime<
             }
         }
     }
+    // A pipe epoch after a limit message, such as
+    // "Claude AI usage limit reached|1767225600".
+    if lower.contains("limit") {
+        for part in lower.split('|').skip(1) {
+            let token: String = part.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(epoch) = token.parse::<i64>()
+                && epoch > 1_000_000_000
+            {
+                return DateTime::from_timestamp(epoch, 0);
+            }
+        }
+    }
     // Plain waits: "retry after 60 seconds", "retrying in 13 s",
     // "try again in 5 minutes", "resets in 2 hours", "wait 30 seconds".
     for marker in ["retry after ", "retrying in ", "retry in ", "try again in ", "resets in ", "reset in ", "wait "] {
@@ -185,6 +254,22 @@ pub(super) fn limit_retry_at(text: &str, now: DateTime<Utc>) -> Option<DateTime<
         }
     }
     None
+}
+
+/// Name the reset time in a limit problem's hint, so a turn that gives up
+/// says when the limit lifts instead of only telling the user to wait. A
+/// hint that already names a reset (the quota fields some harnesses send)
+/// stays as it is, and other problems are untouched.
+pub(super) fn name_limit_reset(problem: &mut koko_protocol::rpc::Problem, until: DateTime<Utc>) {
+    if problem.subject.as_deref() != Some("rate_limit") {
+        return;
+    }
+    if problem.hint.as_deref().is_some_and(|hint| hint.contains("resets at")) {
+        return;
+    }
+    let fmt = if until.timestamp().rem_euclid(60) == 0 { "%Y-%m-%d %H:%M UTC" } else { "%Y-%m-%d %H:%M:%S UTC" };
+    problem.hint =
+        Some(format!("Your limit resets at {}. Switch to another account or model, or send your message again then.", until.format(fmt)));
 }
 
 /// `42s`, `1h30m`, `500ms` as whole seconds, rounded up.
@@ -229,7 +314,9 @@ fn parse_plain_wait(rest: &str) -> Option<i64> {
         return None;
     }
     let unit = rest[digits..].trim_start();
-    let scale = if unit.starts_with("hour") || unit.starts_with("hr") || unit.starts_with('h') && !unit.starts_with("http") {
+    let scale = if unit.starts_with("day") || unit == "d" || unit.starts_with("d ") || unit.starts_with("d.") {
+        86_400
+    } else if unit.starts_with("hour") || unit.starts_with("hr") || unit.starts_with('h') && !unit.starts_with("http") {
         3600
     } else if unit.starts_with("minute") || unit.starts_with("min") || unit == "m" || unit.starts_with("m ") || unit.starts_with("m.") {
         60
@@ -613,8 +700,10 @@ pub(super) fn agent_result_item(thread: &Thread) -> Option<AgentResultItem> {
     })
 }
 
-/// The JSON a tool returns for one delegation.
-fn delegation_view(thread: &Thread, result_cap: usize) -> Value {
+/// The JSON a tool returns for one delegation. `waiting_until` names a
+/// launch pause still holding a delegate that has not started (#918), so
+/// status and wait views do not read as plain running work.
+fn delegation_view(thread: &Thread, result_cap: usize, waiting_until: Option<DateTime<Utc>>) -> Value {
     let Some(info) = thread.delegation.as_ref() else { return json!({"thread_id": thread.id}) };
     let end = info.completed_at.unwrap_or_else(Utc::now);
     let elapsed_ms = (end - info.started_at).num_milliseconds().max(0);
@@ -642,6 +731,15 @@ fn delegation_view(thread: &Thread, result_cap: usize) -> Value {
     }
     if let Some(at) = info.completed_at {
         object.insert("completed_at".into(), json!(at));
+    }
+    if let Some(until) = waiting_until {
+        object.insert("waiting_until".into(), json!(until.to_rfc3339()));
+        object.insert(
+            "note".into(),
+            json!(
+                "The agent is waiting to start: its provider reported a rate or usage limit. It starts when the limit lifts and can be cancelled while it waits. End your turn instead of polling."
+            ),
+        );
     }
     if !info.files_touched.is_empty() {
         object.insert("files_touched".into(), json!(info.files_touched.iter().take(FILES_CAP_ITEM).collect::<Vec<_>>()));
@@ -701,34 +799,65 @@ impl Orchestrator {
     /// launches for the same account and model pause until the retry or
     /// reset time it names, or a short default when it names none. The
     /// reporting turn itself, and every foreground turn, keep running.
-    pub(super) fn note_limit_signal(&self, thread: &Thread, text: &str, problem: Option<&koko_protocol::rpc::Problem>) {
+    /// Returns the reset time the signal itself named, when it named one,
+    /// so the reporting thread can show the same time the launch queue
+    /// waits for. A signal naming no time returns `None`: the short
+    /// default pause is Koko's guess, not a provider reset to display.
+    pub(super) fn note_limit_signal(
+        &self,
+        thread: &Thread,
+        text: &str,
+        problem: Option<&koko_protocol::rpc::Problem>,
+    ) -> Option<DateTime<Utc>> {
         if !is_limit_signal(text, problem) {
-            return;
+            return None;
         }
         let now = Utc::now();
-        let until = limit_retry_at(text, now)
-            .filter(|at| *at > now)
+        let named = limit_retry_at(text, now).filter(|at| *at > now);
+        let until = named
             .unwrap_or(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_DEFAULT_SECONDS))
             .min(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_MAX_SECONDS));
         self.pause_delegate_launches(&thread.provider, thread.model.as_deref(), until);
+        named
     }
 
-    /// Record a full usage window with a known reset, from a usage update.
+    /// Record a full usage window from a usage update. A window whose reset
+    /// is only named in words that do not read as a time, or not named at
+    /// all, still pauses launches for the short default: a delegate launched
+    /// into a full window only piles into the limit (#918). Later usage
+    /// updates extend the pause while the window stays full.
     pub(super) fn note_usage_limit(&self, thread: &Thread, limits: &[UsageLimit]) {
         let now = Utc::now();
-        let Some(until) = limits
+        let full: Vec<&UsageLimit> = limits.iter().filter(|limit| limit.used_percent >= 100.0).collect();
+        if full.is_empty() {
+            return;
+        }
+        let until = full
             .iter()
-            .filter(|limit| limit.used_percent >= 100.0)
             .filter_map(|limit| limit.resets_at)
             .filter_map(|reset| DateTime::from_timestamp(reset, 0))
             .filter(|at| *at > now)
             .max()
-        else {
-            return;
-        };
-        // A minute past the reset, so the provider has counted it.
-        let until = (until + chrono::TimeDelta::seconds(60)).min(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_MAX_SECONDS));
-        self.pause_delegate_launches(&thread.provider, thread.model.as_deref(), until);
+            // A minute past the reset, so the provider has counted it.
+            .map(|at| at + chrono::TimeDelta::seconds(60))
+            .or_else(|| {
+                full.iter()
+                    .filter_map(|limit| limit.resets_text.as_deref())
+                    .filter_map(|text| limit_retry_at(text, now))
+                    .filter(|at| *at > now)
+                    .max()
+            })
+            .unwrap_or(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_DEFAULT_SECONDS))
+            .min(now + chrono::TimeDelta::seconds(LAUNCH_PAUSE_MAX_SECONDS));
+        for limit in full {
+            match crate::quota_forecast::model_scope(thread.provider.kind, &limit.name) {
+                Some(family) if thread.provider.kind != ProviderKind::Cursor => {
+                    self.pause_delegate_launches(&thread.provider, Some(&family), until);
+                }
+                Some(_) => self.pause_delegate_launches(&thread.provider, thread.model.as_deref(), until),
+                None => self.pause_delegate_launches(&thread.provider, Some(LAUNCH_PAUSE_ALL_MODELS), until),
+            }
+        }
     }
 
     fn pause_delegate_launches(&self, provider: &ProviderInstance, model: Option<&str>, until: DateTime<Utc>) {
@@ -749,30 +878,76 @@ impl Orchestrator {
     /// limit hit finishing during the pause proves nothing and clears
     /// nothing.
     pub(super) fn clear_limit_pause(&self, thread: &Thread) {
-        let key = LaunchPauseKey::new(&thread.provider, thread.model.as_deref());
+        let now = Utc::now();
         let mut pauses = self.inner.delegation.launch_pauses.lock().unwrap_or_else(|error| error.into_inner());
-        let cleared = pauses.get(&key).is_some_and(|pause| pause.until <= Utc::now()) && pauses.remove(&key).is_some();
+        let before = pauses.len();
+        pauses.retain(|key, pause| !(key.matches(&thread.provider, thread.model.as_deref()) && pause.until <= now));
+        let cleared = pauses.len() != before;
         drop(pauses);
         if cleared {
             self.inner.delegation.changed.notify_waiters();
         }
     }
 
+    /// The latest time a matching pause holds launches for this account and
+    /// model until, while a pause still holds. `None` once it has lifted,
+    /// even if the entry stays for the stagger ramp.
+    fn launch_pause_until(&self, provider: &ProviderInstance, model: Option<&str>) -> Option<DateTime<Utc>> {
+        let now = Utc::now();
+        self.inner
+            .delegation
+            .launch_pauses
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .filter(|(key, pause)| key.matches(provider, model) && pause.until > now)
+            .map(|(_, pause)| pause.until)
+            .max()
+    }
+
+    /// Whether any pause entry still matches this account and model,
+    /// including one that has lifted and only staggers launches now.
+    fn has_launch_pause(&self, provider: &ProviderInstance, model: Option<&str>) -> bool {
+        self.inner.delegation.launch_pauses.lock().unwrap_or_else(|error| error.into_inner()).keys().any(|key| key.matches(provider, model))
+    }
+
     /// Claim this delegate's launch time: `None` to start now, or the time
     /// to wait until. While a pause holds, each launch claims the next
     /// staggered slot after it lifts, in claim order.
-    fn claim_delegate_launch(&self, provider: &ProviderInstance, model: Option<&str>) -> Option<DateTime<Utc>> {
+    pub(super) fn claim_delegate_launch(&self, provider: &ProviderInstance, model: Option<&str>) -> Option<DateTime<Utc>> {
         let now = Utc::now();
-        let key = LaunchPauseKey::new(provider, model);
         let mut pauses = self.inner.delegation.launch_pauses.lock().unwrap_or_else(|error| error.into_inner());
-        let pause = pauses.get_mut(&key)?;
-        if pause.until <= now - chrono::TimeDelta::seconds(LAUNCH_RAMP_KEEP_SECONDS) {
-            pauses.remove(&key);
-            return None;
+        // Every matching pause claims a slot: an account-wide window and a
+        // model limit can hold the same launch, and the later slot wins.
+        let mut slot: Option<DateTime<Utc>> = None;
+        for (key, pause) in pauses.iter_mut() {
+            if !key.matches(provider, model) {
+                continue;
+            }
+            if pause.until <= now - chrono::TimeDelta::seconds(LAUNCH_RAMP_KEEP_SECONDS) {
+                continue;
+            }
+            let claimed = pause.next_slot.unwrap_or(pause.until).max(pause.until).max(now);
+            pause.next_slot = Some(claimed + chrono::TimeDelta::seconds(LAUNCH_RAMP_GAP_SECONDS));
+            slot = Some(slot.map_or(claimed, |slot| slot.max(claimed)));
         }
-        let slot = pause.next_slot.unwrap_or(pause.until).max(pause.until);
-        pause.next_slot = Some(slot + chrono::TimeDelta::seconds(LAUNCH_RAMP_GAP_SECONDS));
-        (slot > now).then_some(slot)
+        pauses.retain(|key, pause| {
+            !(key.matches(provider, model) && pause.until <= now - chrono::TimeDelta::seconds(LAUNCH_RAMP_KEEP_SECONDS))
+        });
+        slot.filter(|slot| *slot > now)
+    }
+
+    /// The account and model a delegate will actually run on. An unpinned
+    /// child follows the default or project account, which can differ from
+    /// the account stored on its row (its parent's), so the launch pause
+    /// keys on this, never the row alone: a limit on the account it will
+    /// use holds it, and a limit on its parent's account does not. A target
+    /// that cannot resolve falls back to the row.
+    fn delegate_launch_target(&self, thread: &Thread) -> (ProviderInstance, Option<String>) {
+        match self.thread_target(thread.id) {
+            Ok(state) => (state.target.provider, state.target.model),
+            Err(_) => (thread.provider.clone(), thread.model.clone()),
+        }
     }
 
     /// Pause delegate launches for a key until `until` (tests only).
@@ -802,18 +977,11 @@ impl Orchestrator {
                     // while this delegate waited; claim a fresh slot then.
                     // The ramp slots of other delegates do not move this one:
                     // it already claimed its place in line.
-                    let pushed = this
-                        .inner
-                        .delegation
-                        .launch_pauses
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .get(&LaunchPauseKey::new(&child.provider, child.model.as_deref()))
-                        .map(|pause| pause.until)
-                        .filter(|until| *until > now);
+                    let (provider, model) = this.delegate_launch_target(&child);
+                    let pushed = this.launch_pause_until(&provider, model.as_deref());
                     match pushed {
                         Some(until) => {
-                            launch_at = this.claim_delegate_launch(&child.provider, child.model.as_deref()).unwrap_or(until);
+                            launch_at = this.claim_delegate_launch(&provider, model.as_deref()).unwrap_or(until);
                             continue;
                         }
                         None => break,
@@ -825,13 +993,8 @@ impl Orchestrator {
                 tokio::pin!(changed);
                 let _ = tokio::time::timeout(wait, &mut changed).await;
                 if this.inner.store.thread_get(child_id).ok().flatten().is_some_and(|child| {
-                    !this
-                        .inner
-                        .delegation
-                        .launch_pauses
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .contains_key(&LaunchPauseKey::new(&child.provider, child.model.as_deref()))
+                    let (provider, model) = this.delegate_launch_target(&child);
+                    !this.has_launch_pause(&provider, model.as_deref())
                 }) {
                     launch_at = Utc::now();
                 }
@@ -1529,8 +1692,9 @@ impl Orchestrator {
         // A provider limit pause holds this launch, not its identity: the
         // child exists, says why it waits in its own thread, and stays
         // cancellable until the pause lifts (#918).
-        if let Some(launch_at) = self.claim_delegate_launch(&thread.provider, thread.model.as_deref()) {
-            let model = thread.model.as_deref().map(|model| format!(" on {model}")).unwrap_or_default();
+        let (launch_provider, launch_model) = self.delegate_launch_target(&thread);
+        if let Some(launch_at) = self.claim_delegate_launch(&launch_provider, launch_model.as_deref()) {
+            let model = launch_model.as_deref().map(|model| format!(" on {model}")).unwrap_or_default();
             let _ = self.emit(
                 child_id,
                 None,
@@ -1538,7 +1702,7 @@ impl Orchestrator {
                     level: NoticeLevel::Warning,
                     text: format!(
                         "Waiting to start: {} reported a rate or usage limit{model}. This agent starts at {} UTC. Cancel it to stop waiting.",
-                        thread.provider.kind,
+                        launch_provider.kind,
                         launch_at.format("%Y-%m-%d %H:%M")
                     ),
                     data: None,
@@ -1635,14 +1799,8 @@ impl Orchestrator {
             // instead of claiming it is working (#918).
             let waiting_until = (thread.status == ThreadStatus::Idle)
                 .then(|| {
-                    self.inner
-                        .delegation
-                        .launch_pauses
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                        .get(&LaunchPauseKey::new(&thread.provider, thread.model.as_deref()))
-                        .map(|pause| pause.until)
-                        .filter(|until| *until > Utc::now())
+                    let (provider, model) = self.delegate_launch_target(&thread);
+                    self.launch_pause_until(&provider, model.as_deref())
                 })
                 .flatten();
             if let Some(until) = waiting_until {
@@ -1665,6 +1823,34 @@ impl Orchestrator {
 
     // ---- koko_agent_status / koko_agent_wait ----
 
+    /// When a delegate that has not started yet may launch, if a limit
+    /// pause still holds it (#918). A delegate with a bound session has
+    /// started, so a pause on its account is not its launch wait: a quota
+    /// recovery wait or a question must not read as waiting to start. The
+    /// pause keys on the account and model the delegate will run on, the
+    /// same target its first send resolves; a target that cannot resolve
+    /// falls back to the row.
+    fn delegate_waiting_until(&self, thread: &Thread) -> Option<DateTime<Utc>> {
+        let waiting = thread.status == ThreadStatus::Idle
+            && thread.provider_session_id.is_none()
+            && thread.delegation.as_ref().is_some_and(|info| info.status == DelegationStatus::Running);
+        if !waiting {
+            return None;
+        }
+        let (provider, model) = match self.thread_target(thread.id) {
+            Ok(state) => (state.target.provider, state.target.model),
+            Err(_) => (thread.provider.clone(), thread.model.clone()),
+        };
+        self.inner
+            .delegation
+            .launch_pauses
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&LaunchPauseKey::new(&provider, model.as_deref()))
+            .map(|pause| pause.until)
+            .filter(|until| *until > Utc::now())
+    }
+
     fn agent_status(&self, caller: &Thread, args: StatusArgs) -> Result<Value> {
         let (remote, local) = match &args.task_ids {
             Some(ids) => {
@@ -1679,7 +1865,8 @@ impl Orchestrator {
             Some(ids) => self.agent_threads(caller, Some(ids))?,
             None => self.agent_threads(caller, None)?,
         };
-        let mut agents: Vec<Value> = threads.iter().map(|thread| delegation_view(thread, STATUS_RESULT_CAP)).collect();
+        let mut agents: Vec<Value> =
+            threads.iter().map(|thread| delegation_view(thread, STATUS_RESULT_CAP, self.delegate_waiting_until(thread))).collect();
         agents.extend(remote.iter().take(STATUS_LIMIT).map(|child| self.remote_view(child, STATUS_RESULT_CAP)));
         Ok(json!({ "agents": agents }))
     }
@@ -1746,7 +1933,8 @@ impl Orchestrator {
         let (threads, remote, timed_out, questions) = self.wait_for_delegations(&task_ids, timeout).await?;
         self.mark_inline_delivered(&threads.iter().collect::<Vec<_>>());
         self.mark_task_delivered(&remote.iter().collect::<Vec<_>>());
-        let mut agents: Vec<Value> = threads.iter().map(|thread| delegation_view(thread, RESULT_CAP)).collect();
+        let mut agents: Vec<Value> =
+            threads.iter().map(|thread| delegation_view(thread, RESULT_CAP, self.delegate_waiting_until(thread))).collect();
         agents.extend(remote.iter().map(|child| self.remote_view(child, RESULT_CAP)));
         let mut response = json!({
             "agents": agents,
@@ -1858,7 +2046,7 @@ impl Orchestrator {
             tracing::debug!(thread_id = %child.id, %error, "stopped agent had no live session to interrupt");
         }
         let child = self.inner.store.thread_get(child.id)?.unwrap_or(child);
-        Ok(delegation_view(&child, STATUS_RESULT_CAP))
+        Ok(delegation_view(&child, STATUS_RESULT_CAP, self.delegate_waiting_until(&child)))
     }
 
     // ---- status changes ----
@@ -1969,18 +2157,24 @@ impl Orchestrator {
     }
 
     async fn delegation_finish_turn(&self, thread_id: ThreadId, turn_id: TurnId, outcome: TurnOutcome) -> Result<()> {
-        // A response can settle while a native subagent it launched is still
-        // running; its report reopens the turn as its own segment. The
-        // delegation (and any question this turn consumed) reports only when
-        // that segment settles, never with the holding text.
-        let agents_still_running = self
-            .inner
-            .store
-            .runtime_tasks_for_thread(thread_id)
-            .map(|tasks| {
-                tasks.iter().any(|task| task.origin_turn_id == turn_id && task.kind == RuntimeTaskKind::Agent && task.status.is_active())
-            })
-            .unwrap_or(false);
+        // A clean ending can still be restarted: a native subagent it launched
+        // reports back as its own segment, a queued follow-up starts the next
+        // turn, and an agent this child delegated to delivers its result into
+        // a new turn. The delegation reports only when that later turn
+        // settles, never with the holding text. A failed or interrupted turn
+        // ends the delegation at once, whatever is still running.
+        let clean = matches!(outcome, TurnOutcome::Completed { stop_reason: StopReason::Completed | StopReason::MaxTurns, .. });
+        let agents_still_running = clean
+            && self
+                .inner
+                .store
+                .runtime_tasks_for_thread(thread_id)
+                .map(|tasks| {
+                    tasks
+                        .iter()
+                        .any(|task| task.origin_turn_id == turn_id && task.kind == RuntimeTaskKind::Agent && task.status.is_active())
+                })
+                .unwrap_or(false);
         if agents_still_running {
             return Ok(());
         }
@@ -1993,11 +2187,25 @@ impl Orchestrator {
         // before this bookkeeping ran) reports when that turn ends instead.
         let next_turn_running = matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval);
         if !next_turn_running && thread.delegation.as_ref().is_some_and(|info| info.status == DelegationStatus::Running) {
+            if clean && self.delegation_restart_pending(thread_id) {
+                return Ok(());
+            }
             self.delegation_complete_child(&thread, turn_id, outcome).await?;
         }
         // A finished parent turn is when merged child branches get cleaned up.
         self.delegation_cleanup_children(thread_id).await;
         Ok(())
+    }
+
+    /// Work already lined up that will start this thread again: a queued
+    /// follow-up that has not started yet (a paused one will not start, so it
+    /// never holds), or an agent this thread delegated to whose result has
+    /// not reached it. A store error reads as nothing pending, so a broken
+    /// read settles the delegation instead of holding it forever.
+    fn delegation_restart_pending(&self, thread_id: ThreadId) -> bool {
+        let queued =
+            self.inner.store.queue_list(Some(thread_id)).map(|queued| queued.iter().any(|message| !message.paused)).unwrap_or(false);
+        queued || self.inner.store.delegation_active_count(thread_id).unwrap_or(0) > 0
     }
 
     async fn delegation_complete_child(&self, child: &Thread, turn_id: TurnId, outcome: TurnOutcome) -> Result<()> {

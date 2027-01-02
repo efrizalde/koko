@@ -721,6 +721,48 @@ async fn a_retained_agents_result_is_shown_in_the_thread() {
     assert_eq!(launches.lock().unwrap()[0].closes.load(Ordering::SeqCst), 1, "its last work done, the process closes");
 }
 
+/// A background agent launched by a turn that was later rewound must never
+/// report back: no prose in its child log, no result notice in the thread
+/// (#556). Settlement still lands, so the child turn closes.
+#[tokio::test]
+async fn a_rewound_turns_retained_agent_never_reports_back() {
+    let (fixture, _launches) = scripted_claude(None, false);
+    let mut thread = fixture.thread(ThreadStatus::Idle);
+    let task = background_agent(&thread);
+    let live = retire_with_background(&fixture, &mut thread, &task).await;
+    fixture.orchestrator.record_removed_turns(thread.id, &[task.origin_turn_id]);
+
+    let said = DriverEvent::MessageCompleted {
+        message_id: "agent-reply".into(),
+        origin: EventOrigin::Agent { task_id: task.id.clone(), provider_thread_id: None },
+        text: "resurrect this result".into(),
+        thinking: None,
+    };
+    fixture.orchestrator.handle_driver_event(thread.id, &live, said).await.unwrap();
+    let completed = DriverEvent::RuntimeTaskCompleted(DriverRuntimeTaskUpdate {
+        id: task.id.clone(),
+        status: Some(RuntimeTaskStatus::Completed),
+        ..Default::default()
+    });
+    fixture.orchestrator.handle_driver_event(thread.id, &live, completed).await.unwrap();
+
+    let shown = notices(&fixture, &thread);
+    assert!(!shown.iter().any(|text| text.contains("resurrect")), "{shown:?}");
+    let child = fixture.store.subagent_thread_find(thread.id, &task.id).unwrap().expect("the child thread exists");
+    let child_events = fixture.store.events_for_thread(child.id).unwrap();
+    assert!(
+        !child_events.iter().any(|event| matches!(
+            &event.payload,
+            EventPayload::AssistantTextDelta { delta, .. } if delta.contains("resurrect")
+        ) || matches!(
+            &event.payload,
+            EventPayload::AssistantMessageCompleted { text, .. } if text.contains("resurrect")
+        )),
+        "rewound subagent prose is skipped, not written to the child log"
+    );
+    assert_eq!(child.subagent.and_then(|info| info.result), None, "no result returns on the child row");
+}
+
 /// A retired session kept only for background agents that send nothing for half an hour is closed with a
 /// notice; one that also runs a process (a dev server) is left for the person to stop.
 #[tokio::test]

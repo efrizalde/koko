@@ -1361,6 +1361,26 @@ impl std::error::Error for MissingAttachment {}
 const SPAWN_ATTEMPTS: usize = 3;
 const RELEASE_WAIT: Duration = Duration::from_secs(30);
 
+/// How long a spawn waits for a best-effort prelude (the project map
+/// refresh, the note stale check) before starting without it. Both only
+/// warm a cache the session reads if it is ready, and both run git: a
+/// hung repository or a map build queued behind another project's must
+/// not hold every later start on the thread. The prelude keeps running
+/// detached past the wait, so its cache still lands for the next start;
+/// it is never cancelled mid-write.
+const SPAWN_PRELUDE_WAIT: Duration = Duration::from_secs(10);
+
+/// Run a best-effort spawn prelude, waiting at most `limit` for it. Past
+/// the wait the spawn goes on without it and the prelude finishes in the
+/// background; dropping the join handle detaches it, it does not abort.
+async fn bounded_prelude(limit: Duration, what: &'static str, prelude: impl std::future::Future<Output = ()> + Send + 'static) {
+    match tokio::time::timeout(limit, tokio::spawn(prelude)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(prelude = what, %error, "spawn prelude stopped, starting without it"),
+        Err(_) => tracing::warn!(prelude = what, wait_ms = limit.as_millis() as u64, "spawn prelude over its wait, starting without it"),
+    }
+}
+
 /// Backoff before the next start attempt: 200 ms, then 800 ms, capped.
 fn spawn_backoff(attempt: usize) -> Duration {
     Duration::from_millis(200u64.saturating_mul(4u64.saturating_pow(u32::try_from(attempt).unwrap_or(u32::MAX))).min(2_000))
@@ -5877,6 +5897,9 @@ impl Orchestrator {
                 }
                 // The whole chain: "start claude: program not found", not just the outermost context.
                 let (text, problem) = (crate::problem::detail(&error), crate::problem::turn_problem(thread.provider.kind, &error));
+                // A limit that stops the session starting pauses new
+                // delegate launches like any other limit signal (#918).
+                self.note_limit_signal(&thread, &text, problem.as_ref());
                 self.emit(
                     thread.id,
                     Some(turn_id),
@@ -6246,6 +6269,9 @@ impl Orchestrator {
             if model_catalog::is_catalog_failure(thread.provider.kind, &text, problem.as_ref()) {
                 self.retire_catalog_broken(thread.id, &live).await;
             }
+            // A limit that stops delivery pauses new delegate launches
+            // like any other limit signal (#918).
+            self.note_limit_signal(&thread, &text, problem.as_ref());
             self.emit(thread.id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem, usage: None, cost_usd: None })?;
             let thread_id = thread.id;
             let mut t = thread;
@@ -7528,14 +7554,21 @@ impl Orchestrator {
     ///
     /// The "before" snapshot holds up the turn's start, so it runs under the baseline budget: past it the snapshot is
     /// dropped (stopping git and removing its temporary index), nothing is recorded for the turn, and the thread says
-    /// so. The budget starts once the lock is held, so waiting for the previous turn's "after" snapshot is not counted.
+    /// so. The budget covers the whole wait, queueing for the checkpoint lock included: a previous turn's "after"
+    /// snapshot that hangs in git holds that lock without a budget of its own, and it must not hold this turn's start
+    /// past the budget either. The snapshot holding the lock is left to finish; only this baseline is skipped.
     async fn checkpoint(&self, thread: &Thread, turn_id: TurnId, which: &str) {
-        let _checkpoint = self.checkpoint_lock(thread.id).lock_owned().await;
         if which != "before" {
+            let _checkpoint = self.checkpoint_lock(thread.id).lock_owned().await;
             return self.checkpoint_locked(thread, turn_id, which).await;
         }
         let budget = Duration::from_millis(self.inner.checkpoint_baseline_budget_ms.load(Ordering::Relaxed));
-        if tokio::time::timeout(budget, self.checkpoint_locked(thread, turn_id, which)).await.is_err() {
+        let lock = self.checkpoint_lock(thread.id);
+        let baseline = async {
+            let _checkpoint = lock.lock_owned().await;
+            self.checkpoint_locked(thread, turn_id, which).await;
+        };
+        if tokio::time::timeout(budget, baseline).await.is_err() {
             tracing::warn!(thread_id = %thread.id, %turn_id, budget_ms = budget.as_millis() as u64, "checkpoint baseline over budget, skipped");
             self.announce_baseline_over_budget(thread.id, turn_id, budget);
         }
@@ -8869,12 +8902,14 @@ impl Orchestrator {
         let session_instance_id = Uuid::now_v7();
         let restrictions = self.native_tool_restrictions(thread)?;
         if thread.coordinator_project_id.is_some() {
-            self.refresh_project_map(thread.project_id).await;
+            let (this, project_id) = (self.clone(), thread.project_id);
+            bounded_prelude(SPAWN_PRELUDE_WAIT, "project map refresh", async move { this.refresh_project_map(project_id).await }).await;
             self.record_first_session_heads(thread).await;
         }
         if !is_free_chat_project(thread.project_id) {
             // The notes index states which notes may be outdated; check them off the runtime first.
-            self.warm_stale_flags(thread.project_id).await;
+            let (this, project_id) = (self.clone(), thread.project_id);
+            bounded_prelude(SPAWN_PRELUDE_WAIT, "note stale check", async move { this.warm_stale_flags(project_id).await }).await;
             self.warm_project_memory(thread).await;
         }
         let instructions = self.session_instructions(thread)?;
@@ -9944,6 +9979,11 @@ impl Orchestrator {
             });
         }
         let problem = Some(problem);
+        // A limit in the exit words pauses new delegate launches like
+        // any other limit signal (#918).
+        if let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) {
+            self.note_limit_signal(&thread, &text, problem.as_ref());
+        }
         // Figures an earlier attempt of this turn reported settle here,
         // on the row and on the failure alike.
         let (usage, cost_usd) = self.record_failed_accounting(thread_id, turn_id, carried, None);
@@ -10303,6 +10343,12 @@ impl Orchestrator {
                 self.emit(thread_id, turn_id, EventPayload::ProviderSessionBound { session_id, model })?;
             }
             DriverEvent::ImageReceived { id, origin, source } => {
+                // Same serialized check as text: an image still in flight
+                // when its turn was rewound must not return after it.
+                let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if origin.is_root() && self.turn_was_removed(thread_id, turn_id.or(last_turn_id)) {
+                    return Ok(());
+                }
                 if source.len() <= 70_000_000 {
                     self.emit(thread_id, turn_id, EventPayload::ImageReceived { id, origin, source, media: None })?;
                 }
@@ -10338,7 +10384,18 @@ impl Orchestrator {
                 }
             }
             DriverEvent::AsyncQuestions(mut request) => {
+                // A question still in flight when its turn was rewound must
+                // not return as a card the person can answer (#556). The
+                // gate serializes this check against recording a removal,
+                // like assistant text.
+                let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if self.turn_was_removed(thread_id, turn_id.or(last_turn_id)) {
+                    return Ok(());
+                }
                 let (thread_id, turn_id) = if let Some(source) = self.consultation_source(thread_id) {
+                    if self.turn_was_removed(source.thread_id, Some(source.message_id)) {
+                        return Ok(());
+                    }
                     request.id = format!("pal:{}:{}", source.consultation_id, request.id);
                     (source.thread_id, Some(source.message_id))
                 } else {
@@ -10529,6 +10586,15 @@ impl Orchestrator {
                 let _ = self.apply_runtime_task_update(thread_id, live, update, RuntimeTaskUpdateKind::Complete).await?;
             }
             DriverEvent::PermissionRequest { request_id, tool_call_id, tool_name, input, summary, suggestions } => {
+                // A request still in flight when its turn was rewound must
+                // not return as a card the person can approve (#556). Deny
+                // it, like a request outside a turn; the session is closing.
+                if self.turn_was_removed(thread_id, turn_id.or(last_turn_id)) {
+                    drop(turn_guard);
+                    let deny = ApprovalDecision::Deny { reason: Some("This turn was rewound.".into()) };
+                    let _ = live.session.respond_permission(&request_id, &deny).await;
+                    return Ok(());
+                }
                 // Full access never asks for a permission. Harnesses can still
                 // request one under their bypass mode (Claude Code's built-in
                 // safety checks, for one), so allow it here and record that.
@@ -10579,8 +10645,13 @@ impl Orchestrator {
                         )),
                     };
                     drop(turn_guard);
-                    self.inner.store.approval_insert(&approval)?;
-                    self.emit(thread_id, Some(turn_id), EventPayload::ApprovalRequested { approval: approval.clone() })?;
+                    {
+                        let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if !self.turn_was_removed(thread_id, Some(turn_id)) {
+                            self.inner.store.approval_insert(&approval)?;
+                            self.emit(thread_id, Some(turn_id), EventPayload::ApprovalRequested { approval: approval.clone() })?;
+                        }
+                    }
                     if let Err(error) = live.session.respond_permission(&request_id, &decision).await {
                         tracing::warn!(%thread_id, %error, "could not refuse a Plan mode permission request");
                     }
@@ -10618,7 +10689,10 @@ impl Orchestrator {
                             created_at: Utc::now(),
                             questions: Vec::new(),
                         };
-                        self.emit(thread_id, Some(turn_id), EventPayload::ApprovalAutoAllowed { approval })?;
+                        let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        if !self.turn_was_removed(thread_id, Some(turn_id)) {
+                            self.emit(thread_id, Some(turn_id), EventPayload::ApprovalAutoAllowed { approval })?;
+                        }
                     }
                     return Ok(());
                 }
@@ -10655,14 +10729,32 @@ impl Orchestrator {
                     questions: Vec::new(),
                 }
                 .with_questions();
-                self.inner.store.approval_insert(&approval)?;
-                live.pending.lock().await.insert(approval.id, request_id);
+                live.pending.lock().await.insert(approval.id, request_id.clone());
                 let event = if approval.is_user_input() {
-                    EventPayload::UserInputRequested { approval }
+                    EventPayload::UserInputRequested { approval: approval.clone() }
                 } else {
-                    EventPayload::ApprovalRequested { approval }
+                    EventPayload::ApprovalRequested { approval: approval.clone() }
                 };
-                self.emit(thread_id, Some(turn_id), event)?;
+                // Serialized with recording a removal, like assistant text:
+                // a rewind that committed after the check above still wins,
+                // so no card, stored row, or status flip lands for it.
+                let recorded = {
+                    let _gate = self.inner.rewind_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if self.turn_was_removed(thread_id, Some(turn_id)) {
+                        false
+                    } else {
+                        self.inner.store.approval_insert(&approval)?;
+                        self.emit(thread_id, Some(turn_id), event)?;
+                        true
+                    }
+                };
+                if !recorded {
+                    live.pending.lock().await.remove(&approval.id);
+                    drop(turn_guard);
+                    let deny = ApprovalDecision::Deny { reason: Some("This turn was rewound.".into()) };
+                    let _ = live.session.respond_permission(&request_id, &deny).await;
+                    return Ok(());
+                }
                 let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
                 if t.status != ThreadStatus::AwaitingApproval {
                     t.status = ThreadStatus::AwaitingApproval;
@@ -11036,7 +11128,10 @@ impl Orchestrator {
                 // A limit failure pauses new delegate launches for this
                 // account and model until its retry time (#918). This turn
                 // and foreground turns are not held by it.
-                self.note_limit_signal(&t, &error, problem.as_ref());
+                let limit_until = self.note_limit_signal(&t, &error, problem.as_ref());
+                if let (Some(problem), Some(until)) = (problem.as_mut(), limit_until) {
+                    delegation::name_limit_reset(problem, until);
+                }
                 self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: error.clone(), problem, usage, cost_usd })?;
                 // A failed turn may have hit a plan limit.
                 self.inner.usage.turn_finished(t.provider.kind);
@@ -11125,7 +11220,7 @@ impl Orchestrator {
                     self.inner.store.mcp_app_context_forget_delivery(thread_id)?;
                     live.mcp_context_offered.lock().unwrap_or_else(|poison| poison.into_inner()).take();
                 }
-                let problem = self.notice_problem(thread_id, level, &text);
+                let mut problem = self.notice_problem(thread_id, level, &text);
                 // A finished compaction: judge it against the waterline it
                 // started from (#1048). Cursor words its notice differently.
                 let compacted = background_compaction::is_compacted_notice(&text) || text == "Cursor compacted the conversation";
@@ -11141,7 +11236,10 @@ impl Orchestrator {
                 // A limit notice mid-turn (a retrying overload, say) pauses
                 // new delegate launches from the same signal (#918).
                 if let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) {
-                    self.note_limit_signal(&thread, &text, problem.as_ref());
+                    let limit_until = self.note_limit_signal(&thread, &text, problem.as_ref());
+                    if let (Some(problem), Some(until)) = (problem.as_mut(), limit_until) {
+                        delegation::name_limit_reset(problem, until);
+                    }
                 }
                 self.emit(thread_id, turn_id, EventPayload::ProviderNotice { level, text, data, problem })?;
                 if let Some(error) = trip {
@@ -11175,6 +11273,11 @@ impl Orchestrator {
                     // The headline says what happened; the harness's own words
                     // (a stderr tail) and the exit code are only its details.
                     let problem = self.exited_problem(thread_id, Some(&exit_detail(code, &error)), false);
+                    // A limit in the exit words pauses new delegate
+                    // launches like any other limit signal (#918).
+                    if let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) {
+                        self.note_limit_signal(&thread, &error, Some(&problem));
+                    }
                     self.emit(
                         thread_id,
                         turn_id,
@@ -15008,6 +15111,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_baseline_queued_behind_a_slow_snapshot_is_skipped_at_its_budget() {
+        let fixture = Fixture::new();
+        let git =
+            |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&fixture.root).args(args).status().unwrap().success());
+        git(&["init", "-q"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
+        let thread = fixture.thread(ThreadStatus::Idle);
+        // The previous turn's "after" snapshot still holds the lock, as a
+        // git that never answers would: it has no budget of its own.
+        let slow = fixture.orchestrator.checkpoint_lock(thread.id).lock_owned().await;
+        fixture.orchestrator.inner.checkpoint_baseline_budget_ms.store(50, Ordering::Relaxed);
+        let turn = Uuid::now_v7();
+        tokio::time::timeout(Duration::from_secs(2), fixture.orchestrator.checkpoint(&thread, turn, "before"))
+            .await
+            .expect("the baseline wait ends at its budget, lock or no lock");
+        assert!(fixture.store.checkpoint_get(thread.id, turn).unwrap().is_none(), "no baseline is recorded for the turn");
+        let said = fixture
+            .store
+            .events_for_thread(thread.id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match event.payload {
+                EventPayload::ProviderNotice { level: NoticeLevel::Warning, text, .. } if text.starts_with("No checkpoint") => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("The next turn tries again."), "{said:?}");
+        // Once the slow snapshot lets go, the next turn gets its baseline.
+        drop(slow);
+        fixture
+            .orchestrator
+            .inner
+            .checkpoint_baseline_budget_ms
+            .store(super::CHECKPOINT_BASELINE_BUDGET.as_millis() as u64, Ordering::Relaxed);
+        let next = Uuid::now_v7();
+        fixture.orchestrator.checkpoint(&thread, next, "before").await;
+        assert!(fixture.store.checkpoint_get(thread.id, next).unwrap().is_some());
+    }
+
+    #[tokio::test]
     async fn a_turn_ends_before_its_after_checkpoint_and_the_next_snapshot_waits_for_it() {
         let fixture = Fixture::new();
         let git =
@@ -17814,6 +17958,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_hung_spawn_prelude_does_not_hold_the_start() {
+        // A prelude that finishes inside its wait is done before the spawn
+        // goes on, so the cache it warmed is the one the session reads.
+        let warmed = Arc::new(AtomicBool::new(false));
+        let flag = warmed.clone();
+        super::bounded_prelude(Duration::from_secs(1), "test prelude", async move { flag.store(true, Ordering::SeqCst) }).await;
+        assert!(warmed.load(Ordering::SeqCst), "a fast prelude lands before the start");
+        // A hung prelude stops holding the start once its wait runs out,
+        // and is detached rather than aborted: it still finishes later,
+        // so the next start reads the cache it warmed.
+        let release = Arc::new(tokio::sync::Notify::new());
+        let finished = Arc::new(AtomicBool::new(false));
+        let (gate, flag) = (release.clone(), finished.clone());
+        super::bounded_prelude(Duration::from_millis(20), "test prelude", async move {
+            gate.notified().await;
+            flag.store(true, Ordering::SeqCst);
+        })
+        .await;
+        assert!(!finished.load(Ordering::SeqCst), "the start went on without the hung prelude");
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !finished.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the detached prelude still finishes");
+    }
+
+    #[tokio::test]
     async fn a_hanging_pre_delivery_close_holds_the_barrier_without_hanging_the_step() {
         // The computer-tools restart and the background-copy switch claim
         // their session, register the barrier, and hand the close to
@@ -18117,7 +18291,7 @@ mod tests {
         let notice = |level, text: &str| DriverEvent::Notice { level, text: text.into(), data: None };
         fixture
             .orchestrator
-            .handle_driver_event(thread.id, &live, notice(NoticeLevel::Error, "API Error: 429 rate_limit_error"))
+            .handle_driver_event(thread.id, &live, notice(NoticeLevel::Error, "API Error: 429 rate_limit_error, retry after 3600 seconds"))
             .await
             .unwrap();
         fixture
@@ -18136,6 +18310,19 @@ mod tests {
             })
             .collect();
         assert_eq!(problems, vec![(NoticeLevel::Error, Some(Some("rate_limit".to_string()))), (NoticeLevel::Warning, None)]);
+        // The limit notice names the reset time the provider gave, the
+        // same time delegate launches pause until (#918).
+        let hint = fixture
+            .store
+            .events_for_thread(thread.id)
+            .unwrap()
+            .into_iter()
+            .find_map(|event| match event.payload {
+                EventPayload::ProviderNotice { problem: Some(problem), .. } => problem.hint,
+                _ => None,
+            })
+            .expect("a hint");
+        assert!(hint.starts_with("Your limit resets at "), "{hint}");
     }
 
     #[tokio::test]

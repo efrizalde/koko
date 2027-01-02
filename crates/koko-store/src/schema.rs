@@ -1324,6 +1324,17 @@ const MIGRATIONS: &[&str] = &[
        WHEN OLD.kind IN ('turn_started','assistant_message_completed')
        BEGIN INSERT INTO history_pending(seq) VALUES(OLD.seq)
          ON CONFLICT(seq) DO UPDATE SET revision=revision+1; END;",
+    // Pending async questions drop ones recorded after a rewind for a
+    // removed turn (#556), so their side-state read also sees turn starts
+    // and rewinds. The kind list must stay identical to the query's list
+    // for SQLite to use the partial index.
+    "
+    BEGIN;
+    DROP INDEX events_async_questions;
+    CREATE INDEX events_async_questions ON events(thread_id, seq)
+      WHERE kind IN ('async_questions_requested', 'async_questions_answered', 'turn_started', 'workspace_reverted');
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

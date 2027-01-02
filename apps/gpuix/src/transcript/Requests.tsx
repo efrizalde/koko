@@ -41,7 +41,8 @@ import { waitingSchedule, scheduleHoldId, scheduleTitle } from '../requests/sche
 import { ScheduleCard } from '../requests/ScheduleCard.tsx'
 import { HeldHint, TypingHint } from '../requests/TypingHint.tsx'
 import { collapseRequest, expandRequest, forgetCollapsedRequest, useCollapsedRequest } from '../requests/collapse.ts'
-import { CollapsedRequestBar, HideRequestControl } from '../requests/CollapsedBar.tsx'
+import { ApprovalHide } from '../requests/Card.tsx'
+import { CollapsedRequestBar } from '../requests/CollapsedBar.tsx'
 import { focusCard } from '../requests/ui.ts'
 import { threadProvider } from '../requests/actions.ts'
 import { Button } from '../kit/Button.tsx'
@@ -52,8 +53,7 @@ import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { frostBackdrop, frostFill, frostQuietTheme, useGlass } from '../platform/glass.ts'
 
 const EMPTY: never[] = []
-/** `--composer-radius` (1.2rem). */
-const RADIUS = 14
+const RADIUS = 12
 
 /** Whether the first pending request replaces the composer input (`hideInput`) once it is shown: not while the reader is
  *  typing, when it waits for a pause (`requests/typingGuard.ts`). */
@@ -202,7 +202,6 @@ function RequestStack({ threadId, machineId, holder }: { threadId: string; machi
   })
   const headline = palName && (arrived && pendingKind(arrived) === 'approval' ? `${palName} needs approval` : `${palName} asked a question`)
   const barTitle = headline || (approval ? holdTitle(approval, threadProvider(approval.thread_id)) : proposal ? scheduleTitle : 'A question is waiting')
-  const hide = collapsible && approval && !collapsed && currentId && <HideRequestControl onHide={() => collapseRequest(currentId)} />
   const expand = () => { if (currentId) { expandRequest(currentId); queueMicrotask(() => focusCard()) } }
   return (<>
     <HeldMessageAnnouncer threadId={threadId} data={activity} />
@@ -212,7 +211,6 @@ function RequestStack({ threadId, machineId, holder }: { threadId: string; machi
         <Button size="sm" variant="ghost" testId="request-prev" onClick={() => switchRequest(-1)}>Previous</Button>
         <Label size={12} color={t.textSecondary} style={{ flexShrink: 0 }} truncate>{`${index + 1} of ${queue.length}`}</Label>
         <Button size="sm" variant="ghost" testId="request-next" onClick={() => switchRequest(1)}>Next</Button>
-        {hide && <div style={{ display: 'flex', flexGrow: 1, justifyContent: 'flex-end' }}>{hide}</div>}
       </div>}
       {/* `t-panel-enter`: each request rises into the stack as it arrives. */}
       <ActivityPanels threadId={threadId} data={activity} />
@@ -223,13 +221,14 @@ function RequestStack({ threadId, machineId, holder }: { threadId: string; machi
       {waiting && scheduleId && <PanelEnter><HeldHint id={scheduleId} title={scheduleTitle} /></PanelEnter>}
       {held && arrived && <PanelEnter key={`hint:${arrived.id}`}><TypingHint approval={arrived} provider={threadProvider(arrived.thread_id)} title={headline ?? undefined} /></PanelEnter>}
       {collapsed && currentId && <PanelEnter key={`collapsed:${currentId}`}><CollapsedRequestBar title={barTitle} count={proposal ? 1 : queue.length} onExpand={expand} /></PanelEnter>}
-      {queue.length === 1 && hide}
       {/* A password prompt always rises in, even right after a keyboard answer: a private prompt must be seen arriving.
           Folded away, the card stays mounted but unseen, so a half-typed answer is still there when it returns. */}
       {request && <div style={{ display: 'flex', flexDirection: 'column', width: '100%', ...(collapsed ? { height: 0, overflow: 'hidden', pointerEvents: 'none' } as const : {}) }}><PanelEnter key={currentId} always={!!approval && !!promptRequestInput(approval)}>
         {!held && headline && <div style={{ paddingLeft: 14, paddingRight: 14, paddingTop: 10 }}><Label size={13} weight={600} color={t.text}>{headline}</Label></div>}
         {proposal && scheduleId ? <ScheduleCard key={proposal.id} schedule={proposal} onHide={() => collapseRequest(scheduleId)} collapsed={collapsed} /> : approval ? (
-          <ApprovalRequestCard threadId={approval.thread_id} displayThreadId={threadId} approval={approval} count={1} />
+          <ApprovalHide.Provider value={collapsible && !collapsed ? () => collapseRequest(approval.id) : undefined}>
+            <ApprovalRequestCard threadId={approval.thread_id} displayThreadId={threadId} approval={approval} count={1} />
+          </ApprovalHide.Provider>
         ) : (
           <AsyncQuestionPanel threadId={threadId} request={question!} count={1} onHide={() => collapseRequest(question!.id)} />
         )}
@@ -255,7 +254,7 @@ function useCardHoldEffects(approval: ApprovalRequest | null, unseen: boolean) {
 function QueueSlivers({ count }: { count: number }) {
   const t = useTheme()
   const g = useGlass()
-  const border = g.on ? g.frostRim : t.variant === 'dark' ? 'rgba(252, 252, 252, 0.052)' : 'rgba(13, 13, 13, 0.076)'
+  const border = g.on ? g.frostRim : t.borderLight
   const fill = frostFill(g, 'composer', t.popover, 'frostStacked')
   const sliver = (width: string, opacity: number) => (
     <div testId="request-sliver" style={{ alignSelf: 'center', width, height: 5, marginBottom: -1, flexShrink: 0, opacity, backgroundColor: fill, borderWidth: 1, borderBottomWidth: 0, borderColor: border, borderTopLeftRadius: 10, borderTopRightRadius: 10 }} />
@@ -268,13 +267,13 @@ export function StackedPanel({ children, closed }: { children: ReactNode; closed
   const [empty, setEmpty] = useState(false)
   const t = useTheme()
   const g = useGlass()
-  const border = g.on ? g.frostRim : t.variant === 'dark' ? 'rgba(252, 252, 252, 0.052)' : 'rgba(13, 13, 13, 0.076)'
+  const border = g.on ? g.frostRim : t.borderLight
   const fill = frostFill(g, 'composer', t.popover, 'frostStacked')
   return (
     <div
       testId="thread-request"
       onLayout={event => { if (event.height !== undefined) setEmpty(event.height <= 2) }}
-      backdrop={frostBackdrop(g, 'composer', RADIUS - 1)}
+      backdrop={frostBackdrop(g, 'composer', RADIUS)}
       style={{
         position: 'relative',
         display: 'flex',
@@ -285,13 +284,10 @@ export function StackedPanel({ children, closed }: { children: ReactNode; closed
         backgroundColor: fill,
         borderWidth: empty ? 0 : 1,
         borderColor: border,
-        borderTopLeftRadius: RADIUS - 1,
-        borderTopRightRadius: RADIUS - 1,
-        borderBottomLeftRadius: RADIUS - 1,
-        borderBottomRightRadius: RADIUS - 1,
+        borderRadius: RADIUS,
       }}
     >
-      {!empty && <GlassEdge radius={RADIUS - 1} color={g.frostHighlight} />}
+      {!empty && <GlassEdge radius={RADIUS} color={g.frostHighlight} />}
       {/* Quiet text (counters, hints, placeholders, disabled buttons) stays readable on the frost at the glass floor. */}
       <ThemeScope theme={frostQuietTheme(t, g, fill)}>{children}</ThemeScope>
     </div>

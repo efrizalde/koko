@@ -8,9 +8,9 @@
 //! | Supervised | every request is shown |
 //! | Accept edits | edits, deletes and moves inside the workspace are allowed, the rest shown |
 //! | Full access | allowed |
-//! | Auto | shown: the agent's own classifier asked, so the user decides |
+//! | Auto | purely read-only inspection is allowed once; the rest is shown, since the agent's own classifier asked |
 //!
-//! Reads (`read`, `search`, `think`) never wait, in any mode.
+//! Reads (`read`, `search`, `think`) never wait, in any mode, unless they name a secret path.
 //!
 //! Auto is a classifier only the agent can run, so it is offered only to an agent that advertises a
 //! session mode for it: Koko never fakes it by answering requests. The other three are answers to the
@@ -58,9 +58,9 @@ pub(crate) fn auto_response(
     cwd: &Path,
     options: &[PermissionOption],
 ) -> Option<RequestPermissionResponse> {
-    if is_read(fields) {
-        let option = acp::permission::permission_option(options, &ApprovalDecision::AllowOnce, None)
-            .or_else(|| acp::permission::permission_option(options, &ApprovalDecision::AllowAlways, None))?;
+    if is_read(fields) && !acp::names_secret_path(fields, cwd) {
+        // Allow once only: a read must not become a standing grant a later turn inherits.
+        let option = acp::permission::permission_option(options, &ApprovalDecision::AllowOnce, None)?;
         return Some(acp::selected(option));
     }
     acp::auto_response(mode, fields, cwd, options, None)

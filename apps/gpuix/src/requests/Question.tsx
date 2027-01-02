@@ -39,7 +39,7 @@ import { captureWindow, imageType, uploadImage, uploadImageFile } from './attach
 import { emptyImageFileNotice } from '../composer/clipboard.ts'
 import { statSync } from 'node:fs'
 import { openScreenRecordingSettings, screenRecordingGranted } from '../pick/screenRecording.ts'
-import { CardShell, DigitKey, ExpandLink, HintText, Hints, Kbd, OptionList, OptionRow, RequestHeader, useCardTokens, useExpandShortcut, Well } from './Card.tsx'
+import { CardShell, DigitKey, ExpandLink, HideRequestControl, HintText, Hints, Kbd, OptionList, OptionRow, RequestHeader, useCardTokens, useExpandShortcut, Well } from './Card.tsx'
 import { focusCard } from './ui.ts'
 import { keyboardAnswer } from './Panel.tsx'
 import { DeadlineHint, usePauseController } from './Deadline.tsx'
@@ -202,7 +202,7 @@ function PreviewWell({ option, own, layout, expanded, onToggle, questionKey }: {
   const clamped = layout === 'inline' && !!preview && !expanded && preview.lines.length > PREVIEW_LINES
   useExpandShortcut(layout === 'inline' && !!preview && preview.lines.length > PREVIEW_LINES, onToggle)
   const code = preview?.kind === 'code'
-  const shell = { borderRadius: 9, backgroundColor: k.wellFill, boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: k.wellRim, inset: true }] }
+  const shell = { borderRadius: 8, backgroundColor: k.wellFill, boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: k.wellRim, inset: true }] }
   const pad = { paddingLeft: 10, paddingRight: code ? 40 : 12, paddingTop: WELL_PAD, paddingBottom: WELL_PAD }
   const language = code && preview.language
     ? <Label color={k.t.textTertiary} size={11} lineHeight={16} weight={500} style={{ position: 'absolute', top: 7, right: 10 } as never}>{preview.language}</Label>
@@ -580,9 +580,7 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
             {reviewing ? `${specs.length} answered` : `${step + 1} of ${specs.length}`}
           </Label></div>}
           {width >= 520 && <Label size={12} color={k.t.textSecondary} lineHeight={24}>Work continues</Label>}
-          {onHide && <Tip label="Hide while I read" size={24}>
-            <IconButton size="sm" icon={T.chevronDown} label="Hide while I read" testId="request-hide" onClick={onHide} />
-          </Tip>}
+          {onHide && <HideRequestControl onHide={onHide} />}
         </div>
       ) : <RequestHeader
         glyph={T.question} wrap

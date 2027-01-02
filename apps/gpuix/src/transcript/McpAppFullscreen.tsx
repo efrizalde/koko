@@ -76,8 +76,8 @@ export function FullscreenView({ server, onExit, onSize, children, size, strip, 
     onKeyDown={(e: { key?: string }) => { if (e.key === 'escape') leave.current() }} onBlur={blurred}
     style={{ display: 'flex', flexDirection: 'column', width: size.width, height: size.height, paddingTop: strip, backgroundColor: t.surface }}>
     {strip > 0 && <div windowDrag style={{ position: 'absolute', left: 0, top: 0, right: 0, height: strip }}>{controls}</div>}
-    <div testId="mcp-app-fullscreen-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: HEADER, flexShrink: 0, paddingLeft: 12, paddingRight: 12, borderBottomWidth: 1, borderColor: t.border }}>
-      <Label color={t.text} size={14} lineHeight={20} truncate style={{ flexShrink: 1, minWidth: 0 }}>{server}</Label>
+    <div testId="mcp-app-fullscreen-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: HEADER, flexShrink: 0, paddingLeft: 16, paddingRight: 10, borderBottomWidth: 1, borderColor: t.borderLight }}>
+      <Label color={t.text} size={15} weight={600} lineHeight={20} truncate style={{ flexShrink: 1, minWidth: 0 }}>{server}</Label>
       <IconButton ref={exit} testId="mcp-app-fullscreen-exit" icon={EXIT} motion="exitFullscreen" label="Exit full screen" onClick={() => leave.current()} onBlur={blurred} />
     </div>
     <div ref={setBox as never} testId="mcp-app-fullscreen-page" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative' }}>

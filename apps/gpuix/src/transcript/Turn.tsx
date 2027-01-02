@@ -605,7 +605,7 @@ export const TurnFooter = memo(function TurnFooter({
             </div>
           )}
           {(answerText.trim() || canRegenerate) && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2, marginLeft: -5 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 3, marginTop: 6, marginLeft: -5, flexWrap: 'wrap' }}>
               {canFork && <ForkAction threadId={threadId} turnId={group.turnId} />}
               {canRegenerate && <RegenerateAction threadId={threadId} />}
               {answerText.trim() && <CopyAction text={answerText} testId="answer-copy" />}
@@ -613,7 +613,7 @@ export const TurnFooter = memo(function TurnFooter({
               {answerText.trim() && <SaveToNoteAction text={answerText} testId="answer-save-note" threadId={threadId} seq={group.answer?.seq} />}
               {answerText.trim() && group.answer && <PinAction threadId={threadId} messageId={group.answer.messageId} testId="answer-pin" />}
               {group.end?.at && (
-                <Label color={muted(t)} size={META.size} lineHeight={META.lineHeight} style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+                <Label color={t.textSecondary} size={META.size} lineHeight={META.lineHeight} style={{ marginLeft: 6, paddingLeft: 10, borderLeftWidth: 1, borderColor: t.borderLight, whiteSpace: 'nowrap', flexShrink: 0 }}>
                   {clockTime(group.end.at)}
                 </Label>
               )}
@@ -638,14 +638,13 @@ function SendFailed({ threadId, id, error, parts, newChat = false }: { threadId:
   const t = useTheme()
   return (
     <Rise kind="row" style={{ alignItems: 'flex-end', width: '100%' }}>
-      {/* Below the bubble's hover footer (Copy, Save to note), which reaches 28 px under it. */}
       {/* Label plus detail: the label names the failure, the detail says what to do next and wraps
           instead of truncating, since its last clause is usually the actionable part. */}
-      <div testId="send-failed" role="alert" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, paddingTop: 30, maxWidth: '80%' }}>
+      <div testId="send-failed" role="alert" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, marginTop: 8, padding: 12, maxWidth: '80%', borderRadius: 12, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.codeSurface }}>
         <Label color={t.v('--destructive')} size={META.size} lineHeight={META.lineHeight} weight={600} style={{ textAlign: 'right' }}>
           {newChat ? 'This chat could not start' : 'Not sent'}
         </Label>
-        <Label color={t.v('--destructive')} size={META.size} lineHeight={META.lineHeight} style={{ textAlign: 'right' }}>
+        <Label color={t.textSecondary} size={META.size} lineHeight={META.lineHeight} style={{ textAlign: 'right' }}>
           {/* `composer/failure.ts` wrote the reason: what happened, what to do, and that the text is saved. */}
           {error ?? "Koko didn’t answer. Try again. Your message is saved."}
         </Label>

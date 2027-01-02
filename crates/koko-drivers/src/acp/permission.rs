@@ -22,14 +22,1500 @@ pub(crate) enum Ask {
 }
 
 /// The answer Koko gives without asking, if any: everything in Full access (the agent should not ask
-/// there), and an edit inside the workspace in Accept edits. Auto's requests are the agent's own
-/// classifier refusing something, so they always reach the user.
+/// there), an edit inside the workspace in Accept edits, and purely read-only inspection in Auto
+/// (see `is_read_only_inspection`). Every other Auto request is the agent's own classifier
+/// refusing something, so it reaches the user.
 pub(crate) fn auto_decision(mode: PermissionMode, fields: &ToolCallUpdateFields, cwd: &Path) -> Option<ApprovalDecision> {
     match mode {
         PermissionMode::FullAccess => Some(ApprovalDecision::AllowOnce),
         PermissionMode::AcceptEdits if is_workspace_edit(fields, cwd) => Some(ApprovalDecision::AllowOnce),
+        PermissionMode::Auto if is_read_only_inspection(fields, cwd) => Some(ApprovalDecision::AllowOnce),
         _ => None,
     }
+}
+
+/// Whether a request names a credential or secret path, in its locations or its raw input. Such a
+/// request always reaches the user, even when its kind only reads.
+pub(crate) fn names_secret_path(fields: &ToolCallUpdateFields, cwd: &Path) -> bool {
+    named_path_texts(fields).iter().any(|text| secret_path_text_in(text, cwd))
+}
+
+/// `secret_path_text` for a path that may sit inside `cwd`: only the part below the workspace
+/// counts, so a workspace folder whose own name mentions a token does not block every read.
+fn secret_path_text_in(text: &str, cwd: &Path) -> bool {
+    match Path::new(text).strip_prefix(cwd) {
+        Ok(relative) => secret_path_text(&relative.to_string_lossy()),
+        Err(_) => secret_path_text(text),
+    }
+}
+
+/// Every path text a request names: its locations, then its raw input's paths.
+fn named_path_texts(fields: &ToolCallUpdateFields) -> Vec<String> {
+    let mut texts: Vec<String> = fields.locations.iter().flatten().map(|location| location.path.to_string_lossy().into_owned()).collect();
+    if let Some(input) = &fields.raw_input {
+        texts.extend(input_paths(input).into_iter().map(|named| named.text));
+    }
+    texts
+}
+
+/// A purely read-only inspection Koko may answer in Auto mode without a card. Deterministic and
+/// fail closed: a typed read or search of named non-secret paths, thinking, or an execute whose
+/// every segment is an allowlisted read-only command with exact flags. Anything Koko cannot
+/// classify this way, including a secret-named path, still asks. The answer is always Allow once,
+/// so no authorization is inherited by a later turn.
+fn is_read_only_inspection(fields: &ToolCallUpdateFields, cwd: &Path) -> bool {
+    match fields.kind {
+        Some(ToolKind::Think) => true,
+        Some(ToolKind::Read) => {
+            let texts = named_path_texts(fields);
+            !texts.is_empty() && texts.iter().all(|text| plain_non_secret_path(text, cwd))
+        }
+        // A search counts only with a named scope: an unscoped search could sweep secret files.
+        Some(ToolKind::Search) => {
+            !location_paths(fields).is_empty() && named_path_texts(fields).iter().all(|text| plain_non_secret_path(text, cwd))
+        }
+        Some(ToolKind::Execute) => {
+            fields.raw_input.as_ref().and_then(input_command).is_some_and(|command| is_read_only_command(&command, cwd))
+        }
+        _ => false,
+    }
+}
+
+/// A path text that names a credential or secret, by any component: `.env` files, key and
+/// credential stores, private keys, and the folders that hold them. A `rev:path` or URL is checked
+/// part by part, so `HEAD:.env` counts. Matching is deliberately broad: a false match only asks.
+fn secret_path_text(text: &str) -> bool {
+    text.split(':').any(|part| {
+        part.split(['/', '\\']).any(|component| {
+            let name = component.trim().trim_end_matches(['.', ' ']).to_ascii_lowercase();
+            if name.is_empty() {
+                return false;
+            }
+            if matches!(
+                name.as_str(),
+                ".env"
+                    | ".envrc"
+                    | ".ssh"
+                    | ".aws"
+                    | ".gnupg"
+                    | ".kube"
+                    | ".docker"
+                    | ".git"
+                    | ".netrc"
+                    | ".npmrc"
+                    | ".pypirc"
+                    | ".git-credentials"
+                    | ".credentials"
+                    | "credentials"
+                    | "auth.json"
+                    | ".authinfo"
+                    | "hosts.yml"
+                    | "shadow"
+                    | "gshadow"
+                    | ".htpasswd"
+                    | "htpasswd"
+                    | ".pgpass"
+                    | ".s3cfg"
+                    | "logins.json"
+                    | "key4.db"
+                    | "cert9.db"
+                    | "cookies"
+            ) {
+                return true;
+            }
+            if name.starts_with(".env.") || name.ends_with(".env") {
+                return true;
+            }
+            if ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"].iter().any(|prefix| name.starts_with(prefix)) {
+                return true;
+            }
+            if [".pem", ".key", ".p12", ".pfx", ".kdbx", ".keystore", ".keytab", ".age", ".gpg"].iter().any(|suffix| name.ends_with(suffix))
+                || name.contains("service-account")
+                || name.contains("service_account")
+            {
+                return true;
+            }
+            name.split(['-', '_', '.']).any(|segment| {
+                matches!(
+                    segment,
+                    "secret" | "secrets" | "credential" | "credentials" | "password" | "passwd" | "token" | "tokens" | "wallet"
+                )
+            })
+        })
+    })
+}
+
+/// A plain path Koko may let a read-only command touch: no secret name, nothing that needs
+/// expanding or interpreting, no device, proc or sys entry, and no symlink into any of those. A
+/// path that does not exist is harmless to name; a dangling symlink is not, since it points
+/// somewhere Koko cannot settle.
+fn plain_non_secret_path(text: &str, cwd: &Path) -> bool {
+    if text.is_empty() || text == "-" || secret_path_text_in(text, cwd) || needs_interpretation(text) {
+        return false;
+    }
+    let lowered = text.to_ascii_lowercase().replace('\\', "/");
+    if ["/dev/", "/proc/", "/sys/"].iter().any(|prefix| lowered.starts_with(prefix))
+        || matches!(lowered.as_str(), "/dev" | "/proc" | "/sys")
+    {
+        return false;
+    }
+    let path = Path::new(text);
+    let joined = if path.is_absolute() { path.to_path_buf() } else { cwd.join(path) };
+    match joined.canonicalize() {
+        Ok(found) => {
+            let shown = found.to_string_lossy().to_ascii_lowercase().replace('\\', "/");
+            !secret_path_text_in(&shown, cwd) && !["/dev/", "/proc/", "/sys/"].iter().any(|prefix| shown.starts_with(prefix))
+        }
+        Err(_) => !joined.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink()),
+    }
+}
+
+/// A revision, ref, pattern or pathspec a read-only version-control query may name.
+fn plain_revision(text: &str) -> bool {
+    !text.is_empty() && text != "-" && !text.starts_with('-') && !secret_path_text(text) && !needs_interpretation(text)
+}
+
+/// Whether `command` is only read-only inspection: segments joined by `|`, `&&`, `||` or `;`,
+/// each an allowlisted program with exact flags. Shell syntax beyond those separators (quotes,
+/// substitution, redirection, globbing, grouping, backgrounding, escapes) is refused outright, as
+/// is any flag not named for its program, abbreviated long flags included.
+fn is_read_only_command(command: &str, cwd: &Path) -> bool {
+    if command.len() > 4096 {
+        return false;
+    }
+    let Some(segments) = command_segments(command) else {
+        return false;
+    };
+    !segments.is_empty()
+        && segments.len() <= 8
+        && segments.iter().all(|(stdin, tokens)| !tokens.is_empty() && tokens.len() <= 64 && read_only_segment(tokens, *stdin, cwd))
+}
+
+/// Split a command into `(reads_stdin, tokens)` segments, or `None` on any shell syntax the
+/// classifier does not model exactly.
+fn command_segments(command: &str) -> Option<Vec<(bool, Vec<String>)>> {
+    let mut segments: Vec<(bool, Vec<String>)> = Vec::new();
+    let mut tokens: Vec<String> = Vec::new();
+    let mut token = String::new();
+    let mut stdin = false;
+    let mut chars = command.chars().peekable();
+    let flush_token = |token: &mut String, tokens: &mut Vec<String>| {
+        if !token.is_empty() {
+            tokens.push(std::mem::take(token));
+        }
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => flush_token(&mut token, &mut tokens),
+            '|' | '&' | ';' => {
+                flush_token(&mut token, &mut tokens);
+                if tokens.is_empty() {
+                    return None;
+                }
+                let pipe = match c {
+                    '|' if chars.peek() == Some(&'|') => {
+                        chars.next();
+                        false
+                    }
+                    '|' => true,
+                    '&' if chars.peek() == Some(&'&') => {
+                        chars.next();
+                        false
+                    }
+                    '&' => return None,
+                    _ => false,
+                };
+                segments.push((stdin, std::mem::take(&mut tokens)));
+                stdin = pipe;
+            }
+            c if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':' | '=' | '@' | '%' | '+' | ',' | '~' | '^') => {
+                token.push(c);
+            }
+            _ => return None,
+        }
+    }
+    flush_token(&mut token, &mut tokens);
+    if tokens.is_empty() {
+        return None;
+    }
+    segments.push((stdin, tokens));
+    Some(segments)
+}
+
+/// One segment's flags and positionals. A flag is `(name, value)`: short bundles expand to one
+/// entry per letter, a value-taking flag carries its attached or following word, and a long flag
+/// written `--name=value` carries the value.
+struct Parsed {
+    flags: Vec<(String, Option<String>)>,
+    positionals: Vec<String>,
+}
+
+impl Parsed {
+    fn has(&self, name: &str) -> bool {
+        self.flags.iter().any(|(flag, _)| flag == name)
+    }
+
+    /// Every value of the named flags satisfies `check`.
+    fn values_ok(&self, names: &[&str], check: impl Fn(&str) -> bool) -> bool {
+        self.flags.iter().filter(|(flag, _)| names.contains(&flag.as_str())).all(|(_, value)| value.as_deref().is_some_and(&check))
+    }
+}
+
+/// Parse `tokens` after the program name. `short_values` are short flag letters that take a value
+/// (`-n 20`, `-n20`); `long_values` are long flags that take a following word when written without
+/// `=`. `None` when a value is missing.
+fn parse_args(tokens: &[String], short_values: &str, long_values: &[&str]) -> Option<Parsed> {
+    let mut parsed = Parsed { flags: Vec::new(), positionals: Vec::new() };
+    let mut rest = tokens.iter();
+    let mut positional_only = false;
+    while let Some(token) = rest.next() {
+        if positional_only {
+            parsed.positionals.push(token.clone());
+        } else if token == "--" {
+            positional_only = true;
+        } else if let Some(long) = token.strip_prefix("--") {
+            if long.is_empty() {
+                return None;
+            }
+            match long.split_once('=') {
+                Some((name, value)) => parsed.flags.push((format!("--{name}"), Some(value.to_string()))),
+                None if long_values.contains(&token.as_str()) => {
+                    let value = rest.next()?;
+                    parsed.flags.push((token.clone(), Some(value.clone())));
+                }
+                None => parsed.flags.push((token.clone(), None)),
+            }
+        } else if token.starts_with('-') && token.len() > 1 {
+            let letters: Vec<char> = token[1..].chars().collect();
+            let mut index = 0;
+            while index < letters.len() {
+                let letter = letters[index];
+                if short_values.contains(letter) {
+                    let attached: String = letters[index + 1..].iter().collect();
+                    let value = if attached.is_empty() { rest.next()?.clone() } else { attached };
+                    parsed.flags.push((format!("-{letter}"), Some(value)));
+                    index = letters.len();
+                } else {
+                    parsed.flags.push((format!("-{letter}"), None));
+                    index += 1;
+                }
+            }
+        } else {
+            parsed.positionals.push(token.clone());
+        }
+    }
+    Some(parsed)
+}
+
+fn numeric(text: &str) -> bool {
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Short flag names for every letter in `letters`, as a fixed list built by the caller through
+/// `short_flag_names`. Kept as data so each program names its exact set.
+fn short_flag_names(letters: &str) -> Vec<String> {
+    letters.chars().map(|letter| format!("-{letter}")).collect()
+}
+
+/// Whether every flag is a named short letter, a named long boolean, or a named valued flag.
+fn flags_allowed(parsed: &Parsed, short_letters: &str, long_booleans: &[&str], valued: &[&str]) -> bool {
+    let short = short_flag_names(short_letters);
+    parsed.flags.iter().all(|(flag, value)| match value {
+        None => short.iter().any(|name| name == flag) || long_booleans.contains(&flag.as_str()),
+        Some(_) => valued.contains(&flag.as_str()),
+    })
+}
+
+fn paths_ok(positionals: &[String], cwd: &Path) -> bool {
+    positionals.iter().all(|path| plain_non_secret_path(path, cwd))
+}
+
+fn revisions_ok(positionals: &[String]) -> bool {
+    positionals.iter().all(|text| plain_revision(text))
+}
+
+/// One allowlisted read-only segment. `stdin` says the previous segment pipes into this one, which
+/// is the only way a filtering command may run without naming a file.
+fn read_only_segment(tokens: &[String], stdin: bool, cwd: &Path) -> bool {
+    let Some((program, args)) = tokens.split_first() else {
+        return false;
+    };
+    match program.as_str() {
+        "ls" => parse_args(args, "", &[]).is_some_and(|parsed| {
+            flags_allowed(
+                &parsed,
+                "aAbBcCdDeEfFgGhHiIklLmnNopqQrRsStTuUvVwWxXZ1",
+                &[
+                    "--all",
+                    "--almost-all",
+                    "--author",
+                    "--classify",
+                    "--color",
+                    "--dereference",
+                    "--dereference-command-line",
+                    "--directory",
+                    "--escape",
+                    "--file-type",
+                    "--group-directories-first",
+                    "--human-readable",
+                    "--inode",
+                    "--kibibytes",
+                    "--literal",
+                    "--no-group",
+                    "--numeric-uid-gid",
+                    "--quote-name",
+                    "--recursive",
+                    "--reverse",
+                    "--si",
+                    "--size",
+                ],
+                &["--color", "--format", "--indicator-style", "--quoting-style", "--sort", "--time", "--time-style", "--width"],
+            ) && parsed.values_ok(&["--width"], numeric)
+                && paths_ok(&parsed.positionals, cwd)
+        }),
+        "pwd" => parse_args(args, "", &[])
+            .is_some_and(|parsed| flags_allowed(&parsed, "LP", &["--logical", "--physical"], &[]) && parsed.positionals.is_empty()),
+        "cat" => parse_args(args, "", &[]).is_some_and(|parsed| {
+            flags_allowed(
+                &parsed,
+                "AbEnsTuv",
+                &["--number", "--number-nonblank", "--show-all", "--show-ends", "--show-nonprinting", "--show-tabs", "--squeeze-blank"],
+                &[],
+            ) && !parsed.positionals.is_empty()
+                && paths_ok(&parsed.positionals, cwd)
+        }),
+        "head" | "tail" => parse_args(args, "nc", &["--lines", "--bytes"]).is_some_and(|parsed| {
+            flags_allowed(&parsed, "qv0123456789", &["--quiet", "--silent", "--verbose"], &["-n", "-c", "--lines", "--bytes"])
+                && parsed.values_ok(&["-n", "-c", "--lines", "--bytes"], numeric)
+                && (stdin || !parsed.positionals.is_empty())
+                && paths_ok(&parsed.positionals, cwd)
+        }),
+        "wc" => parse_args(args, "", &[]).is_some_and(|parsed| {
+            flags_allowed(&parsed, "clmwL", &["--bytes", "--chars", "--lines", "--max-line-length", "--words"], &[])
+                && (stdin || !parsed.positionals.is_empty())
+                && paths_ok(&parsed.positionals, cwd)
+        }),
+        "file" => parse_args(args, "", &[]).is_some_and(|parsed| {
+            flags_allowed(
+                &parsed,
+                "bikLNprsuvz0",
+                &[
+                    "--brief",
+                    "--dereference",
+                    "--keep-going",
+                    "--mime",
+                    "--mime-encoding",
+                    "--mime-type",
+                    "--no-pad",
+                    "--preserve-date",
+                    "--raw",
+                    "--special-files",
+                    "--uncompress",
+                ],
+                &[],
+            ) && !parsed.positionals.is_empty()
+                && paths_ok(&parsed.positionals, cwd)
+        }),
+        "stat" => parse_args(args, "c", &["--format", "--printf"]).is_some_and(|parsed| {
+            flags_allowed(&parsed, "fLt", &["--dereference", "--file-system", "--terse"], &["-c", "--format", "--printf"])
+                && !parsed.positionals.is_empty()
+                && paths_ok(&parsed.positionals, cwd)
+        }),
+        "du" => parse_args(args, "", &["--max-depth", "--threshold", "--block-size", "--exclude", "--time-style"]).is_some_and(|parsed| {
+            flags_allowed(
+                &parsed,
+                "abchHkLmPsSx0",
+                &[
+                    "--all",
+                    "--apparent-size",
+                    "--bytes",
+                    "--count-links",
+                    "--dereference",
+                    "--human-readable",
+                    "--inodes",
+                    "--null",
+                    "--one-file-system",
+                    "--separate-dirs",
+                    "--si",
+                    "--summarize",
+                    "--total",
+                ],
+                &["--max-depth", "--threshold", "--block-size", "--exclude", "--time-style"],
+            ) && parsed.values_ok(&["--max-depth"], numeric)
+                && paths_ok(&parsed.positionals, cwd)
+        }),
+        "df" => parse_args(args, "tx", &["--type", "--exclude-type", "--block-size", "--output"]).is_some_and(|parsed| {
+            flags_allowed(
+                &parsed,
+                "ahHiklmPT",
+                &["--all", "--human-readable", "--inodes", "--local", "--portability", "--print-type", "--si", "--sync", "--total"],
+                &["-t", "-x", "--type", "--exclude-type", "--block-size", "--output"],
+            ) && paths_ok(&parsed.positionals, cwd)
+        }),
+        "find" => find_ok(args, cwd),
+        "grep" => grep_ok(args, stdin, cwd),
+        "sort" => parse_args(args, "kt", &["--key", "--field-separator", "--parallel"]).is_some_and(|parsed| {
+            flags_allowed(
+                &parsed,
+                "bdfghiMnrRsSuvVz",
+                &[
+                    "--dictionary-order",
+                    "--general-numeric-sort",
+                    "--human-numeric-sort",
+                    "--ignore-case",
+                    "--ignore-leading-blanks",
+                    "--month-sort",
+                    "--numeric-sort",
+                    "--random-sort",
+                    "--reverse",
+                    "--stable",
+                    "--unique",
+                    "--version-sort",
+                    "--zero-terminated",
+                ],
+                &["-k", "-t", "--key", "--field-separator", "--parallel"],
+            ) && parsed.values_ok(&["--parallel"], numeric)
+                && (stdin || !parsed.positionals.is_empty())
+                && paths_ok(&parsed.positionals, cwd)
+        }),
+        "uniq" => parse_args(args, "fsw", &["--skip-fields", "--skip-chars", "--check-chars"]).is_some_and(|parsed| {
+            flags_allowed(
+                &parsed,
+                "cduiz",
+                &["--count", "--group", "--ignore-case", "--repeated", "--unique", "--zero-terminated"],
+                &["-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"],
+            ) && parsed.values_ok(&["-f", "-s", "-w", "--skip-fields", "--skip-chars", "--check-chars"], numeric)
+                && parsed.positionals.len() <= 1
+                && (stdin || parsed.positionals.len() == 1)
+                && paths_ok(&parsed.positionals, cwd)
+        }),
+        "cut" => parse_args(args, "dfcb", &["--delimiter", "--fields", "--characters", "--bytes"]).is_some_and(|parsed| {
+            flags_allowed(
+                &parsed,
+                "sz",
+                &["--complement", "--only-delimited", "--zero-terminated"],
+                &["-d", "-f", "-c", "-b", "--delimiter", "--fields", "--characters", "--bytes"],
+            ) && (stdin || !parsed.positionals.is_empty())
+                && paths_ok(&parsed.positionals, cwd)
+        }),
+        "jq" => jq_ok(args, stdin, cwd),
+        "readlink" => parse_args(args, "", &[]).is_some_and(|parsed| {
+            flags_allowed(
+                &parsed,
+                "efmnqsvz",
+                &[
+                    "--canonicalize",
+                    "--canonicalize-existing",
+                    "--canonicalize-missing",
+                    "--no-newline",
+                    "--quiet",
+                    "--silent",
+                    "--verbose",
+                    "--zero",
+                ],
+                &[],
+            ) && !parsed.positionals.is_empty()
+                && paths_ok(&parsed.positionals, cwd)
+        }),
+        "md5sum" | "sha1sum" | "sha224sum" | "sha256sum" | "sha384sum" | "sha512sum" => parse_args(args, "", &[]).is_some_and(|parsed| {
+            flags_allowed(&parsed, "bt", &["--binary", "--text"], &[])
+                && !parsed.positionals.is_empty()
+                && paths_ok(&parsed.positionals, cwd)
+        }),
+        "shasum" => parse_args(args, "a", &[]).is_some_and(|parsed| {
+            flags_allowed(&parsed, "bpt", &["--binary", "--portable", "--text"], &["-a"])
+                && parsed.values_ok(&["-a"], |value| matches!(value, "1" | "224" | "256" | "384" | "512"))
+                && !parsed.positionals.is_empty()
+                && paths_ok(&parsed.positionals, cwd)
+        }),
+        "base64" => parse_args(args, "w", &["--wrap"]).is_some_and(|parsed| {
+            flags_allowed(&parsed, "di", &["--decode", "--ignore-garbage"], &["-w", "--wrap"])
+                && parsed.values_ok(&["-w", "--wrap"], numeric)
+                && parsed.positionals.len() <= 1
+                && (stdin || parsed.positionals.len() == 1)
+                && paths_ok(&parsed.positionals, cwd)
+        }),
+        "strings" => parse_args(args, "nst", &["--bytes", "--radix", "--separator"]).is_some_and(|parsed| {
+            flags_allowed(&parsed, "af", &["--all", "--print-file-name"], &["-n", "-s", "-t", "--bytes", "--radix", "--separator"])
+                && parsed.values_ok(&["-n", "--bytes"], numeric)
+                && !parsed.positionals.is_empty()
+                && paths_ok(&parsed.positionals, cwd)
+        }),
+        "date" => parse_args(args, "", &[]).is_some_and(|parsed| {
+            flags_allowed(&parsed, "uRI", &["--iso-8601", "--rfc-2822", "--rfc-email", "--universal", "--utc"], &["--iso-8601"])
+                && parsed.positionals.iter().all(|text| text.starts_with('+'))
+                && parsed.positionals.len() <= 1
+        }),
+        "uname" => parse_args(args, "", &[]).is_some_and(|parsed| {
+            flags_allowed(
+                &parsed,
+                "amnprsvio",
+                &[
+                    "--all",
+                    "--hardware-platform",
+                    "--kernel-name",
+                    "--kernel-release",
+                    "--kernel-version",
+                    "--machine",
+                    "--nodename",
+                    "--operating-system",
+                    "--processor",
+                ],
+                &[],
+            ) && parsed.positionals.is_empty()
+        }),
+        "whoami" => args.is_empty(),
+        "hostname" => parse_args(args, "", &[]).is_some_and(|parsed| {
+            flags_allowed(&parsed, "adfiIsy", &["--alias", "--all-ip-addresses", "--domain", "--fqdn", "--ip-address", "--short"], &[])
+                && parsed.positionals.is_empty()
+        }),
+        "id" => parse_args(args, "", &[]).is_some_and(|parsed| {
+            flags_allowed(&parsed, "gGnruz", &["--groups", "--group", "--name", "--real", "--user", "--zero"], &[])
+                && parsed.positionals.is_empty()
+        }),
+        "journalctl" => parse_args(
+            args,
+            "nup",
+            &["--lines", "--unit", "--priority", "--since", "--until", "--output", "--grep", "--identifier", "--facility"],
+        )
+        .is_some_and(|parsed| {
+            flags_allowed(
+                &parsed,
+                "alrx",
+                &["--all", "--full", "--no-hostname", "--no-pager", "--reverse", "--utc"],
+                &[
+                    "-n",
+                    "-u",
+                    "-p",
+                    "--lines",
+                    "--unit",
+                    "--priority",
+                    "--since",
+                    "--until",
+                    "--output",
+                    "--grep",
+                    "--identifier",
+                    "--facility",
+                ],
+            ) && parsed.values_ok(&["-n", "--lines"], |value| numeric(value) || value == "all")
+                && parsed.positionals.is_empty()
+        }),
+        "ffprobe" => ffprobe_ok(args, cwd),
+        "curl" => curl_ok(args),
+        "git" => git_ok(args, cwd),
+        "gh" => gh_ok(args),
+        _ => false,
+    }
+}
+
+/// `find` with only listing predicates: no action that runs, writes or deletes is named, so any
+/// such predicate asks. Paths come before predicates, as find itself reads them.
+fn find_ok(args: &[String], cwd: &Path) -> bool {
+    const BOOLEAN: &[&str] = &[
+        "-depth",
+        "-empty",
+        "-executable",
+        "-false",
+        "-ls",
+        "-mount",
+        "-nogroup",
+        "-nouser",
+        "-not",
+        "-a",
+        "-o",
+        "-and",
+        "-or",
+        "-print",
+        "-print0",
+        "-prune",
+        "-quit",
+        "-readable",
+        "-true",
+        "-writable",
+        "-xdev",
+    ];
+    const VALUED: &[&str] = &[
+        "-amin",
+        "-anewer",
+        "-atime",
+        "-cmin",
+        "-cnewer",
+        "-ctime",
+        "-gid",
+        "-group",
+        "-ilname",
+        "-iname",
+        "-inum",
+        "-ipath",
+        "-iregex",
+        "-iwholename",
+        "-links",
+        "-lname",
+        "-maxdepth",
+        "-mindepth",
+        "-mmin",
+        "-mtime",
+        "-name",
+        "-newer",
+        "-path",
+        "-perm",
+        "-regex",
+        "-samefile",
+        "-size",
+        "-type",
+        "-uid",
+        "-user",
+        "-wholename",
+    ];
+    let mut index = 0;
+    while index < args.len() && matches!(args[index].as_str(), "-H" | "-L" | "-P") {
+        index += 1;
+    }
+    while index < args.len() && !args[index].starts_with('-') {
+        if !plain_non_secret_path(&args[index], cwd) {
+            return false;
+        }
+        index += 1;
+    }
+    while index < args.len() {
+        let predicate = args[index].as_str();
+        if BOOLEAN.contains(&predicate) {
+            index += 1;
+        } else if VALUED.contains(&predicate) {
+            let Some(value) = args.get(index + 1) else {
+                return false;
+            };
+            let value_ok = match predicate {
+                "-anewer" | "-cnewer" | "-newer" | "-samefile" => plain_non_secret_path(value, cwd),
+                "-type" => matches!(value.as_str(), "b" | "c" | "d" | "f" | "l" | "p" | "s"),
+                "-amin" | "-atime" | "-cmin" | "-ctime" | "-gid" | "-inum" | "-links" | "-maxdepth" | "-mindepth" | "-mmin" | "-mtime"
+                | "-uid" => numeric(value),
+                "-size" => {
+                    let size = value.trim_end_matches(['b', 'c', 'w', 'k', 'M', 'G']);
+                    numeric(size)
+                }
+                _ => true,
+            };
+            if !value_ok {
+                return false;
+            }
+            index += 2;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// `grep` over explicitly named non-secret files, or over a pipe. Recursive search is not
+/// allowed, in a pipe or on named files: sweeping a folder would read secret files inside it
+/// without naming them, and a recursive search with no file operand ignores its pipe input.
+fn grep_ok(args: &[String], stdin: bool, cwd: &Path) -> bool {
+    let Some(parsed) = parse_args(
+        args,
+        "mABCef",
+        &["--max-count", "--after-context", "--before-context", "--context", "--exclude", "--include", "--label"],
+    ) else {
+        return false;
+    };
+    if !flags_allowed(
+        &parsed,
+        "acEFGhHiIlLnoqsvwx",
+        &[
+            "--basic-regexp",
+            "--byte-offset",
+            "--color",
+            "--count",
+            "--extended-regexp",
+            "--files-with-matches",
+            "--files-without-match",
+            "--fixed-strings",
+            "--ignore-case",
+            "--invert-match",
+            "--line-number",
+            "--line-regexp",
+            "--no-filename",
+            "--no-messages",
+            "--only-matching",
+            "--quiet",
+            "--silent",
+            "--text",
+            "--with-filename",
+            "--word-regexp",
+        ],
+        &[
+            "-m",
+            "-A",
+            "-B",
+            "-C",
+            "-e",
+            "-f",
+            "--max-count",
+            "--after-context",
+            "--before-context",
+            "--context",
+            "--exclude",
+            "--include",
+            "--label",
+            "--binary-files",
+            "--color",
+        ],
+    ) {
+        return false;
+    }
+    if !parsed.values_ok(&["-m", "-A", "-B", "-C", "--max-count", "--after-context", "--before-context", "--context"], numeric) {
+        return false;
+    }
+    if !parsed.values_ok(&["-f"], |path| plain_non_secret_path(path, cwd)) {
+        return false;
+    }
+    let files: &[String] = if parsed.has("-e") || parsed.has("-f") {
+        &parsed.positionals
+    } else {
+        if parsed.positionals.is_empty() {
+            return false;
+        }
+        &parsed.positionals[1..]
+    };
+    (stdin || !files.is_empty())
+        && files.iter().all(|path| {
+            plain_non_secret_path(path, cwd) && {
+                let joined = if Path::new(path).is_absolute() { Path::new(path).to_path_buf() } else { cwd.join(path) };
+                joined.metadata().is_ok_and(|meta| meta.is_file())
+            }
+        })
+}
+
+/// `jq` with a plain filter over named non-secret files or a pipe. No null input, so a filter
+/// cannot reach the environment, and no file-loading flags.
+fn jq_ok(args: &[String], stdin: bool, cwd: &Path) -> bool {
+    let Some(parsed) = parse_args(args, "", &[]) else {
+        return false;
+    };
+    if !flags_allowed(
+        &parsed,
+        "acejRrSs",
+        &[
+            "--ascii-output",
+            "--compact-output",
+            "--exit-status",
+            "--join-output",
+            "--raw-input",
+            "--raw-output",
+            "--seq",
+            "--slurp",
+            "--sort-keys",
+        ],
+        &[],
+    ) {
+        return false;
+    }
+    let Some((filter, files)) = parsed.positionals.split_first() else {
+        return false;
+    };
+    if filter == "env" || filter.starts_with("env.") || filter.contains("$ENV") {
+        return false;
+    }
+    (stdin || !files.is_empty()) && paths_ok(files, cwd)
+}
+
+/// `ffprobe` of one named non-secret file, the attachment probe: only reporting flags.
+fn ffprobe_ok(args: &[String], cwd: &Path) -> bool {
+    let mut index = 0;
+    let mut inputs: Vec<&str> = Vec::new();
+    while index < args.len() {
+        let token = args[index].as_str();
+        match token {
+            "-hide_banner"
+            | "-pretty"
+            | "-sexagesimal"
+            | "-show_chapters"
+            | "-show_format"
+            | "-show_programs"
+            | "-show_streams"
+            | "-unit"
+            | "-prefix"
+            | "-byte_binary_prefix" => index += 1,
+            "-v" | "-loglevel" | "-of" | "-print_format" | "-select_streams" | "-show_entries" | "-read_intervals" => {
+                if args.get(index + 1).is_none() {
+                    return false;
+                }
+                index += 2;
+            }
+            "-i" => {
+                let Some(path) = args.get(index + 1) else {
+                    return false;
+                };
+                inputs.push(path);
+                index += 2;
+            }
+            _ if token.starts_with('-') => return false,
+            _ => {
+                inputs.push(token);
+                index += 1;
+            }
+        }
+    }
+    inputs.len() == 1 && plain_non_secret_path(inputs[0], cwd)
+}
+
+/// A safe GET: `curl` with no write, header, credential or redirect-following flag, to one public
+/// https host on the standard port. Internal, loopback and private targets ask.
+fn curl_ok(args: &[String]) -> bool {
+    let Some(parsed) = parse_args(args, "m", &["--max-time", "--connect-timeout", "--retry"]) else {
+        return false;
+    };
+    if !flags_allowed(
+        &parsed,
+        "fIsS",
+        &["--fail", "--fail-with-body", "--head", "--show-error", "--silent"],
+        &["-m", "--max-time", "--connect-timeout", "--retry"],
+    ) || !parsed.values_ok(&["-m", "--max-time", "--connect-timeout", "--retry"], numeric)
+    {
+        return false;
+    }
+    let [url] = parsed.positionals.as_slice() else {
+        return false;
+    };
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let (authority, path) = match rest.split_once('/') {
+        Some((authority, path)) => (authority, path),
+        None => (rest, ""),
+    };
+    if authority.contains('@') || secret_path_text(path) {
+        return false;
+    }
+    let host = match authority.split_once(':') {
+        Some((host, "443")) => host,
+        Some(_) => return false,
+        None => authority,
+    };
+    let host = host.to_ascii_lowercase();
+    if host == "localhost" || !host.contains('.') {
+        return false;
+    }
+    if [".localhost", ".local", ".internal", ".lan", ".home", ".corp", ".intranet"].iter().any(|suffix| host.ends_with(suffix)) {
+        return false;
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.iter().any(|label| {
+        label.is_empty() || label.starts_with('-') || label.ends_with('-') || !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    }) {
+        return false;
+    }
+    // A numeric label in octal or hex form can name a private address the decimal check below
+    // would read as public, and a short all-numeric host is still an address. Only plain
+    // dotted decimal may pass as a numeric host.
+    let ambiguous = |label: &str| {
+        (label.len() > 1 && label.starts_with('0') && numeric(label))
+            || label.strip_prefix("0x").is_some_and(|hex| !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()))
+    };
+    if labels.iter().any(|label| ambiguous(label)) {
+        return false;
+    }
+    if labels.len() != 4 && labels.iter().all(|label| numeric(label)) {
+        return false;
+    }
+    // An IPv4 literal must be a public address.
+    if labels.len() == 4 && labels.iter().all(|label| numeric(label)) {
+        let octets: Vec<u32> = labels.iter().filter_map(|label| label.parse().ok()).collect();
+        if octets.len() != 4 || octets.iter().any(|octet| *octet > 255) {
+            return false;
+        }
+        let (a, b) = (octets[0], octets[1]);
+        let private = a == 0
+            || a == 10
+            || a == 127
+            || (a == 172 && (16..=31).contains(&b))
+            || (a == 192 && b == 168)
+            || (a == 169 && b == 254)
+            || (a == 100 && (64..=127).contains(&b))
+            || (a == 198 && (18..=19).contains(&b))
+            || a >= 224;
+        if private {
+            return false;
+        }
+    }
+    true
+}
+
+/// Read-only version-control queries. Every subcommand and flag is named exactly, so a mutation
+/// subcommand, a mutation flag, and an abbreviated long flag all ask. Content-printing forms are
+/// limited to summaries, or to one named non-secret file, so a query cannot print a secret file
+/// that happens to be tracked or changed.
+fn git_ok(args: &[String], cwd: &Path) -> bool {
+    let Some((subcommand, rest)) = args.split_first() else {
+        return false;
+    };
+    match subcommand.as_str() {
+        "--version" | "version" => rest.is_empty(),
+        "status" => parse_args(rest, "", &["--untracked-files", "--ignore-submodules"]).is_some_and(|parsed| {
+            flags_allowed(
+                &parsed,
+                "bsz",
+                &[
+                    "--ahead-behind",
+                    "--branch",
+                    "--ignored",
+                    "--long",
+                    "--no-ahead-behind",
+                    "--no-renames",
+                    "--null",
+                    "--porcelain",
+                    "--renames",
+                    "--short",
+                ],
+                &["--column", "--ignore-submodules", "--porcelain", "--untracked-files"],
+            ) && parsed.values_ok(&["--porcelain"], |value| matches!(value, "v1" | "v2"))
+                && parsed.values_ok(&["--untracked-files"], |value| matches!(value, "all" | "normal" | "no"))
+                && revisions_ok(&parsed.positionals)
+        }),
+        "diff" => {
+            parse_args(rest, "", &["--diff-filter", "--find-copies", "--find-renames", "--line-prefix", "--src-prefix", "--dst-prefix"])
+                .is_some_and(|parsed| {
+                    flags_allowed(
+                        &parsed,
+                        "CMz0123456789",
+                        &[
+                            "--cached",
+                            "--check",
+                            "--name-only",
+                            "--name-status",
+                            "--no-renames",
+                            "--null",
+                            "--numstat",
+                            "--renames",
+                            "--shortstat",
+                            "--staged",
+                            "--stat",
+                            "--summary",
+                        ],
+                        &[
+                            "--diff-filter",
+                            "--dst-prefix",
+                            "--find-copies",
+                            "--find-renames",
+                            "--line-prefix",
+                            "--src-prefix",
+                            "--stat-count",
+                            "--stat-name-width",
+                            "--stat-width",
+                        ],
+                    ) && parsed.values_ok(&["--stat-count", "--stat-name-width", "--stat-width"], numeric)
+                        && ["--stat", "--shortstat", "--name-only", "--name-status", "--numstat", "--summary"]
+                            .iter()
+                            .any(|flag| parsed.has(flag))
+                        && revisions_ok(&parsed.positionals)
+                })
+        }
+        "log" => parse_args(
+            rest,
+            "n",
+            &[
+                "--author",
+                "--before",
+                "--after",
+                "--committer",
+                "--date",
+                "--format",
+                "--grep",
+                "--max-count",
+                "--max-parents",
+                "--min-parents",
+                "--pretty",
+                "--since",
+                "--skip",
+                "--until",
+            ],
+        )
+        .is_some_and(|parsed| {
+            flags_allowed(
+                &parsed,
+                "g0123456789",
+                &[
+                    "--all",
+                    "--author-date-order",
+                    "--boundary",
+                    "--branches",
+                    "--cherry-pick",
+                    "--date-order",
+                    "--decorate",
+                    "--first-parent",
+                    "--full-history",
+                    "--graph",
+                    "--left-right",
+                    "--merges",
+                    "--name-only",
+                    "--name-status",
+                    "--no-decorate",
+                    "--no-merges",
+                    "--numstat",
+                    "--oneline",
+                    "--remotes",
+                    "--reverse",
+                    "--shortstat",
+                    "--simplify-merges",
+                    "--source",
+                    "--stat",
+                    "--summary",
+                    "--tags",
+                    "--topo-order",
+                    "--walk-reflogs",
+                ],
+                &[
+                    "-n",
+                    "--after",
+                    "--author",
+                    "--before",
+                    "--committer",
+                    "--date",
+                    "--decorate",
+                    "--format",
+                    "--grep",
+                    "--max-count",
+                    "--max-parents",
+                    "--min-parents",
+                    "--pretty",
+                    "--since",
+                    "--skip",
+                    "--until",
+                ],
+            ) && parsed.values_ok(&["-n", "--max-count", "--max-parents", "--min-parents", "--skip"], numeric)
+                && revisions_ok(&parsed.positionals)
+        }),
+        "show" => parse_args(rest, "", &["--date", "--format", "--pretty"]).is_some_and(|parsed| {
+            let summary =
+                ["--stat", "--shortstat", "--name-only", "--name-status", "--numstat", "--summary"].iter().any(|flag| parsed.has(flag));
+            if summary {
+                flags_allowed(
+                    &parsed,
+                    "",
+                    &["--name-only", "--name-status", "--numstat", "--oneline", "--shortstat", "--stat", "--summary"],
+                    &["--date", "--format", "--pretty"],
+                ) && revisions_ok(&parsed.positionals)
+            } else {
+                // One named file at one revision, and nothing else.
+                parsed.flags.is_empty()
+                    && parsed.positionals.len() == 1
+                    && parsed.positionals[0]
+                        .split_once(':')
+                        .is_some_and(|(rev, path)| plain_revision(rev) && plain_non_secret_path(path, cwd))
+            }
+        }),
+        "branch" => {
+            parse_args(rest, "", &["--contains", "--format", "--merged", "--no-merged", "--points-at", "--sort"]).is_some_and(|parsed| {
+                flags_allowed(
+                    &parsed,
+                    "alrv",
+                    &["--all", "--list", "--no-color", "--remotes", "--show-current", "--verbose"],
+                    &["--abbrev", "--color", "--contains", "--format", "--merged", "--no-merged", "--points-at", "--sort"],
+                ) && parsed.values_ok(&["--abbrev"], numeric)
+                    && (parsed.has("-l") || parsed.has("--list") || parsed.positionals.is_empty())
+                    && revisions_ok(&parsed.positionals)
+            })
+        }
+        "tag" => {
+            parse_args(rest, "", &["--contains", "--format", "--merged", "--no-merged", "--points-at", "--sort"]).is_some_and(|parsed| {
+                flags_allowed(
+                    &parsed,
+                    "ln0123456789",
+                    &["--list", "--no-color"],
+                    &["--color", "--contains", "--format", "--merged", "--no-merged", "--points-at", "--sort"],
+                ) && (parsed.has("-l") || parsed.has("--list") || parsed.positionals.is_empty())
+                    && revisions_ok(&parsed.positionals)
+            })
+        }
+        "rev-parse" => parse_args(rest, "", &[]).is_some_and(|parsed| {
+            flags_allowed(
+                &parsed,
+                "q",
+                &[
+                    "--abbrev-ref",
+                    "--git-common-dir",
+                    "--git-dir",
+                    "--is-bare-repository",
+                    "--is-inside-git-dir",
+                    "--is-inside-work-tree",
+                    "--is-shallow-repository",
+                    "--quiet",
+                    "--short",
+                    "--show-cdup",
+                    "--show-prefix",
+                    "--show-toplevel",
+                    "--symbolic-full-name",
+                    "--verify",
+                ],
+                &["--short"],
+            ) && parsed.values_ok(&["--short"], numeric)
+                && revisions_ok(&parsed.positionals)
+        }),
+        "ls-files" => parse_args(rest, "", &["--exclude", "--with-tree"]).is_some_and(|parsed| {
+            flags_allowed(
+                &parsed,
+                "cdfikmostuvz",
+                &[
+                    "--cached",
+                    "--deduplicate",
+                    "--deleted",
+                    "--directory",
+                    "--eol",
+                    "--error-unmatch",
+                    "--full-name",
+                    "--ignored",
+                    "--killed",
+                    "--modified",
+                    "--no-empty-directory",
+                    "--others",
+                    "--recurse-submodules",
+                    "--resolve-undo",
+                    "--sparse",
+                    "--stage",
+                    "--unmerged",
+                ],
+                &["--abbrev", "--exclude", "--with-tree"],
+            ) && parsed.values_ok(&["--abbrev"], numeric)
+                && parsed.values_ok(&["--with-tree"], plain_revision)
+                && revisions_ok(&parsed.positionals)
+        }),
+        "ls-tree" => parse_args(rest, "", &["--format"]).is_some_and(|parsed| {
+            flags_allowed(
+                &parsed,
+                "dlrtz",
+                &["--full-name", "--full-tree", "--long", "--name-only", "--name-status", "--object-only"],
+                &["--format"],
+            ) && !parsed.positionals.is_empty()
+                && revisions_ok(&parsed.positionals)
+        }),
+        "remote" => rest.is_empty() || rest == ["-v"] || rest == ["--verbose"],
+        "describe" => parse_args(rest, "", &["--candidates", "--exclude", "--match"]).is_some_and(|parsed| {
+            flags_allowed(
+                &parsed,
+                "",
+                &["--all", "--always", "--broken", "--dirty", "--first-parent", "--long", "--tags"],
+                &["--abbrev", "--candidates", "--exclude", "--match"],
+            ) && parsed.values_ok(&["--abbrev", "--candidates"], numeric)
+                && revisions_ok(&parsed.positionals)
+        }),
+        "blame" => git_blame_ok(rest, cwd),
+        "cat-file" => parse_args(rest, "", &[]).is_some_and(|parsed| {
+            flags_allowed(&parsed, "est", &[], &[])
+                && parsed.flags.len() == 1
+                && parsed.positionals.len() == 1
+                && revisions_ok(&parsed.positionals)
+        }),
+        "merge-base" => parse_args(rest, "", &[]).is_some_and(|parsed| {
+            flags_allowed(&parsed, "", &["--independent", "--is-ancestor", "--octopus"], &[])
+                && parsed.positionals.len() >= 2
+                && (!parsed.has("--is-ancestor") || parsed.positionals.len() == 2)
+                && revisions_ok(&parsed.positionals)
+        }),
+        "symbolic-ref" => parse_args(rest, "", &[]).is_some_and(|parsed| {
+            flags_allowed(&parsed, "q", &["--quiet", "--short"], &[])
+                && parsed.positionals.len() == 1
+                && (parsed.positionals[0] == "HEAD" || parsed.positionals[0].starts_with("refs/"))
+                && revisions_ok(&parsed.positionals)
+        }),
+        "worktree" => match rest.split_first() {
+            Some((action, tail)) if action == "list" => parse_args(tail, "", &[])
+                .is_some_and(|parsed| flags_allowed(&parsed, "z", &["--porcelain"], &[]) && parsed.positionals.is_empty()),
+            _ => false,
+        },
+        "stash" => match rest.split_first() {
+            Some((action, tail)) if action == "list" => parse_args(tail, "n", &["--format", "--max-count"]).is_some_and(|parsed| {
+                flags_allowed(&parsed, "", &["--oneline"], &["-n", "--format", "--max-count"])
+                    && parsed.values_ok(&["-n", "--max-count"], numeric)
+                    && parsed.positionals.is_empty()
+            }),
+            _ => false,
+        },
+        "rev-list" => {
+            parse_args(rest, "n", &["--author", "--grep", "--max-count", "--max-parents", "--min-parents", "--since", "--skip", "--until"])
+                .is_some_and(|parsed| {
+                    flags_allowed(
+                        &parsed,
+                        "0123456789",
+                        &[
+                            "--all",
+                            "--boundary",
+                            "--branches",
+                            "--count",
+                            "--date-order",
+                            "--first-parent",
+                            "--left-right",
+                            "--merges",
+                            "--no-merges",
+                            "--remotes",
+                            "--reverse",
+                            "--tags",
+                            "--topo-order",
+                        ],
+                        &["-n", "--author", "--grep", "--max-count", "--max-parents", "--min-parents", "--since", "--skip", "--until"],
+                    ) && parsed.values_ok(&["-n", "--max-count", "--max-parents", "--min-parents", "--skip"], numeric)
+                        && revisions_ok(&parsed.positionals)
+                })
+        }
+        "shortlog" => parse_args(rest, "", &["--format", "--group", "--since", "--until"]).is_some_and(|parsed| {
+            flags_allowed(&parsed, "ns", &["--numbered", "--summary"], &["--format", "--group", "--since", "--until"])
+                && revisions_ok(&parsed.positionals)
+        }),
+        "reflog" => {
+            // Bare or `show` only: any other first word is an action such as `expire` or
+            // `delete`, which mutates the reflog, not a revision to read.
+            let tail: &[String] = match rest.split_first() {
+                None => rest,
+                Some((action, tail)) if action == "show" => tail,
+                Some((first, _)) if first.starts_with('-') => rest,
+                Some(_) => return false,
+            };
+            parse_args(tail, "n", &["--date", "--format", "--max-count", "--pretty"]).is_some_and(|parsed| {
+                flags_allowed(&parsed, "0123456789", &["--all", "--oneline"], &["-n", "--date", "--format", "--max-count", "--pretty"])
+                    && parsed.values_ok(&["-n", "--max-count"], numeric)
+                    && parsed.positionals.len() <= 1
+                    && revisions_ok(&parsed.positionals)
+            })
+        }
+        "name-rev" => parse_args(rest, "", &["--refs"]).is_some_and(|parsed| {
+            flags_allowed(&parsed, "", &["--all", "--name-only", "--tags"], &["--refs"]) && revisions_ok(&parsed.positionals)
+        }),
+        "for-each-ref" => parse_args(rest, "", &["--contains", "--count", "--format", "--merged", "--no-merged", "--points-at", "--sort"])
+            .is_some_and(|parsed| {
+                flags_allowed(
+                    &parsed,
+                    "",
+                    &["--ignore-case", "--perl", "--python", "--shell", "--tcl"],
+                    &["--contains", "--count", "--format", "--merged", "--no-merged", "--points-at", "--sort"],
+                ) && parsed.values_ok(&["--count"], numeric)
+                    && revisions_ok(&parsed.positionals)
+            }),
+        "show-ref" => parse_args(rest, "", &["--hash"]).is_some_and(|parsed| {
+            flags_allowed(&parsed, "dq", &["--dereference", "--head", "--heads", "--quiet", "--tags", "--verify"], &["--hash"])
+                && parsed.values_ok(&["--hash"], numeric)
+                && revisions_ok(&parsed.positionals)
+        }),
+        _ => false,
+    }
+}
+
+/// `git blame` of one named non-secret file, optionally at one revision.
+fn git_blame_ok(args: &[String], cwd: &Path) -> bool {
+    let (before, after): (&[String], &[String]) = match args.iter().position(|token| token == "--") {
+        Some(split) => (&args[..split], &args[split + 1..]),
+        None => (args, &[]),
+    };
+    let Some(parsed) = parse_args(before, "L", &["--date", "--ignore-rev", "--ignore-revs-file"]) else {
+        return false;
+    };
+    if !flags_allowed(
+        &parsed,
+        "flnstw",
+        &["--incremental", "--line-porcelain", "--porcelain", "--root", "--show-name", "--show-number", "--show-stats"],
+        &["-L", "--date", "--ignore-rev", "--ignore-revs-file"],
+    ) || !parsed.values_ok(&["--ignore-rev"], plain_revision)
+        || !parsed.values_ok(&["--ignore-revs-file"], |path| plain_non_secret_path(path, cwd))
+    {
+        return false;
+    }
+    if after.is_empty() {
+        parsed.positionals.len() == 1 && plain_non_secret_path(&parsed.positionals[0], cwd)
+    } else {
+        after.len() == 1 && parsed.positionals.len() <= 1 && revisions_ok(&parsed.positionals) && plain_non_secret_path(&after[0], cwd)
+    }
+}
+
+/// Read-only hosting queries through `gh`: named list and view actions, plus a GET `gh api` call
+/// to a public-resource endpoint. Anything that writes, opens a browser, or names an account,
+/// credential or secret resource asks.
+fn gh_ok(args: &[String]) -> bool {
+    let Some((group, rest)) = args.split_first() else {
+        return false;
+    };
+    if group == "--version" || group == "version" {
+        return rest.is_empty();
+    }
+    if group == "api" {
+        return gh_api_ok(rest);
+    }
+    let Some((action, tail)) = rest.split_first() else {
+        return false;
+    };
+    // The most positionals the action may name; search terms are the exception.
+    let max_positionals = match (group.as_str(), action.as_str()) {
+        ("pr", "list" | "status")
+        | ("issue", "list" | "status")
+        | ("run", "list")
+        | ("workflow", "list")
+        | ("release", "list")
+        | ("label", "list")
+        | ("extension", "list") => 0,
+        ("pr", "view" | "checks" | "diff")
+        | ("issue", "view")
+        | ("repo", "list" | "view")
+        | ("run", "view")
+        | ("workflow", "view")
+        | ("release", "view") => 1,
+        ("search", "code" | "commits" | "issues" | "prs" | "repos" | "users") => 64,
+        _ => return false,
+    };
+    let Some(parsed) = parse_args(
+        tail,
+        "LRq",
+        &[
+            "--app",
+            "--assignee",
+            "--author",
+            "--base",
+            "--branch",
+            "--commenter",
+            "--created",
+            "--event",
+            "--extension",
+            "--filename",
+            "--head",
+            "--involves",
+            "--job",
+            "--jq",
+            "--json",
+            "--label",
+            "--language",
+            "--license",
+            "--limit",
+            "--match",
+            "--mention",
+            "--merged-at",
+            "--order",
+            "--org",
+            "--owner",
+            "--path",
+            "--repo",
+            "--review-requested",
+            "--reviewed-by",
+            "--search",
+            "--size",
+            "--sort",
+            "--state",
+            "--status",
+            "--team",
+            "--topic",
+            "--type",
+            "--updated",
+            "--user",
+            "--visibility",
+            "--workflow",
+        ],
+    ) else {
+        return false;
+    };
+    if !flags_allowed(
+        &parsed,
+        "c",
+        &[
+            "--archived",
+            "--comments",
+            "--draft",
+            "--exit-status",
+            "--fork",
+            "--internal",
+            "--log",
+            "--log-failed",
+            "--merged",
+            "--name-only",
+            "--private",
+            "--public",
+            "--source",
+            "--template",
+            "--verbose",
+        ],
+        &[
+            "-L",
+            "-R",
+            "-q",
+            "--app",
+            "--assignee",
+            "--author",
+            "--base",
+            "--branch",
+            "--commenter",
+            "--created",
+            "--event",
+            "--extension",
+            "--filename",
+            "--head",
+            "--involves",
+            "--job",
+            "--jq",
+            "--json",
+            "--label",
+            "--language",
+            "--license",
+            "--limit",
+            "--match",
+            "--mention",
+            "--merged-at",
+            "--order",
+            "--org",
+            "--owner",
+            "--path",
+            "--repo",
+            "--review-requested",
+            "--reviewed-by",
+            "--search",
+            "--size",
+            "--sort",
+            "--state",
+            "--status",
+            "--team",
+            "--topic",
+            "--type",
+            "--updated",
+            "--user",
+            "--visibility",
+            "--workflow",
+        ],
+    ) {
+        return false;
+    }
+    if !parsed.values_ok(&["-L", "--limit"], numeric)
+        || !parsed.values_ok(&["-q", "--jq"], |filter| !filter.split(['.', '|']).any(|word| word == "env"))
+    {
+        return false;
+    }
+    // A diff prints content; only its file list is inspection.
+    if group == "pr" && action == "diff" && !parsed.has("--name-only") {
+        return false;
+    }
+    parsed.positionals.len() <= max_positionals
+        && (group != "search" || !parsed.positionals.is_empty())
+        && parsed.positionals.iter().all(|text| !secret_path_text(text) && !text.starts_with('-'))
+}
+
+/// `gh api` as a plain GET of a public resource. Field, input, header and method flags ask, as
+/// does any endpoint under the authenticated account or naming a credential resource.
+fn gh_api_ok(args: &[String]) -> bool {
+    let Some(parsed) = parse_args(args, "qX", &["--jq", "--method"]) else {
+        return false;
+    };
+    if !flags_allowed(&parsed, "i", &["--include", "--paginate", "--slurp"], &["-q", "-X", "--jq", "--method"])
+        || !parsed.values_ok(&["-X", "--method"], |method| method == "GET")
+        || !parsed.values_ok(&["-q", "--jq"], |filter| !filter.split(['.', '|']).any(|word| word == "env"))
+    {
+        return false;
+    }
+    let [endpoint] = parsed.positionals.as_slice() else {
+        return false;
+    };
+    let endpoint = endpoint.strip_prefix('/').unwrap_or(endpoint);
+    if endpoint.contains("..") || secret_path_text(endpoint) {
+        return false;
+    }
+    if endpoint.split('/').any(|segment| matches!(segment, "keys" | "key" | "tokens" | "secrets" | "credentials")) {
+        return false;
+    }
+    ["repos/", "orgs/", "users/", "search/", "rate_limit", "meta", "zen", "licenses", "gitignore", "emojis", "events"]
+        .iter()
+        .any(|prefix| endpoint == prefix.trim_end_matches('/') || endpoint.starts_with(prefix))
 }
 
 /// An edit, delete or move whose every named path lies inside `cwd`: each of its `locations` and each
@@ -280,7 +1766,8 @@ pub(crate) fn permission_response(
 }
 
 /// The answer Koko sends without showing a card, if any. Full access takes the agent's narrowest allow
-/// option; Accept edits allows a workspace edit once, and asks when the agent can't allow it just once.
+/// option; Accept edits and Auto allow once, and ask when the agent can't allow it just once, so a
+/// read-only answer never becomes a standing grant.
 pub(crate) fn auto_response(
     mode: PermissionMode,
     fields: &ToolCallUpdateFields,
@@ -706,7 +2193,11 @@ impl PlanExitAsk {
             Some(Value::Array(answers)) if answers.len() == 1 => answers[0].as_str().unwrap_or_default().trim().to_string(),
             _ => return cancelled,
         };
-        match self.options.iter().find(|(id, label)| *label == answer || *id == answer) {
+        // The card answers with a label, so a label wins over another
+        // option's id: an option labelled with the approval id must not
+        // select the approval option instead of itself.
+        let chosen = self.options.iter().find(|(_, label)| *label == answer).or_else(|| self.options.iter().find(|(id, _)| *id == answer));
+        match chosen {
             Some((id, _)) => json!({ "outcome": { "outcome": "selected", "optionId": id } }),
             None => cancelled,
         }

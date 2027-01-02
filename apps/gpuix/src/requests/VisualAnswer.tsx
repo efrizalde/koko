@@ -18,7 +18,6 @@ import { Kbd } from '../kit/Kbd.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { glyph, identityGlyph, Icon } from '../icons.tsx'
 import { T } from '../transcript/glyphs.ts'
-import { useGlass } from '../platform/glass.ts'
 import { HOVER_FADE, EASE } from '../motion/kit.tsx'
 import { webHost } from '../native/webview.ts'
 import { answerBarCopy, answerStubHint } from '../transcript/visualFallback.ts'
@@ -182,7 +181,7 @@ function VisualAnswerAnnouncer({ identity }: { identity: string }) {
 
 /** Under a waiting figure, in place of the caption: what is asked, the hint, the figure's `tools`, Skip and the one send button. */
 export function AnswerBar({ ask, live, tools, onReply }: { ask: VisualAsk; live: boolean; tools?: ReactNode; onReply?: () => void }) {
-  const t = useTheme(), c = useControls(), g = useGlass()
+  const t = useTheme(), c = useControls()
   // No embedded page to choose in: the bar says so, offers the composer to answer in words, and Skip. There is no send button.
   const words = !webHost.available
   const inline = useApp(s => !!ask.approval && pendingVisualAnswer(s.selectedId ?? '', s)?.id !== ask.approval.id)
@@ -203,12 +202,11 @@ export function AnswerBar({ ask, live, tools, onReply }: { ask: VisualAsk; live:
   return <div testId="visual-answer-bar" role="group" aria-label={answerTitle(ask.kind, ask.agent)} tabIndex={0}
     onKeyDown={e => { if (e.key === 'enter' && ready) ask.submit() }}
     style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 10, marginTop: live ? 16 : 10, paddingTop: 8, paddingBottom: 8, paddingLeft: 12, paddingRight: 8, borderRadius: 12,
-      backgroundColor: g.on && light ? 'rgba(51, 134, 214, 0.13)' : c.acc(g.on ? 0.13 : light ? 0.055 : 0.09),
-      boxShadow: { offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: c.acc(light ? 0.18 : 0.24), inset: true },
+      borderWidth: 1, borderColor: t.borderLight,
       focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 2 } }}>
     <VisualAnswerAnnouncer identity={ask.identity} />
-    <div style={{ display: 'flex', width: 24, height: 24, alignItems: 'center', justifyContent: 'center', borderRadius: 7, flexShrink: 0, backgroundColor: c.acc(light ? 0.12 : 0.2) }}>
-      <Icon source={GLYPH[ask.kind]} size={14} color={c.accentFg} />
+    <div style={{ display: 'flex', width: 24, height: 24, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+      <Icon source={GLYPH[ask.kind]} size={16} color={c.accentFg} />
     </div>
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
       <Label color={t.text} size={13} lineHeight={18} weight={600} truncate>{ask.late ? `${ask.agent} went on without your choice` : copy.title}</Label>
@@ -303,8 +301,8 @@ export function VisualAnswerStub({ approval, count }: { approval: ApprovalReques
   return <div testId="visual-answer-stub" style={{ position: 'relative', display: 'flex', flexDirection: 'column', gap: 4, paddingTop: 12, paddingBottom: 10, paddingLeft: 14, paddingRight: 10 }}>
     <VisualAnswerAnnouncer identity={identity} />
     <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-      <div style={{ display: 'flex', width: 24, height: 24, alignItems: 'center', justifyContent: 'center', borderRadius: 7, flexShrink: 0, backgroundColor: c.acc(t.variant === 'light' ? 0.12 : 0.2) }}>
-        <Icon source={GLYPH[kind]} size={14} color={c.accentFg} />
+      <div style={{ display: 'flex', width: 24, height: 24, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+        <Icon source={GLYPH[kind]} size={16} color={c.accentFg} />
       </div>
       <Label color={t.text} size={14} lineHeight={20} weight={600} truncate style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>{answerStubTitle(kind, agent, input.title)}</Label>
       {count > 1 && <Label color={c.accentFg} size={11.5} lineHeight={14} weight={600}>{`1 of ${count}`}</Label>}

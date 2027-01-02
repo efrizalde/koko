@@ -77,10 +77,10 @@ export const AgentItemCard = memo(function AgentItemCard({ result, inset = true,
     } catch (error) { if (owner !== activeEnvironment()) return; setUndo(restore ? 'removed' : 'idle'); reportError(restore ? 'Unable to restore' : 'Unable to undo', error) }
   }
   return <>
-    <div testId={`agent-item-${result.id}`} style={{ display: 'flex', alignItems: 'center', gap: 12, minHeight: 52, padding: 12, paddingTop: 8, paddingBottom: 8, marginLeft: inset ? 22 : 0, marginTop: 4, marginBottom: 4, borderRadius: 10.4, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.codeSurface }}>
+    <div testId={`agent-item-${result.id}`} style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 48, padding: 12, paddingTop: 8, paddingBottom: 8, marginLeft: inset ? 22 : 0, marginTop: 4, marginBottom: 4, borderRadius: 12, borderWidth: 1, borderColor: t.borderLight }}>
       <Icon source={result.kind === 'task' ? T.listChecks : T.note} size={16} color={muted(t, disabled ? .45 : .7)} />
-      <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flexGrow: 1 }}><Label color={disabled ? muted(t) : t.text} size={13} truncate>{`${result.kind === 'task' ? `${result.key} ` : ''}${title}`}</Label><Label color={muted(t)} size={11.5} lineHeight={20} truncate>{meta}</Label></div>
-      <div style={{ display: 'flex', gap: 6, minWidth: 116, justifyContent: 'flex-end' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flexGrow: 1 }}><Label color={disabled ? muted(t) : t.text} size={13} weight={500} lineHeight={18} truncate>{`${result.kind === 'task' ? `${result.key} ` : ''}${title}`}</Label><Label color={muted(t)} size={12} lineHeight={17} truncate>{meta}</Label></div>
+      <div style={{ display: 'flex', gap: 4, flexShrink: 0, justifyContent: 'flex-end' }}>
         {result.action === 'created' && !gone && !removed && <Button variant="ghost" size="sm" testId={`item-undo-${result.id}`} disabled={undo === 'removing'} onClick={() => void remove(false)}>Undo</Button>}
         {removed && <Button variant="ghost" size="sm" testId={`item-restore-${result.id}`} disabled={undo === 'restoring'} onClick={() => void remove(true)}>Restore</Button>}
         {!disabled && <Button variant="ghost" size="sm" testId={`item-open-${result.id}`} onClick={() => { void openAgentItem(result.kind, result.id, ownerThreadId).catch(e => reportError('Unable to open item', e)) }}>Open</Button>}
