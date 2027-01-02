@@ -29,6 +29,7 @@ test('replace all expands capture references only in regex mode', () => {
   expect(replaceAllText('a a', 'a', '$1', plain).text).toBe('$1 $1')
   const match = findMatches('key=val', '(\\w+)=(\\w+)', { ...plain, regex: true }).matches[0]!
   expect(expandReplacement('$2:$1 $$ $&', match, 'key=val', true)).toBe('val:key $ key=val')
+  expect(expandReplacement('cost $0 and $00, not $9', match, 'key=val', true)).toBe('cost $0 and $00, not $9')
 })
 
 test('go to line accepts line, column, relative, and percent forms', () => {

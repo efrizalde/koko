@@ -93,7 +93,12 @@ export function cutAtWord(text: string, cap: number): string {
   // its UTF-16 length runs past the cap, as emoji text does.
   const head = graphemeHead(text, cap);
   if (head === text) return text;
-  const boundary = head.lastIndexOf(" ");
+  // A cap that lands on a word boundary keeps that word: only a cap inside
+  // a word backtracks to the whitespace before it.
+  const next = text[head.length] ?? "";
+  if (/\s$/.test(head) || /^[\s.,;:!?\u2026)\]}"'\u201d\u2019\u3002\u3001\uff01\uff1f\uff1a\uff1b\uff09\u3011\u300d\u300f]/.test(next))
+    return `${head.trimEnd()}…`;
+  const boundary = head.search(/\s+\S*$/);
   return `${(boundary > 0 ? head.slice(0, boundary) : head).trimEnd()}…`;
 }
 

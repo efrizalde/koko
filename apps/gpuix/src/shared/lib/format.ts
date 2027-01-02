@@ -130,26 +130,33 @@ export const PROVIDER_LABEL: Record<ProviderKind, string> = {
 
 /** Availability check for collapsed rows; never serialize a full result. */
 export function hasOutputText(output: JsonValue | null, stream: string): boolean {
-  if (typeof output === "string") return output.trim().length > 0
+  if (typeof output === "string" && output.trim().length > 0) return true
   if (output && typeof output === "object") {
+    let sawText = false
     for (const key of ["output", "stdout", "content", "text", "result"]) {
       const value = (output as Record<string, JsonValue>)[key]
-      if (typeof value === "string") return (imageSafeValue.call(output, key, value) as string).trim().length > 0
+      if (typeof value !== "string") continue
+      sawText = true
+      if ((imageSafeValue.call(output, key, value) as string).trim().length > 0) return true
     }
-    return true // JSON arrays/objects always have visible delimiters.
+    if (!sawText) return true // JSON arrays/objects always have visible delimiters.
   }
   return stream.trim().length > 0
 }
 
 export function outputText(output: JsonValue | null, stream: string): string {
-  if (typeof output === "string") return output
+  if (typeof output === "string" && output.trim().length > 0) return output
   if (output && typeof output === "object") {
     const o = output as Record<string, unknown>
+    let sawText = false
     for (const k of ["output", "stdout", "content", "text", "result"]) {
       const v = o[k]
-      if (typeof v === "string") return imageSafeValue.call(output, k, v) as string
+      if (typeof v !== "string") continue
+      sawText = true
+      const text = imageSafeValue.call(output, k, v) as string
+      if (text.trim().length > 0) return text
     }
-    return JSON.stringify(output, imageSafeValue, 2)
+    if (!sawText) return JSON.stringify(output, imageSafeValue, 2)
   }
   return stream
 }

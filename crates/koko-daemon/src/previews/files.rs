@@ -347,7 +347,9 @@ pub(crate) enum RangeOutcome {
     Range(u64, u64),
 }
 
-/// A single `bytes=` range. Multiple ranges are ignored (full response).
+/// A single `bytes=` range. Multiple ranges and malformed numbers are
+/// ignored (full response), on an empty file too: only a range that parses
+/// can be unsatisfiable.
 pub(crate) fn parse_range(value: &str, len: u64) -> RangeOutcome {
     let Some(spec) = value.trim().strip_prefix("bytes=") else { return RangeOutcome::None };
     if spec.contains(',') {
@@ -355,25 +357,26 @@ pub(crate) fn parse_range(value: &str, len: u64) -> RangeOutcome {
     }
     let Some((from, to)) = spec.split_once('-') else { return RangeOutcome::None };
     let (from, to) = (from.trim(), to.trim());
-    if len == 0 {
-        return RangeOutcome::Unsatisfiable;
-    }
     if from.is_empty() {
         let Ok(suffix) = to.parse::<u64>() else { return RangeOutcome::None };
-        if suffix == 0 {
+        if suffix == 0 || len == 0 {
             return RangeOutcome::Unsatisfiable;
         }
         return RangeOutcome::Range(len.saturating_sub(suffix), len - 1);
     }
     let Ok(start) = from.parse::<u64>() else { return RangeOutcome::None };
     let end = if to.is_empty() {
-        len - 1
+        None
     } else {
         match to.parse::<u64>() {
-            Ok(end) => end.min(len - 1),
+            Ok(end) => Some(end),
             Err(_) => return RangeOutcome::None,
         }
     };
+    if len == 0 {
+        return RangeOutcome::Unsatisfiable;
+    }
+    let end = end.map_or(len - 1, |end| end.min(len - 1));
     if start >= len || start > end { RangeOutcome::Unsatisfiable } else { RangeOutcome::Range(start, end) }
 }
 
@@ -731,6 +734,14 @@ mod tests {
         let r = respond(&tickets, 1, &ranged("bytes=0-1,4-5"), &ticket, "v.mp4", MAX_FILE_BYTES).await;
         assert_eq!(r.status(), StatusCode::OK, "multiple ranges fall back to the whole file");
         assert_eq!(body(r).await, "0123456789");
+        dir.write("empty.mp4", b"");
+        let r = respond(&tickets, 1, &ranged("bytes=soon-"), &ticket, "empty.mp4", MAX_FILE_BYTES).await;
+        assert_eq!(r.status(), StatusCode::OK, "a malformed range is ignored, even on an empty file");
+        assert_eq!(body(r).await, "");
+        let r = respond(&tickets, 1, &ranged("bytes=-soon"), &ticket, "empty.mp4", MAX_FILE_BYTES).await;
+        assert_eq!(r.status(), StatusCode::OK, "a malformed suffix range is ignored too");
+        let r = respond(&tickets, 1, &ranged("bytes=0-"), &ticket, "empty.mp4", MAX_FILE_BYTES).await;
+        assert_eq!(r.status(), StatusCode::RANGE_NOT_SATISFIABLE, "a real range on an empty file stays unsatisfiable");
     }
 
     #[tokio::test]

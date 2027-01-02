@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::bounded_broadcast as broadcast;
@@ -24,6 +24,10 @@ const SCROLLBACK_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// cannot grow daemon memory without bound. Exited terminals give up
 /// their scrollback first, then the least recently active ones.
 const SCROLLBACK_TOTAL_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Input queued per terminal while its program is not reading. A paste
+/// frame carries at most 32 KiB, so this holds several frames; past it,
+/// input is refused whole instead of growing daemon memory (#2550).
+const INPUT_QUEUE_MAX_BYTES: usize = 256 * 1024;
 
 /// Environment variable naming the shell executable for new terminals
 /// (a name resolved on PATH or a full path; arguments are not accepted).
@@ -261,6 +265,104 @@ impl CommandHistorySink for StoreCommandHistory {
     }
 }
 
+/// One terminal's input queue, drained in order by its own writer thread.
+/// A program that is not reading its stdin fills the PTY buffer and parks
+/// only that thread; input to other terminals never waits behind it, and
+/// the caller that queued the bytes is answered as soon as they are
+/// accepted (#2550). The bound counts bytes accepted but not yet written,
+/// including the chunk the writer is blocked on.
+struct InputQueue {
+    max_bytes: usize,
+    state: Mutex<InputState>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct InputState {
+    chunks: VecDeque<Vec<u8>>,
+    /// Bytes accepted but not yet fully written to the PTY.
+    pending_bytes: usize,
+    /// The terminal was closed: queued bytes are dropped, new ones refused.
+    closed: bool,
+    /// The writer thread hit a write error and stopped. It surfaces on the
+    /// next input instead of the one that failed, which was already
+    /// answered when its bytes were queued.
+    failure: Option<String>,
+}
+
+impl InputQueue {
+    fn new(max_bytes: usize) -> Arc<Self> {
+        Arc::new(Self { max_bytes, state: Mutex::new(InputState::default()), ready: Condvar::new() })
+    }
+
+    /// Accept one frame whole or refuse it whole, so a submitted command is
+    /// never sent without its Enter.
+    fn push(&self, data: &[u8]) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        if let Some(failure) = &state.failure {
+            return Err(anyhow!("terminal input failed: {failure}"));
+        }
+        if state.closed {
+            return Err(anyhow!("terminal is closed"));
+        }
+        if data.len() > self.max_bytes {
+            return Err(anyhow!("terminal input frame is larger than the {} KiB queue; send it in smaller pieces", self.max_bytes / 1024));
+        }
+        if state.pending_bytes + data.len() > self.max_bytes {
+            return Err(anyhow!(
+                "terminal is not reading its input and {} KiB is already queued; wait for the program to read or close the terminal",
+                state.pending_bytes / 1024
+            ));
+        }
+        state.pending_bytes += data.len();
+        state.chunks.push_back(data.to_vec());
+        self.ready.notify_one();
+        Ok(())
+    }
+
+    /// Drop what is queued and refuse the rest. The writer thread may stay
+    /// parked in a write to a PTY nobody reads; closing never waits for it,
+    /// and the write ends when the terminal's processes are gone.
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.closed = true;
+        state.chunks.clear();
+        state.pending_bytes = 0;
+        self.ready.notify_one();
+    }
+
+    /// Drain the queue into the PTY until it closes or a write fails.
+    fn run_writer(&self, mut writer: Box<dyn Write + Send>) {
+        loop {
+            let chunk = {
+                let mut state = self.state.lock().unwrap();
+                loop {
+                    if state.closed {
+                        return;
+                    }
+                    if let Some(chunk) = state.chunks.pop_front() {
+                        break chunk;
+                    }
+                    state = self.ready.wait(state).unwrap();
+                }
+            };
+            let written = writer.write_all(&chunk).and_then(|()| writer.flush());
+            let mut state = self.state.lock().unwrap();
+            match written {
+                Ok(()) => state.pending_bytes = state.pending_bytes.saturating_sub(chunk.len()),
+                Err(error) => {
+                    if !state.closed {
+                        state.failure = Some(error.to_string());
+                    }
+                    state.chunks.clear();
+                    state.pending_bytes = 0;
+                    return;
+                }
+            }
+        }
+    }
+}
+
 pub struct Terminal {
     command: Option<Vec<String>>,
     pub info: Mutex<TerminalInfo>,
@@ -272,7 +374,8 @@ pub struct Terminal {
     history: Arc<Mutex<Option<Arc<dyn CommandHistorySink>>>>,
     /// Taken (closed) once the process has exited and its output is drained.
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    /// Bounded input queue drained by this terminal's writer thread.
+    input: Arc<InputQueue>,
     scrollback: Mutex<Scrollback>,
     budget: Arc<ScrollbackBudget>,
     pub events: broadcast::Sender<Arc<TerminalEvent>>,
@@ -1121,6 +1224,16 @@ impl TerminalManager {
 
         let mut reader = pair.master.try_clone_reader().context("clone pty reader")?;
         let writer = pair.master.take_writer().context("pty writer")?;
+        // The writer thread owns the PTY writer, so a program that stops
+        // reading parks only this thread (#2550).
+        let input = InputQueue::new(INPUT_QUEUE_MAX_BYTES);
+        {
+            let input = input.clone();
+            std::thread::Builder::new()
+                .name(format!("pty-in-{id}"))
+                .spawn(move || input.run_writer(writer))
+                .context("spawn pty writer thread")?;
+        }
         let (events, _) = broadcast::channel(4096, 2 * 1024 * 1024);
 
         let capture_enabled = command.is_none();
@@ -1141,7 +1254,7 @@ impl TerminalManager {
                 created_at: Utc::now(),
             }),
             master: Mutex::new(Some(pair.master)),
-            writer: Mutex::new(writer),
+            input,
             scrollback: Mutex::new(Scrollback::default()),
             budget: self.budget.clone(),
             events,
@@ -1268,6 +1381,9 @@ impl TerminalManager {
         let t = self.terminals.lock().unwrap().remove(&id).ok_or_else(|| anyhow!("terminal not found"))?;
         // Closed on purpose: the exit that follows is not announced (#115).
         t.closed.store(true, Ordering::SeqCst);
+        // Queued input is dropped, never delivered after a deliberate close,
+        // and closing never waits for a writer parked on a full PTY (#2550).
+        t.input.close();
         self.budget.unregister(id);
         // Wait out a hangup already in progress so the kill cannot reap the
         // shell and free its session id while leftovers are signalled.
@@ -1280,6 +1396,7 @@ impl TerminalManager {
         let all: Vec<_> = self.terminals.lock().unwrap().drain().map(|(_, t)| t).collect();
         for t in all {
             t.closed.store(true, Ordering::SeqCst);
+            t.input.close();
             self.budget.unregister(t.info().id);
             let _teardown = t.teardown.lock().unwrap();
             t.end_tree();
@@ -1360,13 +1477,12 @@ impl Terminal {
         self.scrollback.lock().unwrap().trim_to(max);
     }
 
+    /// Queue input for this terminal's writer thread. Returns once the
+    /// bytes are accepted, not once the program reads them; a full queue
+    /// refuses the whole frame with an error the caller can show.
     pub fn write(&self, data: &[u8]) -> Result<()> {
         self.touch();
-        {
-            let mut w = self.writer.lock().unwrap();
-            w.write_all(data)?;
-            w.flush()?;
-        }
+        self.input.push(data)?;
         self.capture_input(data);
         Ok(())
     }
@@ -1482,6 +1598,10 @@ impl Terminal {
         // watcher notices the shell is gone: the terminal ended, so what
         // it started ends too. Idempotent with a deliberate close.
         self.end_leftovers();
+        // The writer thread ends with the terminal: without this it would
+        // wait on the queue forever, holding the PTY writer open past the
+        // exit and accepting input nobody will read (#2550).
+        self.input.close();
         {
             let mut info = self.info.lock().unwrap();
             info.alive = false;
@@ -2785,6 +2905,163 @@ mod tests {
         }
         assert!(exits <= 1, "Exited sent {exits} times");
         assert!(terminal.resize(100, 30).is_ok());
+    }
+
+    /// A writer the test holds shut until it releases the gate, so the
+    /// queue behind it fills exactly as it does behind a program that is
+    /// not reading.
+    struct GatedWriter {
+        gate: std::sync::mpsc::Receiver<()>,
+        written: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Write for GatedWriter {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            let _ = self.gate.recv();
+            self.written.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn input_queue_refuses_whole_frames_past_its_bound_and_delivers_in_order() {
+        let (gate_tx, gate_rx) = std::sync::mpsc::channel();
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let queue = InputQueue::new(16);
+        let writer = GatedWriter { gate: gate_rx, written: written.clone() };
+        let drain = {
+            let queue = queue.clone();
+            std::thread::spawn(move || queue.run_writer(Box::new(writer)))
+        };
+        queue.push(b"0123456789").unwrap();
+        // The next frame would pass the bound: refused whole, Enter and all,
+        // never queued in part.
+        assert!(queue.push(b"abcdef\r").is_err());
+        assert!(queue.push(b"abcde").is_ok(), "a frame that fits the bound is still accepted");
+        // Release the writer chunk by chunk; bytes land in queue order.
+        gate_tx.send(()).unwrap();
+        gate_tx.send(()).unwrap();
+        assert!(wait_until(|| written.lock().unwrap().as_slice() == b"0123456789abcde"));
+        queue.close();
+        drain.join().unwrap();
+        assert!(queue.push(b"x").is_err(), "a closed queue refuses new input");
+    }
+
+    #[test]
+    fn input_queue_surfaces_a_write_failure_on_the_next_input() {
+        struct BrokenWriter;
+        impl Write for BrokenWriter {
+            fn write(&mut self, _data: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pty gone"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let queue = InputQueue::new(1024);
+        let drain = {
+            let queue = queue.clone();
+            std::thread::spawn(move || queue.run_writer(Box::new(BrokenWriter)))
+        };
+        queue.push(b"echo hi\r").unwrap();
+        drain.join().unwrap();
+        let error = queue.push(b"echo again\r").unwrap_err().to_string();
+        assert!(error.contains("pty gone"), "the failure is named, got: {error}");
+    }
+
+    /// #2550: a paste into a terminal whose program never reads stdin used
+    /// to park the shared input lane, freezing typing in every other
+    /// terminal. Now it queues on that terminal alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_paste_into_a_terminal_that_is_not_reading_leaves_other_terminals_responsive() {
+        let manager = TerminalManager::default();
+        let cwd = std::env::temp_dir().display().to_string();
+        let blocked = manager
+            .create(None, None, cwd.clone(), 80, 24, Some(vec!["/bin/sh".into(), "-c".into(), "stty raw -echo; sleep 30".into()]))
+            .unwrap();
+        let other = manager.create(None, None, cwd, 80, 24, Some(vec!["/bin/sh".into()])).unwrap();
+        // Well over the PTY buffer, in paste sized frames: every frame is
+        // answered at once instead of waiting for the sleep to read.
+        let frame = vec![b'x'; 32 * 1024];
+        for _ in 0..6 {
+            blocked.write(&frame).unwrap();
+        }
+        // Past the queue bound the frame is refused whole with a clear error.
+        let refused = (0..4).find_map(|_| blocked.write(&frame).err());
+        let refused = refused.expect("input past the queue bound must be refused").to_string();
+        assert!(refused.contains("not reading"), "the refusal names the cause, got: {refused}");
+        // The second terminal still takes typing and runs it.
+        other.write(b"echo other-terminal-works\n").unwrap();
+        assert!(
+            wait_until(|| {
+                let (_, bytes) = other.subscribe_output(true);
+                String::from_utf8_lossy(&bytes).contains("other-terminal-works")
+            }),
+            "the second terminal stopped answering behind the blocked paste"
+        );
+        // Closing the blocked terminal completes promptly with input queued.
+        let started = Instant::now();
+        manager.close(blocked.info().id).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2), "closing a blocked terminal waited {:?}", started.elapsed());
+        manager.close(other.info().id).unwrap();
+    }
+
+    /// Queued bytes are delivered in order once the program starts reading.
+    #[cfg(unix)]
+    #[test]
+    fn queued_input_is_delivered_in_order_once_the_program_reads() {
+        let manager = TerminalManager::default();
+        let terminal = manager
+            .create(
+                None,
+                None,
+                std::env::temp_dir().display().to_string(),
+                80,
+                24,
+                Some(vec!["/bin/sh".into(), "-c".into(), "stty raw -echo; sleep 1; cat".into()]),
+            )
+            .unwrap();
+        let mut paste = b"0123456789".repeat(4096);
+        paste.extend_from_slice(b"queued-tail-marker");
+        terminal.write(&paste).unwrap();
+        assert!(
+            wait_until(|| {
+                let (_, bytes) = terminal.subscribe_output(true);
+                String::from_utf8_lossy(&bytes).contains("queued-tail-marker")
+            }),
+            "queued input never reached the program once it read"
+        );
+        let (_, bytes) = terminal.subscribe_output(true);
+        let text = String::from_utf8_lossy(&bytes);
+        let marker = text.find("queued-tail-marker").unwrap();
+        assert!(text[..marker].ends_with("0123456789"), "queued bytes arrived out of order");
+        manager.close(terminal.info().id).unwrap();
+    }
+
+    /// Input after a natural exit is refused, and the writer thread is
+    /// released instead of waiting on the queue forever (#2550).
+    #[cfg(unix)]
+    #[test]
+    fn input_after_a_natural_exit_is_refused() {
+        let manager = TerminalManager::default();
+        let terminal = manager
+            .create(
+                None,
+                None,
+                std::env::temp_dir().display().to_string(),
+                80,
+                24,
+                Some(vec!["/bin/sh".into(), "-c".into(), "exit 0".into()]),
+            )
+            .unwrap();
+        assert!(wait_until(|| !terminal.info().alive), "the shell never exited");
+        let error = terminal.write(b"echo late\n").unwrap_err().to_string();
+        assert!(error.contains("closed"), "input after exit names the close, got: {error}");
+        manager.close(terminal.info().id).unwrap();
     }
 
     #[test]

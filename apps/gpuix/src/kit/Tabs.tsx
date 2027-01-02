@@ -161,6 +161,21 @@ export function tabCloseSlot(item: Pick<TabsItem, 'dirty' | 'status'>, active: b
   return active ? 'close' : null
 }
 
+/**
+ * The tab an arrow key lands on: the next selectable tab in that direction, wrapping past the ends and
+ * skipping disabled tabs (shown but not selectable, so arrows must not select one either). Null when no
+ * other tab is selectable, so the keypress stays put instead of selecting the current tab again.
+ */
+export function nextTabKey(items: Pick<TabsItem, 'key' | 'disabled'>[], from: string, direction: 1 | -1): string | null {
+  const at = items.findIndex((item) => item.key === from)
+  if (at < 0) return null
+  for (let step = 1; step < items.length; step++) {
+    const next = items[(at + (direction * step) % items.length + items.length) % items.length]!
+    if (!next.disabled) return next.key
+  }
+  return null
+}
+
 export const Tabs = memo(function Tabs(props: TabsProps) {
   const { items, active, size = 'md', focused = true, onSelect, dividerAfter, separators = false, overflow = true, trailing, testId, dropIndex = null, animate = true, style } = props
   const t = useTheme()
@@ -330,6 +345,7 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
       testId={item.testId ?? `tab-${item.key}`}
       role="tab"
       aria-selected={active}
+      aria-disabled={item.disabled || undefined}
       aria-label={item.tooltip ?? item.label}
       tabIndex={active ? 0 : -1}
       onFocus={() => setFocusWithin(true)}
@@ -357,10 +373,8 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
         }
         if (event.key === 'enter' || event.key === 'space') { if (!item.disabled) props.onSelect(item.key) }
         else if (event.key === 'left' || event.key === 'right') {
-          // From the tab's place among the live items (`index` also counts tabs still animating out).
-          const at = Math.max(0, props.items.findIndex((i) => i.key === item.key))
-          const next = props.items[(at + (event.key === 'left' ? props.items.length - 1 : 1)) % props.items.length]
-          if (next) props.onSelect(next.key)
+          const next = nextTabKey(props.items, item.key, event.key === 'left' ? -1 : 1)
+          if (next) props.onSelect(next)
         }
       }}
       style={{ display: 'flex', alignItems: 'center', gap: 6, flexGrow: 1, flexShrink: 1, minWidth: 0, height: geometry.height, paddingLeft: pad, paddingRight: closable ? 6 : pad, cursor: 'pointer' }}
@@ -431,7 +445,7 @@ function OverflowMenu({ items, active, onSelect, size, testId }: { items: TabsIt
       </div>
     )}>
       {items.map((item) => (
-        <MenuItem key={item.key} id={item.key} testId={`tabs-overflow-${item.key}`} label={item.label} icon={item.icon} iconNode={item.mark ? <ProviderMark kind={item.mark} size={14} /> : item.iconNode} checked={item.key === active} onSelect={() => onSelect(item.key)} />
+        <MenuItem key={item.key} id={item.key} testId={`tabs-overflow-${item.key}`} label={item.label} icon={item.icon} iconNode={item.mark ? <ProviderMark kind={item.mark} size={14} /> : item.iconNode} checked={item.key === active} disabled={item.disabled} onSelect={() => onSelect(item.key)} />
       ))}
     </Menu>
   )

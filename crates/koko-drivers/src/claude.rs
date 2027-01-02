@@ -2,7 +2,8 @@
 //!
 //! Spawn shape (mirrors what the official Agent SDK does):
 //! `claude --output-format stream-json --input-format stream-json --verbose
-//!   --include-partial-messages --permission-prompt-tool stdio --session-id <uuid>`
+//!   --include-partial-messages --replay-user-messages
+//!   --permission-prompt-tool stdio --session-id <uuid>`
 //! The process stays alive across turns; each user message on stdin starts a
 //! turn that ends with a `result` frame. Permission prompts arrive as
 //! `control_request{subtype:"can_use_tool"}` and are answered on stdin.
@@ -258,7 +259,19 @@ impl AgentDriver for ClaudeDriver {
 
         let mut cmd = crate::binary::command(&bin).no_window();
         cmd.current_dir(&config.cwd)
-            .args(["--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--include-partial-messages"])
+            .args([
+                "--output-format",
+                "stream-json",
+                "--input-format",
+                "stream-json",
+                "--verbose",
+                "--include-partial-messages",
+                // Echo each sent user message back once Claude Code takes it in, so a
+                // task-notification result can tell a taken-in steer from a queued one.
+                // The flag predates the minimum supported release, and its `isReplay`
+                // marker arrived with it.
+                "--replay-user-messages",
+            ])
             .args(["--permission-prompt-tool", "stdio"]);
         match (&config.resume_session_id, config.fork) {
             (Some(id), false) => {
@@ -1182,6 +1195,9 @@ struct TurnState {
     steered: bool,
     /// Uuids of steers written to stdin, which Claude may not have read yet.
     steered_ids: Vec<String>,
+    /// Uuids of user messages Claude Code replayed back, so it has taken them
+    /// in. Cleared when a result completes the turn.
+    taken_user_uuids: Vec<String>,
     /// An automatic notification can finish before a newly sent user message
     /// is consumed. Carry its accounting until that explicit request finishes.
     queued_usage: Usage,
@@ -2684,6 +2700,17 @@ impl ClaudeSession {
 
     async fn handle_user(&self, v: &Value) {
         if v.get("isReplay").and_then(|r| r.as_bool()).unwrap_or(false) {
+            // Our own message echoed back: an acknowledgement, never transcript
+            // content or usage. Remember which message was taken in.
+            if let Some(uuid) = v.get("uuid").and_then(Value::as_str) {
+                let mut st = self.state.lock().await;
+                if !st.taken_user_uuids.iter().any(|taken| taken == uuid) {
+                    if st.taken_user_uuids.len() >= 32 {
+                        st.taken_user_uuids.remove(0);
+                    }
+                    st.taken_user_uuids.push(uuid.to_string());
+                }
+            }
             return;
         }
         let Some(blocks) = v.pointer("/message/content").and_then(|c| c.as_array()) else { return };
@@ -2817,7 +2844,11 @@ impl ClaudeSession {
                 && !matches!(v.get("terminal_reason").and_then(Value::as_str), Some("aborted" | "aborted_streaming" | "aborted_tools"))
                 && matches!(v.get("errors").and_then(Value::as_array).map(Vec::as_slice), Some([error])
                     if error.as_str().is_some_and(|error| error.starts_with("[ede_diagnostic] result_type=user") && error.contains("stop_reason=tool_use")));
-            if steer_boundary || (notification && (st.current_user_uuid.is_some() || st.steered)) {
+            // A notification result covers a pending user message Claude Code already
+            // took in, so that result ends the turn. One it has not taken in yet still
+            // gets its own result, so wait for it as before.
+            let pending_taken = st.current_user_uuid.as_ref().is_some_and(|uuid| st.taken_user_uuids.iter().any(|taken| taken == uuid));
+            if steer_boundary || (notification && !pending_taken && (st.current_user_uuid.is_some() || st.steered)) {
                 if steer_boundary {
                     st.steered = false;
                 }
@@ -2844,6 +2875,7 @@ impl ClaudeSession {
                 _ => None,
             };
             st.steered = false;
+            st.taken_user_uuids.clear();
             let anchors = crate::TurnAnchors { turn_id: st.current_user_uuid.take(), previous_end: st.last_assistant_uuid.take() };
             (usage, cost, anchors, partial)
         };
@@ -4055,6 +4087,62 @@ mod tests {
         child.kill().await;
     }
 
+    /// A background task wakes Claude Code, a steer lands during that run and
+    /// is taken in, and one task-notification result covers both. The replay
+    /// acknowledgement is what tells the driver not to wait for a second
+    /// result that never comes.
+    #[tokio::test]
+    async fn notification_result_ends_the_turn_once_the_steer_was_taken_in() {
+        use super::*;
+        let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
+        let (events, mut rx) = mpsc::channel(32);
+        let session = Arc::new(ClaudeSession {
+            child: child.clone(),
+            events,
+            pending_control: Mutex::new(HashMap::new()),
+            pending_permissions: Mutex::new(HashMap::new()),
+            state: Mutex::new(TurnState::default()),
+            child_inbox: Mutex::new(ChildInbox::default()),
+            model_generation: Default::default(),
+            session_id: Mutex::new("test".into()),
+            catalog: None,
+            decline_resume_prompt: false,
+            background_opted_out: false,
+            delete_scope: Default::default(),
+            _native_mcp_config: None,
+        });
+        let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
+        handle.send_message("first-user", &UserMessage::text("Run a background command")).await.unwrap();
+        session
+            .handle_frame(json!({"type":"result", "subtype":"success", "total_cost_usd":0.1,
+            "duration_ms":10, "usage":{"input_tokens":1}}))
+            .await;
+        assert!(matches!(rx.recv().await, Some(DriverEvent::TurnCompleted { .. })));
+
+        // The background task wakes Claude Code and the steer is taken in
+        // during that run, so its replay comes back before the result.
+        handle.steer("second-user", &UserMessage::text("Another request")).await.unwrap();
+        session
+            .handle_frame(json!({"type":"user", "uuid":"second-user", "isReplay":true,
+            "message":{"role":"user", "content":[{"type":"text", "text":"Another request"}]},
+            "parent_tool_use_id":null}))
+            .await;
+        assert!(rx.try_recv().is_err(), "a replay frame is an acknowledgement, not transcript content");
+        session
+            .handle_frame(json!({"type":"result", "subtype":"success", "origin":{"kind":"task-notification"},
+            "total_cost_usd":0.2, "duration_ms":20, "usage":{"input_tokens":2}}))
+            .await;
+        let Some(DriverEvent::TurnCompleted { anchors, usage, cost_usd, duration_ms, .. }) = rx.recv().await else {
+            panic!("the single notification result must end the turn")
+        };
+        assert_eq!(anchors.turn_id.as_deref(), Some("second-user"));
+        assert_eq!(usage.input_tokens, 2, "the replay must not double-count usage");
+        assert!((cost_usd.unwrap() - 0.1).abs() < 1e-10);
+        assert_eq!(duration_ms, 20);
+        assert!(rx.try_recv().is_err());
+        child.kill().await;
+    }
+
     /// A resumed session's first total includes earlier turns. With a per
     /// result figure only that figure is charged; without one the cost is
     /// unknown, not zero and not the total, and the next turn charges the
@@ -4916,6 +5004,7 @@ mod tests {
         )
         .await;
         assert!(args.windows(2).any(|pair| pair == ["--model", "claude-opus-5-5[1m]"]));
+        assert!(args.iter().any(|arg| arg == "--replay-user-messages"), "sent messages are acknowledged: {args:?}");
         assert!(args.windows(2).any(|pair| pair == ["--effort", "low"]));
         assert!(args.windows(2).any(|pair| pair == ["--settings", r#"{"ultracode":true}"#]));
     }

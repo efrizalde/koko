@@ -15,3 +15,9 @@ test('server rest chrome and no-cache reload retain nested path and all page que
   expect(reloadAddress(server, undefined, true, 42)).toBe('http://127.0.0.1:5555/nested/page?mode=1&__koko_reload=42#step')
   expect(reloadAddress(server)).toBe(server.frameUrl!)
 })
+test('a project root with a trailing slash still names the file inside it', () => {
+  const slashed: Entry = { ...file, target: { kind: 'file', path: '/project/mock/index.html', root: '/project/', in_project: true } }
+  const address = currentAddress(slashed, undefined, { projectName: 'Demo' })
+  expect(address.full).toBe('/project/mock/index.html')
+  expect(address.segments.map(s => s.text).join('')).toBe('Demo › mock › index.html')
+})

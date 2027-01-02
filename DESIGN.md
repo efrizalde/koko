@@ -812,7 +812,12 @@ the footnote) sits in the header and body, not on the button.
 
 **Menus, sheets, dialogs, toasts.** Menus anchor to their trigger, open
 in 250ms about the trigger corner, highlight nothing until pointer or
-key moves, and return focus to the trigger on close. Dismissal follows
+key moves, and return focus to the trigger on close. A menu or picker
+stops at about twelve rows, half of the next row showing, and scrolls
+(context menus may run taller); arrow keys keep the active row in view,
+and a list with a current choice opens on that choice. The thread
+filter stays short: Agent and Tag are each one row showing the current
+choice, opening their list beside the menu. Dismissal follows
 the input that dismissed: Escape, or Enter or Space choosing a menu
 item, unmounts a menu, context menu or dialog at once with no exit;
 a pointer dismissal (clicking an item, pressing outside, the close

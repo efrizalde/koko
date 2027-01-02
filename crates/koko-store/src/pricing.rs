@@ -214,7 +214,10 @@ pub struct CostEstimate {
 
 /// Price only unreported usage. `input_tokens` must exclude cached input (normalized by the store).
 pub fn estimate_cost(model: Option<&str>, usage: &Usage) -> CostEstimate {
-    if *usage == Usage::default() {
+    // Only the priced totals count: the fast flag and the subset counts
+    // (reasoning, other, one-hour writes) add no tokens of their own, so a
+    // turn carrying only those is empty telemetry, never unpriced.
+    if usage.input_tokens == 0 && usage.output_tokens == 0 && usage.cache_read_tokens == 0 && usage.cache_write_tokens == 0 {
         return CostEstimate::default();
     }
     let Some(rate) = model.and_then(rate) else {
@@ -353,6 +356,10 @@ mod tests {
         assert_eq!(estimate_cost(Some("gpt-6.3-astra-preview"), &tokens), unknown);
         assert_eq!(estimate_cost(None, &tokens), unknown);
         assert_eq!(estimate_cost(None, &Usage::default()), CostEstimate::default());
+        // A fast flag with no tokens is empty telemetry too, whatever the model.
+        let fast_only = Usage { fast: true, ..Usage::default() };
+        assert_eq!(estimate_cost(None, &fast_only), CostEstimate::default());
+        assert_eq!(estimate_cost(Some("gpt-9-unknown"), &fast_only), CostEstimate::default());
         let mixed = Usage { input_tokens: 1_000_000, ..tokens };
         assert_eq!(
             estimate_cost(Some("google-antigravity/gemini-4-neon-xhigh"), &mixed),

@@ -175,15 +175,19 @@ pub(crate) fn picked_result(kind: PickKind, response: &Value, asset_path: impl F
             }
             if let Some(rect) = response.get("box") {
                 let numbers: Option<Vec<f64>> = ["x", "y", "width", "height"].iter().map(|key| rounded(rect.get(key))).collect();
-                if let Some([x, y, width, height]) = numbers.as_deref() {
+                // A box can sit off screen, so x and y may be negative, but its size cannot.
+                if let Some([x, y, width, height]) = numbers.as_deref()
+                    && *width >= 0.0
+                    && *height >= 0.0
+                {
                     out.insert("box".into(), json!({ "x": x, "y": y, "width": width, "height": height }));
                 }
             }
             if let Some(viewport) = response.get("viewport") {
                 let numbers: Option<Vec<f64>> = ["width", "height"].iter().map(|key| rounded(viewport.get(key))).collect();
                 if let Some([width, height]) = numbers.as_deref()
-                    && *width > 0.0
-                    && *height > 0.0
+                    && width.round() > 0.0
+                    && height.round() > 0.0
                 {
                     out.insert("viewport".into(), json!({ "width": width.round(), "height": height.round() }));
                 }
@@ -286,6 +290,18 @@ mod tests {
         let visual = picked_result(PickKind::VisualElement, &json!({"selector":"svg","id":"bar-3"}), assets).unwrap();
         assert_eq!(visual["id"], "bar-3");
         assert!(picked_result(PickKind::PreviewElement, &json!({"text":"no selector"}), assets).is_err());
+        // A size cannot be negative, and a viewport that rounds to no pixels is no viewport.
+        let impossible = picked_result(
+            PickKind::PreviewElement,
+            &json!({"selector":"h1","box":{"x":-4,"y":8,"width":-120,"height":32},"viewport":{"width":0.4,"height":800}}),
+            assets,
+        )
+        .unwrap();
+        assert!(impossible.get("box").is_none(), "a negative width is not a box size");
+        assert!(impossible.get("viewport").is_none(), "a subpixel viewport rounds to zero");
+        let flat =
+            picked_result(PickKind::PreviewElement, &json!({"selector":"h1","box":{"x":-4,"y":8,"width":0,"height":32}}), assets).unwrap();
+        assert_eq!(flat["box"], json!({ "x": -4.0, "y": 8.0, "width": 0.0, "height": 32.0 }), "off screen and flat still count");
     }
 
     #[test]

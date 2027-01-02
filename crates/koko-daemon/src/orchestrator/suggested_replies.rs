@@ -20,7 +20,7 @@ fn parse_suggestions(text: &str) -> Result<Vec<String>> {
         if !value.is_empty()
             && value.chars().count() <= 64
             && !value.chars().any(char::is_control)
-            && !replies.iter().any(|s: &String| s.eq_ignore_ascii_case(value))
+            && !replies.iter().any(|s: &String| s.to_lowercase() == value.to_lowercase())
         {
             replies.push(value.to_owned());
             if replies.len() == 4 {
@@ -104,5 +104,8 @@ mod tests {
         assert!(parse_suggestions(r#"["Yes", "yes", ""]"#).is_err());
         assert!(parse_suggestions("not json").is_err());
         assert_eq!(parse_suggestions("```json\n[\"a\",\"B\",\"b\",\"c\",\"d\",\"e\"]\n```").unwrap(), ["a", "B", "c", "d"]);
+        // Replies match the message language, so a repeat that differs only
+        // in the case of a non-ASCII letter is still one reply.
+        assert_eq!(parse_suggestions(r#"["Ändern", "ändern", "Weiter"]"#).unwrap(), ["Ändern", "Weiter"]);
     }
 }

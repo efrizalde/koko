@@ -113,6 +113,7 @@ async fn a_group_conversation_gets_the_persona_without_the_about_you_index_and_w
     assert_eq!(thread.project_id, FREE_CHAT_PROJECT_ID);
     assert_eq!(thread.title, "Mira in Team");
     assert_eq!(fixture.orchestrator.pals().link_of(lane), Some((pals[0].id, crate::pals::LinkRole::Group)));
+    assert_eq!(fixture.store.thread_get(lane).unwrap().unwrap().permission_mode, PermissionMode::FullAccess);
     let row = fixture.orchestrator.pals().group_row(group.id).unwrap();
     assert_eq!(row.members[0].lane_thread_id, Some(lane));
     assert_eq!(fixture.orchestrator.pal_group_lane(&row, &row.members[0]).await.unwrap(), lane, "reused");

@@ -25,7 +25,7 @@ import { describe } from '../problems/describe.ts'
 import { problemProps } from '../problems/props.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { N } from '../nav/glyphs.ts'
-import { callThread, machineOfThreadId, onOpenEvent, threadClientOrNull, useApp, useThreadLive } from '../state.ts'
+import { callThread, machineOfThreadId, onOpenEvent, threadClientOrNull, useApp, useThreadLive, type StateThread } from '../state.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { gitStatusMissKey, gitStatusMisses } from '../../../../packages/koko-client/src/negativeCache.ts'
 import { observeElementBounds } from '../native/layout.ts'
@@ -170,7 +170,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   const settings = useDiffSettings()
   const layout = effectiveDiffLayout(thread.diff_layout, settings)
   const chooseLayout = (choice: DiffLayout | null) => {
-    void updateThread(thread.id, { diff_layout: choice }).catch((e) => toastProblem(e, { action: 'remember the diff layout' }))
+    void updateThread(thread.id, { diff_layout: choice }, thread as StateThread).catch((e) => toastProblem(e, { action: 'remember the diff layout' }))
   }
   const [source, setSource] = useState<DiffSource>({ kind: 'thread' })
   const [turns, setTurns] = useState<Checkpoint[]>([])
@@ -491,8 +491,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       const result = await callThread(thread.id, 'threads.diff', { thread_id: thread.id, source, include_patch: true, ...historyScope })
       const verdict = patchCopyVerdict(result)
       if (!verdict.ok) { toast.warning(verdict.reason); return }
-      copyText(verdict.patch)
-      toast.success('Patch copied')
+      if (await copyText(verdict.patch)) toast.success('Patch copied')
     } catch (e) { toastProblem(e, { action: 'copy the patch' }) } finally { setCopying(false) }
   }
   // "Open diff" from a chat file link (#385): show the thread source (the one the menu checked), fold

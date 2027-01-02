@@ -168,3 +168,16 @@ test("Home opens the lightweight thread screen before warming the conversation",
   assert.match(arrival, /<ConversationSkeleton/);
   assert.match(arrival, /fromFeed === "1" && created !== "1"/);
 });
+
+test("Android navigation and transcript wrappers opt out of view flattening", () => {
+  const nav = source("src/ui/AndroidNavigation.tsx");
+  const sheet = nav.slice(nav.indexOf("export function AndroidSheet"), nav.indexOf("function AndroidScene"));
+  const scene = nav.slice(nav.indexOf("function AndroidScene"));
+  // Flattening a focused scene or sheet container can crash on the way back.
+  assert.match(sheet, /<KeyboardAvoidingView[^>]*>\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<View\s+collapsable=\{false\}/);
+  assert.match(scene, /<BlurTargetView[^>]*>\s*(?:\{\/\*[\s\S]*?\*\/\}\s*)?<View\s+collapsable=\{false\}/);
+  const thread = source("app/thread/[id].tsx");
+  // Flattening a row or the footer can drop a pre-frame move for a fade-in card.
+  assert.match(thread, /const renderItem = useCallback\(\s*\(\{ item \}: \{ item: TurnRow \}\) => \(\s*<View\s+collapsable=\{false\}/);
+  assert.match(thread, /ListFooterComponent=\{[\s\S]*?<View collapsable=\{false\} style=\{\{ gap: 16 \}\}>/);
+});

@@ -58,6 +58,7 @@ import {
 } from "./RequestCards";
 export { QuestionChoices } from "../components/beui/ApprovalCard";
 import { Code } from "../ui/Markdown";
+import { showToast } from "../ui/Toast";
 import {
   Button,
   ErrorBanner,
@@ -262,8 +263,20 @@ function VisualAnswerStub({ approval }: { approval: ApprovalRequest }) {
 /** Pause the daemon's countdown while the reader interacts; resume 5 s after the last touch. */
 function usePauseController(approvalId: string, enabled: boolean) {
   const paused = useRef(false);
+  const mounted = useRef(true);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const send = (action: "pause" | "resume") => void actOnRequest(approvalId, action).catch(() => {});
+  // A failed pause must not read as paused here: the countdown keeps
+  // running, so clearing the flag lets the next touch try again. A failed
+  // resume restores it and retries on a timer, so the deadline does not
+  // stay held with nothing left to release it.
+  const send = (action: "pause" | "resume") =>
+    void actOnRequest(approvalId, action).catch(() => {
+      paused.current = action === "resume";
+      if (action === "resume" && mounted.current) {
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(() => latest.current(), 5000);
+      }
+    });
   const resume = () => {
     if (timer.current) clearTimeout(timer.current);
     timer.current = null;
@@ -275,7 +288,13 @@ function usePauseController(approvalId: string, enabled: boolean) {
   const latest = useRef(resume);
   latest.current = resume;
   // A card that leaves while paused must not hold the deadline forever.
-  useEffect(() => () => latest.current(), []);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+      latest.current();
+    },
+    [],
+  );
   return () => {
     if (!enabled) return;
     if (!paused.current) {
@@ -314,7 +333,10 @@ function DeadlineLine({ approvalId, deadline, chosen }: { approvalId: string; de
         disabled={holding}
         onPress={() => {
           setHolding(true);
-          void actOnRequest(approvalId, "hold").catch(() => setHolding(false));
+          void actOnRequest(approvalId, "hold").catch((e) => {
+            setHolding(false);
+            showToast(errorText(e, "hold this question"));
+          });
         }}
         style={{ alignItems: "center", justifyContent: "center" }}
       >

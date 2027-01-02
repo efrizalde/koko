@@ -166,6 +166,7 @@ export function Combobox({
       ref={(el) => { inputRef.current = el; ownerRef(el) }}
       testId={testId ? `${testId}-${chips ? 'chips-input' : 'input'}` : undefined}
       aria-label={label ?? placeholder}
+      aria-disabled={disabled || undefined}
       tabIndex={disabled ? -1 : 0}
       value={input}
       placeholder={chips && selectedList.length ? '' : placeholder}
@@ -192,6 +193,8 @@ export function Combobox({
       testId={testId ? `${testId}-${kind}` : undefined}
       icon={kind === 'clear' ? N.x : UNFOLD}
       label={kind === 'clear' ? 'Clear' : 'Open'}
+      disabled={disabled}
+      expanded={kind === 'trigger' ? open : undefined}
       size="sm"
       onClick={() => {
         if (disabled) return

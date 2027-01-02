@@ -59,7 +59,7 @@ import { N } from '../nav/glyphs.ts'
 import { newThread, openThread } from '../nav/history.ts'
 import { noteThreadRowPress } from '../nav/openThreadFocus.ts'
 import { registerThreadRename } from './renameThread.ts'
-import { ContextMenu, Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator, muted, Tip } from '../nav/overlay.tsx'
+import { ContextMenu, Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator, MenuSub, muted, Tip } from '../nav/overlay.tsx'
 import { DEFAULT_FILTER, getNav, setNav, useNav } from '../nav/store.ts'
 import { openSessionScope } from '../nav/sessionSource.ts'
 import { parentMachineOf } from '../nav/remoteChildren.ts'
@@ -493,24 +493,29 @@ export const SectionLabel = memo(function SectionLabel({ text }: { text?: string
                     onCheckedChange={(checked) => setNav({ groupByWorktree: checked })} />
                 </>
               )}
+              {/* Agent and Tag each stay one row showing the current choice; their lists open beside the
+                  menu, capped and scrolling, so this menu never grows with the number of agents or tags
+                  and Clear filters stays in reach. */}
               {agents.length > 1 && (
                 <>
                   <MenuSeparator />
-                  <MenuLabel>Agent</MenuLabel>
-                  <MenuItem id="agent-all" label="All agents" checked={!filter.agent} onSelect={() => setNav({ filter: { ...getNav().filter, agent: null } })} />
-                  {agents.map((kind) => (
-                    <MenuItem key={kind} id={`agent-${kind}`} label={providerLabel(kind)} checked={filter.agent === kind} onSelect={() => setNav({ filter: { ...getNav().filter, agent: kind } })} />
-                  ))}
+                  <MenuSub id="agent" testId="filter-agent" label="Agent" hint={filter.agent ? providerLabel(filter.agent) : 'All agents'}>
+                    <MenuItem id="agent-all" label="All agents" checked={!filter.agent} onSelect={() => setNav({ filter: { ...getNav().filter, agent: null } })} />
+                    {agents.map((kind) => (
+                      <MenuItem key={kind} id={`agent-${kind}`} label={providerLabel(kind)} checked={filter.agent === kind} onSelect={() => setNav({ filter: { ...getNav().filter, agent: kind } })} />
+                      ))}
+                  </MenuSub>
                 </>
               )}
               {tags.length > 0 && (
                 <>
-                  <MenuSeparator />
-                  <MenuLabel>Tag</MenuLabel>
-                  <MenuItem id="tag-all" label="All tags" checked={!filter.tag} onSelect={() => setNav({ filter: { ...getNav().filter, tag: null } })} />
-                  {tags.map((tag) => (
-                    <MenuItem key={tag} id={`tag-${tag}`} testId={`filter-tag-${tag}`} icon={N.tag} motion="tagFilter" label={tag} checked={filter.tag === tag} onSelect={() => setNav({ filter: { ...getNav().filter, tag } })} />
-                  ))}
+                  {agents.length <= 1 && <MenuSeparator />}
+                  <MenuSub id="tag" testId="filter-tag" label="Tag" hint={filter.tag ?? 'All tags'}>
+                    <MenuItem id="tag-all" label="All tags" checked={!filter.tag} onSelect={() => setNav({ filter: { ...getNav().filter, tag: null } })} />
+                    {tags.map((tag) => (
+                      <MenuItem key={tag} id={`tag-${tag}`} testId={`filter-tag-${tag}`} icon={N.tag} motion="tagFilter" label={tag} checked={filter.tag === tag} onSelect={() => setNav({ filter: { ...getNav().filter, tag } })} />
+                    ))}
+                  </MenuSub>
                 </>
               )}
               {filtering && (
@@ -965,7 +970,7 @@ export const ThreadRow = memo(function ThreadRow({
   const rename = useInlineRename({
     identity: thread.id,
     current: () => thread.title,
-    save: (next) => updateThread(thread.id, { title: next }),
+    save: (next) => updateThread(thread.id, { title: next }, thread as StateThread),
     onFailure: (e) => toastProblem(e, { action: 'rename the thread', projectId: thread.project_id }),
   })
   const renaming = rename.open
@@ -1052,7 +1057,7 @@ export const ThreadRow = memo(function ThreadRow({
     setTagging(false)
     const next = parseThreadTags(tagText)
     if (formatThreadTags(next) !== formatThreadTags(thread.tags))
-      void updateThread(thread.id, { tags: next }).catch((e) => toastProblem(e, { action: 'tag the thread', projectId: thread.project_id }))
+      void updateThread(thread.id, { tags: next }, remote).catch((e) => toastProblem(e, { action: 'tag the thread', projectId: thread.project_id }))
   }
   // Keep Activity View's trailing reserve matched between resting (time + glyph) and
   // hover (Pin + Settle/Wake) so hovering never shifts or squeezes the title.
@@ -1442,7 +1447,7 @@ function ThreadRowContextMenu({
         />
       )}
       {!thread.coordinator_project_id && (
-        <MenuItem id="keep-out-of-older" testId="thread-menu-keep-out-of-older" icon={N.neverSettle} motion="neverSettle" label="Never auto-settle" checked={!!thread.keep_out_of_older} onSelect={() => void updateThread(thread.id, { keep_out_of_older: !thread.keep_out_of_older }).catch((e) => toastProblem(e, { action: 'update the thread', projectId: thread.project_id }))} />
+        <MenuItem id="keep-out-of-older" testId="thread-menu-keep-out-of-older" icon={N.neverSettle} motion="neverSettle" label="Never auto-settle" checked={!!thread.keep_out_of_older} onSelect={() => void updateThread(thread.id, { keep_out_of_older: !thread.keep_out_of_older }, remote).catch((e) => toastProblem(e, { action: 'update the thread', projectId: thread.project_id }))} />
       )}
       <MenuItem id="copy-reference" testId="thread-menu-copy-reference" icon={A.copyReference} motion="copyReference" label="Copy reference" onSelect={() => copyText(threadCopyReference(thread, remote.machineId))} />
       <MenuItem id="export" testId="thread-menu-export" icon={N.download} motion="exportThread" label="Export thread…" onSelect={() => showDialog({ kind: 'export', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />

@@ -232,7 +232,7 @@ impl Orchestrator {
         *self.inner.rotation.handoff_timeout.lock().unwrap() = timeout;
     }
 
-    fn handoff_timeout(&self) -> Duration {
+    pub(super) fn handoff_timeout(&self) -> Duration {
         *self.inner.rotation.handoff_timeout.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -497,7 +497,7 @@ impl Orchestrator {
                 }
             }
         };
-        let text = match self.internal_turn(&live, thread.provider.kind, HANDOFF_PROMPT).await {
+        let text = match self.internal_turn(&live, thread.provider.kind, HANDOFF_PROMPT, self.handoff_timeout()).await {
             Ok(text) => text,
             Err(why) => return missing(why),
         };
@@ -505,7 +505,7 @@ impl Orchestrator {
         if errors.is_empty() {
             return (Some(handoff_body(&text)), HandoffStatus::Written);
         }
-        let text = match self.internal_turn(&live, thread.provider.kind, &correction_prompt(&errors)).await {
+        let text = match self.internal_turn(&live, thread.provider.kind, &correction_prompt(&errors), self.handoff_timeout()).await {
             Ok(text) => text,
             Err(why) => return missing(why),
         };
@@ -522,6 +522,7 @@ impl Orchestrator {
         live: &Arc<LiveSession>,
         provider: ProviderKind,
         prompt: &str,
+        budget: Duration,
     ) -> std::result::Result<String, String> {
         let (done, outcome) = tokio::sync::oneshot::channel();
         let id = Uuid::now_v7();
@@ -557,18 +558,26 @@ impl Orchestrator {
         }
         live.touch();
         live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
-        let sent = live.session.send_message(&Uuid::now_v7().to_string(), &UserMessage::text(prompt)).await;
-        let result = match sent {
-            Err(error) => Err(format!("The handoff request could not be sent: {error}")),
-            Ok(()) => match tokio::time::timeout(self.handoff_timeout(), outcome).await {
-                Ok(Ok(outcome)) => outcome,
-                Ok(Err(_)) => Err("The session closed before it wrote a handoff.".into()),
-                Err(_) => Err(format!("The session did not write a handoff within {} seconds.", self.handoff_timeout().as_secs())),
-            },
+        // An unreachable provider can stall on the write itself, before
+        // there is a response to wait for. Both share one deadline.
+        let request = async {
+            live.session
+                .send_message(&Uuid::now_v7().to_string(), &UserMessage::text(prompt))
+                .await
+                .map_err(|error| format!("The handoff request could not be sent: {error}"))?;
+            outcome.await.map_err(|_| "The session closed before it wrote a handoff.".to_owned())?
+        };
+        let result = match tokio::time::timeout(budget, request).await {
+            Ok(result) => result,
+            Err(_) => Err(format!("The session did not write a handoff within {} seconds.", budget.as_secs())),
         };
         if result.is_err() && !live.is_released() {
-            // Whatever the provider is still doing for this turn stops before the session is released.
-            let _ = live.session.interrupt().await;
+            // A stalled interrupt must not prevent clearing the internal turn.
+            match tokio::time::timeout(Duration::from_secs(2), live.session.interrupt()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(%error, "failed to interrupt handoff"),
+                Err(_) => tracing::warn!("timed out interrupting handoff"),
+            }
         }
         let mut turn = live.turn.lock().await;
         if turn.as_ref().is_some_and(|turn| turn.id == id) {

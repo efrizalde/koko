@@ -4,6 +4,7 @@ import { ArchivedBar } from './archive/ArchivedBar.tsx'
 import { archivedBarInstanceKey } from './archive/archivedBarSpoken.ts'
 import { SettledWork } from './archive/SettledWork.tsx'
 import { Composer } from './Composer.tsx'
+import { PaneDropSurface } from './composer/PaneDrop.tsx'
 import { ReadOnlyBar } from './composer/ReadOnlyBar.tsx'
 import { THREAD_PROBLEM_TITLE, threadHasProblem, threadProblemBody } from '../../../packages/koko-client/src/threadProblem.ts'
 import { ProblemRow } from './kit/Problem.tsx'
@@ -59,7 +60,7 @@ export function ThreadPage({ selectedId, onOpenMain, returning = false }: { sele
   const hasMessages = useApp((s) => s.open.blocks.length > 0)
   const transcript = <Transcript onOpenMain={onOpenMain} hasComposer={hasComposer} />
   return (
-    <>
+    <PaneDropSurface draftKey={`thread:${selectedId}`} enabled={hasComposer}>
       {released ? <TranscriptReleased /> : (
         <ErrorBoundary label="the transcript">
           {enter ? <TranscriptEntrance column={column} gutter={gutter}>{transcript}</TranscriptEntrance> : transcript}
@@ -95,7 +96,7 @@ export function ThreadPage({ selectedId, onOpenMain, returning = false }: { sele
         </div>
       </div>
       {motion.over}
-    </>
+    </PaneDropSurface>
   )
 }
 

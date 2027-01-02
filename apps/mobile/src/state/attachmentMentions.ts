@@ -6,6 +6,8 @@
 // place at the head of the message. The shared token builder already places
 // mentioned attachments; this module owns the labels and the head order.
 import {
+  COMPOSER_TRIGGER_AFTER,
+  COMPOSER_TRIGGER_BEFORE,
   fencedCodeRanges,
   nextAttachmentLabel,
   structuredTokens,
@@ -114,7 +116,13 @@ export function appendDraftAttachments(
 export function attachmentLabelsInText(text: string): string[] {
   const labels: string[] = [];
   const fences = fencedCodeRanges(text);
-  const pattern = /(^|[\s([{"'“‘])@((?:image|audio|file|pasted)[1-9]\d*)(?=[\s,.;:!?)\]}"'”’]|$)/g;
+  // The same boundaries the shared token builder sends with, fullwidth
+  // punctuation and brackets included, so a mention it placed is a
+  // mention this restore can see.
+  const pattern = new RegExp(
+    `(^|[\\s${COMPOSER_TRIGGER_BEFORE}"'“‘])@((?:image|audio|file|pasted)[1-9]\\d*)(?=[\\s,.;:!?${COMPOSER_TRIGGER_AFTER}"'”’]|$)`,
+    "g",
+  );
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(text))) {
     const start = match.index + match[1]!.length;

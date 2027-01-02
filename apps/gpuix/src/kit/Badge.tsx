@@ -2,7 +2,8 @@
 // (`sm:` values), square minimum, radius 4 (sm) or 6, a 1px transparent border (the outline variant's is
 // `--color-border`), medium text at `--app-font-size-ui-2xs` / `-xs` / `-sm` with a 1.5 line height, 12 px glyphs
 // at 80%, 4 px gaps. Tinted variants (error, info, success, warning) fill their colour at 8% (16% in dark).
-// With `onClick` it is a button (`[button&]`): pointer cursor and the variant's `/90` hover fill.
+// With `onClick` it is a button (`[button&]`): pointer cursor, the variant's `/90` hover fill, the kit focus
+// ring on keyboard focus, and its label (or text) as the accessible name.
 import type { StyleDesc } from '@gpuix/react'
 import { useState } from 'react'
 import { getAppTypographyScale } from '@/lib/kit/appTypography'
@@ -10,6 +11,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { Icon } from '../icons.tsx'
 import { popAnimation, useCountPop } from './Pop.tsx'
 import { withAlpha } from './Switch.tsx'
+import { useControls } from './controls.ts'
 
 const TYPE = getAppTypographyScale()
 export const BADGE_SIZE = {
@@ -21,8 +23,9 @@ export const BADGE_SIZE = {
 const COUNT = /^[+\-−]?\d[\d.,]*[kKmM]?$/
 export type BadgeVariant = 'default' | 'secondary' | 'outline' | 'destructive' | 'error' | 'info' | 'success' | 'warning'
 
-export function Badge({ children, variant = 'default', size = 'default', icon, onClick, testId, style }: { children?: string; variant?: BadgeVariant; size?: keyof typeof BADGE_SIZE; /** Leading glyph source (`N.*`). */ icon?: string; onClick?: () => void; testId?: string; style?: StyleDesc }) {
+export function Badge({ children, variant = 'default', size = 'default', icon, onClick, label, testId, style }: { children?: string; variant?: BadgeVariant; size?: keyof typeof BADGE_SIZE; /** Leading glyph source (`N.*`). */ icon?: string; onClick?: () => void; /** Accessible name when clickable and the text alone does not say what pressing does. */ label?: string; testId?: string; style?: StyleDesc }) {
   const t = useTheme()
+  const c = useControls()
   const [hover, setHover] = useState(false)
   const g = BADGE_SIZE[size]
   // Constant on the first render and while the text holds, so only a change after mount pops (not an initial or recycled row).
@@ -46,6 +49,7 @@ export function Badge({ children, variant = 'default', size = 'default', icon, o
       testId={testId}
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
+      aria-label={onClick ? (label ?? children) : undefined}
       onClick={onClick}
       onKeyDown={onClick ? (e) => { if (e.key === 'enter' || e.key === 'space') onClick() } : undefined}
       onMouseEnter={onClick ? () => setHover(true) : undefined}
@@ -53,7 +57,8 @@ export function Badge({ children, variant = 'default', size = 'default', icon, o
       style={{
         display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, flexShrink: 0, height: g.height, minWidth: g.height,
         paddingLeft: g.padX, paddingRight: g.padX, borderRadius: g.radius, borderWidth: 1, borderColor: l.border ?? 'rgba(0, 0, 0, 0)',
-        backgroundColor: bg, cursor: onClick ? 'pointer' : undefined, ...style,
+        backgroundColor: bg, cursor: onClick ? 'pointer' : undefined,
+        ...(onClick ? { focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } } : {}), ...style,
       }}
     >
       {icon && <Icon source={icon} size={12} color={l.fg} style={{ opacity: 0.8, pointerEvents: 'none' }} />}

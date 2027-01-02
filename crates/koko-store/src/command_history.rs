@@ -10,7 +10,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use koko_protocol::{ProjectId, TerminalId, ThreadId};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use crate::{Store, parse_time};
 
@@ -48,6 +48,26 @@ pub struct CommandHistoryRow {
     pub exit_code: Option<i32>,
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
+}
+
+const HISTORY_COLUMNS: &str =
+    "id, terminal_id, thread_id, project_id, project_name, cwd, command, display_command, secret_like, exit_code, started_at, finished_at";
+
+fn history_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<CommandHistoryRow> {
+    Ok(CommandHistoryRow {
+        id: r.get(0)?,
+        terminal_id: crate::parse_uuid(r.get::<_, String>(1)?)?,
+        thread_id: r.get::<_, Option<String>>(2)?.map(crate::parse_uuid).transpose()?,
+        project_id: r.get::<_, Option<String>>(3)?.map(crate::parse_uuid).transpose()?,
+        project_name: r.get(4)?,
+        cwd: r.get(5)?,
+        command: r.get(6)?,
+        display_command: r.get(7)?,
+        secret_like: r.get::<_, i64>(8)? != 0,
+        exit_code: r.get(9)?,
+        started_at: parse_time(r.get::<_, String>(10)?)?,
+        finished_at: r.get::<_, Option<String>>(11)?.map(parse_time).transpose()?,
+    })
 }
 
 fn escape_like(query: &str) -> String {
@@ -110,10 +130,7 @@ impl Store {
     ) -> Result<Vec<CommandHistoryRow>> {
         let limit = limit.clamp(1, COMMAND_HISTORY_MAX_LIMIT);
         self.with(|c| {
-            let mut sql = String::from(
-                "SELECT id, terminal_id, thread_id, project_id, project_name, cwd, command, display_command, secret_like, exit_code, started_at, finished_at
-                 FROM terminal_command_history WHERE 1 = 1",
-            );
+            let mut sql = format!("SELECT {HISTORY_COLUMNS} FROM terminal_command_history WHERE 1 = 1");
             let mut binds: Vec<rusqlite::types::Value> = Vec::new();
             if !query.trim().is_empty() {
                 sql.push_str(" AND display_command LIKE ? ESCAPE '\\'");
@@ -137,22 +154,7 @@ impl Store {
             sql.push_str(" ORDER BY id DESC LIMIT ?");
             binds.push((limit as i64).into());
             let mut statement = c.prepare(&sql)?;
-            let rows = statement.query_map(rusqlite::params_from_iter(binds.iter()), |r| {
-                Ok(CommandHistoryRow {
-                    id: r.get(0)?,
-                    terminal_id: crate::parse_uuid(r.get::<_, String>(1)?)?,
-                    thread_id: r.get::<_, Option<String>>(2)?.map(crate::parse_uuid).transpose()?,
-                    project_id: r.get::<_, Option<String>>(3)?.map(crate::parse_uuid).transpose()?,
-                    project_name: r.get(4)?,
-                    cwd: r.get(5)?,
-                    command: r.get(6)?,
-                    display_command: r.get(7)?,
-                    secret_like: r.get::<_, i64>(8)? != 0,
-                    exit_code: r.get(9)?,
-                    started_at: parse_time(r.get::<_, String>(10)?)?,
-                    finished_at: r.get::<_, Option<String>>(11)?.map(parse_time).transpose()?,
-                })
-            })?;
+            let rows = statement.query_map(rusqlite::params_from_iter(binds.iter()), history_row)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
@@ -180,10 +182,13 @@ impl Store {
         })
     }
 
-    /// One row by id (tests and diagnostics).
+    /// One row by id (tests and diagnostics). Looks the row up directly, so
+    /// a row older than the newest search window is still found.
     pub fn command_history_get(&self, id: i64) -> Result<Option<CommandHistoryRow>> {
-        let rows = self.command_history_search("", None, false, None, COMMAND_HISTORY_MAX_LIMIT)?;
-        Ok(rows.into_iter().find(|row| row.id == id))
+        self.with(|c| {
+            Ok(c.query_row(&format!("SELECT {HISTORY_COLUMNS} FROM terminal_command_history WHERE id = ?1"), [id], history_row)
+                .optional()?)
+        })
     }
 }
 
@@ -240,6 +245,20 @@ mod tests {
         assert_eq!(store.command_history_clear(Some(&[other])).unwrap(), 1);
         assert_eq!(store.command_history_clear(None).unwrap(), 2);
         assert_eq!(store.command_history_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn get_finds_a_row_older_than_the_search_window() {
+        let store = Store::open_in_memory().unwrap();
+        let first = store.command_history_insert(&row("oldest command", None)).unwrap();
+        for _ in 0..COMMAND_HISTORY_MAX_LIMIT {
+            store.command_history_insert(&row("newer command", None)).unwrap();
+        }
+        // The oldest row is outside the newest search window, but it is
+        // still stored, so a lookup by id must find it.
+        assert!(store.command_history_search("", None, false, None, COMMAND_HISTORY_MAX_LIMIT).unwrap().iter().all(|r| r.id != first));
+        assert_eq!(store.command_history_get(first).unwrap().map(|r| r.command), Some("oldest command".to_string()));
+        assert_eq!(store.command_history_get(first + 10_000).unwrap(), None);
     }
 
     #[test]

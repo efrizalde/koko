@@ -74,7 +74,8 @@ export async function uploadEditorImages(home: ImageHome, paths: string[]): Prom
   const out: { src: string; alt: string }[] = []
   for (const path of paths) {
     const file = Bun.file(path)
-    const name = path.split('/').pop() ?? 'Image'
+    // Dropped and picked paths are native: on Windows they carry backslashes, and only the file name may travel.
+    const name = path.split(/[\\/]/).pop() || 'Image'
     // A generic reported type lets a known image name decide; a pasted
     // temporary file whose name says nothing keeps the PNG fallback.
     const reported = uploadMediaType(name, file.type.startsWith('image/') ? file.type : '')

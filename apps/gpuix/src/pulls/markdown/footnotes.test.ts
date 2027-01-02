@@ -38,4 +38,13 @@ describe('withoutFootnotes', () => {
   test('a dangling reference with no definition is omitted', () => {
     expect(withoutFootnotes('Still true[^gone].')).toBe('Still true.')
   })
+
+  test('an escaped bracket is literal text, not a footnote', () => {
+    expect(withoutFootnotes('Write \\[^1] literally[^1].')).toBe('Write \\[^1] literally.')
+    expect(withoutFootnotes('\\[^1]: Not a note.')).toBe('\\[^1]: Not a note.')
+    // A double backslash is a literal backslash, so the reference after it is real.
+    expect(withoutFootnotes('A backslash \\\\[^1] ends.')).toBe('A backslash \\\\ ends.')
+    // An escaped bang is literal too, so the reference after it is not image alt text.
+    expect(withoutFootnotes('Bang \\![^1] done.')).toBe('Bang \\! done.')
+  })
 })

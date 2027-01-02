@@ -203,8 +203,13 @@ fn destination(text: &str) -> Option<(&str, &str)> {
     None
 }
 
-/// Skip an optional `"title"` or `'title'` after a destination.
+/// Skip an optional `"title"`, `'title'` or `(title)` after a destination.
 fn title(text: &str) -> &str {
+    if let Some(inner) = text.strip_prefix('(')
+        && let Some(end) = inner.find(')')
+    {
+        return inner[end + 1..].trim_start();
+    }
     for quote in ['"', '\''] {
         if let Some(inner) = text.strip_prefix(quote)
             && let Some(end) = inner.find(quote)
@@ -276,6 +281,8 @@ mod tests {
             [".screenshots/a.png", "my shots/b (1).png", "~/Pictures/c.png", "file:///tmp/d.png", "D:\\cache\\e.png", "titled.png"]
         );
         assert!(references("no pictures here").is_empty());
+        // A parenthesized title is a title too, and must not hide the rest of the line.
+        assert_eq!(references("![a](a.png (caption)) ![b](<b.png> (caption))"), ["a.png", "b.png"]);
     }
 
     // The point of the store: the file, then the whole folder it lived in, can go and the picture still loads.

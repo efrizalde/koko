@@ -16,6 +16,7 @@ import { noteUnseenActivity } from "../state/listState";
 import { isArchiveNewActivity } from "../../../../packages/koko-client/src/problems";
 import { Alert } from "../ui/Alert";
 import { failedToast } from "../ui/failedToast";
+import { runUndo } from "./undoAttempt";
 import type { MenuItem } from "../ui/menuModel";
 import { showToast } from "../ui/Toast";
 import * as Clipboard from "expo-clipboard";
@@ -135,6 +136,11 @@ export async function exportThread(thread: Thread) {
   }
 }
 
+/** Run a toast Undo write; a failure says so with Retry instead of vanishing. */
+function undoWrite(thread: Thread, action: string, run: () => Promise<unknown>) {
+  runUndo(run, (e, retry) => failedToast(e, action, { params: { thread_id: thread.id }, retry }));
+}
+
 /** Pin or unpin, the row showing it at once and rolling back on a refusal (#711). Rejects when the write failed. */
 export async function pinThread(thread: Thread, pinned: boolean) {
   await optimisticThreadWrite(listedThread(thread.id), { pinned }, () =>
@@ -148,7 +154,7 @@ export async function togglePinThread(thread: Thread) {
   await pinThread(thread, pinned);
   showToast(pinned ? "Thread pinned" : "Thread unpinned", {
     title: "Undo", icon: "arrow.uturn.backward",
-    onPress: () => void pinThread(thread, !pinned).catch(() => {}),
+    onPress: () => undoWrite(thread, pinned ? "unpin the thread" : "pin the thread", () => pinThread(thread, !pinned)),
   }, 5000);
 }
 
@@ -159,7 +165,7 @@ export async function snoozeThread(thread: Thread, choice: SnoozeChoice) {
   const label = "indefinitely" in choice ? "Snoozed indefinitely" : `Snoozed ${wakeLabel({ snoozed_until: choice.until.toISOString() })}`;
   showToast(label, {
     title: "Undo", icon: "arrow.uturn.backward",
-    onPress: () => void mutate("threads.update", { thread_id: thread.id, ...(snoozeRestorePatch(prior) ?? WAKE_PATCH) }).catch(() => {}),
+    onPress: () => undoWrite(thread, "undo the snooze", () => mutate("threads.update", { thread_id: thread.id, ...(snoozeRestorePatch(prior) ?? WAKE_PATCH) })),
   }, 5000);
 }
 
@@ -171,7 +177,7 @@ export async function wakeThread(thread: Thread) {
     title: "Undo", icon: "arrow.uturn.backward",
     onPress: () => {
       const restore = snoozeRestorePatch(prior);
-      if (restore) void mutate("threads.update", { thread_id: thread.id, ...restore }).catch(() => {});
+      if (restore) undoWrite(thread, "put the snooze back", () => mutate("threads.update", { thread_id: thread.id, ...restore }));
     },
   }, 5000);
 }
@@ -210,7 +216,7 @@ export async function settleThread(thread: Thread) {
   if (!updated.older_at) throw Error("Update Koko on that computer to settle threads from your phone.");
   showToast("Thread settled", {
     title: "Undo", icon: "arrow.uturn.backward",
-    onPress: () => void mutate("threads.update", { thread_id: thread.id, move_out_of_older: true, ...(thread.pinned ? { pinned: true } : {}) }).catch(() => {}),
+    onPress: () => undoWrite(thread, "reopen the thread", () => mutate("threads.update", { thread_id: thread.id, move_out_of_older: true, ...(thread.pinned ? { pinned: true } : {}) })),
   }, 5000);
 }
 
@@ -219,7 +225,7 @@ export async function reopenThread(thread: Thread) {
   await mutate("threads.update", { thread_id: thread.id, move_out_of_older: true });
   showToast("Thread reopened", {
     title: "Undo", icon: "arrow.uturn.backward",
-    onPress: () => void mutate("threads.update", { thread_id: thread.id, settle: true }).catch(() => {}),
+    onPress: () => undoWrite(thread, "settle the thread", () => mutate("threads.update", { thread_id: thread.id, settle: true })),
   }, 5000);
 }
 

@@ -175,13 +175,16 @@ function describeSent(parts: readonly ContentPart[], steered = false) {
   const agentResults = parts.some((p) => p.type === "agent_results");
   let source = steered ? "You · steered" : "You";
   let mine = true;
-  if (schedule?.type === "system_row") { source = schedule.text; mine = false; }
+  // A blank stored label still names its source; whitespace alone must not
+  // leave the row with an empty source line.
+  if (schedule?.type === "system_row") { source = schedule.text.trim() || "Schedule"; mine = false; }
   else if (fromThread?.type === "thread_message") {
-    source = fromThread.from_title ? `From ${fromThread.from_title}` : "From another thread";
+    const fromTitle = fromThread.from_title.trim();
+    source = fromTitle ? `From ${fromTitle}` : "From another thread";
     mine = false;
   } else if (agentResults) { source = "Agent results"; mine = false; }
   else if (systemRow?.type === "system_row" && !parts.some((p) => p.type === "text")) {
-    source = systemRow.text; mine = false;
+    source = systemRow.text.trim() || "Koko"; mine = false;
   }
   // No previewable parts means no preview line. Falling back to the
   // source would repeat the meta row word for word under it.

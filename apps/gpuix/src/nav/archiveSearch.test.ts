@@ -58,6 +58,14 @@ test('children archived with a parent fold into its row; a child-title match kee
   ])
   const orphan = foldArchivedHits([hit('c1', 'Child one', 'p')])
   expect(orphan.map((row) => row.hit.thread.id)).toEqual(['c1'])
+  // Rows keep hit order: the orphan child stays where its match ranked it,
+  // and a child listed before its parent still folds into the parent row.
+  const ranked = foldArchivedHits([hit('c1', 'Child one', 'missing'), hit('q', 'Other'), hit('c2', 'Child two', 'p'), hit('p', 'Parent')])
+  expect(ranked.map((row) => [row.hit.thread.id, row.childTitles])).toEqual([
+    ['c1', []],
+    ['q', []],
+    ['p', ['Child two']],
+  ])
 })
 
 test('restoring a parent drops its cascaded children from the hits, separately archived threads stay', () => {

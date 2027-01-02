@@ -84,6 +84,34 @@ fn row_to_child(r: &rusqlite::Row<'_>) -> rusqlite::Result<RemoteChild> {
     })
 }
 
+/// Rows matching `sql`. One record that no longer decodes (a damaged row, or a
+/// kind written by a version with a different shape) is skipped and logged by
+/// row id, so it cannot hide every other row or stall every delivery.
+/// Database errors still surface; only the damaged record is isolated, and it
+/// stays stored untouched. Reading that one record directly still reports
+/// the error.
+fn query_rows<T, P: rusqlite::Params>(
+    c: &rusqlite::Connection,
+    sql: &str,
+    params: P,
+    row: fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    what: &str,
+) -> Result<Vec<T>> {
+    let mut st = c.prepare(sql)?;
+    let rows = st.query_map(params, |r| Ok((r.get::<_, String>(0)?, row(r))))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut items = Vec::with_capacity(rows.len());
+    for (id, row) in rows {
+        match row {
+            Ok(item) => items.push(item),
+            Err(rusqlite::Error::FromSqlConversionFailure(_, _, error)) => {
+                tracing::warn!(target: "koko::store", id = %id, %error, "skipped a {what} record that could not be read");
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(items)
+}
+
 fn name<T: serde::Serialize>(value: T) -> Result<String> {
     Ok(serde_json::to_value(value)?.as_str().unwrap_or_default().to_string())
 }
@@ -188,10 +216,15 @@ impl Store {
     pub fn outbox_list(&self, target: Option<&str>, state: Option<OutboxState>) -> Result<Vec<OutboxItem>> {
         self.with(|c| {
             let state = state.map(name).transpose()?;
-            let mut st = c.prepare(&format!(
-                "{OUTBOX_SELECT} WHERE (?1 IS NULL OR target = ?1) AND (?2 IS NULL OR state = ?2) ORDER BY created_at DESC, id DESC"
-            ))?;
-            Ok(st.query_map(params![target, state], row_to_item)?.collect::<Result<Vec<_>, _>>()?)
+            query_rows(
+                c,
+                &format!(
+                    "{OUTBOX_SELECT} WHERE (?1 IS NULL OR target = ?1) AND (?2 IS NULL OR state = ?2) ORDER BY created_at DESC, id DESC"
+                ),
+                params![target, state],
+                row_to_item,
+                "outbox",
+            )
         })
     }
 
@@ -199,20 +232,29 @@ impl Store {
     /// target; the worker keeps one in flight per target and kind).
     pub fn outbox_due(&self, now: DateTime<Utc>) -> Result<Vec<OutboxItem>> {
         self.with(|c| {
-            let mut st = c.prepare(&format!(
-                "{OUTBOX_SELECT} WHERE state = 'queued' AND expires_at > ?1 AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)
-                 ORDER BY created_at, id"
-            ))?;
-            Ok(st.query_map([now.to_rfc3339()], row_to_item)?.collect::<Result<Vec<_>, _>>()?)
+            query_rows(
+                c,
+                &format!(
+                    "{OUTBOX_SELECT} WHERE state = 'queued' AND expires_at > ?1 AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)
+                     ORDER BY created_at, id"
+                ),
+                [now.to_rfc3339()],
+                row_to_item,
+                "outbox",
+            )
         })
     }
 
     /// Queued or sending items whose time ran out.
     pub fn outbox_overdue(&self, now: DateTime<Utc>) -> Result<Vec<OutboxItem>> {
         self.with(|c| {
-            let mut st =
-                c.prepare(&format!("{OUTBOX_SELECT} WHERE state IN ('queued','sending') AND expires_at <= ?1 ORDER BY created_at, id"))?;
-            Ok(st.query_map([now.to_rfc3339()], row_to_item)?.collect::<Result<Vec<_>, _>>()?)
+            query_rows(
+                c,
+                &format!("{OUTBOX_SELECT} WHERE state IN ('queued','sending') AND expires_at <= ?1 ORDER BY created_at, id"),
+                [now.to_rfc3339()],
+                row_to_item,
+                "outbox",
+            )
         })
     }
 
@@ -451,8 +493,13 @@ impl Store {
     /// A parent's remote children, oldest first.
     pub fn remote_children_of(&self, parent_thread_id: ThreadId) -> Result<Vec<RemoteChild>> {
         self.with(|c| {
-            let mut st = c.prepare(&format!("{CHILD_SELECT} WHERE parent_thread_id = ?1 ORDER BY created_at, task_id"))?;
-            Ok(st.query_map([parent_thread_id.to_string()], row_to_child)?.collect::<Result<Vec<_>, _>>()?)
+            query_rows(
+                c,
+                &format!("{CHILD_SELECT} WHERE parent_thread_id = ?1 ORDER BY created_at, task_id"),
+                [parent_thread_id.to_string()],
+                row_to_child,
+                "remote child",
+            )
         })
     }
 
@@ -460,20 +507,28 @@ impl Store {
     /// followers restart from this.
     pub fn remote_children_active(&self) -> Result<Vec<RemoteChild>> {
         self.with(|c| {
-            let mut st = c.prepare(&format!(
-                "{CHILD_SELECT} WHERE status IN ('pending','running') OR stop_requested = 1 ORDER BY created_at, task_id"
-            ))?;
-            Ok(st.query_map([], row_to_child)?.collect::<Result<Vec<_>, _>>()?)
+            query_rows(
+                c,
+                &format!("{CHILD_SELECT} WHERE status IN ('pending','running') OR stop_requested = 1 ORDER BY created_at, task_id"),
+                [],
+                row_to_child,
+                "remote child",
+            )
         })
     }
 
     /// Finished children whose outcome never reached their parent (`info.parent_notified` is false).
     pub fn remote_children_unnotified(&self) -> Result<Vec<RemoteChild>> {
         self.with(|c| {
-            let mut st = c.prepare(&format!(
-                "{CHILD_SELECT} WHERE status NOT IN ('pending','running') AND json_extract(info, '$.parent_notified') = 0 ORDER BY created_at, task_id"
-            ))?;
-            Ok(st.query_map([], row_to_child)?.collect::<Result<Vec<_>, _>>()?)
+            query_rows(
+                c,
+                &format!(
+                    "{CHILD_SELECT} WHERE status NOT IN ('pending','running') AND json_extract(info, '$.parent_notified') = 0 ORDER BY created_at, task_id"
+                ),
+                [],
+                row_to_child,
+                "remote child",
+            )
         })
     }
 
@@ -736,5 +791,30 @@ mod tests {
         assert!(store.remote_child_update(&running).unwrap());
         let read = store.remote_child_get(running.task_id).unwrap().unwrap();
         assert_eq!((read.state, read.last_seq, read.remote_thread_id), (RemoteChildState::Running, 7, running.remote_thread_id));
+    }
+
+    #[test]
+    fn one_damaged_outbox_or_child_record_does_not_block_the_rest() {
+        let store = store();
+        let now = Utc::now();
+        let good = store.outbox_insert(&item(Uuid::now_v7(), "m2", now)).unwrap();
+        let damaged = store.outbox_insert(&item(Uuid::now_v7(), "m2", now)).unwrap();
+        let parent = Uuid::now_v7();
+        let good_child = store.remote_child_insert(&child(parent, RemoteChildState::Pending)).unwrap();
+        let damaged_child = store.remote_child_insert(&child(parent, RemoteChildState::Pending)).unwrap();
+        store
+            .with(|c| {
+                c.execute("UPDATE outbox SET kind = 'from-a-newer-version' WHERE id = ?1", params![damaged.id.to_string()])?;
+                c.execute("UPDATE remote_children SET info = 'not json' WHERE task_id = ?1", params![damaged_child.task_id.to_string()])?;
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(store.outbox_list(None, None).unwrap().iter().map(|i| i.id).collect::<Vec<_>>(), vec![good.id]);
+        assert_eq!(store.outbox_due(now).unwrap().iter().map(|i| i.id).collect::<Vec<_>>(), vec![good.id]);
+        assert!(store.outbox_get(damaged.id).is_err(), "reading the damaged item itself still reports the error");
+        assert_eq!(store.remote_children_active().unwrap().iter().map(|c| c.task_id).collect::<Vec<_>>(), vec![good_child.task_id]);
+        assert_eq!(store.remote_children_of(parent).unwrap().iter().map(|c| c.task_id).collect::<Vec<_>>(), vec![good_child.task_id]);
+        assert!(store.remote_child_get(damaged_child.task_id).is_err(), "reading the damaged child itself still reports the error");
     }
 }

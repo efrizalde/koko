@@ -78,7 +78,8 @@ export function tabKey(tab: Tab): string {
   switch (tab.kind) {
     case 'chat': case 'preview': case 'review': case 'recap': case 'swarm': return tab.kind
     case 'file': return `file:${tab.root}:${tab.path}`
-    case 'diff': return `diff:${tab.path ?? '*'}`
+    // Escape % first, so a file named * or %2A never takes the whole change set's key (or each other's).
+    case 'diff': return tab.path === undefined ? 'diff:*' : `diff:${tab.path.replace(/%/g, '%25').replace(/\*/g, '%2A')}`
     case 'terminal': return `terminal:${tab.id}`
     case 'pr': return `pr:${tab.projectId}${tab.repo ? `/${tab.repo}` : ''}:${tab.number}`
     case 'note': case 'task': case 'visual': case 'thread': return `${tab.kind}:${tab.id}`

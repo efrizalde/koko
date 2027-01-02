@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { ConnectionClosedError, isOutcomeUnknown, KokoClient, OutcomeUnknownError } from "../src/client.ts";
 import { PROTOCOL_VERSION } from "../src/types.ts";
-import { INVALID_ADDRESS, normalizeDaemonUrl } from "../src/address.ts";
+import { INVALID_ADDRESS, normalizeDaemonUrl, parsePairingInvitation } from "../src/address.ts";
 import { connectFailureMessage } from "../src/machines.ts";
 import { describeProblem } from "../src/problems.ts";
 import { trackClients } from "./clients.mjs";
@@ -214,6 +214,12 @@ test("an empty address and an address with a password say what to type", () => {
   assert.throws(() => normalizeDaemonUrl("  "), { message: "Enter the computer's address, like 192.168.1.20 or my-pc.tailnet.ts.net" });
   assert.throws(() => normalizeDaemonUrl("ws://me:secret@10.0.0.5:4173"), { message: "Use just the computer's address, without a user name, password or query, like 192.168.1.20" });
   assert.equal(normalizeDaemonUrl("10.0.0.5"), "ws://10.0.0.5:4173/ws");
+});
+
+test("a pairing invitation host reads in any case", () => {
+  const link = "KOKO://PAIR?url=" + encodeURIComponent("http://127.0.0.1:4199") + "&code=123456&environment=test-env";
+  assert.deepEqual(parsePairingInvitation(link), { url: "ws://127.0.0.1:4199/ws", code: "123456", environmentId: "test-env" });
+  assert.equal(parsePairingInvitation("koko://PAIRS?url=x&code=123456"), null);
 });
 
 test("a machine that could not be reached says it is offline, not 'Network request failed'", () => {

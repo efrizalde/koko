@@ -51,14 +51,16 @@ export function turnFooterText(
   duration: (ms: number) => string,
 ): string {
   const at = new Date(turn.at);
+  // An ending this build does not know stays unsaid. Guessing turn limit
+  // would blame a limit that may never have been reached.
   const ending =
-    turn.stopReason === "completed"
-      ? null
-      : turn.stopReason === "interrupted"
-        ? "Stopped"
-        : turn.stopReason === "error"
-          ? "Failed"
-          : "Turn limit reached";
+    turn.stopReason === "interrupted"
+      ? "Stopped"
+      : turn.stopReason === "error"
+        ? "Failed"
+        : turn.stopReason === "max_turns"
+          ? "Turn limit reached"
+          : null;
   const worked = turn.durationMs != null && Number.isFinite(turn.durationMs) && turn.durationMs > 0 ? duration(turn.durationMs) : null;
   // A failed attempt's figures may be incomplete; say so beside them.
   const partial = turn.partial && formatUsd(turn.costUsd) ? "partial" : null;

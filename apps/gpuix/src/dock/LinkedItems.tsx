@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
-import { asError } from '../../../../packages/koko-client/src/problem.ts'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { permanentMissKind, sharedNegativeCache } from '../../../../packages/koko-client/src/negativeCache.ts'
+import { classifyPrError } from '../../../../packages/koko-client/src/prReview.ts'
+import { asError, errorMessage, problemOf } from '../../../../packages/koko-client/src/problem.ts'
 import type { PrListRepo, Project, PullRequest, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
@@ -15,6 +17,7 @@ import { PrListRow } from '../pulls/list/PrListRow.tsx'
 import { Detail } from '../pulls/PrDetail.tsx'
 import { PrLoading, Problem } from '../pulls/PrStates.tsx'
 import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
+import { activeEnvironment } from '../shell/environment.ts'
 import { load, save } from '../shell/persist.ts'
 import { machineOfThreadId, ownProjectId, threadSyncKey, useApp, useMachineView, useThreadLive, type StateThread } from '../state.ts'
 import { Label, useTheme } from '../ui.tsx'
@@ -88,7 +91,10 @@ function Browser({ project, scope, width, machine }: ItemsProps & { project: Pro
   const [offset, setOffset] = useState<number | null>(detail ? null : 0)
   const noun = kind === 'pulls' ? 'pull requests' : 'issues'
   const update = (next: LinkedView) => { save(scope, next); setView(next) }
-  const refresh = () => { setPage(null); setOffset(0); setFocus(null) }
+  // Refresh, a kind or state switch and going back are the user asking; the first read, a remount
+  // and a reconnect are not. Only the asking kind bypasses a remembered miss below (#479).
+  const explicitNext = useRef(false)
+  const refresh = () => { explicitNext.current = true; setPage(null); setOffset(0); setFocus(null) }
   useEffect(() => {
     const openTarget = (key: string, next: LinkedView) => {
       if (key !== scope) return
@@ -104,10 +110,29 @@ function Browser({ project, scope, width, machine }: ItemsProps & { project: Pro
   useEffect(() => {
     if (offset === null) return
     let canceled = false
+    // A deleted or denied repository answers the same on every remount and reconnect, so its
+    // permanent miss is remembered for the shared window instead of re-probed (#479). The keys
+    // match the pull requests and issues pages, so a miss one surface confirms spares the others.
+    // Paging past the first page is the user asking and the repository already answered once.
+    const explicit = explicitNext.current || offset > 0
+    explicitNext.current = false
+    const account = activeEnvironment().id
+    const missKey = `${kind === 'pulls' ? 'pulls' : 'issues'}:${project.id}`
+    const remembered = offset === 0 ? sharedNegativeCache.lookup(account, missKey, explicit) : null
+    if (remembered) {
+      const failure = Object.assign(Error(remembered.kind === 'permission' ? 'Permission denied' : 'No such repository'), {
+        data: { problem: { kind: remembered.kind, detail: project.name } },
+      })
+      setPage({ items: [], failures: [], error: failure })
+      setOffset(null)
+      return
+    }
+    const probe = offset === 0 ? sharedNegativeCache.begin(account) : null
     const params = { project_id: project.id, state, limit: LIMIT }
     const request = kind === 'pulls' ? prCall(project.id, 'github.pr.list', params, machine)
       : prCall(project.id, 'github.issue.list', { ...params, offset }, machine)
     void request.then(result => {
+      if (probe && activeEnvironment().id === account) sharedNegativeCache.forget(account, missKey)
       if (canceled) return
       const failures = result.repos?.filter(m => m.error && !m.skipped) ?? []
       if ('pull_requests' in result) setPage({ items: result.pull_requests, failures })
@@ -117,12 +142,18 @@ function Browser({ project, scope, width, machine }: ItemsProps & { project: Pro
       }))
       setOffset(null)
     }, error => {
+      // A rate limit reaches clients as a permission problem and a project with no remote is a
+      // setup state, not a missing repository: neither is ever remembered.
+      const miss = problemOf(error)?.subject === 'gh_rate_limit' || classifyPrError(errorMessage(error)) === 'no-remote'
+        ? null : permanentMissKind(error)
+      if (probe && miss) sharedNegativeCache.record(probe, missKey, miss)
+      else if (probe && activeEnvironment().id === account) sharedNegativeCache.forget(account, missKey)
       if (canceled) return
       setPage(previous => ({ ...(previous ?? { items: [], failures: [] }), error: asError(error) }))
       setOffset(null)
     })
     return () => { canceled = true }
-  }, [project.id, machine, kind, state, offset])
+  }, [project.id, project.name, machine, kind, state, offset])
   const rows = useMemo(() => {
     if (!page) return []
     const ordered = kind === 'pulls' ? sortLinkedPulls(page.items.filter((item): item is PullRequest => 'head' in item), sort) : page.items

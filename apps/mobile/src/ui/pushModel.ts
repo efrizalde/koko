@@ -104,8 +104,10 @@ export function firstScreenRowCount(
   rowHeight: number,
   chromeHeight = 0,
 ): number {
+  if (!Number.isFinite(viewportHeight) || !Number.isFinite(rowHeight)) return 1;
   if (viewportHeight <= 0 || rowHeight <= 0) return 1;
-  const usable = Math.max(rowHeight, viewportHeight - Math.max(0, chromeHeight));
+  const chrome = Number.isFinite(chromeHeight) ? Math.max(0, chromeHeight) : 0;
+  const usable = Math.max(rowHeight, viewportHeight - chrome);
   return Math.max(1, Math.ceil(usable / rowHeight) + 1);
 }
 

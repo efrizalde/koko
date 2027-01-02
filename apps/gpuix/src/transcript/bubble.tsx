@@ -13,6 +13,7 @@ import { agentResultItems, threadMessagePart } from '../../../../packages/koko-c
 import type { ContentPart } from '../../../../packages/koko-client/src/types.ts'
 import { clockTime } from './clock.ts'
 import { Icon } from '../icons.tsx'
+import { usePalForThread } from '../pals/store.ts'
 import { openSaveToNote } from '../notes/store.ts'
 import { useApp, usePaneId } from '../state.ts'
 import { useTheme } from '../ui.tsx'
@@ -130,6 +131,7 @@ export const UserBubble = memo(function UserBubble({ steered, parts, at, id, pen
   const controls = useControls()
   const paneId = usePaneId()
   const t = useTheme()
+  const pal = usePalForThread(steered ? threadId : undefined)
   const g = useGlass()
   const [hover, setHover] = useState(false)
   const [textPreview, setTextPreview] = useState<{ assetId: string; name: string; size: number } | null>(null)
@@ -281,7 +283,7 @@ export const UserBubble = memo(function UserBubble({ steered, parts, at, id, pen
                 : imagePart?.type === 'media' ? assetPath(mediaSource(imagePart.media)) ?? undefined : undefined,
               open: attachment ? () => openAttachmentPreview(attachment) : open,
             }))} />}
-            {steered && (
+            {steered && !pal && (
               <Label color={t.link} size={META.size} lineHeight={META.lineHeight} weight={500}>
                 Steered
               </Label>

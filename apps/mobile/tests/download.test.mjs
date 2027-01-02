@@ -16,6 +16,13 @@ test("image labels use the actual format, not a caption or thumbnail suffix", ()
   assert.equal(downloadName("From agent", bytes("\xff\xd8\xff")), "From agent.jpg");
   assert.equal(downloadName("A", bytes("RIFF....WEBP")), "A.webp");
   assert.equal(downloadName("A", bytes("....ftypavif")), "A.avif");
+  // BMP and TIFF photos save under their real format instead of throwing.
+  const bmp = Uint8Array.from([0x42, 0x4d, 0x3a, 0, 0, 0, 0, 0, 0, 0, 0x36, 0, 0, 0]);
+  assert.equal(downloadName("Photo.jpg", bmp), "Photo.bmp");
+  assert.equal(downloadName("Photo.BMP", bmp), "Photo.BMP");
+  assert.equal(downloadName("Scan.jpg", bytes("II*\0")), "Scan.tiff");
+  assert.equal(downloadName("Scan.tif", bytes("MM\0*")), "Scan.tif");
+  assert.equal(downloadName("Scan", bytes("II+\0")), "Scan.tiff");
   assert.throws(() => downloadName("image.png", bytes("<html>")));
 });
 

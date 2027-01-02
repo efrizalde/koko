@@ -135,6 +135,10 @@ test("machine sentences", () => {
   assert.equal(lastSeenText(now - 5 * 60_000, now), "5 min ago");
   assert.equal(lastSeenText(now - 2 * 3_600_000, now), "2 h ago");
   assert.equal(lastSeenText(now - 3 * 86_400_000, now), "3 d ago");
+  assert.equal(lastSeenText(Number.NaN, now), "");
+  assert.equal(lastSeenText(Number.POSITIVE_INFINITY, now), "");
+  assert.equal(lastSeenText(Number.NEGATIVE_INFINITY, now), "");
+  assert.equal(machineStatusLine({ status: "offline", lastSeenAt: Number.NaN }, now), "Offline");
   assert.equal(machineStatusLine({ status: "online", version: "0.20.0" }), "Online · 0.20.0");
   assert.equal(machineStatusLine({ status: "relaying", relayVia: "VPS" }), "Relaying via VPS");
   assert.equal(machineStatusLine({ status: "offline", lastSeenAt: now - 2 * 3_600_000 }, now), "Offline · last seen 2 h ago");
@@ -228,4 +232,31 @@ test("a sleeping machine with no cached threads does not hold loading while anot
   assert.equal(done, "done", "loading leaves the syncing state without the sleeping machine");
   assert.equal(set.connection("win").connecting, true, "the sleeping machine is still dialed in the background");
   set.dispose();
+});
+
+test("activity follows the listed thread's machine when two machines share a thread id", async () => {
+  const clock = manualClock();
+  const set = new MachineSet({ store: memoryStore([]), credentials: memoryCredentials(), deviceId: "d", verifyProof, clock, cache: new MachineCache(), localMachineId: "mac" });
+  const world = fakeWorld(clock);
+  const open = async (id, projectId, root, agents) => {
+    const host = { machineId: id, online: true, info: { machine_id: id, environment_id: id, features: [] } };
+    const client = new FakeClient(world, host, { url: `ws://${id}/ws` }, "t");
+    client.info = host.info; client.status = "open";
+    const summary = { ...activity("same"), active_agents: agents };
+    await set.adoptConnection(
+      { machineId: id, name: id },
+      client,
+      { autoRefresh: false, lists: { projects: [project(projectId, "koko", root)], threads: [thread("same", projectId, "2026-10-02T00:00:00Z")], activity: [summary, summary] } },
+    );
+  };
+  await open("mac", "p1", "r1", 1);
+  await open("win", "w9", "r1", 5);
+  set.setLocalMachine("mac");
+  const lists = buildLists(set.merged(), local, null, (id) => set.activityOf(id));
+  assert.equal(lists.threads.filter((t) => t.id === "same").length, 1, "one thread is listed for the shared id");
+  assert.deepEqual(
+    lists.activity.map((a) => [a.thread_id, a.active_agents]),
+    [["same", lists.ownerOf("same").machineId === "mac" ? 1 : 5]],
+    "only the owning machine's summary counts, and only once",
+  );
 });

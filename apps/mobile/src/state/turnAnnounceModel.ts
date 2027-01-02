@@ -96,7 +96,8 @@ export class TurnAnnouncer {
       this.pendingSteps.delete(event.thread_id);
       if (level === "off") return [];
     }
-    const prefix = ctx.background ? `${ctx.title || "Thread"}: ` : "";
+    const title = ctx.title.trim();
+    const prefix = ctx.background ? `${title || "Thread"}: ` : "";
     const lines: string[] = [];
     // Later work proves a held message was intermediate, so it can speak.
     const releaseHeld = () => {

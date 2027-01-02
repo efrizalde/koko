@@ -46,9 +46,9 @@ const num = (style: object = {}) => ({ ...style, fontVariantNumeric: 'tabular-nu
 const fmt = (n: number) => n.toLocaleString('en-US')
 
 
-export function Changes({ projectId, number, repo, review, compact = false, viewKey }: { viewKey?: string; projectId: string; number: number; repo?: string; review: Review; compact?: boolean }) {
+export function Changes({ projectId, number, repo, review, compact = false, viewKey, initialFile }: { viewKey?: string; projectId: string; number: number; repo?: string; review: Review; compact?: boolean; initialFile?: string }) {
   const t = useTheme()
-  const [path, setPath] = useState<string | null>(() => viewKey ? readView(viewKey).file : null)
+  const [path, setPath] = useState<string | null>(() => initialFile ?? (viewKey ? readView(viewKey).file : null))
   const diffScroll = useReadingPosition(viewKey, `diff:${path ?? ''}`)
   const [mode, setMode] = useState<'tree' | 'list'>(() => (load<string>(MODE_KEY, 'tree') === 'list' ? 'list' : 'tree'))
   const [query, setQuery] = useState(() => viewKey ? readView(viewKey).query : '')

@@ -34,7 +34,7 @@ export function TaskRow({ task }: { task: RuntimeTask }) {
   const info = runtimeStatus(task.status);
   const agent = task.kind === "agent";
   const title = agent ? task.title : displayCommand(task.title).text;
-  const word = runtimeTaskStatusWord(task.status, task.backgrounded);
+  const word = runtimeTaskStatusWord(task.status, task.backgrounded) ?? info.word;
   const meta = [word, elapsed(task), task.model, task.stats.token_count != null ? count(task.stats.token_count, "token") : ""]
     .filter(Boolean)
     .join(" · ");

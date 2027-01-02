@@ -23,6 +23,25 @@ test("a nameless pasted file gets a plain name and its type extension", () => {
   assert.equal(pastedFileName(""), "Pasted file");
 });
 
+test("an extensionless pasted file keeps its type in the name", () => {
+  // Android can report these types for a display name with no extension.
+  assert.equal(pastedFileName("archive", "application/zip"), "archive.zip");
+  assert.equal(pastedFileName("", "application/json"), "Pasted file.json");
+  assert.equal(pastedFileName("notes", "text/markdown"), "notes.md");
+  assert.equal(pastedFileName("clip", "video/webm"), "clip.webm");
+  assert.equal(
+    pastedFileName("sheet", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+    "sheet.xlsx",
+  );
+  // The reported type may carry parameters or capitals.
+  assert.equal(pastedFileName("log", "Text/Plain; charset=utf-8"), "log.txt");
+  // A trailing dot is not an extension, and never doubles up.
+  assert.equal(pastedFileName("archive.", "application/zip"), "archive.zip");
+  assert.equal(pastedFileName("...", "application/pdf"), "Pasted file.pdf");
+  // A name that already carries an extension is left alone.
+  assert.equal(pastedFileName("archive.zip", "application/json"), "archive.zip");
+});
+
 test("a native paste report is checked field by field", () => {
   assert.deepEqual(
     normalizeFilePasteEvent({

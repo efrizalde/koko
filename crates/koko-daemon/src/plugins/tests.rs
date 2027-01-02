@@ -112,6 +112,12 @@ fn jsonc_edits_preserve_other_bytes_and_refuse_duplicates() {
     assert_eq!(json_config::parse(&out).unwrap()["other"], true);
     assert_eq!(json_config::parse(&out).unwrap()["plugin"], json!(["b"]));
     assert_eq!(json_config::parse("\u{feff}").unwrap(), json!({}));
+    // A config holding only a comment is empty too, and an edit keeps the
+    // comment instead of refusing the file.
+    assert_eq!(json_config::parse("// nothing set yet\n").unwrap(), json!({}));
+    let out = json_config::replace("\u{feff}// keep me\n", "plugin", &json!(["b"])).unwrap();
+    assert!(out.starts_with('\u{feff}') && out.contains("// keep me"), "{out:?}");
+    assert_eq!(json_config::parse(&out).unwrap()["plugin"], json!(["b"]));
     let out = json_config::replace("\u{feff}", "plugin", &json!(["b"])).unwrap();
     assert!(out.starts_with('\u{feff}'), "{out:?}");
     assert_eq!(json_config::parse(&out).unwrap()["plugin"], json!(["b"]));

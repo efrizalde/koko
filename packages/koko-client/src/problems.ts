@@ -89,6 +89,9 @@ export const REQUEST_TOO_LARGE_SUBJECT = "request_too_large"
 /** `Problem.subject` of a temporary network-edge block (a 403 challenge page): the login is fine and sending a message continues, so no sign-in is offered. */
 export const NETWORK_EDGE_SUBJECT = "network_edge"
 
+/** `Problem.subject` of a message written to the provider process whose acknowledgement never arrived (a timeout, or the process exited). It may already have run, attachments included, so no one-click retry is offered; the person checks first and sends a follow-up about what is left. */
+export const OUTCOME_UNKNOWN_SUBJECT = "outcome_unknown"
+
 /** `Problem.subject`s of a send refused by its agent's update, and of an update request refused because one is already running or the agent is off. The daemon names the agent in its title and hint; the send stays retryable under the same message id. */
 export const AGENT_UPDATE_FAILED_SUBJECT = "agent_update_failed"
 export const AGENT_UPDATE_TIMED_OUT_SUBJECT = "agent_update_timed_out"
@@ -201,6 +204,15 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
       action: retry(),
       secondary: copyDetail,
       retryable: true,
+    }
+  // Written to the provider process, never acknowledged: it may already have
+  // run, so there is no Try again here. Checking comes first.
+  if (subject === OUTCOME_UNKNOWN_SUBJECT)
+    return {
+      title: problem.title ?? "That message may have already run",
+      body: "Koko sent it but never heard back, so it may already have run, attachments included. Check the thread and your files before sending anything again. Send a follow-up about what is left.",
+      secondary: copyDetail,
+      retryable: false,
     }
   if (subject === ANTIGRAVITY_LOGIN_SUBJECT)
     return {
@@ -593,6 +605,20 @@ function turnFailureView(failure: TurnFailure, context: TurnFailureContext): Pro
   const there = context.machine ?? "your computer"
   const phone = context.phone === true
   const account = { provider: tool, ...(context.instance ? { instance: context.instance } : {}) }
+  // Written to the provider process, never acknowledged: it may already have
+  // run, attachments included. No one-click retry could tell, so none is
+  // offered; a definite rejection keeps its own fix below.
+  if (problem.subject === OUTCOME_UNKNOWN_SUBJECT) {
+    const memory = detail.includes("stopped by SIGKILL")
+      ? "The system stopped it, often because the computer ran low on memory. Close other apps if you can. "
+      : ""
+    return view({
+      title: `${label} may have already run this message`,
+      body: `${memory}Koko sent it but never heard back, so it may already have run, attachments included. Check the thread and your files before sending anything again. Send a follow-up about what is left.`,
+      secondary: copyDetail,
+      retryable: false,
+    })
+  }
   // An ACP agent is one of many behind one harness: the daemon words its problems with the agent's own name.
   if (tool === "acp" && problem.title) {
     const fix = problem.action ? { id: problem.action.id, label: problem.action.label, ...(problem.action.params ? { params: problem.action.params as { [key: string]: JsonValue } } : {}) } : retry()

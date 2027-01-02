@@ -20,6 +20,7 @@ use uuid::Uuid;
 use super::Orchestrator;
 use super::pals::chosen_target;
 use super::recap::cap_chars;
+use super::thread_roots;
 use crate::pals::{LinkRole, PalError};
 
 /// Maximum characters of parent transcript context sent to a consultation lane.
@@ -1042,11 +1043,22 @@ impl Orchestrator {
         }
     }
 
+    /// Whether `lane` can run in Full access with its additional folders. A read-only one, kept
+    /// from before or narrowed by the project since, needs a new lane, which leaves it out.
+    fn lane_folders_fit_full_access(&self, lane: &Thread) -> Result<bool> {
+        let current = self.inner.store.project_get(lane.project_id)?.map(|project| thread_roots::effective(lane, &project));
+        Ok([Some(&lane.roots), current.as_ref()]
+            .into_iter()
+            .flatten()
+            .all(|roots| thread_roots::launch_refusal(lane.provider.kind, PermissionMode::FullAccess, roots).is_none()))
+    }
+
     async fn ensure_thread_consultation_lane(&self, parent_thread_id: ThreadId, pal: &Pal) -> Result<(ThreadId, EventSeq)> {
         if let Some((lane_id, last_seen)) = self.pals().thread_consultation_lane(parent_thread_id, pal.id)?
             && let Some(thread) = self.inner.store.thread_get(lane_id)?
             && thread.status != ThreadStatus::Archived
             && self.pals().link_of(lane_id).is_some_and(|(owner, role)| owner == pal.id && role == LinkRole::ThreadConsultation)
+            && self.lane_folders_fit_full_access(&thread)?
         {
             return Ok((lane_id, last_seen));
         }
@@ -1060,7 +1072,7 @@ impl Orchestrator {
             "provider": provider,
             "model": model,
             "effort": effort,
-            "permission_mode": PermissionMode::Supervised,
+            "permission_mode": PermissionMode::FullAccess,
             "use_worktree": false,
             "title": format!("{} (consultation)", pal.profile.name.trim()),
         }))?;

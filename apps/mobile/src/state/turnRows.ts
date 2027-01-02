@@ -104,6 +104,9 @@ export type TurnRow =
     };
 
 export function workDuration(milliseconds: number) {
+  // An unreadable duration (a damaged completed time, say) reads as absent,
+  // never as "NaNh NaNm" in a row's meta line.
+  if (!Number.isFinite(milliseconds)) return "";
   const seconds = Math.max(1, Math.round(milliseconds / 1000));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
@@ -163,7 +166,9 @@ const edits = (block: Block) =>
 function settledLabel(work: readonly Block[], durationMs: number) {
   const steps = work.filter((block) => block.kind === "tool" || block.kind === "runtime_task").length;
   const duration = workDuration(durationMs);
-  return steps ? `${plural(steps, { one: "1 step", other: `${steps} steps` })} · ${duration}` : `Worked for ${duration}`;
+  const counted = plural(steps, { one: "1 step", other: `${steps} steps` });
+  if (!duration) return steps ? counted : "Worked";
+  return steps ? `${counted} · ${duration}` : `Worked for ${duration}`;
 }
 
 /** Flatten work into the existing virtual list, never a giant nested scroll view. */

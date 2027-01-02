@@ -65,11 +65,16 @@ fn cleaned(text: &str) -> Result<Vec<u8>, String> {
 }
 pub(super) fn parse(text: &str) -> Result<Value, String> {
     // A file holding only a byte order mark and whitespace is an empty
-    // config, the same as a zero byte file.
+    // config, the same as a zero byte file. So is one holding only
+    // comments: cleaning blanks them, leaving nothing to parse.
     if text.trim_start_matches('\u{feff}').trim().is_empty() {
         return Ok(Value::Object(serde_json::Map::new()));
     }
-    serde_json::from_slice(&cleaned(text)?).map_err(|e| e.to_string())
+    let cleaned = cleaned(text)?;
+    if cleaned.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Value::Object(serde_json::Map::new()));
+    }
+    serde_json::from_slice(&cleaned).map_err(|e| e.to_string())
 }
 pub(super) fn replace(text: &str, key: &str, value: &Value) -> Result<String, String> {
     let empty;
@@ -84,6 +89,15 @@ pub(super) fn replace(text: &str, key: &str, value: &Value) -> Result<String, St
         return Err("Expected a JSON object".into());
     }
     let b = cleaned(text)?;
+    if b.iter().all(u8::is_ascii_whitespace) {
+        // Only comments (and maybe a byte order mark): keep them and put
+        // the new object after them, instead of dropping the note.
+        let encoded = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+        let key = serde_json::to_string(key).map_err(|e| e.to_string())?;
+        let result = format!("{}\n{{{key}: {encoded}}}", text.trim_end());
+        parse(&result)?;
+        return Ok(result);
+    }
     let mut depth = 0;
     let mut i = 0;
     let mut found = None;

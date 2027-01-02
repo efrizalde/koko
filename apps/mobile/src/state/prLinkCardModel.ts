@@ -7,7 +7,7 @@ export const PR_REVIEW_WORDS = {
 } as const;
 
 export function prReviewWord(decision: string | undefined): string | undefined {
-  return PR_REVIEW_WORDS[(decision ?? "").toUpperCase() as keyof typeof PR_REVIEW_WORDS];
+  return PR_REVIEW_WORDS[(decision ?? "").trim().toUpperCase() as keyof typeof PR_REVIEW_WORDS];
 }
 
 export function prCardLabel(card: {
@@ -27,6 +27,7 @@ export function prCardLabel(card: {
     card.open && !card.isDraft ? (prReviewWord(card.reviewDecision) ?? "") : "",
     "Open on GitHub",
   ]
+    .map((part) => part.trim())
     .filter(Boolean)
     .join(", ");
 }

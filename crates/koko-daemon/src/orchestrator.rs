@@ -4084,9 +4084,13 @@ impl Orchestrator {
     }
 
     pub async fn send_client_message(&self, params: methods::ThreadsSendParams) -> Result<methods::ThreadsSendResult> {
+        let thread_id = params.thread_id;
         let mentions = thread_pals::extract_pal_mentions(&params);
         if !mentions.is_empty() && self.pals().link_of(params.thread_id).is_none() {
-            return self.send_thread_pal_mentions(params, mentions).await;
+            let sent = self.send_thread_pal_mentions(params, mentions).await?;
+            // A new message keeps the thread here: a move still waiting is cancelled.
+            self.move_cancel_queued(thread_id).await;
+            return Ok(sent);
         }
         let retryable = params.message_id.is_some();
         let message_id = params.message_id.unwrap_or_else(Uuid::now_v7);
@@ -4110,6 +4114,11 @@ impl Orchestrator {
         self.inner.browser.user_spoke(params.thread_id);
         let (turn_id, message_id, admission) =
             self.send_with_id(params.thread_id, message_id, params.message, false, retryable, params.interaction_mode).await?;
+        // A new message keeps the thread here: a move still waiting is cancelled. A replayed send
+        // is the same message again, not a new one, so it cancels nothing.
+        if admission != Admission::Replayed {
+            self.move_cancel_queued(thread_id).await;
+        }
         Ok(methods::ThreadsSendResult { turn_id, message_id, queued: admission == Admission::Queued, pal_consultation_ids: Vec::new() })
     }
 
@@ -4222,6 +4231,9 @@ impl Orchestrator {
                     .transpose()?
                     .or(self.pending_permission_for(&current, &selected_target.provider)?)
             };
+            // Likewise its permission mode: one stored, queued or pending from
+            // before never holds a Pal to stricter prompts.
+            let selected_mode = self.pal_permission(thread_id).or(selected_mode);
             let changes_permission = selected_target.provider == current.provider
                 && !matches!(current.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
                 && selected_mode.is_some_and(|mode| mode != current.permission_mode);
@@ -4582,7 +4594,10 @@ impl Orchestrator {
         self.consume_pending_target(thread_id, &selected_target)?;
         // The user is back (or Koko compacts now): a compaction planned for the idle thread is moot.
         self.inner.idle_compactions.cancel(thread_id);
-        if selected_mode.is_some() && self.pending_permission_for(&thread, &thread.provider)? == selected_mode {
+        // A Pal's pending mode is spent whatever it was: applied after this
+        // turn, it would undo the one the Pal runs in.
+        let pending_mode = self.pending_permission_for(&thread, &thread.provider)?;
+        if pending_mode.is_some() && (pending_mode == selected_mode || self.pal_permission(thread_id).is_some()) {
             self.inner.store.meta_set_many(&[
                 (&format!("pending_permission:{thread_id}"), ""),
                 (&format!("pending_permission_target:{thread_id}"), ""),
@@ -4619,6 +4634,16 @@ impl Orchestrator {
         self.ensure_attachments_here(&message.message)?;
         let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
         self.enqueue_admitted(message)
+    }
+
+    /// `queue.add` from a client: a follow-up the person just wrote. It is a new message, so a
+    /// move still waiting for the turn to end is cancelled and the thread stays here. Internal
+    /// queueing (thread messages, reverted steers) uses `enqueue` and cancels nothing.
+    pub async fn enqueue_client(&self, message: methods::QueuedMessage) -> Result<()> {
+        let thread_id = message.thread_id;
+        self.enqueue(message)?;
+        self.move_cancel_queued(thread_id).await;
+        Ok(())
     }
 
     /// `enqueue` for a caller that holds the command gate.
@@ -4944,7 +4969,11 @@ impl Orchestrator {
         self.ensure_attachments_here(&params.message)?;
         self.inner.browser.user_spoke(params.thread_id);
         let expected_turn_id = params.expected_turn_id;
-        self.steer_from(params.queued_message(), SteerSource::Client, expected_turn_id).await
+        let thread_id = params.thread_id;
+        let sent = self.steer_from(params.queued_message(), SteerSource::Client, expected_turn_id).await?;
+        // A new message keeps the thread here: a move still waiting is cancelled.
+        self.move_cancel_queued(thread_id).await;
+        Ok(sent)
     }
 
     /// The refusal a named steer gets when `expected` is not the turn running
@@ -7989,8 +8018,6 @@ impl Orchestrator {
         if !Repo::check(std::path::Path::new(&thread.cwd)).await? {
             return Err(anyhow!("project is not a git repository"));
         }
-        // The empty tree: the parent of a root commit, and the base of a repo with no commits yet.
-        const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
         let (from, to, base) = match &source {
             DiffSource::Turn { turn_id } => {
                 let c = self.inner.store.checkpoint_get(thread_id, *turn_id)?.ok_or_else(|| anyhow!("no checkpoint for that turn"))?;
@@ -8011,11 +8038,17 @@ impl Orchestrator {
                 (first.before, repo.snapshot("koko diff (now)").await?, None)
             }
             DiffSource::Uncommitted => {
-                let from = repo.head().await.unwrap_or_else(|| EMPTY_TREE.to_string());
+                let from = match repo.head().await {
+                    Some(head) => head,
+                    None => repo.empty_tree().await,
+                };
                 (from, repo.snapshot("koko diff (uncommitted)").await?, None)
             }
             DiffSource::Staged => {
-                let from = repo.head().await.unwrap_or_else(|| EMPTY_TREE.to_string());
+                let from = match repo.head().await {
+                    Some(head) => head,
+                    None => repo.empty_tree().await,
+                };
                 (from, repo.index_tree().await?, None)
             }
             DiffSource::Branch { base } => {
@@ -8034,7 +8067,10 @@ impl Orchestrator {
             }
             DiffSource::Commit { commit } => {
                 let to = repo.rev_parse(commit).await.map_err(|_| anyhow!("commit {commit} not found"))?;
-                let from = repo.rev_parse(&format!("{to}^")).await.unwrap_or_else(|_| EMPTY_TREE.to_string());
+                let from = match repo.rev_parse(&format!("{to}^")).await {
+                    Ok(parent) => parent,
+                    Err(_) => repo.empty_tree().await,
+                };
                 (from, to, None)
             }
         };
@@ -18511,7 +18547,12 @@ mod tests {
         assert!(notices.is_empty(), "the failed turn already says Codex stopped: {notices:?}");
         let [Some(problem)] = failed.as_slice() else { panic!("the turn fails once, naming its problem: {failed:?}") };
         assert_eq!(problem.kind, koko_protocol::rpc::ProblemKind::Internal);
-        assert_eq!(problem.title.as_deref(), Some("Codex stopped unexpectedly"));
+        // Mid-turn with no definite rejection, the message may already have
+        // run: outcome unknown, and no retry action to duplicate it.
+        assert_eq!(problem.subject.as_deref(), Some("outcome_unknown"));
+        assert_eq!(problem.title.as_deref(), Some("Codex may have already run this message"));
+        assert!(!problem.retryable);
+        assert!(problem.action.is_none());
         let detail = problem.detail.clone().unwrap_or_default();
         assert!(detail.contains(stderr) && detail.contains("Exit code 1"), "{detail}");
         drop(tx);
@@ -18599,8 +18640,8 @@ mod tests {
         drop(tx);
     }
 
-    /// SIGKILL keeps its low-memory guidance and retry, and a crash signal
-    /// keeps the stopped-unexpectedly problem (#1083).
+    /// SIGKILL keeps its low-memory guidance, and a crash signal keeps its
+    /// detail, but a mid-turn exit is outcome unknown with no retry (#1083).
     #[tokio::test]
     async fn sigkill_and_crash_exits_mid_turn_keep_their_problem() {
         for (error, memory) in [("Claude Code was stopped by SIGKILL", true), ("Claude Code was stopped by SIGSEGV", false)] {
@@ -18617,9 +18658,11 @@ mod tests {
             let (notices, failed) = exit_events(&fixture, thread.id);
             assert!(notices.is_empty(), "{error}: {notices:?}");
             let [Some(problem)] = failed.as_slice() else { panic!("{error}: the turn fails once: {failed:?}") };
-            assert_eq!(problem.title.as_deref(), Some("Claude Code stopped unexpectedly"), "{error}");
+            assert_eq!(problem.subject.as_deref(), Some("outcome_unknown"), "{error}");
+            assert_eq!(problem.title.as_deref(), Some("Claude Code may have already run this message"), "{error}");
             assert_eq!(problem.hint.as_deref().unwrap_or_default().contains("low on memory"), memory, "{error}");
-            assert_eq!(problem.action.as_ref().map(|action| action.id.as_str()), Some("retry"), "{error}");
+            assert!(problem.action.is_none(), "{error}: no one-click retry");
+            assert!(!problem.retryable, "{error}");
             assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Failed, "{error}");
             drop(tx);
         }

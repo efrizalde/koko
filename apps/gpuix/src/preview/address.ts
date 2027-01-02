@@ -5,8 +5,10 @@ import type { Entry } from './store.ts'
 export function currentAddress(entry: Entry, bridgePath?: string, context: PreviewContext = {}) {
   const target = entry.target
   if (entry.kind === 'file' && target?.kind === 'file') {
-    const path = bridgePath ? `${target.root.replace(/\/+$/, '')}/${bridgePath.replace(/^\/+/, '')}` : target.path
-    const relative = target.in_project && path.startsWith(`${target.root}/`) ? path.slice(target.root.length + 1) : undefined
+    const root = target.root.replace(/\/+$/, '')
+    const path = bridgePath ? `${root}/${bridgePath.replace(/^\/+/, '')}` : target.path
+    const prefix = root ? `${root}/` : '/'
+    const relative = target.in_project && path.startsWith(prefix) ? path.slice(prefix.length) : undefined
     return previewDisplay({ kind: 'file', path, relative }, context)
   }
   return previewDisplay(entry.query ? { kind: 'search', query: entry.query } : classifyPreviewInput(entry.address, context), context)

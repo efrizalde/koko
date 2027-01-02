@@ -105,9 +105,10 @@ export function editableAttachmentText(bytes: Uint8Array, expectedSize: number):
  */
 export function attachmentView(a: { label: string; name: string; media_type: string; path: string }): { title: string; preview: string | null } {
   const pasted = a.path.startsWith('data:')
-  const kind = a.media_type.startsWith('image/') ? 'image' : a.media_type.startsWith('audio/') ? 'audio' : 'text'
+  const mediaType = a.media_type.toLowerCase()
+  const kind = mediaType.startsWith('image/') ? 'image' : mediaType.startsWith('audio/') ? 'audio' : 'text'
   const n = a.label.replace(/^\D+/, '') || a.label
-  return { title: pasted && (kind !== 'text' || a.label.startsWith('pasted')) ? `Pasted ${kind} ${n}` : a.name, preview: a.media_type.startsWith('image/') ? a.path : null }
+  return { title: pasted && (kind !== 'text' || a.label.startsWith('pasted')) ? `Pasted ${kind} ${n}` : a.name, preview: mediaType.startsWith('image/') ? a.path : null }
 }
 
 export const alreadyAttachedText = (names: readonly string[]) => names.length === 1 ? `${names[0]} is already attached.` : `${names.length} files are already attached.`

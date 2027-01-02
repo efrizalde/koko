@@ -635,7 +635,7 @@ function FolderRow({ path }: { path: string }) {
           <div style={{ display: 'flex', flexGrow: 1, minWidth: 0, paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6, borderRadius: 7, backgroundColor: ink(t, 0.045) }}>
             <Label color={t.text} size={12} lineHeight={17} font={FONT_MONO} truncate>{path}</Label>
           </div>
-          <Button size="sm" variant="secondary" icon={N.copy} testId="pal-settings-folder-copy" onClick={() => { copyText(path); toast('Copied the folder path') }}>Copy</Button>
+          <Button size="sm" variant="secondary" icon={N.copy} testId="pal-settings-folder-copy" onClick={() => { void copyText(path).then((ok) => { if (ok) toast('Copied the folder path') }) }}>Copy</Button>
           {local && <Button size="sm" variant="secondary" testId="pal-settings-folder-reveal" onClick={() => void revealPath(path).catch((e) => toastProblem(e, { action: 'show the folder' }))}>{osLabels().reveal}</Button>}
         </div>
       </SettingsCard>

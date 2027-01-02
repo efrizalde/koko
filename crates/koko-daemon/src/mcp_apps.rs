@@ -106,7 +106,7 @@ fn escape_attribute(value: &str) -> String {
 fn doctype_len(html: &str) -> Option<usize> {
     let start = html.len() - html.trim_start_matches('\u{feff}').trim_start().len();
     let rest = &html[start..];
-    (rest.len() >= 9 && rest[..9].eq_ignore_ascii_case("<!doctype")).then(|| rest.find('>').map(|end| start + end + 1)).flatten()
+    rest.get(..9).filter(|head| head.eq_ignore_ascii_case("<!doctype")).and_then(|_| rest.find('>')).map(|end| start + end + 1)
 }
 
 /// The policy goes right after the doctype (standards mode is kept; the parser moves it into the head).
@@ -325,6 +325,20 @@ mod tests {
             .unwrap()
             .1;
         assert!(bare.starts_with("<!doctype html><meta http-equiv=\"Content-Security-Policy\""));
+    }
+
+    #[test]
+    fn a_document_starting_with_wide_characters_is_not_a_doctype() {
+        // Nine bytes can land inside a multi-byte character; slicing there
+        // would panic on an app page that starts with emoji or accents.
+        for html in ["\u{1f380}\u{1f380}\u{1f380}<p>hi</p>", "\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}<p>hi</p>"] {
+            assert_eq!(doctype_len(html), None, "{html}");
+            let stored = inject_csp(html, None);
+            assert!(stored.starts_with("<!doctype html><meta http-equiv=\"Content-Security-Policy\""), "{stored}");
+            assert!(stored.ends_with(html), "{stored}");
+            assert!(served_document(&stored).contains(html));
+        }
+        assert_eq!(doctype_len("<!DOCTYPE html><p>hi</p>"), Some(15));
     }
 
     #[test]

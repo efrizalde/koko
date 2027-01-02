@@ -3,5 +3,9 @@
  * choosing it follows the defaults; a thread that already ran keeps that login whatever the default is now, so it is
  * named for what it is.
  */
-export const accountLabel = (instance: string, ran = false): string =>
-  instance === "default" ? (ran ? "CLI account" : "Default") : instance.charAt(0).toUpperCase() + instance.slice(1);
+export const accountLabel = (instance: string, ran = false): string => {
+  const name = instance.trim();
+  if (!name) return "Account";
+  if (name === "default") return ran ? "CLI account" : "Default";
+  return name.charAt(0).toUpperCase() + name.slice(1);
+};

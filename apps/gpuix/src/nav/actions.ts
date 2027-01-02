@@ -8,7 +8,7 @@ import { codes, isFreeChatProject, type DiffLayout, type MachineId, type Provide
 import { newChats } from '../composer/newChats.ts'
 import { pendingFor, removePending } from '../composer/pending.ts'
 import { machineHub } from '../machines/index.ts'
-import { byPinnedThenNewest } from '../machines/merged.ts'
+import { asListed, byPinnedThenNewest, ownProjectOf, replaceListed } from '../machines/merged.ts'
 import { forgetThreadTranscript, getPane, getPaneIds, getState, localClient, machineOfThreadId, noteConfirmedArchive, noteConfirmedProject, noteConfirmedThread, projectClient, refreshLists, selectDraft, selectPaneThread, selectThread, set, threadClient, type StateThread } from '../state.ts'
 import { archivedBatchCount } from './archiveSearch.ts'
 import { markArchived, markUnarchived } from './live.ts'
@@ -36,21 +36,31 @@ export function errorText(error: unknown): string {
   return errorMessage(error)
 }
 
-function replaceThread(thread: Thread) {
-  const listed = getState().threads.find((t) => t.id === thread.id) as StateThread | undefined
+/**
+ * List a daemon's answer over its row. `machineId` names the row's machine (`null` for this
+ * machine); left out, the first listed row with the id decides, as before. Thread ids are
+ * unique per machine, so a known machine must never replace a same-id row of another one.
+ */
+function replaceThread(thread: Thread, machineId?: MachineId | null) {
+  const listed = (machineId === undefined
+    ? getState().threads.find((t) => t.id === thread.id)
+    : getState().threads.find((t) => t.id === thread.id && t.machineId === (machineId ?? undefined))) as StateThread | undefined
   // Another machine's row lives in the set: patch it there, so a list read of
   // that machine in flight replays the position instead of putting it back.
-  if (listed?.machineId) machineHub().set.patchThread(listed.machineId, thread)
+  const owner = machineId ?? listed?.machineId
+  if (owner) machineHub().set.patchThread(owner, thread)
   else noteConfirmedThread(thread)
-  // Keep what only the listed row knows (its machine, its reply preview); a
-  // reset diff layout arrives absent and must clear the remembered choice.
-  set({ threads: getState().threads.map((t) => (t.id === thread.id ? { ...t, ...thread, diff_layout: thread.diff_layout ?? null, tags: thread.tags ?? [], latest_reply_preview: thread.latest_reply_preview ?? t.latest_reply_preview, next_turn_target: thread.next_turn_target ?? t.next_turn_target } : t)) })
+  if (listed) set({ threads: replaceListed(getState().threads, listed, thread) })
 }
 
 /** Rename, pin, settle, reopen, snooze, or remember a diff layout (`updateThread`; `diff_layout: null` resets to the default). */
-export async function updateThread(threadId: ThreadId, patch: { title?: string; pinned?: boolean; keep_out_of_older?: boolean; settle?: boolean; move_out_of_older?: boolean; diff_layout?: DiffLayout | null; tags?: string[]; snoozed_until?: string | null; snooze_indefinitely?: boolean; snooze_client_now?: string }) {
-  const thread = await rpc({ thread: threadId }).call('threads.update', { thread_id: threadId, ...patch })
-  replaceThread(thread)
+export async function updateThread(threadId: ThreadId, patch: { title?: string; pinned?: boolean; keep_out_of_older?: boolean; settle?: boolean; move_out_of_older?: boolean; diff_layout?: DiffLayout | null; tags?: string[]; snoozed_until?: string | null; snooze_indefinitely?: boolean; snooze_client_now?: string }, listed?: StateThread) {
+  // A caller holding the listed row names its machine, so the call and the
+  // replacement land on that machine even when another lists the same id.
+  const client = listed ? (listed.machineId ? threadClient(threadId, listed.machineId) : localClient()) : rpc({ thread: threadId })
+  if (!client) throw new Error('Not connected to kokod')
+  const thread = await client.call('threads.update', { thread_id: threadId, ...patch })
+  replaceThread(thread, listed ? listed.machineId ?? null : undefined)
   // Pinned threads sort first; keep the list in the desktop's order.
   set({ threads: [...getState().threads].sort(byPinnedThenNewest) })
   return thread
@@ -66,7 +76,7 @@ const byPinnedThenRecent = byPinnedThenNewest
 export async function setThreadSettled(thread: StateThread, settle: boolean) {
   const key = settlementKey(thread)
   if (!settle) {
-    if (thread.older_at) await updateThread(thread.id, { move_out_of_older: true })
+    if (thread.older_at) await updateThread(thread.id, { move_out_of_older: true }, thread)
     const settled = { ...getNav().settled }
     delete settled[key]
     setNav({ settled, activityCollapsed: { ...getNav().activityCollapsed, active: false } })
@@ -80,7 +90,7 @@ export async function setThreadSettled(thread: StateThread, settle: boolean) {
   const at = listed.findIndex(t => settlementKey(t) === key)
   const active = (t: StateThread) => settlementKey(t) !== key && t.status !== 'archived' && !t.older_at && !getNav().settled[settlementKey(t)]
   const next = getState().selectedId === thread.id ? (listed.slice(at + 1).find(active) ?? listed.slice(0, at).reverse().find(active)) : undefined
-  const updated = await updateThread(thread.id, { settle: true, ...(thread.pinned ? { pinned: false } : {}) })
+  const updated = await updateThread(thread.id, { settle: true, ...(thread.pinned ? { pinned: false } : {}) }, thread)
   const current = getState().threads.find(t => settlementKey(t) === key)
   if (!current) return
   const daemonSettled = !!updated.older_at
@@ -113,8 +123,8 @@ export async function setThreadSettled(thread: StateThread, settle: boolean) {
       }
       setNav({ settled, attentionDismissals, ...(nav.automaticUnread[thread.id] ? { automaticUnread: { ...live.automaticUnread, [thread.id]: true } } : {}) })
       const reopen = daemonSettled && getState().threads.find(t => settlementKey(t) === key)?.older_at
-        ? updateThread(thread.id, { move_out_of_older: true, ...(thread.pinned ? { pinned: true } : {}) })
-        : thread.pinned ? updateThread(thread.id, { pinned: true }) : Promise.resolve()
+        ? updateThread(thread.id, { move_out_of_older: true, ...(thread.pinned ? { pinned: true } : {}) }, thread)
+        : thread.pinned ? updateThread(thread.id, { pinned: true }, thread) : Promise.resolve()
       void reopen.catch(e => toastProblem(e, { action: 'reopen the thread', projectId: thread.project_id }))
   })
 }
@@ -272,7 +282,7 @@ export async function unarchiveThread(threadId: ThreadId, owner: ReturnType<type
   }
   if (local && !thread.parent_thread_id) {
     if (!getState().threads.some((t) => t.id === threadId && !(t as StateThread).machineId)) set({ threads: [thread, ...getState().threads].sort(byPinnedThenRecent) })
-    else replaceThread(thread)
+    else replaceThread(thread, null)
   }
   void refreshLists()
   if (restoreError) throw restoreError
@@ -281,11 +291,11 @@ export async function unarchiveThread(threadId: ThreadId, owner: ReturnType<type
 
 /** Pin or unpin with Undo (#47). The daemon publishes pins quietly, so Undo
  * restores the exact prior place, pin order included. */
-export async function togglePin(thread: Thread) {
+export async function togglePin(thread: StateThread) {
   const pinned = !thread.pinned
-  await updateThread(thread.id, { pinned })
+  await updateThread(thread.id, { pinned }, thread)
   undoToast(pinned ? 'Thread pinned' : 'Thread unpinned', () =>
-    void updateThread(thread.id, { pinned: !pinned }).catch((e) => toastProblem(e, { action: pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id })),
+    void updateThread(thread.id, { pinned: !pinned }, thread).catch((e) => toastProblem(e, { action: pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id })),
   )
 }
 
@@ -302,14 +312,14 @@ function nextActiveThreadId(currentId: ThreadId): ThreadId | null {
  * approval, question, failure or new message. Snoozing the open thread
  * advances to the next active one. Undo restores the prior snooze state.
  */
-export async function snoozeThread(thread: Thread, choice: SnoozeChoice) {
+export async function snoozeThread(thread: StateThread, choice: SnoozeChoice) {
   const prior = { snoozed_until: thread.snoozed_until, snoozed_indefinitely: thread.snoozed_indefinitely }
   const wasOpen = getState().selectedId === thread.id
   const next = wasOpen ? nextActiveThreadId(thread.id) : null
-  await updateThread(thread.id, snoozePatch(choice))
+  await updateThread(thread.id, snoozePatch(choice), thread)
   const label = 'indefinitely' in choice ? 'Snoozed indefinitely' : `Snoozed ${wakeLabel({ snoozed_until: choice.until.toISOString() })}`
   undoToast(label, () =>
-    void updateThread(thread.id, snoozeRestorePatch(prior) ?? { ...WAKE_PATCH }).catch((e) => toastProblem(e, { action: 'undo the snooze', projectId: thread.project_id })),
+    void updateThread(thread.id, snoozeRestorePatch(prior) ?? { ...WAKE_PATCH }, thread).catch((e) => toastProblem(e, { action: 'undo the snooze', projectId: thread.project_id })),
   )
   if (wasOpen && next && getState().selectedId === thread.id) {
     const target = getState().threads.find((t) => t.id === next)
@@ -318,12 +328,12 @@ export async function snoozeThread(thread: Thread, choice: SnoozeChoice) {
 }
 
 /** Wake a snoozed thread now, with Undo back to its prior snooze. */
-export async function wakeThread(thread: Thread) {
+export async function wakeThread(thread: StateThread) {
   const prior = { snoozed_until: thread.snoozed_until, snoozed_indefinitely: thread.snoozed_indefinitely }
-  await updateThread(thread.id, { ...WAKE_PATCH })
+  await updateThread(thread.id, { ...WAKE_PATCH }, thread)
   undoToast('Thread woken', () => {
     const restore = snoozeRestorePatch(prior)
-    if (restore) void updateThread(thread.id, restore).catch((e) => toastProblem(e, { action: 'snooze the thread again', projectId: thread.project_id }))
+    if (restore) void updateThread(thread.id, restore, thread).catch((e) => toastProblem(e, { action: 'snooze the thread again', projectId: thread.project_id }))
   })
 }
 
@@ -360,9 +370,10 @@ async function transcriptText(client: KokoClient, threadId: ThreadId): Promise<s
 
 /** Start a new thread with another agent, seeded with the conversation so far (`handOff`). */
 export async function handOff(threadId: ThreadId, provider: ProviderInstance, model?: string): Promise<ThreadId> {
-  const client = rpc({ thread: threadId })
-  const thread = getState().threads.find((t) => t.id === threadId) ?? getNav().children[threadId]
+  const thread = (getState().threads.find((t) => t.id === threadId) ?? getNav().children[threadId]) as StateThread | undefined
   if (!thread) throw new Error('Thread not found')
+  const client = thread.machineId ? threadClient(threadId, thread.machineId) : localClient()
+  if (!client) throw new Error('Not connected to kokod')
   const transcript = await transcriptText(client, threadId)
   const seed = [
     'You are taking over a coding session that another agent started in this repository. Continue from where it left off.',
@@ -372,17 +383,22 @@ export async function handOff(threadId: ThreadId, provider: ProviderInstance, mo
     '',
     transcript,
   ].join('\n')
+  // The owning machine knows the project by its own id, not the merged row's.
   const created = await client.call('threads.create', {
-    project_id: thread.project_id,
+    project_id: ownProjectOf(thread),
     provider,
     permission_mode: thread.permission_mode,
     model,
     message: { parts: [{ type: 'text', text: seed }] },
   })
-  noteConfirmedThread(created)
-  set({ threads: [created, ...getState().threads.filter((x) => x.id !== created.id)] })
+  // Patch the owning machine's list and list the new thread in listed form,
+  // so it keeps its machine and project mapping instead of reading as local.
+  if (thread.machineId) machineHub().set.patchThread(thread.machineId, created)
+  else noteConfirmedThread(created)
+  const row = asListed(thread, created)
+  set({ threads: [row, ...getState().threads.filter((x) => x.id !== created.id || x.machineId !== row.machineId)] })
   setNav({ page: 'home' })
-  void selectThread(created.id)
+  void selectThread(created.id, thread.machineId)
   return created.id
 }
 

@@ -181,6 +181,27 @@ test("a missing agent offers the installer and an unnamed failure still reads as
   for (const view of [missing, unnamed]) assert.doesNotMatch(`${view.title} ${view.body}`, /Error|RPC|invalid params|not found:/);
 });
 
+test("a message written but never acknowledged offers no retry and says to check first", () => {
+  const view = describeTurnFailure(
+    failure({ kind: "internal", subject: "outcome_unknown", retryable: false }),
+    { provider: "codex" },
+  );
+  assert.equal(view.title, "Codex may have already run this message");
+  assert.match(view.body, /may already have run, attachments included/);
+  assert.match(view.body, /Check the thread and your files/);
+  assert.equal(view.action, undefined, "no one-click retry could duplicate the run");
+  assert.equal(view.retryable, false);
+  const phone = describeTurnFailure(failure({ kind: "internal", subject: "outcome_unknown", retryable: false }), {
+    provider: "codex",
+    phone: true,
+  });
+  assert.equal(phone.title, view.title);
+  assert.equal(phone.action, undefined);
+  // A definite rejection still offers its fix.
+  const network = describeTurnFailure(failure({ kind: "offline", subject: "network" }), { provider: "codex" });
+  assert.equal(network.action.id, "retry");
+});
+
 test("every harness has a tool name the daemon's subjects use", () => {
   assert.deepEqual(
     ["claude-code", "codex", "opencode", "pi", "omp", "cursor", "antigravity", "grok-build", "muse"].map(providerTool),
