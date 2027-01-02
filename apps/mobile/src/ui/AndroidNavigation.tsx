@@ -220,7 +220,10 @@ export function AndroidSheet({ children, ...props }: ScreenLayoutProps) {
     Array.isArray(detents) && typeof detents[0] === "number" ? detents[0] : 0.9;
   return (
     <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
+      {/* collapsable false: Android must not flatten the sheet container away
+          while it is focused, or going back can lose its native parent. */}
       <View
+        collapsable={false}
         importantForAccessibility={focused ? "auto" : "no-hide-descendants"}
         style={{
           flex: 1,
@@ -292,7 +295,10 @@ function AndroidScene({ children, ...props }: ScreenLayoutProps) {
   }, []);
   return (
     <BlurTargetView ref={base} style={{ flex: 1 }}>
+      {/* collapsable false: Android must not flatten the scene container away
+          while it is focused, or going back can lose its native parent. */}
       <View
+        collapsable={false}
         style={{ flex: 1 }}
         importantForAccessibility={focused ? "auto" : "no-hide-descendants"}
       >
