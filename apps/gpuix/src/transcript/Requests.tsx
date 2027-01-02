@@ -5,7 +5,7 @@
 // Copy, choices and the RPCs (`approvals.respond`, `threads.answer`,
 // `threads.interrupt`) are the desktop's.
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { planReader } from '../../../../packages/koko-client/src/plan.ts'
+import { planProgress, planReader } from '../../../../packages/koko-client/src/plan.ts'
 import { latestConversationTurnId, type Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { expiredQuestion, questionDeadline } from '../../../../packages/koko-client/src/requestCards.ts'
 import { isUserInput, connectorApproval } from '../../../../packages/koko-client/src/userInput.ts'
@@ -45,7 +45,11 @@ import { ApprovalHide } from '../requests/Card.tsx'
 import { CollapsedRequestBar } from '../requests/CollapsedBar.tsx'
 import { focusCard } from '../requests/ui.ts'
 import { threadProvider } from '../requests/actions.ts'
-import { useApp, usePaneAccess } from '../state.ts'
+import { threadSyncKey, useApp, usePaneAccess } from '../state.ts'
+import { WorkCapsules } from '../composer/WorkCapsules.tsx'
+import { workCapsules } from '../composer/workCapsules.ts'
+import { showDialog } from '../dialogs/store.ts'
+import { openEnvironmentPanel } from '../environment/store.ts'
 import { ThemeScope, useTheme } from '../ui.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { frostBackdrop, frostFill, frostQuietTheme, useGlass } from '../platform/glass.ts'
@@ -134,6 +138,21 @@ function RequestStack({ threadId, machineId, holder }: { threadId: string; machi
   })
   const steps = plan?.steps ?? null
   const showPlan = !!steps && !request && !held && !waiting
+  // Work capsules (#292): the goal, and the plan while its strip is gone and
+  // steps remain. Tasks and the queue keep their footer toggle, so they get
+  // no capsule. Opening a capsule opens the surface that already holds it:
+  // the goal editor, or thread details with its Tasks section.
+  const goal = useApp(s => s.open.thread?.id === threadId ? s.open.goal : null)
+  const latestPlan = useApp(s => s.open.thread?.id === threadId ? readPlan(s.open.blocks) : null)
+  const planCounts = planProgress(latestPlan?.steps ?? [])
+  const capsules = workCapsules({
+    goalText: goal?.text ?? null, goalPaused: !!goal?.paused,
+    planDone: planCounts.done, planTotal: planCounts.total, planShowing: showPlan,
+  })
+  const openCapsule = (kind: 'goal' | 'plan') => {
+    if (kind === 'goal') showDialog({ kind: 'goal', threadId, ...(machineId ? { machineId } : {}) })
+    else openEnvironmentPanel(threadId, false, threadSyncKey(threadId, machineId))
+  }
   // The Coordinator's offer to tidy outdated notes: a card above the composer while nothing else waits on the reader.
   const projectId = useApp((s) => s.open.thread?.id === threadId ? s.open.thread.coordinator_project_id : null)
   const [tidy, setTidy] = useTidyOffer(projectId, machineId)
@@ -181,6 +200,7 @@ function RequestStack({ threadId, machineId, holder }: { threadId: string; machi
   return (<>
     <HeldMessageAnnouncer threadId={threadId} data={activity} />
     <ExpiredAnswersAnnouncer threadId={threadId} />
+    <WorkCapsules capsules={capsules} onOpen={openCapsule} />
     <PanelPresence show={visible}>{pending.length > 1 && <QueueSlivers count={pending.length} />}<StackedPanel closed={closed}>
       {/* `t-panel-enter`: each request rises into the stack as it arrives. */}
       <ActivityPanels threadId={threadId} data={activity} />
