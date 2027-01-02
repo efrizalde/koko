@@ -7,7 +7,7 @@ use anyhow::Result;
 use koko_protocol::{ProjectId, Space, SpaceColor, SpaceId, SpaceLogo, is_free_chat_project};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::{Store, other, parse_time, parse_uuid};
+use crate::{Store, parse_time, parse_uuid};
 
 /// A failure the caller can act on. Everything else is an internal error.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -143,7 +143,10 @@ fn row_to_space(r: &rusqlite::Row<'_>) -> rusqlite::Result<Space> {
         id: parse_uuid(r.get::<_, String>(0)?)?,
         name: r.get(1)?,
         color: SpaceColor::from_stored(&r.get::<_, String>(2)?),
-        logo: serde_json::from_str::<SpaceLogo>(&r.get::<_, String>(3)?).map_err(other)?,
+        // An unreadable logo (damaged, or a kind a newer daemon wrote) reads as
+        // initials, like an unknown colour reads as blue. The space stays listed
+        // and manageable instead of failing every space read.
+        logo: serde_json::from_str::<SpaceLogo>(&r.get::<_, String>(3)?).unwrap_or(SpaceLogo::Initials),
         position: r.get::<_, i64>(4)?.max(0) as u32,
         created_at: parse_time(r.get::<_, String>(5)?)?,
         updated_at: parse_time(r.get::<_, String>(6)?)?,
@@ -398,6 +401,19 @@ mod tests {
         assert_eq!((stored.name.as_str(), stored.space_id), ("renamed", Some(spaces[1].id)));
         let err = store.project_set_space(FREE_CHAT_PROJECT_ID, spaces[0].id).unwrap_err();
         assert_eq!(err.downcast_ref::<SpaceError>(), Some(&SpaceError::FreeChat));
+    }
+
+    #[test]
+    fn an_unreadable_logo_reads_as_initials_and_keeps_the_space() {
+        let (store, spaces) = store_with_spaces(&["One", "Two"]);
+        for logo in ["not json", "{\"kind\":\"hologram\"}"] {
+            store.with(|c| Ok(c.execute("UPDATE spaces SET logo = ?1 WHERE id = ?2", params![logo, spaces[0].id.to_string()])?)).unwrap();
+            assert_eq!(store.space_get(spaces[0].id).unwrap().unwrap().logo, SpaceLogo::Initials);
+            assert_eq!(store.spaces_list().unwrap().len(), 2);
+        }
+        // Reorder and delete still work, since they read the same list.
+        store.spaces_reorder(&[spaces[1].id, spaces[0].id]).unwrap();
+        assert!(store.space_delete_moving(spaces[0].id).is_ok());
     }
 
     #[test]
