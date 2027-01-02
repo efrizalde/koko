@@ -34,6 +34,17 @@ test("links written inside inline code are source text, not file links", () => {
   assert.deepEqual(absoluteFileLinks("a stray ` tick, then [real](/tmp/real.md)"), ["/tmp/real.md"]);
 });
 
+test("a title or balanced parentheses do not hide or cut a file link", () => {
+  assert.deepEqual(absoluteFileLinks('[plan](/tmp/plan.md "Plan")'), ["/tmp/plan.md"]);
+  assert.deepEqual(absoluteFileLinks("[plan](</tmp/my plan.md> 'Plan')"), ["/tmp/my plan.md"]);
+  assert.deepEqual(absoluteFileLinks("[a](/tmp/a_(b).md) [real](/tmp/real.md)"), ["/tmp/a_(b).md", "/tmp/real.md"]);
+  assert.deepEqual(absoluteFileLinks('[a](/tmp/a_\\(b\\).md "Plan (draft)")'), ["/tmp/a_(b).md"]);
+  assert.equal(
+    unlinkFileLinks('[a](/tmp/a_(b).md "Plan") end', new Set(["/tmp/a_(b).md"])),
+    "a end",
+  );
+});
+
 test("a fence line with words after it does not close the block", () => {
   const fenced = ["```md", "[a](/tmp/a.md)", "```md", "[b](/tmp/b.md)", "```", "[real](/tmp/real.md)"].join("\n");
   assert.deepEqual(absoluteFileLinks(fenced), ["/tmp/real.md"]);

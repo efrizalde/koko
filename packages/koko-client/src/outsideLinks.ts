@@ -5,7 +5,10 @@
  */
 import { chatLink } from "./chatLinks.ts";
 
-const LINK = /(?<!!)\[([^\]\n]*)\]\((<[^>\n]+>|[^)\s]+)\)/g;
+// A destination may carry a title (`[plan](/tmp/plan.md "Plan")`) and balanced
+// parentheses (`/tmp/a_(b).md`): both are one link, so both read whole here
+// instead of the title hiding the link or the first `)` cutting its path.
+const LINK = /(?<!!)\[([^\]\n]*)\]\(\s*(<(?:\\.|[^<>\n])+>|(?:\\.|[^\s()]|\((?:\\.|[^\s()])*\))+)(?:\s+(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\((?:\\.|[^()\\\n])*\)))?\s*\)/g;
 const ABSOLUTE = /^(?:\/|[a-z]:[\/])/i;
 const MAX_PATHS = 20;
 
@@ -55,7 +58,9 @@ function eachFileLink(markdown: string, rewrite: (text: string, path: string) =>
     if (marker) { fence = marker[1]!; return line; }
     if (!line.includes("](")) return line;
     return outsideInlineCode(line, (part) => part.replace(LINK, (whole, text: string, destination: string) => {
-      const link = chatLink(destination);
+      // Markdown escapes in a destination name the literal character (`\(`
+      // is a parenthesis in the path), the same reading the renderer gives.
+      const link = chatLink(destination.replace(/\\([!"#$%&'()*+,\-./:;<=>?@\[\\\]^_`{|}~])/g, "$1"));
       return link.kind === "file" && ABSOLUTE.test(link.path) ? rewrite(text, link.path) ?? whole : whole;
     }));
   }).join("\n");
