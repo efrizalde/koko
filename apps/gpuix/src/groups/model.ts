@@ -79,8 +79,11 @@ export function remoteSlug(url: string | null | undefined): string | null {
 /** The web page of a remote (`git@host:owner/name.git` → `https://host/owner/name`), or null for anything else. */
 export function remoteWebUrl(url: string | null | undefined): string | null {
   if (!url) return null
+  const ssh = /^ssh:\/\//.test(url)
   const web = url.replace(/^git@([^:]+):/, 'https://$1/').replace(/^ssh:\/\/(?:[^@/]+@)?/, 'https://')
   if (!/^https?:\/\//.test(web) || !URL.canParse(web)) return null
-  const { origin, pathname } = new URL(web)
-  return origin + pathname.replace(/\.git\/?$/, '')
+  const { origin, pathname, protocol, hostname } = new URL(web)
+  // An ssh port is not the web port: ssh://git@host:2222/team/app opens https://host/team/app.
+  const base = ssh ? `${protocol}//${hostname}` : origin
+  return base + pathname.replace(/\.git\/?$/, '')
 }
