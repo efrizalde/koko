@@ -380,7 +380,10 @@ export function toggleCriterion(body: string, index: number) {
     if (!match) continue;
     if (seen++ !== index) continue;
     const mark = match[2] === " " ? "x" : " ";
-    lines[i] = lines[i]!.replace(CRITERION_LINE, `$1${mark}$3$4`);
+    // The match ran on the line without its carriage return, so the rewrite
+    // must too, or a CRLF body shows criteria that never toggle.
+    const ending = lines[i]!.endsWith("\r") ? "\r" : "";
+    lines[i] = line.replace(CRITERION_LINE, `$1${mark}$3$4`) + ending;
     return lines.join("\n");
   }
   return body;
