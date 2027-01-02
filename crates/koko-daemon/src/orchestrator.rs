@@ -4231,6 +4231,9 @@ impl Orchestrator {
                     .transpose()?
                     .or(self.pending_permission_for(&current, &selected_target.provider)?)
             };
+            // Likewise its permission mode: one stored, queued or pending from
+            // before never holds a Pal to stricter prompts.
+            let selected_mode = self.pal_permission(thread_id).or(selected_mode);
             let changes_permission = selected_target.provider == current.provider
                 && !matches!(current.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
                 && selected_mode.is_some_and(|mode| mode != current.permission_mode);
@@ -4591,7 +4594,10 @@ impl Orchestrator {
         self.consume_pending_target(thread_id, &selected_target)?;
         // The user is back (or Koko compacts now): a compaction planned for the idle thread is moot.
         self.inner.idle_compactions.cancel(thread_id);
-        if selected_mode.is_some() && self.pending_permission_for(&thread, &thread.provider)? == selected_mode {
+        // A Pal's pending mode is spent whatever it was: applied after this
+        // turn, it would undo the one the Pal runs in.
+        let pending_mode = self.pending_permission_for(&thread, &thread.provider)?;
+        if pending_mode.is_some() && (pending_mode == selected_mode || self.pal_permission(thread_id).is_some()) {
             self.inner.store.meta_set_many(&[
                 (&format!("pending_permission:{thread_id}"), ""),
                 (&format!("pending_permission_target:{thread_id}"), ""),

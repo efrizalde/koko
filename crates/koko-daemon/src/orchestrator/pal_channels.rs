@@ -20,8 +20,8 @@ use async_trait::async_trait;
 use chrono::Utc;
 use koko_protocol::methods::{HelperTextFeature, ThreadsCreateParams};
 use koko_protocol::{
-    ContentPart, PalChannelGuestAccess, PalChannelId, PalChannelProvider, PalChannelStatus, PalChannelTestResult, PalStatus,
-    PermissionMode, ProviderInstance, ThreadId, ThreadStatus, UserMessage,
+    ContentPart, PalChannelId, PalChannelProvider, PalChannelStatus, PalChannelTestResult, PalStatus, PermissionMode, ProviderInstance,
+    ThreadId, ThreadStatus, UserMessage,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -364,15 +364,7 @@ impl Orchestrator {
         let model = pal.profile.capabilities.model.clone();
         let settings = self.inner.settings.get();
         let provider = model.provider.unwrap_or_else(|| ProviderInstance::default_for(settings.default_provider));
-        let permission_mode = if shared {
-            match row.guest_access {
-                PalChannelGuestAccess::AskOwner => Some(PermissionMode::Supervised),
-                PalChannelGuestAccess::Auto => Some(PermissionMode::Auto),
-                PalChannelGuestAccess::SameAsOwner => None,
-            }
-        } else {
-            None
-        };
+        let permission_mode = if shared { super::pals::guest_permission(row.guest_access) } else { PermissionMode::FullAccess };
         let title = channels::clamp_chars(&format!("{} on {}: {}", pal.profile.name.trim(), row.provider.label(), place_name(message)), 80);
         let params: ThreadsCreateParams = serde_json::from_value(serde_json::json!({
             "provider": provider,
