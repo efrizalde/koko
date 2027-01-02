@@ -65,15 +65,17 @@ function mixHex(hexA: string, hexB: string, amount: number): string {
 
 /**
  * The fill a chosen color paints as under ink `inkHex`: the color itself when
- * the ink already reads on it at 4.5:1, else the color mixed toward white
- * (dark ink) or black (light ink) in small steps until it does. Mixing keeps
+ * the ink already reads on it at 4.5:1, else the color mixed in small steps
+ * toward whichever of white or black the ink reads better on, until it does.
+ * A mid-luminance ink reads better on black long before it counts as light,
+ * and mixing it toward white could never reach 4.5:1 at all. Mixing keeps
  * the hue, so blue stays blue, only paler or deeper.
  */
 export function convergeOwnBubbleFill(hex: string, inkHex: string): string {
   const chosen = normalizeOwnBubbleColor(hex)
   if (!chosen) return hex
   if (contrast(inkHex, chosen) >= 4.5) return chosen
-  const target = relativeLuminance(inkHex) > 0.35 ? '#000000' : '#ffffff'
+  const target = contrast(inkHex, '#000000') > contrast(inkHex, '#ffffff') ? '#000000' : '#ffffff'
   for (let i = 1; i <= 40; i++) {
     const candidate = mixHex(chosen, target, i / 40)
     if (contrast(inkHex, candidate) >= 4.5) return candidate
