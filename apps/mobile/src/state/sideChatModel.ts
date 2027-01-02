@@ -72,7 +72,8 @@ export function parsePendingSideChat(raw: string | null): PendingSideChat | null
   if (!raw) return null;
   try {
     const value = JSON.parse(raw) as Partial<PendingSideChat>;
-    return typeof value.parentId === "string" && typeof value.operationId === "string"
+    return typeof value.parentId === "string" && value.parentId.trim() &&
+      typeof value.operationId === "string" && value.operationId.trim()
       ? { parentId: value.parentId, operationId: value.operationId }
       : null;
   } catch {

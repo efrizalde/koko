@@ -91,6 +91,8 @@ test("a restart retry reuses the saved operation for the same parent only", () =
   assert.equal(parsePendingSideChat("not json"), null);
   assert.equal(parsePendingSideChat(null), null);
   assert.equal(parsePendingSideChat(JSON.stringify({ parentId: "main" })), null);
+  assert.equal(parsePendingSideChat(JSON.stringify({ parentId: "main", operationId: " " })), null);
+  assert.equal(parsePendingSideChat(JSON.stringify({ parentId: "", operationId: "op-1" })), null);
 });
 
 test("repeat opens for one parent join the first, then the key frees", async () => {
