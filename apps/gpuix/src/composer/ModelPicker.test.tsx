@@ -829,7 +829,8 @@ test('hides Cursor when Grok Build is listed and lets a user pick an ACP agent w
   expect(h.text()).toContain('GitHub Copilot')
   expect(h.text()).toContain('Goose')
   expect(h.text()).not.toContain('ACP agents')
-  expect(h.find('model-tab-acp:goose-signin')).toBeDefined()
+  // A signed-out ACP agent is dimmed with its short reason in the rail, like mobile.
+  expect(h.text()).toContain('Signed out')
   // Browsing an ACP agent with zero models shows a clickable "Use GitHub Copilot" row and commits with pinAccount: true.
   h.fire(h.find('model-tab-acp:copilot')!, { eventType: 'click' })
   expect(h.text()).toContain('Use GitHub Copilot')

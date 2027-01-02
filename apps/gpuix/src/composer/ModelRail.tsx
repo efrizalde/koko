@@ -7,7 +7,6 @@ import { PROVIDER_LABEL } from '@/lib/format'
 import { Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
 import { useControls } from '../kit/controls.ts'
-import { toneColor } from '../kit/tone.ts'
 import { Tip } from '../nav/overlay.tsx'
 import { useAcpIcons } from '../settings/acpIcons.ts'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
@@ -60,7 +59,7 @@ export const ModelRail = memo(function ModelRail({
   }
   const [first, ...rest] = tabs
   const row = (tab: PickerTab, at: number) => (
-    <RailRow key={tab.key} tab={tab} iconSvg={tab.type === 'account' && tab.registryId ? acpIcons[tab.registryId] : undefined} dimmed={tab.type === 'account' && (tab.disabled || tab.notSetUp || (busy && !tab.selected))} focusable={at === Math.max(0, selectedAt)} onSelect={select} onStep={step} at={at} tipPriority={tipPriority} />
+    <RailRow key={tab.key} tab={tab} iconSvg={tab.type === 'account' && tab.registryId ? acpIcons[tab.registryId] : undefined} dimmed={tab.type === 'account' && (tab.disabled || tab.notSetUp || (tab.needsSignIn && !tab.selected) || (busy && !tab.selected))} focusable={at === Math.max(0, selectedAt)} onSelect={select} onStep={step} at={at} tipPriority={tipPriority} />
   )
   const divider = <div style={{ height: 1, marginTop: 4, marginBottom: 4, marginLeft: 6, marginRight: 6, flexShrink: 0, backgroundColor: controls.ink(0.07) }} />
   return (
@@ -79,8 +78,9 @@ export const ModelRail = memo(function ModelRail({
   )
 })
 
-// A row that isn't ready says so before it is clicked (#313): an agent that isn't installed is dimmed, one that needs a sign-in
-// carries a small amber dot on its trailing edge. Clicking either still opens its setup or sign-in, and both stay in the tab order.
+// A row that isn't ready says so before it is clicked (#313): an agent that isn't installed is dimmed, and one that needs a
+// sign-in or a key is dimmed with the short reason under its name, like the mobile provider sheet. Clicking either still opens
+// its setup or sign-in, and both stay in the tab order.
 const RailRow = memo(function RailRow({
   tab,
   iconSvg,
@@ -103,6 +103,9 @@ const RailRow = memo(function RailRow({
   const t = useTheme()
   const controls = useControls()
   const label = railLabel(tab)
+  const reason = tab.type === 'account' && tab.needsSignIn && !tab.notSetUp
+    ? tab.acpFix === 'add_key' ? 'Needs API key' : tab.signedOutOn ? `Signed out on ${tab.signedOutOn}` : 'Signed out'
+    : null
   const selected = tab.selected
   const color = selected ? controls.accentFg : t.textSecondary
   const hint = tab.type === 'account' && tab.tooltip !== label ? tab.tooltip : null
@@ -127,7 +130,7 @@ const RailRow = memo(function RailRow({
         ...(hint ? { flexGrow: 1 } : {}),
         flexShrink: 0,
         minWidth: 0,
-        height: ROW_HEIGHT,
+        height: reason ? 44 : ROW_HEIGHT,
         paddingLeft: 8,
         paddingRight: 8,
         borderRadius: ROW_RADIUS,
@@ -144,14 +147,20 @@ const RailRow = memo(function RailRow({
             ? <svg source={iconSvg} style={{ width: 14, height: 14, flexShrink: 0, color, pointerEvents: 'none' }} />
             : <ProviderMark kind={tab.kind} size={14} />}
       </div>
-      <Label color={color} weight={500} lineHeight={18} truncate style={{ flexGrow: 1, minWidth: 0, pointerEvents: 'none' }}>
-        {label}
-      </Label>
-      {tab.type === 'account' && tab.needsSignIn && !tab.notSetUp ? <div testId={`model-tab-${tab.key}-signin`} style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: toneColor(t, 'warning'), pointerEvents: 'none' }} /> : null}
+      <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, pointerEvents: 'none' }}>
+        <Label color={color} weight={500} lineHeight={18} truncate>
+          {label}
+        </Label>
+        {reason ? (
+          <Label color={t.textSecondary} size={11} lineHeight={14} truncate>
+            {reason}
+          </Label>
+        ) : null}
+      </div>
     </div>
   )
   return hint ? (
-    <Tip label={hint} side="right" size={ROW_HEIGHT} priority={tipPriority}>
+    <Tip label={hint} side="right" size={reason ? 44 : ROW_HEIGHT} priority={tipPriority}>
       {body}
     </Tip>
   ) : (

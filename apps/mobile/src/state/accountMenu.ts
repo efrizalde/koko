@@ -58,7 +58,7 @@ function rowFor(instance: string, account: AccountSummary | undefined, ran: bool
   const detail = [
     email && account.name && account.name !== email ? account.name : null,
     account.identity?.plan ?? null,
-    signedOut ? "Signed out. Sign in on your computer to use this account." : null,
+    signedOut ? "Signed out. Sign in on your computer." : null,
   ].filter(Boolean);
   return {
     instance,
