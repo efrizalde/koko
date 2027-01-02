@@ -585,7 +585,7 @@ function SignInStep({ item, view, multiple, onResult, dismiss, close, reconnect 
         {login.user_code ? <Label color={t.text} size={30} lineHeight={30} weight={500} font={FONT_MONO}>{login.user_code}</Label> : <div style={{ width: 192, height: 32, borderRadius: 6, backgroundColor: t.buttonSecondary }} />}
         <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8 }}>
           {login.user_code && <CopyButton text={login.user_code} label="Copy code" />}
-          {login.url && <Button testId="account-open-page" icon={S.externalLink} onClick={() => void openExternal(login.url!)}>{`Open ${url ?? 'sign-in page'}`}</Button>}
+          {login.url && <Button testId="account-open-page" icon={S.externalLink} onClick={() => void openExternal(login.url!).catch((e) => toastProblem(e, { action: 'open the sign-in page' }))}>{`Open ${url ?? 'sign-in page'}`}</Button>}
         </div>
       </div>
       <Label color={t.textSecondary} size={13} lineHeight={19.5} style={{ textAlign: 'center' }}>The code expires in 15 minutes.</Label>
@@ -780,7 +780,7 @@ function PasteStep({ title, login, problem, remote, host, transport, wrong, unse
     <Title pe>{title}</Title>
     {remote && <RemoteNote host={host} transport={transport} />}
     <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-      <Button testId="account-open-page" icon={S.externalLink} disabled={!login.url} onClick={() => void openExternal(login.url!)}>Open sign-in page</Button>
+      <Button testId="account-open-page" icon={S.externalLink} disabled={!login.url} onClick={() => void openExternal(login.url!).catch((e) => toastProblem(e, { action: 'open the sign-in page' }))}>Open sign-in page</Button>
       {login.url && <CopyButtonGhost text={login.url} />}
     </div>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

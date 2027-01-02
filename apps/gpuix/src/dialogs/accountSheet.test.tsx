@@ -14,6 +14,7 @@ const real = {
   state: { ...(await import('../state.ts')) },
   network: { ...(await import('../machines/network.ts')) },
   external: { ...(await import('../settings/external.ts')) },
+  toast: { ...(await import('../problems/toast.ts')) },
 }
 
 type Handlers = Record<string, (params: any) => unknown>
@@ -44,6 +45,8 @@ interface World {
 let world: World
 let updates: string[] = []
 let opened: string[] = []
+let openFails = false
+let problemToasts: string[] = []
 
 mock.module('../accounts/store.ts', () => ({
   ...real.store,
@@ -65,7 +68,8 @@ mock.module('../machines/network.ts', () => ({
   ...real.network,
   retryMachineUpdate: async (id: string): Promise<Pick<DaemonUpdate, 'status'>> => { updates.push(id); return { status: 'waiting' } },
 }))
-mock.module('../settings/external.ts', () => ({ ...real.external, openExternal: async (url: string) => { opened.push(url) } }))
+mock.module('../settings/external.ts', () => ({ ...real.external, openExternal: async (url: string) => { opened.push(url); if (openFails) throw new Error('no browser') } }))
+mock.module('../problems/toast.ts', () => ({ toastProblem: (_error: unknown, context: { action: string }) => { problemToasts.push(context.action); return '' } }))
 
 const { Account } = await import('./Account.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
@@ -75,10 +79,11 @@ afterAll(() => {
   mock.module('../state.ts', () => real.state)
   mock.module('../machines/network.ts', () => real.network)
   mock.module('../settings/external.ts', () => real.external)
+  mock.module('../problems/toast.ts', () => real.toast)
 })
 
 let mounted: ReturnType<typeof harness> | null = null
-afterEach(() => { mounted?.close(); mounted = null; updates = []; opened = [] })
+afterEach(() => { mounted?.close(); mounted = null; updates = []; opened = []; openFails = false; problemToasts = [] })
 
 const settle = (ms = 40) => new Promise((resolve) => setTimeout(resolve, ms))
 const item: SignInItem = { id: 'fedora:claude-code:new', machineId: 'fedora', machine: 'fedora', kind: 'claude-code', method: 'sign_in' }
@@ -268,6 +273,20 @@ describe('“Authorize”', () => {
     mounted = null
     await settle()
     expect(own.calls.filter(([method]) => method === 'providers.accounts.login.handoff.cancel')).toEqual([['providers.accounts.login.handoff.cancel', { login_id: 'l1' }]])
+  })
+})
+
+describe('opening the sign-in page', () => {
+  test('a failed open from the paste step says so', async () => {
+    const fedora = fakeClient({ 'providers.accounts.login.start': () => login() })
+    world = { info: { fedora: NEW }, clients: { fedora }, own: fakeClient() }
+    const sheet = open()
+    await settle()
+    expect(sheet.h.find('account-open-page')).toBeDefined()
+    openFails = true
+    sheet.click('account-open-page')
+    await settle()
+    expect(problemToasts).toEqual(['open the sign-in page'])
   })
 })
 
