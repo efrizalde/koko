@@ -427,7 +427,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
     const blocks: Record<Section, ReactNode> = {
       environment: !environmentHeader && !hidden.environment && environmentRow(thread),
       worktree: worktreeRow(thread),
-      editor: <EditorAction local={local} cwd={cwd} onExplorer={() => dock('explorer')} />,
+      editor: <EditorAction local={local} machineId={machineId} cwd={cwd} onExplorer={() => dock('explorer')} />,
       branch: (folders.length > 0 || git?.is_git) && <>{folders.length > 0 && <Menu testId="environment-git-folder" width={260} trigger={() => <DetailRow decorative icon={folder ? N.folder : N.repo} label={folder ? folder.alias : 'Main folder'}
         trailing={<>{folder && hint(folder.access === 'read_only' ? 'Read only' : folder.worktree ? 'Own worktree' : 'Shared checkout')}{chevron}</>} />}>
         <MenuLabel>Git acts on</MenuLabel>
