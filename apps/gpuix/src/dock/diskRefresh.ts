@@ -40,19 +40,25 @@ export type ListingState = FileEntry[] | 'loading' | 'error' | undefined
 export function refreshDirs(listings: Record<string, ListingState>, expanded: ReadonlySet<string>, pinned: ReadonlySet<string> = new Set()): string[] {
   const out = ['']
   const seen = new Set(out)
-  for (let index = 0; index < out.length && out.length < DISK_POLL_MAX_DIRS; index++) {
-    const listing = listings[out[index]!]
-    if (!Array.isArray(listing)) continue
-    for (const entry of listing) {
-      if (entry.kind !== 'directory' || !expanded.has(entry.path) || seen.has(entry.path)) continue
-      seen.add(entry.path)
-      out.push(entry.path)
-      if (out.length >= DISK_POLL_MAX_DIRS) break
+  const scan = (from: number) => {
+    for (let index = from; index < out.length && out.length < DISK_POLL_MAX_DIRS; index++) {
+      const listing = listings[out[index]!]
+      if (!Array.isArray(listing)) continue
+      for (const entry of listing) {
+        if (entry.kind !== 'directory' || !expanded.has(entry.path) || seen.has(entry.path)) continue
+        seen.add(entry.path)
+        out.push(entry.path)
+        if (out.length >= DISK_POLL_MAX_DIRS) break
+      }
     }
   }
+  scan(0)
+  const pinnedStart = out.length
   for (const path of pinned) {
     if (out.length >= DISK_POLL_MAX_DIRS) break
     if (expanded.has(path) && !seen.has(path)) { seen.add(path); out.push(path) }
   }
+  // A pinned folder's expanded children are reachable from its listing too.
+  scan(pinnedStart)
   return out
 }
