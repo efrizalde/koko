@@ -34,6 +34,7 @@ import { Icon, T, Tap } from "../ui/primitives";
 import { showToast } from "../ui/Toast";
 import { radius, space, useTheme } from "../ui/theme";
 import { copyLinkWithToast } from "./copyLink";
+import { openPullLinkWithToast } from "./pullLinkOpen";
 import { prStateColor } from "./PullRequests";
 
 const read = new Map<string, PullRequest>();
@@ -220,7 +221,7 @@ export const PrLinkCard = memo(function PrLinkCard({ link, threadId }: { link: P
     reviewDecision: pr?.review_decision,
   });
   const copyLink = () => void copyLinkWithToast(link.url, Clipboard.setStringAsync, showToast);
-  const openInBrowser = () => void Linking.openURL(link.url);
+  const openInBrowser = () => void openPullLinkWithToast(link.url, (target) => Linking.openURL(target), showToast);
   return (
     <ContextMenu
       items={[

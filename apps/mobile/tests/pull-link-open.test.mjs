@@ -1,13 +1,13 @@
-// Opening a pull request from Changes: a failed open says so instead of
-// leaving the tap silent.
+// Opening a pull request link: a failed open says so instead of leaving
+// the tap silent.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { openChangesPullLink } from "../src/features/changesPullLink.ts";
+import { openPullLinkWithToast } from "../src/features/pullLinkOpen.ts";
 
 test("an opened pull request needs no toast", async () => {
   const opened = [];
   const toasts = [];
-  await openChangesPullLink(
+  await openPullLinkWithToast(
     "https://example.test/pull/1",
     async (url) => opened.push(url),
     (text) => toasts.push(text),
@@ -18,7 +18,7 @@ test("an opened pull request needs no toast", async () => {
 
 test("a failed open says so", async () => {
   const toasts = [];
-  await openChangesPullLink(
+  await openPullLinkWithToast(
     "https://example.test/pull/1",
     async () => {
       throw new Error("no browser");

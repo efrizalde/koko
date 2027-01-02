@@ -36,7 +36,7 @@ import { showToast } from "../ui/Toast";
 import { MONO, gutter, radius, space, useTheme, type Colors } from "../ui/theme";
 import { Working } from "../ui/Working";
 import { openPullPage } from "./openPull";
-import { openChangesPullLink } from "./changesPullLink";
+import { openPullLinkWithToast } from "./pullLinkOpen";
 import { CommentablePatch, DiffCommentBar, DiffCommentCards } from "./DiffComments";
 import { useDiffDisplay } from "../state/diffDisplay";
 import { diffPaletteColors } from "../state/diffDisplayModel";
@@ -195,7 +195,7 @@ export function Changes({ threadId, turnId, initialPath }: { threadId: string; t
   const fail = (e: unknown, action: string | { action: string; goal?: string }, retry: () => void) =>
     setFailure({ problem: problemFor(e, action, { params: { thread_id: threadId } }), retry });
   const openPullUrl = (url: string) =>
-    void openChangesPullLink(url, (target) => Linking.openURL(target), showToast);
+    void openPullLinkWithToast(url, (target) => Linking.openURL(target), showToast);
   // Overlapping reloads commit by latest success, not latest start (#1072):
   // a reload that succeeds still lands when a newer one failed or is pending.
   const refreshKey = `changes:${threadId}:${turnId ?? ""}`;

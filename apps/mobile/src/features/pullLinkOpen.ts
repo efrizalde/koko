@@ -1,8 +1,8 @@
 /**
- * Open a pull request link from Changes. A failed open says so instead of
- * leaving the tap silent, so the row never reads as broken or ignored.
+ * Open a pull request link. A failed open says so instead of leaving the
+ * tap silent, so the control never reads as broken or ignored.
  */
-export async function openChangesPullLink(
+export async function openPullLinkWithToast(
   url: string,
   open: (url: string) => Promise<unknown>,
   toast: (text: string) => void,

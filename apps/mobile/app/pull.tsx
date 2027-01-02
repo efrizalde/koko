@@ -20,6 +20,7 @@ import {
   summarizeChecks,
 } from "../../../packages/koko-client/src/pullRequests";
 import { copyLinkWithToast } from "../src/features/copyLink";
+import { openPullLinkWithToast } from "../src/features/pullLinkOpen";
 import { CHECK_PHASE, PrStateGlyph, prStateColor } from "../src/features/PullRequests";
 import { ProblemRow } from "../src/ui/Problem";
 import { count } from "../src/state/format";
@@ -133,7 +134,7 @@ export default function PullRequestScreen() {
     ...(open && queue ? [{ title: "Remove from queue", icon: "minus.circle" as const, onPress: removeFromQueue }] : []),
     { title: "Send to agent…", icon: "paperplane", disabled: !open || !!repo, onPress: () => openSheet("repair") },
     { title: "Check out…", icon: "square.and.arrow.down.on.square", disabled: !open || !!repo, onPress: () => openSheet("checkout") },
-    { title: "Open on GitHub", icon: "arrow.up.right", disabled: !p, onPress: () => p && void Linking.openURL(p.url) },
+    { title: "Open on GitHub", icon: "arrow.up.right", disabled: !p, onPress: () => p && void openPullLinkWithToast(p.url, (target) => Linking.openURL(target), showToast) },
     { title: "Copy link", icon: "doc.on.doc", disabled: !p, onPress: copyLink },
     ...(open ? [{ title: "Close pull request…", icon: "octagon" as const, destructive: true, onPress: close }] : []),
   ];

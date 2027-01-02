@@ -20,6 +20,7 @@ import { StatusGlyph } from "../ui/TaskGlyphs";
 import { showToast } from "../ui/Toast";
 import { useTheme, type Colors } from "../ui/theme";
 import { copyLinkWithToast } from "./copyLink";
+import { openPullLinkWithToast } from "./pullLinkOpen";
 
 export function prStateColor(kind: PrStateKind, colors: Colors) {
   return kind === "open"
@@ -85,7 +86,7 @@ export function PrRow({ pr, repoName, onPress, separator }: { pr: PullRequest; r
         .join(", ")}
       onPress={onPress}
       menu={[
-        { title: "Open in browser", icon: "arrow.up.right", onPress: () => void Linking.openURL(pr.url) },
+        { title: "Open in browser", icon: "arrow.up.right", onPress: () => void openPullLinkWithToast(pr.url, (target) => Linking.openURL(target), showToast) },
         {
           title: "Copy link",
           icon: "doc.on.doc",
