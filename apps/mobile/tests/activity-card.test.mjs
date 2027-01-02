@@ -265,6 +265,17 @@ test("compact answers build the daemon's question payloads", () => {
   });
 });
 
+test("a padded option label still answers the choice the card shows", () => {
+  const padded = questionApproval({ custom: false, options: [" Grid ", "List"] });
+  const view = pendingViewFor(padded);
+  assert.deepEqual(pendingSuggestions(view, []), ["Grid", "List"]);
+  assert.equal(answerForQuestion(view.question, "Grid"), " Grid ");
+  assert.deepEqual(pendingAnswerDecision(padded, view, "Grid"), {
+    decision: "submit",
+    response: { answers: { "Which layout?": " Grid " } },
+  });
+});
+
 test("long suggestions preview two lines; short ones stay chips", () => {
   assert.equal(isLongSuggestion("android first"), false);
   assert.equal(isLongSuggestion("a".repeat(SUGGESTION_SHORT_MAX)), false);
