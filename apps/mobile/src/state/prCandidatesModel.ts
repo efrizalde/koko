@@ -15,7 +15,7 @@ export function repoSlug(remote: string | null | undefined): string | null {
   // machine's repository, never this pull request's checkout. The SSH
   // host alias and an explicit port are the same repository: a checkout
   // cloned over SSH on port 443 reports ssh://git@ssh.github.com:443/...
-  const clean = (remote ?? "").trim().replace(/\.git\/?$/, "").replace(/\/$/, "");
+  const clean = (remote ?? "").trim().replace(/\.git\/?$/i, "").replace(/\/$/, "");
   const match =
     /^(?:(?:(?:https?|ssh|git):\/\/)(?:[^/@\s]+@)?(?:www\.|ssh\.)?github\.com(?::\d+)?[/:]|[^/@\s]+@(?:ssh\.)?github\.com:|(?:www\.|ssh\.)?github\.com\/)([^/\s]+\/[^/\s]+)$/i.exec(
       clean,

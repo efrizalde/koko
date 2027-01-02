@@ -43,7 +43,7 @@ export function parseInitialPaths(param: string | string[] | undefined): string[
   try {
     const value: unknown = JSON.parse(param);
     if (!Array.isArray(value)) return [];
-    return [...new Set(value.filter((p): p is string => typeof p === "string" && !!p))];
+    return [...new Set(value.filter((p): p is string => typeof p === "string" && !!p.trim()))];
   } catch {
     return [];
   }

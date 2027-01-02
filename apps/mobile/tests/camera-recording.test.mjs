@@ -40,7 +40,7 @@ test("a nonsensical budget, clip size, or clock never records or attaches", () =
     maxDuration: 0,
   });
   // A clip whose size cannot be read is refused, never attached.
-  for (const size of [Number.NaN, Number.POSITIVE_INFINITY]) {
+  for (const size of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY]) {
     const verdict = clipVerdict({ size, maxFileSize: 25 * MiB, discarded: false });
     assert.equal(verdict.action, "refuse");
     assert.match(verdict.reason, /could not be read/);

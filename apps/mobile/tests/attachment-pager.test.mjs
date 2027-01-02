@@ -78,3 +78,16 @@ test("zoomed, vertical, and short slow drags never page", () => {
   // A flick against the drag direction is not a page either.
   assert.equal(swipePageStep({ translationX: -30, translationY: 2, velocityX: 900 }), 0);
 });
+
+test("an image type in another case still pages, like the PDF and text checks", () => {
+  const parts = [
+    { type: "media", media: { mime: "IMAGE/PNG", hash: "h1" } },
+    { type: "attachment", asset_id: "a1", name: "front.png", media_type: "Image/JPEG", size: 10 },
+    { type: "attachment", asset_id: "a2", name: "scan", media_type: " image/webp", size: 10 },
+  ];
+  assert.deepEqual(previewableAttachments(parts), [
+    { partIndex: 0, kind: "image", name: "Attached image" },
+    { partIndex: 1, kind: "image", name: "front.png" },
+    { partIndex: 2, kind: "image", name: "scan" },
+  ]);
+});

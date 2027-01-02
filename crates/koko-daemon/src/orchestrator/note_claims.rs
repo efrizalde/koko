@@ -64,17 +64,44 @@ fn code_spans(line: &str) -> Vec<&str> {
     line.split('`').skip(1).step_by(2).collect()
 }
 
+/// A fence line's marker, run length, and the text after the run, when the
+/// line starts with a run of at least three backticks or tildes.
+fn fence_run(line: &str) -> Option<(u8, usize, &str)> {
+    let line = line.trim_start();
+    let marker = *line.as_bytes().first()?;
+    if marker != b'`' && marker != b'~' {
+        return None;
+    }
+    let run = line.bytes().take_while(|byte| *byte == marker).count();
+    (run >= 3).then_some((marker, run, &line[run..]))
+}
+
 /// The claims of a note body that cite a commit and a file, superseded lines and
 /// fenced blocks left out.
 pub(super) fn parse_claims(body: &str) -> Vec<Claim> {
     let mut claims = Vec::new();
-    let mut in_fence = false;
+    // The open fence's marker and run length. Only a run of the same marker
+    // at least as long, with nothing after it, closes the fence: a shorter
+    // run or the other marker inside is example text, not the end.
+    let mut fence: Option<(u8, usize)> = None;
     for line in body.lines() {
-        if line.trim_start().starts_with("```") || line.trim_start().starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
+        if let Some((marker, run, rest)) = fence_run(line) {
+            match fence {
+                // A backtick fence's info text cannot hold a backtick, so
+                // such a line is ordinary text and may hold a claim.
+                None if marker == b'`' && rest.contains('`') => {}
+                None => {
+                    fence = Some((marker, run));
+                    continue;
+                }
+                Some((open, length)) if marker == open && run >= length && rest.trim().is_empty() => {
+                    fence = None;
+                    continue;
+                }
+                Some(_) => continue,
+            }
         }
-        if in_fence || is_superseded(line) {
+        if fence.is_some() || is_superseded(line) {
             continue;
         }
         let Some(at) = line.find("As of `") else { continue };
@@ -155,6 +182,16 @@ mod tests {
                 Claim { sha: "0123456789abcdef0123456789abcdef01234567".into(), paths: vec!["Makefile.in".into()] },
             ]
         );
+    }
+
+    #[test]
+    fn a_shorter_or_other_fence_inside_a_fence_does_not_end_it() {
+        // An example claim shown inside a longer fence, or behind the other
+        // marker, is example text. Only the matching run closes the fence,
+        // and a claim after it is live again.
+        let body = "````\n```\nAs of `abc1234` (`src/example.ts`)\n````\n~~~\n```\nAs of `abc1234` (`src/other.ts`)\n~~~\nAs of `def5678` (`src/live.ts`)\n";
+        let claims = parse_claims(body);
+        assert_eq!(claims, vec![Claim { sha: "def5678".into(), paths: vec!["src/live.ts".into()] }]);
     }
 
     #[test]

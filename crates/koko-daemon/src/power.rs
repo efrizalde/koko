@@ -42,6 +42,8 @@ pub fn parse_pmset(output: &str) -> Option<bool> {
 /// report `Wireless`. A supply scoped to a `Device` is a peripheral, such as
 /// a wireless mouse battery or a tablet adapter, never the computer itself.
 /// A missing scope still counts, as laptop batteries usually report none.
+/// An empty removable battery bay still reports type `Battery`, with
+/// `present` 0; only a battery that is actually in the machine counts.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn parse_sysfs(root: &str) -> Option<bool> {
     let mut has_battery = false;
@@ -52,7 +54,7 @@ pub fn parse_sysfs(root: &str) -> Option<bool> {
             continue;
         }
         match read("type").as_deref() {
-            Some("Battery") => has_battery = true,
+            Some("Battery") if read("present").as_deref() != Some("0") => has_battery = true,
             Some("Mains" | "USB" | "USB_DCP" | "USB_CDP" | "USB_ACA" | "USB_C" | "USB_PD" | "USB_PD_DRP" | "BrickID" | "Wireless")
                 if read("online").as_deref() == Some("1") =>
             {
@@ -104,6 +106,10 @@ mod tests {
         assert_eq!(parse_sysfs(root.to_str().unwrap()), Some(false), "plugged in");
         supply("AC", "Mains", Some("0"), None);
         assert_eq!(parse_sysfs(root.to_str().unwrap()), Some(true), "unplugged");
+        std::fs::write(root.join("BAT0").join("present"), "0").unwrap();
+        assert_eq!(parse_sysfs(root.to_str().unwrap()), None, "an empty battery bay is not a battery");
+        std::fs::write(root.join("BAT0").join("present"), "1").unwrap();
+        assert_eq!(parse_sysfs(root.to_str().unwrap()), Some(true), "a battery back in the bay counts again");
         for kind in ["USB", "USB_DCP", "USB_CDP", "USB_ACA", "USB_C", "USB_PD", "USB_PD_DRP", "BrickID", "Wireless"] {
             supply("PD", kind, Some("1"), None);
             assert_eq!(parse_sysfs(root.to_str().unwrap()), Some(false), "an online {kind} charger is plugged in");

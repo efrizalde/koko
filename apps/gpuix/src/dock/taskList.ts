@@ -98,8 +98,14 @@ export function scanTaskItems(source: string): ScannedTask[] {
       inList = false
       continue
     }
-    if (/^<details(?=[\s>])/i.test(trimmed)) details++
-    else if (/^<\/details\s*>/i.test(trimmed)) details = Math.max(0, details - 1)
+    // Count every tag on the line, in order: a block that opens and closes on
+    // one line (`<details><summary>..</summary></details>`) must not leave the
+    // scanner inside it, hiding every task item after it.
+    if (/^<\/?details(?=[\s>])/i.test(trimmed)) {
+      for (const tag of trimmed.matchAll(/<\/?details(?=[\s>])[^>]*>/gi)) {
+        details = tag[0].startsWith('</') ? Math.max(0, details - 1) : details + 1
+      }
+    }
     if (details > 0 || BLOCKQUOTE.test(line)) {
       inList = false
       continue

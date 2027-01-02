@@ -96,15 +96,13 @@ fn window_length(provider: ProviderKind, name: &str, window_minutes: Option<u64>
 /// The identity an account counts under: its account key when known, else
 /// its provider instance on its machine.
 pub fn identity(entry: &ProviderLimits) -> String {
-    match &entry.account_key {
-        Some(key) => key.clone(),
-        None => format!(
-            "{}:{}@{}",
-            entry.provider.as_str(),
-            entry.instance.as_deref().unwrap_or("default"),
-            entry.machine_id.as_deref().unwrap_or("")
-        ),
+    // A blank saved key names no account, so it must not make every such
+    // entry the same account. Fall back to the instance on its machine.
+    if let Some(key) = entry.account_key.as_deref().map(str::trim).filter(|key| !key.is_empty()) {
+        return key.to_string();
     }
+    let instance = entry.instance.as_deref().map(str::trim).filter(|instance| !instance.is_empty()).unwrap_or("default");
+    format!("{}:{}@{}", entry.provider.as_str(), instance, entry.machine_id.as_deref().map(str::trim).unwrap_or(""))
 }
 
 /// The capacity multiple stated in a plan name: "Max 20x" is 20.
@@ -559,6 +557,17 @@ mod tests {
         let out = run(vec![older, newer]);
         let five = pool(&out, ProviderKind::Codex, "5h");
         assert_eq!((five.members.len(), five.remaining_percent), (1, 70.0));
+    }
+
+    #[test]
+    fn blank_account_keys_do_not_collapse_distinct_accounts() {
+        let mut first = account(ProviderKind::Codex, " ", None, vec![window("5h", 300, 40.0, HOUR)]);
+        first.instance = Some("first".into());
+        let mut second = account(ProviderKind::Codex, "", None, vec![window("5h", 300, 80.0, HOUR)]);
+        second.instance = Some("second".into());
+        let out = run(vec![first, second]);
+        let five = pool(&out, ProviderKind::Codex, "5h");
+        assert_eq!((five.members.len(), five.remaining_percent), (2, 40.0));
     }
 
     #[test]

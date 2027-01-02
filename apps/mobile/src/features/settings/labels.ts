@@ -145,8 +145,9 @@ export {
 
 /** "Resets in 2h 10m", "Resets in 3d 4h"; the agent's own words when Koko could not read them as a time; null without either. */
 export function resetsLabel(resetsAt: number | null, now: number, text?: string | null): string | null {
-  if (resetsAt == null && text?.trim()) return `Resets ${text.trim()}`;
-  if (resetsAt == null) return null;
+  // An unreadable reset time is no reset time: fall back to the agent's own
+  // words, never "Resets in NaNd NaNh".
+  if (resetsAt == null || !Number.isFinite(resetsAt)) return text?.trim() ? `Resets ${text.trim()}` : null;
   const minutes = Math.round((resetsAt * 1000 - now) / 60_000);
   if (minutes <= 0) return "Resets soon";
   if (minutes < 60) return `Resets in ${minutes}m`;

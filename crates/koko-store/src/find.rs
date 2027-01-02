@@ -97,6 +97,11 @@ fn decompose(text: &str, case_sensitive: bool) -> Vec<Decomposed> {
             decompose_one(&mut out, at, at + ch.len_utf8(), ch);
         } else {
             for part in ch.to_lowercase() {
+                // Final sigma is the word-final form of sigma. Case folding
+                // maps both to sigma, but per-character lowercasing leaves
+                // the final form as itself, so fold it here or a typed
+                // final sigma never finds a capital sigma, and the reverse.
+                let part = if part == 'ς' { 'σ' } else { part };
                 decompose_one(&mut out, at, at + ch.len_utf8(), part);
             }
         }
@@ -733,6 +738,14 @@ mod tests {
         let unicode = FindQuery::new("ÉTÉ", false).unwrap();
         assert_eq!(unicode.ranges("un été chaud"), vec![(3, 8)]);
         assert!(FindQuery::new("Needle", true).unwrap().ranges(text).is_empty());
+        // A Greek word typed with a final sigma finds its capital spelling,
+        // and the capital query finds the final-sigma spelling. Each Greek
+        // letter is two bytes, so the words span 0..8 and 9..17.
+        let greek = "ΟΔΟΣ οδος";
+        assert_eq!(FindQuery::new("οδος", false).unwrap().ranges(greek), vec![(0, 8), (9, 17)]);
+        assert_eq!(FindQuery::new("ΟΔΟΣ", false).unwrap().ranges(greek), vec![(0, 8), (9, 17)]);
+        // Case-sensitive search keeps the final form distinct.
+        assert_eq!(FindQuery::new("οδος", true).unwrap().ranges(greek), vec![(9, 17)]);
         assert!(FindQuery::new("a\nb", false).is_none());
     }
 

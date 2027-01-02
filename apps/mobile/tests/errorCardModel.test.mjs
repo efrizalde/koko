@@ -18,6 +18,21 @@ test("ordinary errors are never suppressed", () => {
   assert.equal(trailingLimitErrorId([end("x", "connection reset")]), null);
 });
 
+test("a limit problem with no error text is still the duplicate", () => {
+  assert.equal(
+    trailingLimitErrorId([{ id: "new", kind: "turn_end", error: null, problem: { kind: "quota" } }]),
+    "new",
+  );
+  assert.equal(
+    trailingLimitErrorId([{ id: "new", kind: "turn_end", error: "", problem: { kind: "rate_limit" } }]),
+    "new",
+  );
+  assert.equal(
+    trailingLimitErrorId([{ id: "new", kind: "turn_end", error: null, problem: { kind: "connection" } }]),
+    null,
+  );
+});
+
 test("waiting state and local recovery label", () => {
   const now = new Date("2026-12-17T10:00:00");
   const until = waitingUntil({ waiting_until: "2026-12-17T15:00:00" }, now.getTime());

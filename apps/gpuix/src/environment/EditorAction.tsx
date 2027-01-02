@@ -1,5 +1,6 @@
 import { useMemo, useState, useSyncExternalStore } from 'react'
-import { defaultEditor, folderEditorOptions, installedEditors, openFolderInEditor, subscribeEditors, type Editor } from '../dock/editors.ts'
+import { defaultEditor, folderEditorOptions, installedEditors, openFolderInEditor, openRemoteFolderInEditor, subscribeEditors, type Editor, type RemoteFolderTarget } from '../dock/editors.ts'
+import { machineHub } from '../machines/index.ts'
 import { DOCK_ICONS } from '../dock/icons.ts'
 import { N } from '../nav/glyphs.ts'
 import { DetailRow } from './detailParts.tsx'
@@ -15,15 +16,29 @@ const noEditors: Editor[] = []
 const noPreferredEditor = () => null
 const noInstalledEditors = () => noEditors
 
-export function EditorAction({ local, cwd, onExplorer }: { local: boolean; cwd: string; onExplorer: () => void }) {
-  const editors = useSyncExternalStore(subscribeEditors, local ? installedEditors : noInstalledEditors)
-  const preferred = useSyncExternalStore(subscribeEditors, local ? defaultEditor : noPreferredEditor)
+/** The saved SSH route to another machine, when it has one. Only that route names the user and host; a discovery hint never does. */
+function savedSshTarget(machineId: string | undefined): RemoteFolderTarget | null {
+  if (!machineId) return null
+  try {
+    const record = machineHub().connections().find(connection => connection.record.machineId === machineId)?.record as { ssh?: { target: string; port?: number } } | undefined
+    return record?.ssh ? { target: record.ssh.target, ...(record.ssh.port ? { port: record.ssh.port } : {}) } : null
+  } catch {
+    return null
+  }
+}
+
+export function EditorAction({ local, machineId, cwd, onExplorer }: { local: boolean; machineId?: string; cwd: string; onExplorer: () => void }) {
+  const remote = local ? null : savedSshTarget(machineId)
+  const offered = local || !!remote
+  const editors = useSyncExternalStore(subscribeEditors, offered ? installedEditors : noInstalledEditors)
+  const preferred = useSyncExternalStore(subscribeEditors, offered ? defaultEditor : noPreferredEditor)
   const [explorer, setExplorer] = useState(() => load(EXPLORER_PREF, false))
-  const { choices, selected } = useMemo(() => folderEditorOptions(editors, preferred, explorer), [editors, preferred, explorer])
+  const { choices, selected } = useMemo(() => folderEditorOptions(editors, preferred, explorer, remote), [editors, preferred, explorer, remote?.target, remote?.port])
 
   const open = (editor: Editor | null) => {
     if (!editor) return onExplorer()
-    void openFolderInEditor(editor, cwd).catch(error => toastProblem(error, { action: `open the folder in ${editor.name}` }))
+    const opening = remote ? openRemoteFolderInEditor(editor, remote, cwd) : openFolderInEditor(editor, cwd)
+    void opening.catch(error => toastProblem(error, { action: `open the folder in ${editor.name}` }))
   }
   const choose = (editor: Editor | null) => {
     save(EXPLORER_PREF, !editor || undefined)

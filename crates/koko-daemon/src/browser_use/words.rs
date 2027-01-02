@@ -358,6 +358,11 @@ fn plain(text: &str) -> String {
     {
         // Turkish writes the i without its dot.
         let c = if c == 'ı' { 'i' } else { c };
+        // German writes the sharp s as ss in capitals, so both spellings fold to ss.
+        if c == 'ß' {
+            out.push_str("ss");
+            continue;
+        }
         // Vowel signs and tone marks belong to their word.
         if c.is_alphanumeric() || c == '&' || (!c.is_ascii() && unicode_normalization::char::is_combining_mark(c)) {
             out.push(c);
@@ -401,6 +406,7 @@ mod tests {
             "Comprar agora",
             "Payer maintenant",
             "Jetzt kaufen",
+            "BESTELLUNG ABSCHLIESSEN",
             "ZAHLUNGSPFLICHTIG BESTELLEN",
             "Paga ora",
             "Nu betalen",

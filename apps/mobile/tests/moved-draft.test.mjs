@@ -72,6 +72,17 @@ test("merging beside a draft already there keeps both", () => {
   );
 });
 
+test("a carried attachment repeated in the moved draft merges once", () => {
+  const merged = mergeMovedDraft(
+    { text: "", attachments: [], foldedPastes: [], selectedParts: [] },
+    draft({ attachments: [attachment("asset-1"), attachment("asset-1")] }),
+  );
+  assert.deepEqual(
+    merged.attachments.map((entry) => entry.part.asset_id),
+    ["asset-1"],
+  );
+});
+
 test("an attachment that could not move machines is held to be named", () => {
   holdStaleMovedAttachments("thread-3", "thread-1", [attachment("asset-9", "notes.pdf")]);
   const held = takeMovedDraft("thread-3");

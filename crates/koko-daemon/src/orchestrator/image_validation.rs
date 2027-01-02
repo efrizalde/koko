@@ -110,6 +110,7 @@ pub(crate) fn claims_image(name: &str, media_type: &str) -> bool {
             | "image/gif"
             | "image/webp"
             | "image/avif"
+            | "image/avif-sequence"
             | "image/heic"
             | "image/heif"
             | "image/heic-sequence"
@@ -333,7 +334,7 @@ fn iso_bmff_image(bytes: &[u8]) -> Option<&'static str> {
     for brand in bytes.get(16..end).unwrap_or(&[]).as_chunks::<4>().0 {
         match brand {
             b"avif" | b"avis" | b"avio" => return Some("image/avif"),
-            b"heic" | b"heix" | b"hevc" => return Some("image/heic"),
+            b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs" => return Some("image/heic"),
             _ => {}
         }
     }
@@ -665,6 +666,7 @@ mod tests {
         assert!(claims_image("burst.heics", "application/octet-stream"));
         assert!(claims_image("live.heifs", "application/octet-stream"));
         assert!(claims_image("shot.hif", "application/octet-stream"));
+        assert!(claims_image("burst", "image/avif-sequence"));
         assert!(claims_image("burst", "image/heic-sequence"));
         assert!(claims_image("live", "image/heif-sequence"));
         // Legacy names for supported formats claim the same byte check.
@@ -713,6 +715,10 @@ mod tests {
         // Generic brands alone name no codec, so nothing is claimed.
         let generic = bmff_compat(b"miaf", &[b"mif1", b"miaf"], &[0; 16]);
         assert_eq!(validate(&generic), Err(ImageProblem::NotImage));
+        // A sequence brand beside a generic major brand names the format
+        // too, the same as when it leads the file.
+        let sequence = bmff_compat(b"miaf", &[b"mif1", b"hevx"], &meta);
+        assert_eq!(validate(&sequence), Ok("image/heic"));
         // A specific major brand decides over the compatible list.
         let specific = bmff_compat(b"avif", &[b"heic"], &meta);
         assert_eq!(validate(&specific), Ok("image/avif"));

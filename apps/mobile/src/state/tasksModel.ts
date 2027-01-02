@@ -83,6 +83,17 @@ export function shortDuration(ms: number) {
   const rest = minutes % 60;
   return rest ? `${hours}h ${rest}m` : `${hours}h`;
 }
+
+/**
+ * A settled span as "12m", or null when it cannot be read. A start time the
+ * record could not parse reads as 0, and a span from the epoch would claim
+ * decades of work, so an unreadable or backwards span shows no duration.
+ */
+export function settledDuration(startedAt: number, endedAt: number | null): string | null {
+  if (!endedAt || !Number.isFinite(startedAt) || !Number.isFinite(endedAt)) return null;
+  if (startedAt <= 0 || endedAt < startedAt) return null;
+  return shortDuration(endedAt - startedAt);
+}
 export function runDuration(run: TaskRun, now: number) {
   const start = Date.parse(run.started_at);
   const end = run.ended_at ? Date.parse(run.ended_at) : now;
@@ -157,10 +168,13 @@ export function applyTaskChange(
   const index = tasks.findIndex((task) => task.id === next.id);
   if (index < 0) return [...tasks, next];
   // Never replace a newer row with an older notification that arrived late.
+  // Revision is the order the daemon wrote in; the clock only breaks a tie,
+  // so a clock that stepped back cannot freeze the row at an older revision.
   const current = tasks[index]!;
   if (
     current.revision > next.revision ||
-    time(current.updated_at) > time(next.updated_at)
+    (current.revision === next.revision &&
+      time(current.updated_at) > time(next.updated_at))
   )
     return tasks;
   const copy = tasks.slice();
@@ -366,7 +380,10 @@ export function toggleCriterion(body: string, index: number) {
     if (!match) continue;
     if (seen++ !== index) continue;
     const mark = match[2] === " " ? "x" : " ";
-    lines[i] = lines[i]!.replace(CRITERION_LINE, `$1${mark}$3$4`);
+    // The match ran on the line without its carriage return, so the rewrite
+    // must too, or a CRLF body shows criteria that never toggle.
+    const ending = lines[i]!.endsWith("\r") ? "\r" : "";
+    lines[i] = line.replace(CRITERION_LINE, `$1${mark}$3$4`) + ending;
     return lines.join("\n");
   }
   return body;

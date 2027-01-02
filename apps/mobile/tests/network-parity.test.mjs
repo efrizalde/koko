@@ -57,6 +57,10 @@ test("the dev override is read in development builds only", () => {
 test("the footer names the first member that is too old, or nothing", () => {
   assert.equal(parityFooter(["satyamas", "instabox"]), "Update Koko on satyamas to 0.21 to manage more of your network here.");
   assert.equal(parityFooter([]), null);
+  // A blank first name must not hide the footer or read as a gap in it.
+  assert.equal(parityFooter(["", "instabox"]), "Update Koko on instabox to 0.21 to manage more of your network here.");
+  assert.equal(parityFooter(["   ", " instabox "]), "Update Koko on instabox to 0.21 to manage more of your network here.");
+  assert.equal(parityFooter(["", "  "]), "Update Koko on the older machine to 0.21 to manage more of your network here.");
 });
 
 // ---- the outbox ----

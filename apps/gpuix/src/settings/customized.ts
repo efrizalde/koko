@@ -5,6 +5,7 @@ export function isCustomizedValue(value: unknown, fallback: unknown): boolean {
   if (Array.isArray(value) && Array.isArray(fallback)) {
     return value.length !== fallback.length || value.some((item, index) => isCustomizedValue(item, fallback[index]))
   }
+  if (Array.isArray(value) || Array.isArray(fallback)) return true
   if (value && fallback && typeof value === 'object' && typeof fallback === 'object') {
     const keys = Object.keys(value as Record<string, unknown>)
     const fallbackKeys = Object.keys(fallback as Record<string, unknown>)

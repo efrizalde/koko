@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { ReactNode } from 'react'
-import { Label } from './ui.tsx'
+import { clockDuration, Label } from './ui.tsx'
 import { Para } from './transcript/kit.tsx'
 
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
@@ -87,4 +87,13 @@ test('unclamped prose follows most of its words, caller alignment wins', () => {
   expect(hebrew).toMatchObject({ textAlign: 'right' })
   expect(latin?.textAlign).toBeUndefined()
   expect(centered).toMatchObject({ textAlign: 'center' })
+})
+
+test('an unreadable clock duration reads as absent, never NaNh NaNm', () => {
+  expect(clockDuration(0)).toBe('0s')
+  expect(clockDuration(83_000)).toBe('1m 23s')
+  expect(clockDuration(3_723_000)).toBe('1h 2m')
+  expect(clockDuration(Number.NaN)).toBe('')
+  expect(clockDuration(Number.POSITIVE_INFINITY)).toBe('')
+  expect(clockDuration(Number.NEGATIVE_INFINITY)).toBe('')
 })

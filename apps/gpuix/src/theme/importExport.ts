@@ -31,7 +31,7 @@ function cleanHex(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
   if (isValidHex6(trimmed)) return trimmed.toLowerCase()
-  const short = trimmed.match(/^#([0-9a-fA-F]{3})$/)
+  const short = trimmed.match(/^#([0-9a-fA-F]{3})[0-9a-fA-F]?$/)
   if (short) {
     return `#${[...short[1]!].map((c) => c + c).join('')}`.toLowerCase()
   }
@@ -51,15 +51,26 @@ function inferVariant(surfaceHex: string, declared?: unknown): ThemeVariant {
   return relativeLuminance(surfaceHex) > 0.45 ? 'light' : 'dark'
 }
 
+const SYNTAX_SLOTS: readonly (keyof SyntaxSlots)[] = ['fg', 'comment', 'keyword', 'string', 'constant', 'entity', 'fn', 'tag', 'invalid']
+
+/** A background that can travel in a share code. An image background is a file on this machine, so its path
+ * must never ride along: the code would leak a local path and point at a file the other machine does not have. */
+function shareableBackground(background: BackgroundConfig | undefined): BackgroundConfig | undefined {
+  if (!background || background.kind === 'none' || background.kind === 'image') return undefined
+  return { ...background, image: null }
+}
+
 export function exportThemeShareString(def: KokoThemeDefinition, background?: BackgroundConfig): string {
+  const shared = shareableBackground(background)
   const payload: Record<string, unknown> = {
     v: 1,
     id: def.id,
     name: def.name,
     variant: def.variant,
+    ...(def.description ? { description: def.description } : {}),
     seed: def.seed,
     ...(def.syntax ? { syntax: def.syntax } : {}),
-    ...(background && background.kind !== 'none' ? { background } : {}),
+    ...(shared ? { background: shared } : {}),
   }
   return `${KOKO_SHARE_PREFIX}${JSON.stringify(payload)}`
 }
@@ -85,18 +96,24 @@ function parseKokoPayload(payload: Record<string, unknown>): ImportedThemeResult
     },
     variant,
   )
-  const syntax =
-    payload.syntax && typeof payload.syntax === 'object'
-      ? (Object.fromEntries(
-          Object.entries(payload.syntax as Record<string, unknown>).flatMap(([k, v]) => {
-            const hex = cleanHex(v)
-            return hex ? [[k, hex]] : []
-          }),
-        ) as Partial<SyntaxSlots>)
-      : undefined
+  const syntaxRaw = payload.syntax && typeof payload.syntax === 'object' ? (payload.syntax as Record<string, unknown>) : null
+  const syntax = syntaxRaw
+    ? (Object.fromEntries(
+        SYNTAX_SLOTS.flatMap((slot) => {
+          const hex = cleanHex(syntaxRaw[slot])
+          return hex ? [[slot, hex]] : []
+        }),
+      ) as Partial<SyntaxSlots>)
+    : undefined
+  // Older share codes can carry an image background path from the sender's machine. Never apply a path
+  // from a pasted code; gradient and live backgrounds still travel, with any stored image dropped.
   const background =
     payload.background && typeof payload.background === 'object'
-      ? normalizeBackgroundConfig(payload.background, variant)
+      ? shareableBackground(normalizeBackgroundConfig(payload.background, variant))
+      : undefined
+  const description =
+    typeof payload.description === 'string' && payload.description.trim()
+      ? payload.description.trim().slice(0, 120)
       : undefined
   return {
     format: 'koko',
@@ -106,6 +123,7 @@ function parseKokoPayload(payload: Record<string, unknown>): ImportedThemeResult
       variant,
       category: 'custom',
       builtin: false,
+      ...(description ? { description } : {}),
       seed,
       ...(syntax && Object.keys(syntax).length ? { syntax } : {}),
     },

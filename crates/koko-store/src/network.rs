@@ -86,6 +86,22 @@ fn row_to_machine(r: &rusqlite::Row<'_>) -> rusqlite::Result<NetworkMachineRecor
 
 const MACHINE_SELECT: &str = "SELECT machine_id, descriptor, presence, last_seen_at FROM network_machines";
 
+/// The ids a revocation can report. A stored id that no longer parses is
+/// logged and left out of the report, but its row is still revoked by the
+/// update that matched it: one damaged record must not keep every other
+/// token in the batch active.
+fn reported_token_ids(ids: Vec<String>) -> Vec<Uuid> {
+    ids.into_iter()
+        .filter_map(|id| match id.parse() {
+            Ok(id) => Some(id),
+            Err(error) => {
+                tracing::warn!(target: "koko::store", %id, %error, "revoked a token whose stored id could not be read");
+                None
+            }
+        })
+        .collect()
+}
+
 impl Store {
     // ---- membership operations ----
 
@@ -264,11 +280,11 @@ impl Store {
             let ids = {
                 let mut st = tx.prepare(&format!("SELECT id FROM tokens WHERE {THROUGH} ORDER BY created_at, id"))?;
                 let rows = st.query_map([machine_id], |r| r.get::<_, String>(0))?;
-                rows.map(|id| Ok(id?.parse()?)).collect::<Result<Vec<Uuid>>>()?
+                rows.collect::<Result<Vec<String>, _>>()?
             };
             tx.execute(&format!("UPDATE tokens SET revoked = 1 WHERE {THROUGH}"), [machine_id])?;
             tx.commit()?;
-            Ok(ids)
+            Ok(reported_token_ids(ids))
         })
     }
 
@@ -281,11 +297,11 @@ impl Store {
             let ids = {
                 let mut st = tx.prepare(&format!("SELECT id FROM tokens WHERE {NETWORK} ORDER BY created_at, id"))?;
                 let rows = st.query_map([], |r| r.get::<_, String>(0))?;
-                rows.map(|id| Ok(id?.parse()?)).collect::<Result<Vec<Uuid>>>()?
+                rows.collect::<Result<Vec<String>, _>>()?
             };
             tx.execute(&format!("UPDATE tokens SET revoked = 1 WHERE {NETWORK}"), [])?;
             tx.commit()?;
-            Ok(ids)
+            Ok(reported_token_ids(ids))
         })
     }
 
@@ -298,14 +314,14 @@ impl Store {
                 let mut st =
                     tx.prepare("SELECT id FROM tokens WHERE device_id = ?1 AND issued_via = ?2 AND revoked = 0 ORDER BY created_at, id")?;
                 let rows = st.query_map(params![device_id, issued_via], |r| r.get::<_, String>(0))?;
-                rows.map(|id| Ok(id?.parse()?)).collect::<Result<Vec<Uuid>>>()?
+                rows.collect::<Result<Vec<String>, _>>()?
             };
             tx.execute(
                 "UPDATE tokens SET revoked = 1 WHERE device_id = ?1 AND issued_via = ?2 AND revoked = 0",
                 params![device_id, issued_via],
             )?;
             tx.commit()?;
-            Ok(ids)
+            Ok(reported_token_ids(ids))
         })
     }
 
@@ -388,11 +404,11 @@ impl Store {
             let ids = {
                 let mut st = tx.prepare("SELECT id FROM tokens WHERE device_id = ?1 AND revoked = 0 ORDER BY created_at, id")?;
                 let rows = st.query_map([device_id], |r| r.get::<_, String>(0))?;
-                rows.map(|id| Ok(id?.parse()?)).collect::<Result<Vec<Uuid>>>()?
+                rows.collect::<Result<Vec<String>, _>>()?
             };
             tx.execute("UPDATE tokens SET revoked = 1 WHERE device_id = ?1 AND revoked = 0", [device_id])?;
             tx.commit()?;
-            Ok(ids)
+            Ok(reported_token_ids(ids))
         })
     }
 
@@ -412,7 +428,12 @@ impl Store {
                     continue;
                 }
                 tx.execute("UPDATE tokens SET revoked = 1 WHERE id = ?1 AND revoked = 0", [&id_str])?;
-                revoked.push(TokenRevoked { id: id_str.parse()?, device_id });
+                match id_str.parse() {
+                    Ok(id) => revoked.push(TokenRevoked { id, device_id }),
+                    Err(error) => {
+                        tracing::warn!(target: "koko::store", id = %id_str, %error, "revoked a token whose stored id could not be read");
+                    }
+                }
             }
             tx.commit()?;
             Ok(revoked)
@@ -796,6 +817,49 @@ mod tests {
         assert!(revoked.contains(&TokenRevoked { id: expired_id, device_id: None }));
         assert!(store.token_is_active(boot).unwrap());
         assert!(!store.token_is_active(active_id).unwrap());
+    }
+
+    #[test]
+    fn one_damaged_token_id_does_not_keep_the_rest_active() {
+        let store = Store::open_in_memory().unwrap();
+        let good = Uuid::now_v7();
+        store.token_insert(good, "hash-good", "Phone (via m1)", &Scope::CLIENT).unwrap();
+        store.token_set_device(good, "dev-1", Some("m1"), &[]).unwrap();
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO tokens(id, hash, label, scopes, created_at, revoked, device_id, issued_via) \
+                     VALUES ('damaged', 'hash-damaged', 'Phone (via m1)', '[]', '2026-10-28T00:00:00Z', 0, 'dev-2', 'm1')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(store.tokens_revoke_issued_via("m1").unwrap(), vec![good], "only the readable id is reported");
+        assert!(!store.token_is_active(good).unwrap());
+        let damaged_revoked: bool =
+            store.with(|c| Ok(c.query_row("SELECT revoked FROM tokens WHERE id = 'damaged'", [], |r| r.get(0))?)).unwrap();
+        assert!(damaged_revoked, "the damaged row is revoked too, not left active");
+
+        // The same holds for revoke-all-except, which revokes row by row.
+        let other = Uuid::now_v7();
+        store.token_insert(other, "hash-other", "iPad", &Scope::CLIENT).unwrap();
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO tokens(id, hash, label, scopes, created_at, revoked) \
+                     VALUES ('also-damaged', 'hash-also-damaged', 'Phone', '[]', '2026-10-28T00:00:00Z', 0)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let revoked = store.tokens_revoke_all_except(&[]).unwrap();
+        assert_eq!(revoked, vec![TokenRevoked { id: other, device_id: None }]);
+        let damaged_revoked: bool =
+            store.with(|c| Ok(c.query_row("SELECT revoked FROM tokens WHERE id = 'also-damaged'", [], |r| r.get(0))?)).unwrap();
+        assert!(damaged_revoked);
     }
 
     #[test]

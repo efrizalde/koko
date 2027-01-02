@@ -3,6 +3,7 @@
 // files of different kinds never read alike. Only a short extension splits
 // off: dotfiles, trailing dots, dots in folder names, and long dotted
 // suffixes keep truncating as one name.
+import { graphemeClusters } from '../../../../packages/koko-client/src/text.ts'
 
 export interface AttachmentNameParts {
   stem: string
@@ -47,10 +48,11 @@ function estimateWidth(text: string, size: number): number {
 export function fitAttachmentName(name: string, maxWidth: number, size: number): string {
   const { stem, extension } = splitAttachmentName(name)
   if (!extension || estimateWidth(name, size) <= maxWidth) return name
+  const clusters = graphemeClusters(stem)
   let kept = ''
-  for (const char of stem) {
-    if (estimateWidth(kept + char + '…' + extension, size) > maxWidth) break
-    kept += char
+  for (const cluster of clusters) {
+    if (estimateWidth(kept + cluster + '…' + extension, size) > maxWidth) break
+    kept += cluster
   }
-  return (kept || stem.slice(0, 1)) + '…' + extension
+  return (kept || clusters[0] || '') + '…' + extension
 }

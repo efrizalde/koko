@@ -64,6 +64,54 @@ describe('theme import / export', () => {
     expect(imported.background?.kind).toBe('gradient')
   })
 
+  test('share codes keep id, description, and syntax, and never carry a local image path', () => {
+    const theme = {
+      ...findTheme('tokyo-night', 'dark'),
+      id: 'ocean-2',
+      name: 'Ocean',
+      description: 'Deep water, quiet panels.',
+      syntax: { keyword: '#bb9af7', string: '#9ece6a' },
+    }
+    const bg = {
+      ...defaultBackgroundConfig('dark'),
+      kind: 'gradient' as const,
+      image: { path: '/home/someone/backgrounds/sea.png', label: 'Sea', fit: 'cover' as const },
+    }
+    const code = exportThemeShareString(theme, bg)
+    expect(code).not.toContain('/home/someone')
+    const imported = importThemeFromText(code)
+    expect(imported.theme.id).toBe('ocean-2')
+    expect(imported.theme.description).toBe('Deep water, quiet panels.')
+    expect(imported.theme.syntax).toEqual({ keyword: '#bb9af7', string: '#9ece6a' })
+    expect(imported.background?.kind).toBe('gradient')
+    expect(imported.background?.image).toBeNull()
+
+    const imageBg = { ...bg, kind: 'image' as const }
+    const imageCode = exportThemeShareString(theme, imageBg)
+    expect(imageCode).not.toContain('/home/someone')
+    expect(importThemeFromText(imageCode).background).toBeUndefined()
+  })
+
+  test('an older share code cannot point the background at a path from another machine', () => {
+    const theme = findTheme('tokyo-night', 'dark')
+    const payload = {
+      v: 1,
+      id: 'ocean',
+      name: 'Ocean',
+      variant: 'dark',
+      seed: theme.seed,
+      syntax: { keyword: '#bb9af7', bogus: '#ffffff' },
+      background: {
+        ...defaultBackgroundConfig('dark'),
+        kind: 'image',
+        image: { path: '/home/someone/backgrounds/sea.png', label: 'Sea', fit: 'cover' },
+      },
+    }
+    const imported = importThemeFromText(`${KOKO_SHARE_PREFIX}${JSON.stringify(payload)}`)
+    expect(imported.background).toBeUndefined()
+    expect(imported.theme.syntax).toEqual({ keyword: '#bb9af7' })
+  })
+
   test('imports Codex share strings', () => {
     const mocha = findTheme('catppuccin', 'dark')
     const codexCode = createThemeShareString('dark', { codeThemeId: 'catppuccin', theme: mocha.seed })
@@ -95,6 +143,22 @@ describe('theme import / export', () => {
     expect(imported.theme.seed.accent).toBe('#d8f795')
     expect(imported.theme.syntax?.comment).toBe('#6d7a69')
     expect(imported.theme.syntax?.keyword).toBe('#c8e878')
+  })
+
+  test('imports VS Code short hex colors with an alpha digit', () => {
+    const vscode = JSON.stringify({
+      name: 'Short Hex',
+      type: 'dark',
+      colors: {
+        'editor.background': '#141c',
+        'editor.foreground': '#eeff',
+        'button.background': '#d8f7',
+      },
+    })
+    const imported = importThemeFromText(vscode)
+    expect(imported.theme.seed.surface).toBe('#114411')
+    expect(imported.theme.seed.ink).toBe('#eeeeff')
+    expect(imported.theme.seed.accent).toBe('#dd88ff')
   })
 
   test('imports Zed theme JSON', () => {

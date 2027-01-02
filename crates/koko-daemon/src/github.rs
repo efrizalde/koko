@@ -1276,7 +1276,7 @@ async fn conflict_marker_blocker(cwd: &Path, scope: CommitScope, exclude: &[Stri
 pub async fn write_blocker(cwd: &Path) -> Option<String> {
     let status = status(cwd).await.ok()?;
     if !status.is_git {
-        return Some("This folder is not a git repository.".to_string());
+        return Some(status.issue.clone().unwrap_or_else(|| "This folder is not a git repository.".to_string()));
     }
     // Name the file still holding conflict markers, not just a count.
     if (status.conflicted_files > 0 || status.operation.is_some())
@@ -1381,16 +1381,23 @@ pub(crate) fn parse_porcelain_z(porcelain: &str) -> Vec<GitFileStatus> {
 
 /// A client-supplied path must stay inside the checkout: relative, no `..`,
 /// no `.git` segment, no pathspec magic of its own (callers add `:(literal)`).
+/// Paths from the changes list are relative to the repository top, with
+/// forward slashes on every platform. Backslash segments are checked too, so
+/// a Windows separator cannot smuggle a `..` or `.git` past this check, and
+/// a drive prefix is not a relative path. The `.git` check ignores case,
+/// matching case-insensitive filesystems.
 fn safe_paths(paths: &[String]) -> Result<Vec<String>> {
     if paths.is_empty() {
         bail!("No files were named.");
     }
     let mut out: Vec<String> = Vec::new();
     for path in paths {
+        let mut chars = path.chars();
+        let drive = matches!((chars.next(), chars.next()), (Some(letter), Some(':')) if letter.is_ascii_alphabetic());
         let bad = path.is_empty()
-            || path.starts_with('/')
+            || drive
             || path.contains('\0')
-            || path.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part == ".git");
+            || path.split(['/', '\\']).any(|part| part.is_empty() || part == "." || part == ".." || part.eq_ignore_ascii_case(".git"));
         if bad {
             bail!("{path:?} is not a file inside this repository.");
         }
@@ -1399,6 +1406,89 @@ fn safe_paths(paths: &[String]) -> Result<Vec<String>> {
         }
     }
     Ok(out)
+}
+
+/// The repository top the changes list names paths from. A project folder
+/// can sit inside a larger repository, so file actions run here, not in
+/// the project folder, where a top-relative path would match nothing or
+/// the wrong file. When the top cannot be determined the action is
+/// refused whole: acting on an unchecked path is worse than an error.
+async fn repo_top(cwd: &Path) -> Result<PathBuf> {
+    Repo::new(cwd)
+        .toplevel()
+        .await
+        .map_err(|_| anyhow!("Could not find the top of this repository, so no files were changed. Refresh the changes and try again."))
+}
+
+/// Where `cwd` sits inside its repository, as git spells it (`pkg/`, or
+/// empty at the top). Git resolves a symlinked folder to the same prefix
+/// the status list used, so this is the folder bound for a client limited
+/// to its own projects.
+async fn folder_prefix(cwd: &Path) -> Result<String> {
+    run(cwd, "git", &["rev-parse", "--show-prefix"])
+        .await
+        .map_err(|_| anyhow!("Could not find the top of this repository, so no files were changed. Refresh the changes and try again."))
+}
+
+/// Whether a top-relative `path` is inside the folder at `prefix`. The
+/// prefix ends with a slash, so a sibling folder with a longer name that
+/// merely starts the same way stays outside. Case is ignored, matching
+/// case-insensitive filesystems where a tracked path and the folder on
+/// disk can differ only in case.
+fn within_folder(prefix: &str, path: &str) -> bool {
+    prefix.is_empty() || path.to_lowercase().starts_with(&prefix.to_lowercase())
+}
+
+/// Refuse paths outside the project folder for a client limited to its
+/// own projects, before anything changes. Resolving from the repository
+/// top must not widen what such a client can reach, and a rename whose
+/// original name sits outside the folder is outside too, since unstaging
+/// or discarding it would restore that original.
+async fn check_folder_limit(cwd: &Path, paths: &[String], limit_to_folder: bool) -> Result<()> {
+    if !limit_to_folder {
+        return Ok(());
+    }
+    let prefix = folder_prefix(cwd).await?;
+    if prefix.is_empty() {
+        return Ok(());
+    }
+    for path in paths {
+        if !within_folder(&prefix, path) {
+            bail!("{path} is outside this project folder, so it was not changed.");
+        }
+    }
+    let current = status(cwd).await?;
+    for path in paths {
+        if let Some(old) = current.files.iter().find(|file| &file.path == path).and_then(|file| file.old_path.as_deref())
+            && !within_folder(&prefix, old)
+        {
+            bail!("{path} was renamed from {old}, which is outside this project folder, so it was not changed.");
+        }
+    }
+    Ok(())
+}
+
+/// The changes list for one caller. A client limited to its own projects
+/// is only offered files inside the project folder, rename originals
+/// included, with counts to match; everyone else sees the whole
+/// repository, as the list always showed.
+pub async fn status_for(cwd: &Path, limit_to_folder: bool) -> Result<GitStatus> {
+    let mut current = status(cwd).await?;
+    if !limit_to_folder || !current.is_git {
+        return Ok(current);
+    }
+    let prefix = folder_prefix(cwd).await?;
+    if prefix.is_empty() {
+        return Ok(current);
+    }
+    current
+        .files
+        .retain(|file| within_folder(&prefix, &file.path) && file.old_path.as_deref().is_none_or(|old| within_folder(&prefix, old)));
+    current.dirty_files = current.files.len() as u32;
+    current.staged_files = current.files.iter().filter(|file| file.staged).count() as u32;
+    current.unstaged_files = current.files.iter().filter(|file| file.unstaged || file.untracked).count() as u32;
+    current.conflicted_files = current.files.iter().filter(|file| file.conflicted).count() as u32;
+    Ok(current)
 }
 
 fn literal(path: &str) -> String {
@@ -1412,7 +1502,7 @@ fn literal(path: &str) -> String {
 async fn staging_blocker(cwd: &Path, destructive: bool) -> Option<String> {
     let status = status(cwd).await.ok()?;
     if !status.is_git {
-        return Some("This folder is not a git repository.".to_string());
+        return Some(status.issue.clone().unwrap_or_else(|| "This folder is not a git repository.".to_string()));
     }
     if destructive && let Some(operation) = &status.operation {
         return Some(format!("A git {operation} is in progress. Finish or abort it first."));
@@ -1423,32 +1513,36 @@ async fn staging_blocker(cwd: &Path, destructive: bool) -> Option<String> {
 /// Stage whole files (`git add -A`, so deletions and renames stage too).
 /// Staging deliberately uses the real index; checkpoint snapshots keep their
 /// own temporary index and still capture the full working tree.
-pub async fn stage_paths(cwd: &Path, paths: &[String]) -> Result<GitStatus> {
+pub async fn stage_paths(cwd: &Path, paths: &[String], limit_to_folder: bool) -> Result<GitStatus> {
     let paths = safe_paths(paths)?;
     if let Some(blocker) = staging_blocker(cwd, false).await {
         bail!(blocker);
     }
+    check_folder_limit(cwd, &paths, limit_to_folder).await?;
+    let top = repo_top(cwd).await?;
     let specs: Vec<String> = paths.iter().map(|p| literal(p)).collect();
     let mut args = vec!["add", "-A", "--"];
     args.extend(specs.iter().map(String::as_str));
-    run(cwd, "git", &args).await?;
-    status(cwd).await
+    run(&top, "git", &args).await?;
+    status_for(cwd, limit_to_folder).await
 }
 
 /// Unstage whole files, leaving the working tree as it is. Before the first
 /// commit there is no HEAD to restore the index from, so the entry is
 /// removed from the index instead.
-pub async fn unstage_paths(cwd: &Path, paths: &[String]) -> Result<GitStatus> {
+pub async fn unstage_paths(cwd: &Path, paths: &[String], limit_to_folder: bool) -> Result<GitStatus> {
     let paths = safe_paths(paths)?;
     if let Some(blocker) = staging_blocker(cwd, false).await {
         bail!(blocker);
     }
+    check_folder_limit(cwd, &paths, limit_to_folder).await?;
+    let top = repo_top(cwd).await?;
     let specs: Vec<String> = paths.iter().map(|p| literal(p)).collect();
-    let has_head = run(cwd, "git", &["rev-parse", "--verify", "-q", "HEAD"]).await.is_ok();
+    let has_head = run(&top, "git", &["rev-parse", "--verify", "-q", "HEAD"]).await.is_ok();
     let mut args = if has_head { vec!["restore", "--staged", "--"] } else { vec!["rm", "-q", "--cached", "-r", "--"] };
     args.extend(specs.iter().map(String::as_str));
-    run(cwd, "git", &args).await?;
-    status(cwd).await
+    run(&top, "git", &args).await?;
+    status_for(cwd, limit_to_folder).await
 }
 
 /// Validate one renderer-built hunk patch for `path` (#109): both file
@@ -1852,18 +1946,22 @@ fn validate_hunk_patch(patch: &str, path: &str) -> Result<()> {
 /// index. A hunk that no longer matches (part of it already staged, or
 /// the file moved since the diff was read) fails whole, with nothing
 /// applied.
-pub async fn stage_patch(cwd: &Path, path: &str, patch: &str, reverse: bool) -> Result<GitStatus> {
+pub async fn stage_patch(cwd: &Path, path: &str, patch: &str, reverse: bool, limit_to_folder: bool) -> Result<GitStatus> {
     let paths = safe_paths(&[path.to_string()])?;
     let path = &paths[0];
     if let Some(blocker) = staging_blocker(cwd, false).await {
         bail!(blocker);
     }
+    check_folder_limit(cwd, &paths, limit_to_folder).await?;
+    // The patch headers name the path from the repository top, so the raw
+    // diff is read and the hunk applied there, not in the project folder.
+    let top = repo_top(cwd).await?;
     validate_hunk_patch(patch, path)?;
     let mismatch = format!(
         "That hunk does not match the {} version anymore. Refresh the changes and try again.",
         if reverse { "staged" } else { "index" }
     );
-    let Some(applied) = raw_hunk_patch(cwd, path, patch, reverse).await else {
+    let Some(applied) = raw_hunk_patch(&top, path, patch, reverse).await else {
         bail!(mismatch);
     };
     let mut args = vec!["apply", "--cached", "--whitespace=nowarn"];
@@ -1871,8 +1969,8 @@ pub async fn stage_patch(cwd: &Path, path: &str, patch: &str, reverse: bool) -> 
         args.push("--reverse");
     }
     args.push("-");
-    run_stdin_bytes(cwd, "git", &args, &applied).await.map_err(|_| anyhow!(mismatch))?;
-    status(cwd).await
+    run_stdin_bytes(&top, "git", &args, &applied).await.map_err(|_| anyhow!(mismatch))?;
+    status_for(cwd, limit_to_folder).await
 }
 
 /// Clear the read-only flag on `root` and, for a folder, everything inside
@@ -1954,16 +2052,21 @@ fn delete_untracked(full: &Path, path: &str) -> Result<()> {
 /// multi-file failure names what was discarded and what is still there. A
 /// path whose deletion only partly completed, such as a folder that fails
 /// midway, is listed as still there, never as discarded.
-pub async fn discard_paths(cwd: &Path, paths: &[String]) -> Result<GitStatus> {
+pub async fn discard_paths(cwd: &Path, paths: &[String], limit_to_folder: bool) -> Result<GitStatus> {
     let paths = safe_paths(paths)?;
     if let Some(blocker) = staging_blocker(cwd, true).await {
         bail!(blocker);
     }
+    check_folder_limit(cwd, &paths, limit_to_folder).await?;
+    // Every path, rename originals included, resolves from the top, so an
+    // untracked file is deleted where the list named it, not under the
+    // project folder.
+    let top = repo_top(cwd).await?;
     let before = status(cwd).await?;
     let mut discarded: Vec<&str> = Vec::new();
     for (index, path) in paths.iter().enumerate() {
         let entry = before.files.iter().find(|f| &f.path == path);
-        if let Err(error) = discard_one(cwd, path, entry).await {
+        if let Err(error) = discard_one(&top, path, entry).await {
             if paths.len() == 1 {
                 return Err(error);
             }
@@ -1975,7 +2078,7 @@ pub async fn discard_paths(cwd: &Path, paths: &[String]) -> Result<GitStatus> {
         }
         discarded.push(path);
     }
-    status(cwd).await
+    status_for(cwd, limit_to_folder).await
 }
 
 async fn discard_one(cwd: &Path, path: &str, entry: Option<&GitFileStatus>) -> Result<()> {
@@ -3002,31 +3105,139 @@ mod commit_push_tests {
         let dir = repo("staging");
         std::fs::write(dir.join("a.txt"), "two\n").unwrap();
         std::fs::write(dir.join("b.txt"), "new\n").unwrap();
-        let status = stage_paths(&dir, &["a.txt".into()]).await.unwrap();
+        let status = stage_paths(&dir, &["a.txt".into()], false).await.unwrap();
         assert_eq!((status.staged_files, status.unstaged_files), (1, 1));
         assert!(status.files.iter().find(|f| f.path == "a.txt").unwrap().staged);
         assert!(status.files.iter().find(|f| f.path == "b.txt").unwrap().untracked);
         // Unstage leaves the working tree alone.
-        let status = unstage_paths(&dir, &["a.txt".into()]).await.unwrap();
+        let status = unstage_paths(&dir, &["a.txt".into()], false).await.unwrap();
         assert_eq!(status.staged_files, 0);
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
         // Stage both, then change a.txt again: discard removes staged and
         // unstaged changes together, and deletes the staged new file.
-        stage_paths(&dir, &["a.txt".into(), "b.txt".into()]).await.unwrap();
+        stage_paths(&dir, &["a.txt".into(), "b.txt".into()], false).await.unwrap();
         std::fs::write(dir.join("a.txt"), "three\n").unwrap();
-        let status = discard_paths(&dir, &["a.txt".into(), "b.txt".into()]).await.unwrap();
+        let status = discard_paths(&dir, &["a.txt".into(), "b.txt".into()], false).await.unwrap();
         assert_eq!(status.dirty_files, 0);
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
         assert!(!dir.join("b.txt").exists());
         // Untracked discard deletes; escaping paths are refused.
         std::fs::write(dir.join("c.txt"), "scratch\n").unwrap();
-        discard_paths(&dir, &["c.txt".into()]).await.unwrap();
+        discard_paths(&dir, &["c.txt".into()], false).await.unwrap();
         assert!(!dir.join("c.txt").exists());
-        for bad in ["../outside.txt", "/etc/passwd", ".git/config", ""] {
-            assert!(stage_paths(&dir, &[bad.into()]).await.is_err(), "{bad}");
+        for bad in ["../outside.txt", "/etc/passwd", ".git/config", "", "..\\outside.txt", "C:\\outside.txt", ".GIT/config"] {
+            assert!(stage_paths(&dir, &[bad.into()], false).await.is_err(), "{bad}");
         }
-        let error = discard_paths(&dir, &["a.txt".into()]).await.unwrap_err().to_string();
+        let error = discard_paths(&dir, &["a.txt".into()], false).await.unwrap_err().to_string();
         assert!(error.contains("no changes to discard"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn file_actions_work_from_a_project_inside_a_larger_repository() {
+        // The project folder is one package of a larger repository. The
+        // changes list names paths from the repository top, and every
+        // action below takes those paths exactly as a client sends them.
+        let dir = repo("nested-project");
+        let pkg = dir.join("pkg");
+        std::fs::create_dir_all(&pkg).unwrap();
+        let lines: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+        std::fs::write(pkg.join("a.txt"), &lines).unwrap();
+        std::fs::write(pkg.join("gone.txt"), "gone\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "package"]);
+
+        let changed = lines.replace("line 2\n", "line two\n").replace("line 19\n", "line nineteen\n");
+        std::fs::write(pkg.join("a.txt"), &changed).unwrap();
+        std::fs::remove_file(pkg.join("gone.txt")).unwrap();
+        std::fs::write(pkg.join("new.txt"), "new\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        std::fs::write(dir.join("root-new.txt"), "new\n").unwrap();
+        let listed = status(&pkg).await.unwrap();
+        let listed_paths: Vec<&str> = listed.files.iter().map(|file| file.path.as_str()).collect();
+        for path in ["pkg/a.txt", "pkg/gone.txt", "pkg/new.txt", "a.txt", "root-new.txt"] {
+            assert!(listed_paths.contains(&path), "{path} listed from the top: {listed_paths:?}");
+        }
+
+        // Hunk staging and unstaging from the project folder.
+        let patch = git(&dir, &["diff", "--", "pkg/a.txt"]);
+        let mut fragment: Vec<&str> = Vec::new();
+        let mut hunks = 0;
+        for line in patch.lines() {
+            if line.starts_with("@@ ") {
+                hunks += 1;
+                if hunks == 2 {
+                    break;
+                }
+            }
+            fragment.push(line);
+        }
+        let fragment = fragment.join("\n");
+        let status = stage_patch(&pkg, "pkg/a.txt", &fragment, false, false).await.unwrap();
+        let file = status.files.iter().find(|file| file.path == "pkg/a.txt").unwrap();
+        assert!(file.staged && file.unstaged, "one hunk staged from the package: {file:?}");
+        assert!(git(&dir, &["diff", "--cached"]).contains("line two"));
+        let status = stage_patch(&pkg, "pkg/a.txt", &fragment, true, false).await.unwrap();
+        let file = status.files.iter().find(|file| file.path == "pkg/a.txt").unwrap();
+        assert!(!file.staged && file.unstaged, "hunk unstaged again: {file:?}");
+
+        // Stage a deletion, a new file, and a file above the project
+        // folder, then unstage the one above it, all from the package.
+        let status = stage_paths(&pkg, &["pkg/gone.txt".into(), "pkg/new.txt".into(), "a.txt".into()], false).await.unwrap();
+        for path in ["pkg/gone.txt", "pkg/new.txt", "a.txt"] {
+            assert!(status.files.iter().find(|file| file.path == path).unwrap().staged, "{path} staged: {status:?}");
+        }
+        let status = unstage_paths(&pkg, &["a.txt".into()], false).await.unwrap();
+        assert!(!status.files.iter().find(|file| file.path == "a.txt").unwrap().staged, "above-folder file unstaged");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+
+        // Discard the staged deletion, the staged new file, and an
+        // untracked file above the folder, then the tracked change.
+        discard_paths(&pkg, &["pkg/gone.txt".into(), "pkg/new.txt".into(), "root-new.txt".into()], false).await.unwrap();
+        assert_eq!(std::fs::read_to_string(pkg.join("gone.txt")).unwrap(), "gone\n", "deletion discarded");
+        assert!(!pkg.join("new.txt").exists(), "staged new file discarded");
+        assert!(!dir.join("root-new.txt").exists(), "untracked file above the folder discarded where it was listed");
+        discard_paths(&pkg, &["pkg/a.txt".into(), "a.txt".into()], false).await.unwrap();
+        assert_eq!(std::fs::read_to_string(pkg.join("a.txt")).unwrap(), lines);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
+
+        // A client limited to this project is not offered files above it
+        // and cannot change them through the repository top, while files
+        // inside the folder still work.
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        std::fs::write(pkg.join("a.txt"), &changed).unwrap();
+        let offered = status_for(&pkg, true).await.unwrap();
+        assert_eq!(offered.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["pkg/a.txt"], "{offered:?}");
+        assert_eq!(offered.dirty_files, 1);
+        let error = stage_paths(&pkg, &["a.txt".into()], true).await.unwrap_err().to_string();
+        assert!(error.contains("outside this project folder"), "{error}");
+        let error = discard_paths(&pkg, &["a.txt".into()], true).await.unwrap_err().to_string();
+        assert!(error.contains("outside this project folder"), "{error}");
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n", "nothing above the folder changed");
+        assert!(git(&dir, &["diff", "--cached", "--name-only"]).is_empty(), "nothing staged");
+        let status = stage_paths(&pkg, &["pkg/a.txt".into()], true).await.unwrap();
+        assert_eq!(status.files.len(), 1, "limited list after staging: {status:?}");
+        unstage_paths(&pkg, &["pkg/a.txt".into()], true).await.unwrap();
+        discard_paths(&pkg, &["pkg/a.txt".into()], true).await.unwrap();
+
+        // A rename into the folder still names its original above it:
+        // limited discard refuses, unlimited discard restores the original.
+        git(&dir, &["mv", "a.txt", "pkg/moved.txt"]);
+        let error = discard_paths(&pkg, &["pkg/moved.txt".into()], true).await.unwrap_err().to_string();
+        assert!(error.contains("renamed from a.txt"), "{error}");
+        assert!(pkg.join("moved.txt").exists(), "rename untouched");
+        discard_paths(&pkg, &["pkg/moved.txt".into()], false).await.unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n", "original restored at the top");
+        assert!(!pkg.join("moved.txt").exists());
+
+        // No repository top, no change: a plain folder refuses plainly.
+        let plain = std::env::temp_dir().join(format!("koko-nested-plain-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&plain).unwrap();
+        std::fs::write(plain.join("a.txt"), "scratch\n").unwrap();
+        let error = discard_paths(&plain, &["a.txt".into()], false).await.unwrap_err().to_string();
+        assert!(error.contains("not a git repository"), "{error}");
+        assert!(plain.join("a.txt").exists(), "nothing deleted without a repository top");
+        std::fs::remove_dir_all(&plain).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -3047,7 +3258,7 @@ mod commit_push_tests {
         std::fs::write(dir.join("folder/sub/two.txt"), "two\n").unwrap();
         readonly(&dir.join("folder/one.txt"));
         readonly(&dir.join("folder/sub/two.txt"));
-        discard_paths(&dir, &["locked-flag.txt".into(), "folder/one.txt".into(), "folder/sub/two.txt".into()]).await.unwrap();
+        discard_paths(&dir, &["locked-flag.txt".into(), "folder/one.txt".into(), "folder/sub/two.txt".into()], false).await.unwrap();
         assert!(!dir.join("locked-flag.txt").exists());
         assert!(!dir.join("folder/one.txt").exists());
         assert!(!dir.join("folder/sub/two.txt").exists());
@@ -3066,7 +3277,7 @@ mod commit_push_tests {
         std::fs::write(dir.join("later.txt"), "scratch\n").unwrap();
         // a.txt is clean, so it fails after gone.txt was discarded and
         // before later.txt is touched. The error accounts for all three.
-        let error = discard_paths(&dir, &["gone.txt".into(), "a.txt".into(), "later.txt".into()]).await.unwrap_err().to_string();
+        let error = discard_paths(&dir, &["gone.txt".into(), "a.txt".into(), "later.txt".into()], false).await.unwrap_err().to_string();
         assert!(error.contains("Discarded: gone.txt. Still there: a.txt, later.txt."), "{error}");
         assert!(!dir.join("gone.txt").exists());
         assert!(dir.join("later.txt").exists());
@@ -3074,7 +3285,7 @@ mod commit_push_tests {
         assert!(!status.files.iter().any(|f| f.path == "gone.txt"), "refreshed status matches the report");
         assert!(status.files.iter().any(|f| f.path == "later.txt"), "refreshed status matches the report");
         // Failing on the first file still accounts for the rest.
-        let error = discard_paths(&dir, &["a.txt".into(), "later.txt".into()]).await.unwrap_err().to_string();
+        let error = discard_paths(&dir, &["a.txt".into(), "later.txt".into()], false).await.unwrap_err().to_string();
         assert!(error.contains("Discarded: none. Still there: a.txt, later.txt."), "{error}");
         assert!(dir.join("later.txt").exists());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -3089,7 +3300,7 @@ mod commit_push_tests {
         // Discarding the rename names b.txt only, so it must not restore
         // a.txt over the new file.
         std::fs::write(dir.join("a.txt"), "scratch\n").unwrap();
-        let error = discard_paths(&dir, &["b.txt".into()]).await.unwrap_err().to_string();
+        let error = discard_paths(&dir, &["b.txt".into()], false).await.unwrap_err().to_string();
         assert!(error.contains("a.txt is back in the working tree"), "{error}");
         assert!(error.contains("Move a.txt first"), "{error}");
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "scratch\n");
@@ -3098,7 +3309,7 @@ mod commit_push_tests {
         // With the recreated file moved away, the same discard restores the
         // original and drops the new name.
         std::fs::remove_file(dir.join("a.txt")).unwrap();
-        let status = discard_paths(&dir, &["b.txt".into()]).await.unwrap();
+        let status = discard_paths(&dir, &["b.txt".into()], false).await.unwrap();
         assert_eq!(status.dirty_files, 0);
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
         assert!(!dir.join("b.txt").exists());
@@ -3137,20 +3348,20 @@ mod commit_push_tests {
             fragment.push(line);
         }
         let fragment = fragment.join("\n");
-        let status = stage_patch(&dir, "a.txt", &fragment, false).await.unwrap();
+        let status = stage_patch(&dir, "a.txt", &fragment, false, false).await.unwrap();
         let file = status.files.iter().find(|f| f.path == "a.txt").unwrap();
         assert!(file.staged && file.unstaged, "one hunk staged, one left: {file:?}");
         assert!(git(&dir, &["diff", "--cached"]).contains("line two"));
         assert!(!git(&dir, &["diff", "--cached"]).contains("nineteen"));
         assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), after, "working tree untouched");
         // Applying the same hunk again fails whole and changes nothing.
-        assert!(stage_patch(&dir, "a.txt", &fragment, false).await.is_err());
+        assert!(stage_patch(&dir, "a.txt", &fragment, false, false).await.is_err());
         // A patch naming another path is refused before git sees it.
         let foreign = fragment.replace("a.txt", "b.txt");
-        let error = stage_patch(&dir, "a.txt", &foreign, false).await.unwrap_err().to_string();
+        let error = stage_patch(&dir, "a.txt", &foreign, false, false).await.unwrap_err().to_string();
         assert!(error.contains("does not name a.txt"), "{error}");
         // Unstage the hunk in reverse: back to fully unstaged.
-        let status = stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
+        let status = stage_patch(&dir, "a.txt", &fragment, true, false).await.unwrap();
         let file = status.files.iter().find(|f| f.path == "a.txt").unwrap();
         assert!(!file.staged && file.unstaged, "{file:?}");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -3169,9 +3380,9 @@ mod commit_push_tests {
         for path in ["my file.txt", "café.txt"] {
             std::fs::write(dir.join(path), "two\n").unwrap();
             let fragment = git(&dir, &["diff", "--", path]);
-            let status = stage_patch(&dir, path, &fragment, false).await.unwrap();
+            let status = stage_patch(&dir, path, &fragment, false, false).await.unwrap();
             assert!(status.files.iter().find(|f| f.path == path).unwrap().staged, "{path}: {status:?}");
-            stage_patch(&dir, path, &fragment, true).await.unwrap();
+            stage_patch(&dir, path, &fragment, true, false).await.unwrap();
             std::fs::write(dir.join(path), "one\n").unwrap();
         }
         // A second file section after the hunk is refused whole: nothing is
@@ -3180,12 +3391,12 @@ mod commit_push_tests {
         std::fs::write(dir.join("evil.txt"), "two\n").unwrap();
         let fragment = git(&dir, &["diff", "--", "a.txt"]);
         let smuggled = format!("{fragment}\n{}", git(&dir, &["diff", "--", "evil.txt"]));
-        let error = stage_patch(&dir, "a.txt", &smuggled, false).await.unwrap_err().to_string();
+        let error = stage_patch(&dir, "a.txt", &smuggled, false, false).await.unwrap_err().to_string();
         assert!(error.contains("more than one change"), "{error}");
         assert!(git(&dir, &["diff", "--cached", "--name-only"]).is_empty(), "nothing staged");
         // A repeated file header is refused the same way.
         let repeated = fragment.replacen("+++ b/a.txt", "--- a/evil.txt\n+++ b/a.txt", 1);
-        let error = stage_patch(&dir, "a.txt", &repeated, false).await.unwrap_err().to_string();
+        let error = stage_patch(&dir, "a.txt", &repeated, false, false).await.unwrap_err().to_string();
         assert!(error.contains("more than one change"), "{error}");
         assert!(git(&dir, &["diff", "--cached", "--name-only"]).is_empty(), "nothing staged");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -3200,17 +3411,17 @@ mod commit_push_tests {
         for (mode, body) in [("120000", "/etc/passwd"), ("160000", "Subproject commit 0000000000000000000000000000000000000000")] {
             let patch =
                 format!("diff --git a/new.txt b/new.txt\nnew file mode {mode}\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+{body}\n");
-            let error = stage_patch(&dir, "new.txt", &patch, false).await.unwrap_err().to_string();
+            let error = stage_patch(&dir, "new.txt", &patch, false, false).await.unwrap_err().to_string();
             assert!(error.contains("Stage the whole file instead"), "{mode}: {error}");
             assert!(git(&dir, &["ls-files", "-s", "--", "new.txt"]).is_empty(), "{mode}: nothing staged");
         }
         // The same file as a regular added file still stages by hunk, and
         // unstages in reverse.
         let patch = "diff --git a/new.txt b/new.txt\nnew file mode 100644\nindex 0000000..b9bca01\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+plain\n";
-        let status = stage_patch(&dir, "new.txt", patch, false).await.unwrap();
+        let status = stage_patch(&dir, "new.txt", patch, false, false).await.unwrap();
         assert!(status.files.iter().find(|f| f.path == "new.txt").unwrap().staged, "{status:?}");
         assert!(git(&dir, &["ls-files", "-s", "--", "new.txt"]).starts_with("100644"));
-        stage_patch(&dir, "new.txt", patch, true).await.unwrap();
+        stage_patch(&dir, "new.txt", patch, true, false).await.unwrap();
         assert!(git(&dir, &["ls-files", "-s", "--", "new.txt"]).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -3269,9 +3480,9 @@ mod commit_push_tests {
         std::fs::write(dir.join("a.txt"), after).unwrap();
         let fragment = display_fragment(&dir, 0);
         assert!(fragment.contains("café résumé") && fragment.contains("[Koko: decoded as Windows-1252]"), "{fragment}");
-        stage_patch(&dir, "a.txt", &fragment, false).await.unwrap();
+        stage_patch(&dir, "a.txt", &fragment, false, false).await.unwrap();
         assert_eq!(index_blob(&dir), after, "staged blob keeps the original bytes");
-        stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
+        stage_patch(&dir, "a.txt", &fragment, true, false).await.unwrap();
         assert_eq!(index_blob(&dir), before, "unstaging restores the prior index entry byte for byte");
         std::fs::remove_dir_all(&dir).unwrap();
 
@@ -3300,9 +3511,9 @@ mod commit_push_tests {
         let fragment = display_fragment(&dir, 1);
         assert!(fragment.contains("안녕히 가세요"), "{fragment}");
         assert!(!fragment.contains("decoded as"), "second hunk header has no note: {fragment}");
-        stage_patch(&dir, "a.txt", &fragment, false).await.unwrap();
+        stage_patch(&dir, "a.txt", &fragment, false, false).await.unwrap();
         assert_eq!(index_blob(&dir), after, "staged blob keeps the original bytes, first hunk unstaged");
-        stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
+        stage_patch(&dir, "a.txt", &fragment, true, false).await.unwrap();
         assert_eq!(index_blob(&dir), before, "unstaging restores the prior index entry byte for byte");
         std::fs::remove_dir_all(&dir).unwrap();
 
@@ -3317,9 +3528,9 @@ mod commit_push_tests {
         std::fs::write(dir.join("a.txt"), after).unwrap();
         let fragment = display_fragment(&dir, 0);
         assert!(fragment.contains("encoding could not be determined"), "{fragment}");
-        stage_patch(&dir, "a.txt", &fragment, false).await.unwrap();
+        stage_patch(&dir, "a.txt", &fragment, false, false).await.unwrap();
         assert_eq!(index_blob(&dir), after, "staged blob keeps the original bytes");
-        stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
+        stage_patch(&dir, "a.txt", &fragment, true, false).await.unwrap();
         assert_eq!(index_blob(&dir), b"one\ntwo\nthree\n", "unstaging restores the prior index entry byte for byte");
         std::fs::remove_dir_all(&dir).unwrap();
 
@@ -3333,9 +3544,9 @@ mod commit_push_tests {
         let after: &[u8] = b"one\n\x87\x9C\ntwo\nthree\n";
         std::fs::write(dir.join("a.txt"), after).unwrap();
         let fragment = display_fragment(&dir, 0);
-        stage_patch(&dir, "a.txt", &fragment, false).await.unwrap();
+        stage_patch(&dir, "a.txt", &fragment, false, false).await.unwrap();
         assert_eq!(index_blob(&dir), after, "staged blob keeps the extension code, not the standard one");
-        stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
+        stage_patch(&dir, "a.txt", &fragment, true, false).await.unwrap();
         assert_eq!(index_blob(&dir), before, "unstaging restores the prior index entry byte for byte");
         std::fs::remove_dir_all(&dir).unwrap();
 
@@ -3348,9 +3559,9 @@ mod commit_push_tests {
         let after: &[u8] = b"one\r\ncaf\xE9\r\ntwo\r\nthree\r\n";
         std::fs::write(dir.join("a.txt"), after).unwrap();
         let fragment = display_fragment(&dir, 0);
-        stage_patch(&dir, "a.txt", &fragment, false).await.unwrap();
+        stage_patch(&dir, "a.txt", &fragment, false, false).await.unwrap();
         assert_eq!(index_blob(&dir), after, "staged blob keeps the legacy byte and CRLF endings");
-        stage_patch(&dir, "a.txt", &fragment, true).await.unwrap();
+        stage_patch(&dir, "a.txt", &fragment, true, false).await.unwrap();
         assert_eq!(index_blob(&dir), before, "unstaging restores the prior index entry byte for byte");
         std::fs::remove_dir_all(&dir).unwrap();
     }

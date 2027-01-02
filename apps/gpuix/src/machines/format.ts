@@ -11,7 +11,7 @@ export interface StatusInput {
 
 /** "Offline · last seen 2h ago" reads better than a bare "2h": the relative phrase for a last-seen time. */
 export function lastSeen(ms: number | undefined, now = Date.now()): string {
-  if (ms === undefined) return 'last seen unknown'
+  if (ms === undefined || Number.isNaN(new Date(ms).getTime())) return 'last seen unknown'
   const ago = relativeTime(new Date(ms).toISOString(), now)
   return ago === 'now' ? 'last seen just now' : /^\d+[mhdw]$/.test(ago) ? `last seen ${ago} ago` : `last seen ${ago}`
 }
@@ -36,13 +36,14 @@ export function daemonLinkDown(connection: StatusInput['status'], daemon?: strin
 }
 
 export function statusText(machine: StatusInput, now = Date.now()): string {
+  const via = machine.via?.trim(), error = machine.error?.trim()
   switch (machine.status) {
     case 'online': return 'Online'
     case 'needs-update': return 'Online · needs an update'
-    case 'relaying': return machine.via ? `Relaying via ${machine.via}` : 'Relaying'
+    case 'relaying': return via ? `Relaying via ${via}` : 'Relaying'
     case 'reconnecting': return 'Reconnecting…'
     case 'paused': return 'Paused'
-    case 'unpaired': return machine.error ?? 'Not paired with this device'
+    case 'unpaired': return error || 'Not paired with this device'
     case 'offline': return `Offline · ${lastSeen(machine.lastSeenAt, now)}`
   }
 }

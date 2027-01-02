@@ -533,10 +533,25 @@ const NOTE_SELECT: &str = "SELECT n.id, n.scope, n.project_id, n.thread_id,
         n.body, n.pinned, n.revision, n.created_at, n.updated_at, n.deleted_at, n.origin, n.created_by_thread_id, n.project_role, n.category
     FROM notes n LEFT JOIN threads t ON t.id = n.thread_id";
 
+/// Every note matching `clause`. One record that no longer decodes (a damaged
+/// row, or a scope or role written by a version with a different shape) is
+/// skipped and logged by row id, so it cannot hide every other note from the
+/// list, search, or project memory. Database errors still surface; only the
+/// damaged record is isolated, and it stays stored untouched. Reading that
+/// one note directly still reports the error.
 fn query_notes<P: rusqlite::Params>(c: &Connection, clause: &str, params: P) -> Result<Vec<Note>> {
     let mut st = c.prepare(&format!("{NOTE_SELECT} {clause}"))?;
-    let rows = st.query_map(params, row_to_note)?;
-    let mut notes = rows.collect::<Result<Vec<_>, _>>()?;
+    let rows = st.query_map(params, |r| Ok((r.get::<_, String>(0)?, row_to_note(r))))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut notes = Vec::with_capacity(rows.len());
+    for (id, row) in rows {
+        match row {
+            Ok(note) => notes.push(note),
+            Err(rusqlite::Error::FromSqlConversionFailure(_, _, error)) => {
+                tracing::warn!(target: "koko::store", id = %id, %error, "skipped a note record that could not be read");
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
     let since = history_since(c)?;
     for note in &mut notes {
         mark_undated(&mut note.summary, since);
@@ -1155,6 +1170,23 @@ mod tests {
         let titles: Vec<_> = store.notes_list().unwrap().into_iter().map(|n| n.title).collect();
         assert_eq!(titles, ["First", "Third", "Second"]);
         let _ = (second, third);
+    }
+
+    #[test]
+    fn one_damaged_note_record_does_not_block_the_rest() {
+        let store = Store::open_in_memory().unwrap();
+        let good = store.note_create(NoteScope::Global, None, "Groceries", "Buy oat milk").unwrap();
+        let damaged = store.note_create(NoteScope::Global, None, "Damaged", "oat").unwrap();
+        store
+            .with(|c| {
+                c.execute("UPDATE notes SET scope = 'from-a-newer-version' WHERE id = ?1", params![damaged.summary.id.to_string()])?;
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(store.notes_list().unwrap().iter().map(|n| n.id).collect::<Vec<_>>(), vec![good.summary.id]);
+        assert_eq!(store.notes_search("oat", 50).unwrap().iter().map(|h| h.id).collect::<Vec<_>>(), vec![good.summary.id]);
+        assert!(store.note_get(damaged.summary.id).is_err(), "reading the damaged note itself still reports the error");
     }
 
     #[test]

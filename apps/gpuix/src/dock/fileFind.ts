@@ -35,8 +35,11 @@ export function expandReplacement(replacement: string, match: FileMatch, text: s
   return replacement.replace(/\$(\$|&|\d{1,2})/g, (whole, ref: string) => {
     if (ref === '$') return '$'
     if (ref === '&') return text.slice(match.start, match.end)
-    const group = match.groups[Number(ref) - 1]
-    return group ?? (Number(ref) <= match.groups.length ? '' : whole)
+    const index = Number(ref)
+    const group = match.groups[index - 1]
+    // $0 names no group ($& is the whole match), so it stays literal like a
+    // reference past the last group instead of vanishing from the replacement.
+    return group ?? (index >= 1 && index <= match.groups.length ? '' : whole)
   })
 }
 

@@ -127,6 +127,7 @@ export function TextField({ label, value, onChange, size = 'md', width, invalid 
           tabIndex={disabled ? -1 : 0}
           aria-label={label}
           aria-invalid={invalid || undefined}
+          aria-disabled={disabled || undefined}
           value={value}
           readOnly={disabled}
           onChange={(e) => onChange(e.value ?? '')}

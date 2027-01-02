@@ -36,19 +36,20 @@ export function rankPaletteMatches<T extends PaletteSearchItem>(
   items: readonly T[],
   query: PreparedSearchQuery,
 ): (T & { ranges?: SearchMatchRange[] })[] {
-  const exactLabel: (T & { ranges?: SearchMatchRange[] })[] = []
-  const exactProjectOnly: (T & { ranges?: SearchMatchRange[] })[] = []
-  const foldedLabel: (T & { ranges?: SearchMatchRange[] })[] = []
-  const foldedProjectOnly: (T & { ranges?: SearchMatchRange[] })[] = []
+  // Tiers, best first: exact label, exact project name, folded label,
+  // folded project name. Other groups fold the keyword tiers into the
+  // label tiers, as before. An item takes the best tier either match
+  // earns, so a folded title with an exact project name ranks with the
+  // exact project matches, not with the exact titles.
+  const tiers: (T & { ranges?: SearchMatchRange[] })[][] = [[], [], [], []]
   for (const item of items) {
     const labelMatch = matchSearchText(prepareSearchText(item.label), query)
     const keywordMatch = labelMatch?.exact ? null : matchSearchText(prepareSearchText(item.keywords), query)
     if (!labelMatch && !keywordMatch) continue
-    const projectOnly = item.group === 'Threads' && !labelMatch
-    const exact = !!(labelMatch?.exact || keywordMatch?.exact)
-    const ranked = { ...item, ranges: labelMatch?.ranges }
-    if (exact) (projectOnly ? exactProjectOnly : exactLabel).push(ranked)
-    else (projectOnly ? foldedProjectOnly : foldedLabel).push(ranked)
+    const thread = item.group === 'Threads'
+    const labelTier = labelMatch ? (labelMatch.exact ? 0 : 2) : Infinity
+    const keywordTier = keywordMatch ? (keywordMatch.exact ? (thread ? 1 : 0) : (thread ? 3 : 2)) : Infinity
+    tiers[Math.min(labelTier, keywordTier)]!.push({ ...item, ranges: labelMatch?.ranges })
   }
-  return [...exactLabel, ...exactProjectOnly, ...foldedLabel, ...foldedProjectOnly]
+  return tiers.flat()
 }

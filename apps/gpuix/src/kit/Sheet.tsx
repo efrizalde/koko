@@ -100,6 +100,7 @@ export function Sheet({
           ease={EASE_DEFAULT}
           position={{ x: 0, y: 0 }}
           priority={5}
+          dim={0.6}
           testId={testId ? `${testId}-backdrop` : undefined}
           style={{ width: size.width, height: size.height, backgroundColor: 'rgba(0, 0, 0, 0.6)' }}
         />

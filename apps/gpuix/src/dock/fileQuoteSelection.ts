@@ -16,7 +16,8 @@ export function editorLineSelection(text: string, start: number, end: number): L
   const endAt = end > start && text[end - 1] === '\n' ? end - 1 : end
   const lineEnd = text.indexOf('\n', Math.max(endAt - 1, from))
   const to = lineEnd < 0 ? text.length : lineEnd
-  const excerpt = text.slice(from, to)
+  // A CRLF file's lines end in \r before the \n the offsets count; the quote carries the lines, not their endings.
+  const excerpt = text.slice(from, to).replace(/\r\n/g, '\n').replace(/\r$/, '')
   if (!excerpt.trim()) return null
   return { startLine: lineOf(text, from), endLine: lineOf(text, Math.max(from, to - 1)), text: excerpt }
 }
@@ -39,15 +40,19 @@ export function previewLineSelection(
   if (!picked.some((line) => line.trim())) return null
   const lines = content.split('\n')
   let best: number | null = null
+  let bestDistance = Infinity
   for (let i = chunkStart; i + picked.length <= Math.min(chunkEnd, lines.length); i++) {
     if (picked.every((line, j) => lines[i + j]!.trimEnd() === line)) {
-      if (best === null || Math.abs(i + picked.length - hintLine) < Math.abs(best + picked.length - hintLine)) best = i
+      // Distance to the occurrence's whole line range: a pointer inside it wins
+      // even near its first line, as when dragging up over a repeated block.
+      const distance = hintLine <= i ? i + 1 - hintLine : Math.max(0, hintLine - (i + picked.length))
+      if (distance < bestDistance) { best = i; bestDistance = distance }
     }
   }
   if (best === null) return null
   return {
     startLine: best + 1,
     endLine: best + picked.length,
-    text: lines.slice(best, best + picked.length).join('\n'),
+    text: lines.slice(best, best + picked.length).map((line) => line.replace(/\r$/, '')).join('\n'),
   }
 }

@@ -4084,9 +4084,13 @@ impl Orchestrator {
     }
 
     pub async fn send_client_message(&self, params: methods::ThreadsSendParams) -> Result<methods::ThreadsSendResult> {
+        let thread_id = params.thread_id;
         let mentions = thread_pals::extract_pal_mentions(&params);
         if !mentions.is_empty() && self.pals().link_of(params.thread_id).is_none() {
-            return self.send_thread_pal_mentions(params, mentions).await;
+            let sent = self.send_thread_pal_mentions(params, mentions).await?;
+            // A new message keeps the thread here: a move still waiting is cancelled.
+            self.move_cancel_queued(thread_id).await;
+            return Ok(sent);
         }
         let retryable = params.message_id.is_some();
         let message_id = params.message_id.unwrap_or_else(Uuid::now_v7);
@@ -4110,6 +4114,11 @@ impl Orchestrator {
         self.inner.browser.user_spoke(params.thread_id);
         let (turn_id, message_id, admission) =
             self.send_with_id(params.thread_id, message_id, params.message, false, retryable, params.interaction_mode).await?;
+        // A new message keeps the thread here: a move still waiting is cancelled. A replayed send
+        // is the same message again, not a new one, so it cancels nothing.
+        if admission != Admission::Replayed {
+            self.move_cancel_queued(thread_id).await;
+        }
         Ok(methods::ThreadsSendResult { turn_id, message_id, queued: admission == Admission::Queued, pal_consultation_ids: Vec::new() })
     }
 
@@ -4621,6 +4630,16 @@ impl Orchestrator {
         self.enqueue_admitted(message)
     }
 
+    /// `queue.add` from a client: a follow-up the person just wrote. It is a new message, so a
+    /// move still waiting for the turn to end is cancelled and the thread stays here. Internal
+    /// queueing (thread messages, reverted steers) uses `enqueue` and cancels nothing.
+    pub async fn enqueue_client(&self, message: methods::QueuedMessage) -> Result<()> {
+        let thread_id = message.thread_id;
+        self.enqueue(message)?;
+        self.move_cancel_queued(thread_id).await;
+        Ok(())
+    }
+
     /// `enqueue` for a caller that holds the command gate.
     fn enqueue_admitted(&self, message: methods::QueuedMessage) -> Result<()> {
         let thread = self.inner.store.thread_get(message.thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
@@ -4944,7 +4963,11 @@ impl Orchestrator {
         self.ensure_attachments_here(&params.message)?;
         self.inner.browser.user_spoke(params.thread_id);
         let expected_turn_id = params.expected_turn_id;
-        self.steer_from(params.queued_message(), SteerSource::Client, expected_turn_id).await
+        let thread_id = params.thread_id;
+        let sent = self.steer_from(params.queued_message(), SteerSource::Client, expected_turn_id).await?;
+        // A new message keeps the thread here: a move still waiting is cancelled.
+        self.move_cancel_queued(thread_id).await;
+        Ok(sent)
     }
 
     /// The refusal a named steer gets when `expected` is not the turn running
@@ -7989,8 +8012,6 @@ impl Orchestrator {
         if !Repo::check(std::path::Path::new(&thread.cwd)).await? {
             return Err(anyhow!("project is not a git repository"));
         }
-        // The empty tree: the parent of a root commit, and the base of a repo with no commits yet.
-        const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
         let (from, to, base) = match &source {
             DiffSource::Turn { turn_id } => {
                 let c = self.inner.store.checkpoint_get(thread_id, *turn_id)?.ok_or_else(|| anyhow!("no checkpoint for that turn"))?;
@@ -8011,11 +8032,17 @@ impl Orchestrator {
                 (first.before, repo.snapshot("koko diff (now)").await?, None)
             }
             DiffSource::Uncommitted => {
-                let from = repo.head().await.unwrap_or_else(|| EMPTY_TREE.to_string());
+                let from = match repo.head().await {
+                    Some(head) => head,
+                    None => repo.empty_tree().await,
+                };
                 (from, repo.snapshot("koko diff (uncommitted)").await?, None)
             }
             DiffSource::Staged => {
-                let from = repo.head().await.unwrap_or_else(|| EMPTY_TREE.to_string());
+                let from = match repo.head().await {
+                    Some(head) => head,
+                    None => repo.empty_tree().await,
+                };
                 (from, repo.index_tree().await?, None)
             }
             DiffSource::Branch { base } => {
@@ -8034,7 +8061,10 @@ impl Orchestrator {
             }
             DiffSource::Commit { commit } => {
                 let to = repo.rev_parse(commit).await.map_err(|_| anyhow!("commit {commit} not found"))?;
-                let from = repo.rev_parse(&format!("{to}^")).await.unwrap_or_else(|_| EMPTY_TREE.to_string());
+                let from = match repo.rev_parse(&format!("{to}^")).await {
+                    Ok(parent) => parent,
+                    Err(_) => repo.empty_tree().await,
+                };
                 (from, to, None)
             }
         };

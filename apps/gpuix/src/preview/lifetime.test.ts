@@ -123,6 +123,7 @@ test('the agent opens a forward by its local address, and Fast mode loads its HT
   expect(forwardInUse(fast, [previewUse({ entries: [{ address: 'http://localhost:9', url: 'https://localhost:41002/' }] })])).toBe(true)
   expect(forwardInUse(fast, [previewUse({ entries: [{ address: 'https://example.com', url: 'https://example.com' }] })])).toBe(false)
   expect(loopbackPort('http://127.0.0.1:41000')).toBe(41000)
+  expect(loopbackPort('http://localhost.:41000/app')).toBe(41000)
   expect(loopbackPort('/Users/me/index.html')).toBeNull()
   const w = world([agent])
   w.open('thread-a', { entries: [{ address: 'http://localhost:41000/app', url: 'http://localhost:41000/app' }] }); w.advance(0)

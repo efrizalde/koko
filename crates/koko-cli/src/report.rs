@@ -150,29 +150,161 @@ fn local_names() -> Names {
 const SECRET: &str = "<redacted>";
 const PATH_MARK: &str = "<path>";
 
+const SECRET_NEEDLES: [&str; 16] = [
+    "token",
+    "secret",
+    "password",
+    "passwd",
+    "pwd",
+    "api_key",
+    "apikey",
+    "api-key",
+    "auth",
+    "credential",
+    "cookie",
+    "session",
+    "private_key",
+    "private-key",
+    "signature",
+    "bearer",
+];
+
 /// Whether a `key` names a credential in `key=value` / `key: value` form.
 fn secret_key(key: &str) -> bool {
     let key = key.trim_matches(|c: char| matches!(c, '"' | '\'' | '`')).to_ascii_lowercase();
-    [
-        "token",
-        "secret",
-        "password",
-        "passwd",
-        "pwd",
-        "api_key",
-        "apikey",
-        "api-key",
-        "auth",
-        "credential",
-        "cookie",
-        "session",
-        "private_key",
-        "private-key",
-        "signature",
-        "bearer",
-    ]
-    .iter()
-    .any(|needle| key.contains(needle))
+    SECRET_NEEDLES.iter().any(|needle| key.contains(needle))
+}
+
+/// A quote that may be escaped, at `at`: the quote byte and how many bytes it spans.
+fn delimiter_at(bytes: &[u8], at: usize) -> Option<(u8, usize)> {
+    match bytes.get(at) {
+        Some(quote @ (b'"' | b'\'')) => Some((*quote, 1)),
+        Some(b'\\') => match bytes.get(at + 1) {
+            Some(quote @ (b'"' | b'\'')) => Some((*quote, 2)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn skip_blanks(bytes: &[u8], mut at: usize) -> usize {
+    while matches!(bytes.get(at), Some(b' ' | b'\t')) {
+        at += 1;
+    }
+    at
+}
+
+/// The end of the credential key starting at `at`, when it is one.
+fn secret_key_end(bytes: &[u8], at: usize) -> Option<usize> {
+    let mut end = at;
+    while matches!(bytes.get(end), Some(byte) if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-')) {
+        end += 1;
+    }
+    (end > at && secret_key(std::str::from_utf8(&bytes[at..end]).ok()?)).then_some(end)
+}
+
+/// A quoted credential value starting at `at`: where the value starts, its quote, and the backslashes before that
+/// quote. Mirrors `maskQuotedSecrets` in `packages/koko-client/src/report.ts`.
+fn quoted_secret_at(bytes: &[u8], at: usize) -> Option<(usize, u8, usize)> {
+    // A header inside a quoted log line: `\"Cookie: session=...\"`. The opening quote closes the value.
+    if let Some((quote, len)) = delimiter_at(bytes, at) {
+        let rest = &bytes[at + len..bytes.len().min(at + len + "authorization".len())];
+        let lower = std::str::from_utf8(rest).ok()?.to_ascii_lowercase();
+        for header in ["set-cookie", "cookie", "authorization"] {
+            if lower.starts_with(header) {
+                let after_name = skip_blanks(bytes, at + len + header.len());
+                if bytes.get(after_name) == Some(&b':') {
+                    return Some((skip_blanks(bytes, after_name + 1), quote, len - 1));
+                }
+            }
+        }
+    }
+    // A flag: `--password "correct horse"`, or the same pair as quoted arguments.
+    if bytes[at..].starts_with(b"--")
+        && let Some(key_end) = secret_key_end(bytes, at + 2)
+    {
+        let after_key = skip_blanks(bytes, key_end);
+        if after_key > key_end
+            && let Some((quote, len)) = delimiter_at(bytes, after_key)
+        {
+            return Some((after_key + len, quote, len - 1));
+        }
+        if let Some((_, len)) = delimiter_at(bytes, key_end) {
+            let comma = skip_blanks(bytes, key_end + len);
+            if bytes.get(comma) == Some(&b',')
+                && let Some((quote, len)) = delimiter_at(bytes, skip_blanks(bytes, comma + 1))
+            {
+                let value = skip_blanks(bytes, comma + 1);
+                return Some((value + len, quote, len - 1));
+            }
+        }
+    }
+    // A key with a quoted value: `\"password\": \"correct horse\"`.
+    let key_start = match delimiter_at(bytes, at) {
+        Some((_, len)) => at + len,
+        None => {
+            // Mid-word positions are covered by the word's own start.
+            if at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || matches!(bytes[at - 1], b'_' | b'.' | b'-')) {
+                return None;
+            }
+            at
+        }
+    };
+    let key_end = secret_key_end(bytes, key_start)?;
+    let after_key = match delimiter_at(bytes, key_end) {
+        Some((_, len)) => key_end + len,
+        None => key_end,
+    };
+    let separator = skip_blanks(bytes, after_key);
+    if !matches!(bytes.get(separator), Some(b':' | b'=')) {
+        return None;
+    }
+    let value = skip_blanks(bytes, separator + 1);
+    let (quote, len) = delimiter_at(bytes, value)?;
+    Some((value + len, quote, len - 1))
+}
+
+/// Quoted credential values masked to their closing quote. A log line that carries JSON as text escapes its quotes,
+/// and a quoted flag value can hold spaces, so the word-sized rules below would leave everything after the first
+/// space readable. A quote inside the value is escaped one level deeper than the closing quote (`\\\"` inside
+/// `\"...\"`, `\"` inside `"..."`), so the closing quote is the one with the same number of backslashes before it as
+/// the opening quote. An unterminated value is masked to the end of its line.
+fn mask_quoted_secrets(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        let Some((value_start, quote, slashes)) = quoted_secret_at(bytes, at) else {
+            at += 1;
+            continue;
+        };
+        let mut end = value_start;
+        while end < bytes.len() && bytes[end] != b'\n' {
+            if bytes[end] == quote {
+                let mut run = 0;
+                while end > run && bytes[end - run - 1] == b'\\' {
+                    run += 1;
+                }
+                if run == slashes {
+                    break;
+                }
+            }
+            end += 1;
+        }
+        let closed = end < bytes.len() && bytes[end] == quote;
+        out.push_str(&text[cursor..value_start]);
+        out.push_str(SECRET);
+        if closed {
+            out.push_str(&text[end - slashes..=end]);
+            cursor = end + 1;
+        } else {
+            cursor = end;
+        }
+        at = cursor;
+    }
+    out.push_str(&text[cursor..]);
+    out
 }
 
 /// Known credential shapes, by prefix.
@@ -357,6 +489,11 @@ fn redact_word(word: &str, previous: Option<&str>, names: &Names) -> String {
             && secret_key(key)
             && !key.contains('/')
         {
+            // A quoted value already masked above keeps the rest of its word, such as the next field of compact
+            // escaped JSON; every quoted credential in the word was masked in that pass.
+            if ["\"<redacted", "'<redacted", "\\\"<redacted", "\\'<redacted"].iter().any(|masked| value.starts_with(masked)) {
+                return word.to_string();
+            }
             return wrap(&format!("{key}{separator}{SECRET}"));
         }
     }
@@ -387,7 +524,7 @@ fn redact_word(word: &str, previous: Option<&str>, names: &Names) -> String {
 /// links, and network addresses replaced, mirroring `redactForReport` in
 /// `packages/koko-client/src/report.ts`. Safe to call twice.
 fn redact(text: &str, names: &Names) -> String {
-    let mut out = text.to_string();
+    let mut out = mask_quoted_secrets(text);
     // The home folder first, whole, in both separator spellings.
     let mut homes: Vec<&String> = names.homes.iter().collect();
     homes.sort_by_key(|home| std::cmp::Reverse(home.len()));
@@ -613,6 +750,30 @@ mod tests {
         }
         assert!(cleaned.contains("127.0.0.1"), "loopback stays: {cleaned}");
         assert_eq!(redact(&cleaned, &names()), cleaned, "redaction is idempotent");
+    }
+
+    #[test]
+    fn redaction_masks_quoted_credentials_whole() {
+        let cases = [
+            (
+                r#"request {\"password\": \"correct horse battery\", \"ok\": true} done"#,
+                r#"request {\"password\": \"<redacted>\", \"ok\": true} done"#,
+            ),
+            (r#"{\"access_token\":\"abc def ghi\",\"name\":\"x\"}"#, r#"{\"access_token\":\"<redacted>\",\"name\":\"x\"}"#),
+            (r#"{"password": "correct horse", "ok": true}"#, r#"{"password": "<redacted>", "ok": true}"#),
+            // A quote inside the value is escaped one level deeper than the closing quote.
+            (r#"{\"password\": \"say \\\"hello world\\\" now\", \"ok\": true}"#, r#"{\"password\": \"<redacted>\", \"ok\": true}"#),
+            (
+                r#"headers {\"Cookie: session=first value; theme=second\", \"ok\": true}"#,
+                r#"headers {\"Cookie: <redacted>\", \"ok\": true}"#,
+            ),
+            (r#"run --password "correct horse battery" --verbose"#, r#"run --password "<redacted>" --verbose"#),
+            (r#"argv [\"--password\", \"correct horse\", \"--verbose\"]"#, r#"argv [\"--password\", \"<redacted>\", \"--verbose\"]"#),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(redact(input, &names()), expected, "{input}");
+            assert_eq!(redact(expected, &names()), expected, "redacting twice: {expected}");
+        }
     }
 
     #[test]

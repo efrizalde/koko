@@ -5,7 +5,7 @@ import type { MergedView } from '../../../../packages/koko-client/src/machines.t
 import { FREE_CHAT_PROJECT_ID, type Project, type Thread } from '../../../../packages/koko-client/src/types.ts'
 import { setSpacePlacements, spaceProject } from '../../../../packages/koko-client/src/spacePlacements.ts'
 beforeEach(() => setSpacePlacements([]))
-import { ListMerger, byPinnedThenNewest, ownProjectOf } from './merged.ts'
+import { asListed, ListMerger, byPinnedThenNewest, ownProjectOf, replaceListed, type StateThread } from './merged.ts'
 import { underParents } from '../nav/remoteChildren.ts'
 import { liveProgress } from '../liveProgress.ts'
 
@@ -205,4 +205,33 @@ test('a subfolder project listed under its repository keeps its own name on its 
   expect([byId.get('t-sub')!.project_id, byId.get('t-sub')!.ownProjectName]).toEqual(['p-mac', 'packages-web'])
   expect(byId.get('t-root')!.ownProjectName).toBeUndefined()
   expect(lists.projects.map((p) => p.name)).toEqual(['repo'])
+})
+
+test('a daemon answer lists in listed form, keeping machine and project mapping', () => {
+  const listed = { ...thread('t1', 'p-mac', '2026-10-02T00:00:00Z', { latest_reply_preview: 'hi', diff_layout: 'split', tags: ['a'] }), machineId: 'vps', ownProjectId: 'p-vps', ownProjectName: 'sub' } as StateThread
+  // The answer names its own project and no machine; an absent layout and tags clear both.
+  const answer = thread('t1', 'p-vps', '2026-10-03T00:00:00Z', { title: 'renamed', older_at: '2026-10-03T00:00:00Z' })
+  const row = asListed(listed, answer)
+  expect([row.title, row.project_id, row.machineId, row.ownProjectId, row.ownProjectName]).toEqual(['renamed', 'p-mac', 'vps', 'p-vps', 'sub'])
+  expect([row.diff_layout, row.tags, row.latest_reply_preview]).toEqual([null, [], 'hi'])
+  expect(ownProjectOf(row)).toBe('p-vps')
+})
+
+test('replacing an answer touches only the same id on the same machine', () => {
+  const local = thread('same', 'p-mac', '2026-10-02T00:00:00Z') as StateThread
+  const remote = { ...thread('same', 'p-mac', '2026-10-02T00:00:00Z'), machineId: 'vps', ownProjectId: 'p-vps' } as StateThread
+  const rows = replaceListed([local, remote], remote, thread('same', 'p-vps', '2026-10-03T00:00:00Z', { title: 'settled' }))
+  expect(rows[0]).toBe(local)
+  expect([rows[1]!.title, rows[1]!.machineId, rows[1]!.project_id, rows[1]!.ownProjectId]).toEqual(['settled', 'vps', 'p-mac', 'p-vps'])
+  // And the local answer leaves the remote row alone.
+  const back = replaceListed([local, remote], local, thread('same', 'p-mac', '2026-10-03T00:00:00Z', { title: 'local' }))
+  expect(back[1]).toBe(remote)
+  expect([back[0]!.title, back[0]!.machineId]).toEqual(['local', undefined])
+})
+
+test('a handed-off thread inherits the mapping, not the preview or target', () => {
+  const listed = { ...thread('t1', 'p-mac', '2026-10-02T00:00:00Z', { latest_reply_preview: 'hi', next_turn_target: { provider: { kind: 'x' } } }), machineId: 'vps', ownProjectId: 'p-vps' } as unknown as StateThread
+  const row = asListed(listed, thread('t2', 'p-vps', '2026-10-03T00:00:00Z'))
+  expect([row.id, row.project_id, row.machineId, row.ownProjectId]).toEqual(['t2', 'p-mac', 'vps', 'p-vps'])
+  expect([row.latest_reply_preview, row.next_turn_target]).toEqual([undefined, undefined])
 })

@@ -5,13 +5,14 @@ import type { Thread } from "../../../../packages/koko-client/src/types.ts";
 
 /**
  * The live runs of this thread's comparison, oldest first, this thread
- * included. Empty when the thread is not a comparison run, when it is no
- * longer listed live itself, or when every sibling is archived: archiving
+ * included. Empty when the thread is not a comparison run (a blank group id
+ * links nothing), when it is no longer listed live itself, or when every
+ * sibling is archived: archiving
  * one run never touches the others, it just leaves the set.
  */
 export function comparisonSiblings(threads: readonly Thread[], thread: Thread): Thread[] {
   const group = thread.comparison_group_id;
-  if (!group) return [];
+  if (!group?.trim()) return [];
   const siblings = threads
     .filter((t) => t.comparison_group_id === group && t.status !== "archived" && !t.inbound)
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
