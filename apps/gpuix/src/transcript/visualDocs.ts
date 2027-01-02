@@ -13,6 +13,7 @@ import { visualHeight, visualLink, visualThemeFragment, type VisualTheme } from 
 import { activeEnvironment } from '../shell/environment.ts'
 import { threadClient } from '../state.ts'
 import { launchBrowser, launchPage } from '../preview/browser.ts'
+import { toastProblem } from '../problems/toast.ts'
 import { webHost, type WebEvent } from '../native/webview.ts'
 import { VISUAL_NO_WEB_VIEW } from './visualFallback.ts'
 import { imageCachePath } from './imageFiles.ts'
@@ -140,7 +141,7 @@ function route() {
         return
       case 'koko-visual-link': {
         const link = visualLink(data.url)
-        if (link) void launchBrowser(link).catch(() => {})
+        if (link) void launchBrowser(link).catch(error => toastProblem(error, { action: 'open the link' }))
         return
       }
     }

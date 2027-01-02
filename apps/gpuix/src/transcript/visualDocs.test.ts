@@ -6,6 +6,10 @@ const destroyed: string[] = []
 const hidden: string[] = []
 const revoked: string[] = []
 let tickets = 0
+let routeEvent: ((event: never) => void) | undefined
+let launchFails = false
+const opened: string[] = []
+const toasted: { message: string; action?: string }[] = []
 
 // Copy the exports: the module namespaces have live bindings that mock.module replaces. Other test files share
 // this process, so each mock spreads the real module and is handed back in afterAll.
@@ -13,11 +17,12 @@ const realWebview = { ...await import('../native/webview.ts') }
 const realState = { ...await import('../state.ts') }
 const realEnvironment = { ...await import('../shell/environment.ts') }
 const realBrowser = { ...await import('../preview/browser.ts') }
+const realToast = { ...await import('../problems/toast.ts') }
 mock.module('../native/webview.ts', () => ({
   ...realWebview,
   webHost: {
     available: true,
-    subscribe: () => () => {},
+    subscribe: (handler: (event: never) => void) => { routeEvent = handler; return () => {} },
     create: () => 1,
     hide: (id: string) => { hidden.push(id) },
     destroy: (id: string) => { destroyed.push(id) },
@@ -37,7 +42,8 @@ mock.module('../state.ts', () => ({
   }),
 }))
 mock.module('../shell/environment.ts', () => ({ ...realEnvironment, activeEnvironment: () => 'local' }))
-mock.module('../preview/browser.ts', () => ({ ...realBrowser, launchBrowser: () => Promise.resolve(), launchPage: () => Promise.resolve() }))
+mock.module('../preview/browser.ts', () => ({ ...realBrowser, launchBrowser: (url: string) => { opened.push(url); return launchFails ? Promise.reject(new Error('Could not open the browser.')) : Promise.resolve() }, launchPage: () => Promise.resolve() }))
+mock.module('../problems/toast.ts', () => ({ ...realToast, toastProblem: (error: Error, context: { action?: string }) => { toasted.push({ message: error.message, action: context.action }); return 'toast' } }))
 
 const { claimDoc, docState, liveDocCount, markDocReady, mcpDocId, releaseDoc, MAX_DOCS } = await import('./visualDocs.ts')
 afterAll(() => {
@@ -45,6 +51,7 @@ afterAll(() => {
   mock.module('../state.ts', () => realState)
   mock.module('../shell/environment.ts', () => realEnvironment)
   mock.module('../preview/browser.ts', () => realBrowser)
+  mock.module('../problems/toast.ts', () => realToast)
 })
 const theme = { appearance: 'dark', variables: {} } as never
 const tick = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -109,4 +116,18 @@ test('retained apps count against the cap and the least recently used one is evi
   claimDoc('thread-c', 'visual-newer', 'inline', theme)
   expect(gone).toEqual([retained[0], retained[1]])
   expect(docState('visual:thread-c:visual-live')?.owner).toBe('inline')
+})
+
+test('a visual link the browser refuses is said, not swallowed', async () => {
+  const id = claimDoc('thread-link', 'visual-link', 'inline', theme)
+  await tick(0)
+  launchFails = true
+  try {
+    routeEvent!({ id, type: 'message', data: { kind: 'koko-visual-link', url: 'https://example.com/page' } } as never)
+    await tick(0)
+    expect(opened).toContain('https://example.com/page')
+    expect(toasted).toEqual([{ message: 'Could not open the browser.', action: 'open the link' }])
+    // The visual itself stays up: only the link failed.
+    expect(docState(id)?.error).toBe('')
+  } finally { launchFails = false }
 })
