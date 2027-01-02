@@ -8,6 +8,7 @@ import {
   isCompletedMentionAt,
   rankSkillMatches,
   replaceComposerTrigger,
+  searchCapabilities,
 } from "../src/state/capabilities.ts";
 import { parsePairingInvitation } from "../../../packages/koko-client/src/address.ts";
 test("plugins retain their native mention wire format and display name", () => {
@@ -293,4 +294,30 @@ test("skill search keeps descriptions as plain text and drops no-matches", () =>
   assert.deepEqual(rankSkillMatches(skills, "zzz"), []);
   // An empty query keeps the catalog order.
   assert.deepEqual(rankSkillMatches(skills, "").map((s) => s.name), ["alpha", "beta"]);
+});
+
+test("browse search folds accents, abbreviations, and trigger markers", () => {
+  const skills = [
+    { name: "café-tools", description: "Menu helpers" },
+    { name: "code-review", description: "Review a change" },
+    { name: "notes", description: "Write notes" },
+  ];
+  // Accents fold the way composer suggestions fold them.
+  assert.deepEqual(searchCapabilities(skills, "cafe").map((s) => s.name), ["café-tools"]);
+  assert.deepEqual(searchCapabilities(skills, "café").map((s) => s.name), ["café-tools"]);
+  // An abbreviation finds its skill, as in the composer.
+  assert.deepEqual(searchCapabilities(skills, "crv").map((s) => s.name), ["code-review"]);
+  // A typed marker and stray spaces are syntax, not text to find.
+  assert.deepEqual(searchCapabilities(skills, "  $code-review ").map((s) => s.name), ["code-review"]);
+  assert.deepEqual(searchCapabilities(skills, "@cafe").map((s) => s.name), ["café-tools"]);
+  // Commands carry no display name and search the same way.
+  const commands = [{ name: "compact", description: "Shrink the context" }];
+  assert.deepEqual(searchCapabilities(commands, "/compact").map((c) => c.name), ["compact"]);
+  assert.deepEqual(searchCapabilities(commands, "zzz"), []);
+  // An empty query keeps the catalog order.
+  assert.deepEqual(searchCapabilities(skills, "  ").map((s) => s.name), [
+    "café-tools",
+    "code-review",
+    "notes",
+  ]);
 });

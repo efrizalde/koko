@@ -2,7 +2,7 @@ import { Working } from "../src/ui/Working";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useEffect, useState } from "react";
 import { ScrollView } from "react-native";
-import { capabilityPart, commandText } from "../src/state/capabilities";
+import { capabilityPart, commandText, searchCapabilities } from "../src/state/capabilities";
 import { addContext, useDraft } from "../src/state/draft";
 import type { SkillInfo } from "../src/state/protocol";
 import { errorText, rpc, useApp, useThread } from "../src/state/runtime";
@@ -53,16 +53,11 @@ export default function Capabilities() {
       alive = false;
     };
   }, [projectId, provider]);
-  const match = (text: string) =>
-    text.toLowerCase().includes(query.toLowerCase().replace(/^[$@/]/, ""));
-  const items = skills.filter(
-    (s) =>
-      (tab === "Plugins" ? s.scope === "plugin" : s.scope !== "plugin") &&
-      match(`${s.name} ${s.display_name ?? ""} ${s.description}`),
+  const items = searchCapabilities(
+    skills.filter((s) => (tab === "Plugins" ? s.scope === "plugin" : s.scope !== "plugin")),
+    query,
   );
-  const commands = (snapshot.providerCommands ?? []).filter((c) =>
-    match(`${c.name} ${c.description}`),
-  );
+  const commands = searchCapabilities(snapshot.providerCommands ?? [], query);
   const empty = tab === "Commands" ? !commands.length : !items.length && !loading;
   return (
     <ScrollView
