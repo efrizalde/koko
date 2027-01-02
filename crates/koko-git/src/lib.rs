@@ -1317,12 +1317,17 @@ impl Repo {
     /// The probes and the checkout itself are time-bounded
     /// ([`PLUMBING_TIMEOUT`], [`CHECKOUT_TIMEOUT`]): a hung checkout fails
     /// visibly instead of holding creation, and its process tree is stopped.
+    /// `--no-overwrite-ignore` keeps git from silently replacing an ignored
+    /// local file (a private `.env`, say) when the target branch tracks a
+    /// file at the same path: git refuses and names the file instead, the
+    /// same refusal an untracked file already gets. A git too old for the
+    /// flag fails visibly rather than falling back to overwriting.
     pub async fn switch(&self, branch: &str) -> Result<()> {
         if self.rev_parse(&format!("refs/heads/{branch}")).await.is_err() && self.rev_parse(&format!("refs/remotes/{branch}")).await.is_ok()
         {
-            return self.checkout(&["switch", "--track", branch], CHECKOUT_TIMEOUT).await;
+            return self.checkout(&["switch", "--track", "--no-overwrite-ignore", branch], CHECKOUT_TIMEOUT).await;
         }
-        self.checkout(&["switch", branch], CHECKOUT_TIMEOUT).await
+        self.checkout(&["switch", "--no-overwrite-ignore", branch], CHECKOUT_TIMEOUT).await
     }
 
     /// Snapshot the working tree into a dangling commit and return its hash.
@@ -2722,9 +2727,11 @@ impl Repo {
     }
 
     /// Create `name` (forked from `from`, HEAD when `None`) and switch to it.
-    /// A checkout like [`Repo::switch`], with the same time bound.
+    /// A checkout like [`Repo::switch`], with the same time bound and the
+    /// same refusal to overwrite an ignored local file, which a `from`
+    /// commit tracking that path would otherwise replace silently.
     pub async fn create_branch(&self, name: &str, from: Option<&str>) -> Result<()> {
-        let mut args = vec!["switch", "-c", name];
+        let mut args = vec!["switch", "--no-overwrite-ignore", "-c", name];
         if let Some(from) = from {
             args.push(from);
         }
@@ -2813,10 +2820,12 @@ impl Repo {
     }
 
     /// Merge `branch` into the current branch with a merge commit. A merge that
-    /// conflicts is aborted and reports the conflicting paths.
+    /// conflicts is aborted and reports the conflicting paths. Like
+    /// [`Repo::switch`], the merge refuses rather than silently replacing
+    /// an ignored local file at a path the merged branch tracks.
     pub async fn merge_no_ff(&self, branch: &str, message: &str) -> Result<MergeOutcome> {
         let cleanup = self.commit_message_cleanup().await;
-        let mut merge = vec!["merge", "--no-ff", "--no-edit"];
+        let mut merge = vec!["merge", "--no-overwrite-ignore", "--no-ff", "--no-edit"];
         merge.extend(cleanup);
         merge.extend(["-m", message, branch]);
         let out = self.output(&merge).await?;
@@ -2903,7 +2912,10 @@ impl Repo {
             if checkout.current_branch().await.as_deref() != Some(target) || checkout.rev_parse("HEAD").await? != expected {
                 return Err(anyhow!("{target} moved since the preview. Refresh and try again."));
             }
-            let out = checkout.output(&["merge", "--ff-only", "--no-edit", source_head]).await?;
+            // Refuse rather than replace an ignored local file, as in
+            // `Repo::switch`: a fast-forward can track a path the checkout
+            // currently holds only as an ignored file.
+            let out = checkout.output(&["merge", "--no-overwrite-ignore", "--ff-only", "--no-edit", source_head]).await?;
             if !out.success {
                 let detail = if out.stderr.is_empty() { out.stdout } else { out.stderr };
                 return Err(anyhow!("git merge --ff-only failed: {detail}"));
@@ -4046,6 +4058,59 @@ mod tests {
         clone.switch("origin/feature/new").await.unwrap();
         assert_eq!(clone.current_branch().await.as_deref(), Some("feature/new"));
         assert_eq!(clone.git(&["rev-parse", "--abbrev-ref", "@{upstream}"]).await.unwrap(), "origin/feature/new");
+    }
+
+    #[tokio::test]
+    async fn switching_refuses_to_overwrite_an_ignored_local_file() {
+        // The origin's `other` tracks `.env`; `main` ignores it. A clone
+        // holding a private ignored `.env` must keep it, and stay on
+        // `main`, whichever way the switch to `other` is asked for.
+        let (origin_dir, origin) = init_repo().await;
+        origin.git(&["symbolic-ref", "HEAD", "refs/heads/main"]).await.unwrap();
+        std::fs::write(origin_dir.path().join(".gitignore"), ".env\nlocal.log\n").unwrap();
+        origin.git(&["add", "."]).await.unwrap();
+        origin.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        origin.git(&["branch", "plain"]).await.unwrap();
+        origin.git(&["switch", "-q", "-c", "other"]).await.unwrap();
+        std::fs::write(origin_dir.path().join(".env"), "tracked\n").unwrap();
+        origin.git(&["add", "-f", ".env"]).await.unwrap();
+        origin.git(&["commit", "-q", "-m", "tracked env"]).await.unwrap();
+        origin.git(&["switch", "-q", "main"]).await.unwrap();
+
+        let clone_dir = tempfile::tempdir().unwrap();
+        let clone_path = clone_dir.path().join("clone");
+        origin.git(&["clone", "-q", &origin_dir.path().to_string_lossy(), &clone_path.to_string_lossy()]).await.unwrap();
+        let clone = Repo::new(&clone_path);
+        std::fs::write(clone_path.join(".env"), "local secret\n").unwrap();
+        std::fs::write(clone_path.join("local.log"), "local\n").unwrap();
+
+        // A remote branch that would create a tracking branch refuses,
+        // names the file, and creates no local branch.
+        let error = clone.switch("origin/other").await.unwrap_err().to_string();
+        assert!(error.contains(".env"), "{error}");
+        assert_eq!(clone.current_branch().await.as_deref(), Some("main"));
+        assert_eq!(std::fs::read_to_string(clone_path.join(".env")).unwrap(), "local secret\n");
+        assert!(clone.rev_parse("refs/heads/other").await.is_err(), "no tracking branch was created");
+
+        // A local branch tracking the same path refuses the same way.
+        clone.git(&["branch", "other", "origin/other"]).await.unwrap();
+        let error = clone.switch("other").await.unwrap_err().to_string();
+        assert!(error.contains(".env"), "{error}");
+        assert_eq!(clone.current_branch().await.as_deref(), Some("main"));
+        assert_eq!(std::fs::read_to_string(clone_path.join(".env")).unwrap(), "local secret\n");
+
+        // Creating a branch from that commit refuses too, creating nothing.
+        let error = clone.create_branch("created", Some("other")).await.unwrap_err().to_string();
+        assert!(error.contains(".env"), "{error}");
+        assert!(clone.rev_parse("refs/heads/created").await.is_err(), "no branch was created");
+        assert_eq!(std::fs::read_to_string(clone_path.join(".env")).unwrap(), "local secret\n");
+
+        // An ordinary switch still works with ignored files present when
+        // the target tracks neither of them, and keeps both files.
+        clone.switch("plain").await.unwrap();
+        assert_eq!(clone.current_branch().await.as_deref(), Some("plain"));
+        assert_eq!(std::fs::read_to_string(clone_path.join(".env")).unwrap(), "local secret\n");
+        assert_eq!(std::fs::read_to_string(clone_path.join("local.log")).unwrap(), "local\n");
     }
 
     /// A clone whose local `main` can fall behind, run ahead, or diverge
