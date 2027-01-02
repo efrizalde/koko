@@ -8,6 +8,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { browserOpen, browserStatusLine } from "../../../packages/koko-client/src/browserLive";
 import { shortAddress } from "../../../packages/koko-client/src/browserTools";
 import { AgentBrowserPage } from "../src/features/AgentBrowserPage";
+import { openAgentBrowserLink } from "../src/features/agentBrowserLinkOpen";
+import { copyLinkWithToast } from "../src/features/copyLink";
 import { browserCommand, browserHands, onBrowserInputFailed, useBrowserView, useFollowBrowser } from "../src/state/agentBrowser";
 import type { BrowserCommand, BrowserView } from "../src/state/protocol";
 import { useApp, useThreadLive } from "../src/state/runtime";
@@ -131,9 +133,17 @@ function Browser({
       title: "Copy address",
       icon: "doc.on.doc",
       disabled: !web,
-      onPress: () => void Clipboard.setStringAsync(tab?.url ?? "").then(() => showToast("Copied")),
+      onPress: () => void copyLinkWithToast(tab?.url ?? "", Clipboard.setStringAsync, showToast),
     },
-    { title: "Open in your browser", icon: "arrow.up.right", disabled: !web, onPress: () => void Linking.openURL(tab?.url ?? "") },
+    {
+      title: "Open in your browser",
+      icon: "arrow.up.right",
+      disabled: !web,
+      onPress: () =>
+        void openAgentBrowserLink(tab?.url ?? "", (url) => Linking.openURL(url), (error, retry) =>
+          failedToast(error, "open the link", { retry }),
+        ),
+    },
     { title: "Close browser and sign out", icon: "xmark.circle", destructive: true, onPress: () => void run({ type: "close" }) },
   ];
   return (
