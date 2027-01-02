@@ -27,3 +27,11 @@ test('runs without punctuation are cut between letters that do not kern tightly 
   const tightCuts = pieces.slice(1).filter((p, i) => tightPair(pieces[i]!.at(-1)!, p[0]!))
   expect(tightCuts.length).toBe(0)
 })
+
+test('a cut never lands inside a character', () => {
+  const face = '\u{1F600}'
+  const family = '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}'
+  expect(wordPieces(`abcdefg${face.repeat(10)}`)).toEqual(['abcdefg', face.repeat(4), face.repeat(4), face.repeat(2)])
+  expect(wordPieces(`abcdefg${family.repeat(4)}`)).toEqual(['abcdefg', family, family, family, family])
+  expect(wordPieces(`abcdefg${'e\u0301'.repeat(10)}`)).toEqual(['abcdefg', 'e\u0301'.repeat(4), 'e\u0301'.repeat(4), 'e\u0301'.repeat(2)])
+})
