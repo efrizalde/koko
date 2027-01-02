@@ -119,6 +119,7 @@ pub(crate) const ROUTES: &[RouteAuth] = &[
     bearer("GET", "/threads/{id}/visuals/{visual}/snapshot/{file}", READ),
     public("OPTIONS", "/threads/{id}/visuals/{visual}/snapshot/{file}", PREFLIGHT),
     // native_tools_mcp::routes: session-scoped capabilities, never a client token.
+    // Loopback only, and the peer relay refuses to carry these paths to another machine.
     bearer("POST", "/native-tools/mcp", "session-scoped native-tool capability; revoked with the agent session"),
     bearer(
         "POST",
