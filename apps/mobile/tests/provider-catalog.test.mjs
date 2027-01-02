@@ -104,6 +104,28 @@ test("unreadable saved catalogs are never served half-parsed (#650)", () => {
   assert.deepEqual(kept.models.map((m) => m.id), ["gpt"]);
   assert.deepEqual(kept.instances, []);
   assert.deepEqual(providersForCache([provider("codex")])[0].binary_path, undefined);
+
+  // Blank names and ids are unreadable too, not rows with nothing to read.
+  assert.equal(cachedProviders([{ kind: "   " }]), undefined);
+  const [named] = cachedProviders([
+    {
+      kind: "codex",
+      display_name: "  ",
+      supported_permission_modes: [" ", "supervised"],
+      supported_efforts: [" "],
+      models: [
+        { id: "gpt", display_name: " ", efforts: ["", "low"] },
+        { id: "  " },
+      ],
+      instances: ["", "default"],
+    },
+    { kind: "   ", models: [{ id: "ghost" }] },
+  ]);
+  assert.equal(named.display_name, "codex", "a blank provider name falls back to its kind");
+  assert.deepEqual(named.supported_permission_modes, ["supervised"]);
+  assert.deepEqual(named.supported_efforts, []);
+  assert.deepEqual(named.models.map((m) => [m.id, m.display_name, m.efforts]), [["gpt", "gpt", ["low"]]]);
+  assert.deepEqual(named.instances, ["default"]);
 });
 
 test("provider lists stay inside the list-cache bounds with the new kind (#650)", () => {
