@@ -891,9 +891,12 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
     void loadEarlier(id).catch((e) => setHistoryError(problemFor(e, "load earlier messages", { params: { thread_id: id } })));
   }, [id]);
   const findRowKey = findHit ? rows[findRowIndex(rows, findHit)]?.key : undefined;
+  // Row wrapper stays a native view (collapsable false) so a fade-in card
+  // inside it keeps its place when a layout move lands before its first frame.
   const renderItem = useCallback(
     ({ item }: { item: TurnRow }) => (
       <View
+        collapsable={false}
         style={
           item.key === findRowKey
             ? {
@@ -1352,7 +1355,9 @@ function ThreadScreenBody({ instantFeed = false }: { instantFeed?: boolean }) {
               )
             }
             ListFooterComponent={
-              <View style={{ gap: 16 }}>
+              // Footer stays a native view (collapsable false) so its fade-in
+              // approval and working cards keep their place on Android.
+              <View collapsable={false} style={{ gap: 16 }}>
                 {subagent && thread && <SubagentEndRow thread={thread} />}
                 {chat?.state === "failed" && (
                   <NewChatFailed chat={chat} onEdit={() => { firstEdit.begin(); setEditPrompt(messageText(chat.message)); setEditAttachments(messageAttachments(chat.message)); }} />
