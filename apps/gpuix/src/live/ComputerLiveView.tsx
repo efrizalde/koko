@@ -19,6 +19,8 @@ import { Shimmer } from '../transcript/motion.tsx'
 import { Icon } from '../icons.tsx'
 import { FramePoller } from './poll.ts'
 import { interruptThread } from '../composer/store.ts'
+import { toastProblem } from '../problems/toast.ts'
+import { runLiveStop } from './stop.ts'
 import { A } from '../motion/actionGlyphs.ts'
 /** koko.css `.computer-live-view`: black backing, a 1px white-10% ring and the two-layer shadow. */
 export const LIVE_CARD = { backgroundColor: '#000000', borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)', boxShadow: { offsetX: 0, offsetY: 16, blurRadius: 56, spreadRadius: -16, color: 'rgba(0,0,0,0.5)' } } as const
@@ -72,9 +74,9 @@ function Live({ threadId, machineId, running, insetBottom }: { threadId: string;
   const [stopping, setStopping] = useState(false)
   const stop = () => {
     if (stopping) return
-    setStopping(true)
     // The same interrupt as the composer's Stop: the turn ends and no queued agent input lands after it.
-    void interruptThread(threadId).catch(() => setStopping(false))
+    // A failure says so with a retry: the agent is still driving until one lands.
+    runLiveStop(() => interruptThread(threadId), setStopping, (error, retry) => toastProblem(error, { action: 'stop computer use', retry }))
   }
   // Hiding (the ✕ or the 12 s after a task ends) fades the card out first; `closing` carries which one it is.
   const [closing, setClosing] = useState<'dismiss' | 'idle' | null>(null)
