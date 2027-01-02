@@ -15,6 +15,7 @@ Update this file in the same change that moves a number.
 | Requests in flight per connection | 16 control / 16 standard / 8 slow lane permits | Waits up to 2 s for a permit, then `CAPACITY_EXCEEDED` |
 | Requests waiting for a permit | 128 per connection | Refused at once with `CAPACITY_EXCEEDED`, no task spawned |
 | Terminal input lane | 1024 frames | Socket read waits; backpressure reaches the client |
+| Terminal input queue | 256 KiB queued per terminal | Input past the bound is refused whole with an error; other terminals keep working |
 | Outbound queue | 64 frames and 8 MiB of serialized bytes (one oversized answer may use the whole byte budget) | Producers wait; a send stuck 30 s closes the connection |
 | Event subscriptions | 64 per connection | Subscribe refused with `CAPACITY_EXCEEDED`; held subscriptions keep working |
 | Thread-to-project cache | 4096 entries per connection | Answers recomputed instead of cached |
