@@ -9,6 +9,15 @@ test('chords parse and format round-trip', () => {
   expect(parseChord('q')).toEqual({ key: 'q', mod: false, ctrl: false, alt: false, shift: false })
   expect(parseChord('cmd+shift+Q')).toEqual({ key: 'q', mod: true, ctrl: false, alt: false, shift: true })
   expect(formatChord(parseChord('shift+mod+q')!)).toBe('mod+shift+q')
+  // The plus key records as a doubled separator and must round-trip,
+  // or the saved binding reads back as a typo and never fires.
+  expect(parseChord('mod+shift++')).toEqual({ key: '+', mod: true, ctrl: false, alt: false, shift: true })
+  expect(parseChord('mod++')).toEqual({ key: '+', mod: true, ctrl: false, alt: false, shift: false })
+  expect(formatChord(parseChord('mod+shift++')!)).toBe('mod+shift++')
+  expect(sanitizeBindings({ 'zoom-in': 'mod+shift++' })).toEqual({ 'zoom-in': 'mod+shift++' })
+  expect(droppedBindingIds({ 'zoom-in': 'mod+shift++' })).toEqual([])
+  expect(parseChord('++')).toBeNull()
+  expect(parseChord('mod+++')).toBeNull()
   expect(parseChord('')).toBeNull()
   expect(parseChord(null)).toBeNull()
   expect(parseChord('mod+shift')).toBeNull()

@@ -274,11 +274,26 @@ export function chordKeyName(key: string, shift: boolean): string {
 /** Parse `mod+shift+q` / `ctrl+shift+,` / `alt+q` / `q`; null when the string names no chord. */
 export function parseChord(text: string | null | undefined): Chord | null {
   if (!text) return null
-  const parts = text.toLowerCase().split('+').map((part) => part.trim()).filter(Boolean)
-  if (!parts.length) return null
-  const mods = parts.slice(0, -1)
+  // The plus key is spelled with the separator itself, so a recorded
+  // `mod+shift++` ends in a doubled plus: the last one is the key.
+  const compact = text.trim().toLowerCase().replace(/\s*\+\s*/g, '+')
+  let mods: string[]
+  let rawKey: string
+  if (compact === '+') {
+    mods = []
+    rawKey = '+'
+  } else if (compact.endsWith('++')) {
+    const head = compact.slice(0, -2)
+    if (!head || head.endsWith('+')) return null
+    mods = head.split('+')
+    rawKey = '+'
+  } else {
+    const parts = compact.split('+').filter(Boolean)
+    if (!parts.length) return null
+    mods = parts.slice(0, -1)
+    rawKey = parts[parts.length - 1]!
+  }
   if (mods.some((mod) => !['mod', 'cmd', 'ctrl', 'alt', 'shift'].includes(mod))) return null
-  const rawKey = parts[parts.length - 1]!
   if (['mod', 'cmd', 'ctrl', 'alt', 'shift'].includes(rawKey)) return null
   const shift = mods.includes('shift')
   return {
