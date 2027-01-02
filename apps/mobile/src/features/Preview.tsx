@@ -38,6 +38,7 @@ import { Button, Empty, ErrorBanner, IconButton, T, Tap } from "../ui/primitives
 import { SearchField } from "../ui/Search";
 import { radius, space, useTheme } from "../ui/theme";
 import { Working } from "../ui/Working";
+import { openPreviewLinkWithToast } from "./previewLinkOpen";
 
 const serverTitle = (server: PreviewServer) => server.title || server.framework || `localhost:${server.port}`;
 const serverDetail = (server: PreviewServer) =>
@@ -94,7 +95,8 @@ export function PreviewPane({ threadId, initialTarget }: { threadId: string; ini
         setTitle("");
         setAddress(result.page.address.replace(/^https?:\/\//, "").replace(/\/$/, ""));
         setPage(result.page);
-      } else if (result.kind === "browser") void Linking.openURL(result.url);
+      } else if (result.kind === "browser")
+        void openPreviewLinkWithToast(result.url, (target) => Linking.openURL(target), showToast);
       else if (result.kind === "permission") {
         if (!result.grantable) setError(`Koko can't preview files in ${result.folder}. Move the file into the project.`);
         else
@@ -362,7 +364,8 @@ export function PreviewPane({ threadId, initialTarget }: { threadId: string; ini
                 if (req.url === "about:blank" || req.url.startsWith(page.scope)) return true;
                 // Subframes (embeds, iframes) load in place; a top-level link elsewhere opens the browser.
                 if (req.isTopFrame === false) return true;
-                if (/^https?:\/\//i.test(req.url)) void Linking.openURL(req.url);
+                if (/^https?:\/\//i.test(req.url))
+                  void openPreviewLinkWithToast(req.url, (target) => Linking.openURL(target), showToast);
                 return false;
               }}
               injectedJavaScriptBeforeContentLoaded={PREVIEW_CONSOLE_SCRIPT}
