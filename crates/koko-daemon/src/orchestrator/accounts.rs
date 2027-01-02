@@ -687,6 +687,15 @@ impl Orchestrator {
         self.ensure_not_subagent(params.thread_id)?;
         self.ensure_not_inbound(params.thread_id)?;
         let thread = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
+        // An archived thread is read-only: its agent, model and effort stay
+        // as they were until it is unarchived. Picking exactly what it runs
+        // is not a change, it only cancels an armed switch, so that stays.
+        let runs_pick =
+            |row: &Thread| params.target.provider == row.provider && params.target.model == row.model && params.target.effort == row.effort;
+        ensure!(
+            thread.status != ThreadStatus::Archived || runs_pick(&thread),
+            "Unarchive this conversation before changing its agent or model."
+        );
         self.validate_provider_selection(
             thread.project_id,
             &params.target.provider,
@@ -709,7 +718,15 @@ impl Orchestrator {
             && self.validate_mode(&params.target.provider, None, thread.permission_mode).is_ok();
         {
             let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
-            if immediate {
+            // Re-read under the command lock: the thread may have been
+            // archived while the pick was validated.
+            let current = self.inner.store.thread_get(thread.id)?.ok_or_else(|| anyhow!("Thread not found."))?;
+            let archived_cancel = current.status == ThreadStatus::Archived && runs_pick(&current);
+            ensure!(
+                current.status != ThreadStatus::Archived || archived_cancel,
+                "Unarchive this conversation before changing its agent or model."
+            );
+            if immediate && !archived_cancel {
                 let mut switched = thread.clone();
                 switched.provider = params.target.provider.clone();
                 switched.model = params.target.model.clone();
@@ -725,10 +742,7 @@ impl Orchestrator {
             // Picking exactly what the thread already runs cancels an armed
             // switch and leaves everything untouched (#218): no stored target,
             // no pinned account, no prepared handoff.
-            let cancels = !immediate
-                && params.target.provider == thread.provider
-                && params.target.model == thread.model
-                && params.target.effort == thread.effort;
+            let cancels = archived_cancel || (!immediate && runs_pick(&thread));
             if cancels {
                 self.inner.store.meta_set_many(&[(&target_key, ""), (&override_key, ""), (&prepared_key, ""), (&armed_key, "")])?;
             } else {
