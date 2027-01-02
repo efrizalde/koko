@@ -791,14 +791,28 @@ impl PiSession {
         self.pending.lock().await.insert(id.clone(), tx);
         params["id"] = Value::String(id.clone());
         params["type"] = Value::String(ty.into());
+        // A prompt or handoff that was written but never acknowledged may
+        // already have run: outcome unknown, never a plain retryable failure.
+        // A definite rejection the agent answers with stays a protocol error.
+        let dispatch = matches!(ty, "prompt" | "handoff");
         if let Err(error) = self.child.write(params).await {
             self.pending.lock().await.remove(&id);
-            return Err(error);
+            return Err(if dispatch {
+                DriverError::OutcomeUnknown(format!("{ty} may have been sent before the write failed: {error}"))
+            } else {
+                error
+            });
         }
         loop {
             match tokio::time::timeout(timeout, &mut rx).await {
                 Ok(Ok(Ok(v))) => return Ok(v),
+                Ok(Ok(Err(e))) if dispatch && e == "process exited" => {
+                    return Err(DriverError::OutcomeUnknown(format!("{ty} was sent but the agent exited before answering")));
+                }
                 Ok(Ok(Err(e))) => return Err(DriverError::Protocol(format!("{ty}: {e}"))),
+                Ok(Err(_)) if dispatch => {
+                    return Err(DriverError::OutcomeUnknown(format!("{ty} was sent but the agent exited before answering")));
+                }
                 Ok(Err(_)) => return Err(DriverError::ProcessExited("agent exited while waiting for a response".into())),
                 Err(_) if !self.pending_approvals.lock().await.is_empty() && !self.state.lock().await.closed => {
                     // User input is not a hung provider. Keep the native request alive
@@ -809,7 +823,11 @@ impl PiSession {
                     if matches!(ty, "compact" | "prompt" | "handoff") {
                         self.child.kill().await;
                     }
-                    return Err(DriverError::Protocol(format!("{ty}: timed out; send again to resume the saved conversation")));
+                    return Err(if dispatch {
+                        DriverError::OutcomeUnknown(format!("{ty} was sent but the agent did not answer in time"))
+                    } else {
+                        DriverError::Protocol(format!("{ty}: timed out; send again to resume the saved conversation"))
+                    });
                 }
             }
         }

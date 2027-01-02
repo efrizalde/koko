@@ -968,7 +968,17 @@ impl AgentSession for Handle {
         session.state.lock().await.begin(id.clone());
         if let Err(error) = session.host.call("turn/start", params).await {
             session.state.lock().await.abandon(&id);
-            return Err(error);
+            // Written, then no acknowledgement: the turn may already be
+            // running. A definite refusal Muse answers with stays as is.
+            return Err(match error {
+                DriverError::ProcessExited(_) | DriverError::Io(_) => {
+                    DriverError::OutcomeUnknown("turn/start was sent but Muse Code exited before answering".into())
+                }
+                DriverError::Protocol(text) if text.contains("didn't answer turn/start in time") => {
+                    DriverError::OutcomeUnknown("turn/start was sent but Muse Code did not answer in time".into())
+                }
+                other => other,
+            });
         }
         session.carried.lock().await.clear();
         Ok(())

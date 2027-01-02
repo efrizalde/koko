@@ -330,21 +330,18 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
         false
     }
     /// The turn's end for a prompt whose agent went silent for `silent_for`
-    /// (see `INACTIVITY_LIMIT`): a typed, retryable problem that says how long
-    /// the agent was silent. The prompt is cancelled first; the next message goes
-    /// to the same session when the agent settles, and restarts it when it does not.
+    /// (see `INACTIVITY_LIMIT`). The prompt was sent and may already have
+    /// run, so the outcome is unknown and no retry is offered. The prompt is
+    /// cancelled first; the next message goes to the same session when the
+    /// agent settles, and restarts it when it does not.
     fn silent_failure(&self, silent_for: Duration) -> DriverEvent {
         let silent = idle_words(silent_for);
-        let problem =
-            Problem::new(ProblemKind::Internal, format!("{} sent no turn progress for {silent} while a prompt was open", self.name()))
-                .with_subject(Self::KIND.as_str())
-                .with_copy(
-                    format!("{} stopped responding", self.name()),
-                    format!("No progress for {silent}. Send your message again to continue."),
-                )
-                .with_action(ProblemAction::retry("Try again"));
+        let problem = crate::failure::outcome_unknown_problem(
+            Self::KIND,
+            &format!("{} sent no turn progress for {silent} while a prompt was open", self.name()),
+        );
         DriverEvent::TurnFailed {
-            error: format!("{} stopped responding after it made no progress for {silent}. Send your message again.", self.name()),
+            error: format!("{} stopped responding after it made no progress for {silent}.", self.name()),
             problem: Some(problem),
             accounting: None,
         }

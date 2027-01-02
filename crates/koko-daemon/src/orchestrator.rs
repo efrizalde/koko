@@ -18511,7 +18511,12 @@ mod tests {
         assert!(notices.is_empty(), "the failed turn already says Codex stopped: {notices:?}");
         let [Some(problem)] = failed.as_slice() else { panic!("the turn fails once, naming its problem: {failed:?}") };
         assert_eq!(problem.kind, koko_protocol::rpc::ProblemKind::Internal);
-        assert_eq!(problem.title.as_deref(), Some("Codex stopped unexpectedly"));
+        // Mid-turn with no definite rejection, the message may already have
+        // run: outcome unknown, and no retry action to duplicate it.
+        assert_eq!(problem.subject.as_deref(), Some("outcome_unknown"));
+        assert_eq!(problem.title.as_deref(), Some("Codex may have already run this message"));
+        assert!(!problem.retryable);
+        assert!(problem.action.is_none());
         let detail = problem.detail.clone().unwrap_or_default();
         assert!(detail.contains(stderr) && detail.contains("Exit code 1"), "{detail}");
         drop(tx);
@@ -18599,8 +18604,8 @@ mod tests {
         drop(tx);
     }
 
-    /// SIGKILL keeps its low-memory guidance and retry, and a crash signal
-    /// keeps the stopped-unexpectedly problem (#1083).
+    /// SIGKILL keeps its low-memory guidance, and a crash signal keeps its
+    /// detail, but a mid-turn exit is outcome unknown with no retry (#1083).
     #[tokio::test]
     async fn sigkill_and_crash_exits_mid_turn_keep_their_problem() {
         for (error, memory) in [("Claude Code was stopped by SIGKILL", true), ("Claude Code was stopped by SIGSEGV", false)] {
@@ -18617,9 +18622,11 @@ mod tests {
             let (notices, failed) = exit_events(&fixture, thread.id);
             assert!(notices.is_empty(), "{error}: {notices:?}");
             let [Some(problem)] = failed.as_slice() else { panic!("{error}: the turn fails once: {failed:?}") };
-            assert_eq!(problem.title.as_deref(), Some("Claude Code stopped unexpectedly"), "{error}");
+            assert_eq!(problem.subject.as_deref(), Some("outcome_unknown"), "{error}");
+            assert_eq!(problem.title.as_deref(), Some("Claude Code may have already run this message"), "{error}");
             assert_eq!(problem.hint.as_deref().unwrap_or_default().contains("low on memory"), memory, "{error}");
-            assert_eq!(problem.action.as_ref().map(|action| action.id.as_str()), Some("retry"), "{error}");
+            assert!(problem.action.is_none(), "{error}: no one-click retry");
+            assert!(!problem.retryable, "{error}");
             assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Failed, "{error}");
             drop(tx);
         }

@@ -96,6 +96,12 @@ pub enum DriverError {
     ProcessExited(String),
     #[error("protocol error: {0}")]
     Protocol(String),
+    /// The message was written to the provider process but no acknowledgement
+    /// arrived (a timeout, or the process exited while Koko waited). It may
+    /// already have run, so nothing may resend it automatically and clients
+    /// offer no one-click retry. A definite rejection is never this.
+    #[error("{0}")]
+    OutcomeUnknown(String),
     #[error("unsupported: {0}")]
     Unsupported(String),
     /// The running turn could not accept this steering message; deliver it as a normal follow-up instead.

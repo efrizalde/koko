@@ -10,8 +10,9 @@
 //! outdated agent, `rate_limit` for a usage limit, `network` for a connection that failed and
 //! `request_too_large` for a request the provider refused for its size, `network_edge` for a temporary
 //! network-edge challenge that refused a healthy request, `image_rejected` for a request refused because
-//! an image in it could not be read, and `tool_call_rejected` for a request refused because one tool
-//! call in its history is malformed or unpaired.
+//! an image in it could not be read, `tool_call_rejected` for a request refused because one tool
+//! call in its history is malformed or unpaired, and `outcome_unknown` for a message that reached
+//! the provider process but whose acknowledgement never arrived, so it may already have run.
 
 use koko_protocol::rpc::{Problem, ProblemAction, ProblemKind};
 use koko_protocol::{DelegationTerminalReason, ProviderKind};
@@ -199,42 +200,84 @@ pub fn codex_stalled_retry(info: Option<&serde_json::Value>, text: &str) -> Prob
     classify_codex(info, text).unwrap_or_else(|| network_problem(ProviderKind::Codex, text))
 }
 
+/// `Problem.subject` of a dispatch whose outcome cannot be known: the
+/// message was written to the provider process, then no acknowledgement
+/// arrived (a timeout, or the process exited). It may already have run, so
+/// clients offer no one-click retry and Koko never resends it by itself.
+pub const OUTCOME_UNKNOWN_SUBJECT: &str = "outcome_unknown";
+
+/// The problem a message with an unknown outcome is. Not retryable and with
+/// no retry action: sending the same message again, attachments included,
+/// could run it twice. The words tell the person to check first, then send
+/// a follow-up about what is left.
+pub fn outcome_unknown_problem(kind: ProviderKind, detail: &str) -> Problem {
+    // A SIGKILL nobody asked for is most often the system running out of
+    // memory; that guidance stays, ahead of the check-first words.
+    let memory = if detail.contains("stopped by SIGKILL") {
+        "The system stopped it, often because the computer ran low on memory. Close other apps if you can. "
+    } else {
+        ""
+    };
+    let mut problem = Problem::new(ProblemKind::Internal, detail).with_subject(OUTCOME_UNKNOWN_SUBJECT).with_copy(
+        format!("{} may have already run this message", label(kind)),
+        format!(
+            "{memory}Koko sent it but never heard back, so it may already have run, attachments included. Check the thread and your files before sending anything again. Send a follow-up about what is left."
+        ),
+    );
+    problem.retryable = false;
+    if detail.trim().is_empty() {
+        problem.detail = None;
+    }
+    problem
+}
+
+/// Whether `problem` is a definite rejection: the provider refused the
+/// request itself (signed out, a limit, a size or image refusal, a model it
+/// cannot use, a network-edge block), so sending again after the fix cannot
+/// duplicate a run the provider already accepted.
+fn is_definite_rejection(problem: &Problem) -> bool {
+    match problem.kind {
+        ProblemKind::SignedOut | ProblemKind::Permission | ProblemKind::InvalidInput | ProblemKind::NotFound => true,
+        ProblemKind::Offline => problem.subject.as_deref() == Some(NETWORK_EDGE_SUBJECT),
+        _ => false,
+    }
+}
+
 /// The problem a harness that stopped by itself is. `cause` is what it said
 /// as it went (its stderr, an exit code): read for a known problem, else the
 /// harness stopped. Either way `cause` is only the problem's details.
 /// `lost_turn`: it stopped in the middle of the person's turn, which then
 /// failed; otherwise nothing was lost and the next message starts it again.
+/// A lost turn with no definite rejection in its cause is outcome unknown:
+/// the message reached the process and may already have run.
 pub fn exited_problem(kind: ProviderKind, cause: Option<&str>, lost_turn: bool) -> Problem {
     let cause = cause.map(str::trim).filter(|cause| !cause.is_empty());
-    cause.and_then(|cause| classify(kind, cause)).unwrap_or_else(|| {
-        let name = label(kind);
-        let (title, help) = match (kind, lost_turn) {
-            // Antigravity runs one process per message, so it always "stops":
-            // what matters is whether the answer was finished.
-            (ProviderKind::Antigravity, true) => (
-                "Antigravity stopped before it answered".to_string(),
-                "Send your message again. If it keeps happening, copy the details and report them.",
-            ),
-            (ProviderKind::Antigravity, false) => (
-                "Antigravity reported an error as it finished".to_string(),
-                "Its answer is complete. If it keeps happening, copy the details and report them.",
-            ),
-            (_, true) => (
-                format!("{name} stopped unexpectedly"),
-                "Send your message again. If it keeps happening, copy the details and report them.",
-            ),
-            (_, false) => (
-                format!("{name} stopped unexpectedly"),
-                "Nothing was lost: your next message starts it again. If it keeps happening, copy the details and report them.",
-            ),
-        };
-        let mut problem =
-            Problem::new(ProblemKind::Internal, cause.unwrap_or_default()).with_subject(tool_name(kind)).with_copy(title, help);
-        if cause.is_none() {
-            problem.detail = None;
-        }
-        problem
-    })
+    if let Some(problem) = cause.and_then(|cause| classify(kind, cause))
+        && (!lost_turn || is_definite_rejection(&problem))
+    {
+        return problem;
+    }
+    if lost_turn {
+        return outcome_unknown_problem(kind, cause.unwrap_or_default());
+    }
+    let name = label(kind);
+    let (title, help) = match kind {
+        // Antigravity runs one process per message, so it always "stops":
+        // what matters is whether the answer was finished.
+        ProviderKind::Antigravity => (
+            "Antigravity reported an error as it finished".to_string(),
+            "Its answer is complete. If it keeps happening, copy the details and report them.",
+        ),
+        _ => (
+            format!("{name} stopped unexpectedly"),
+            "Nothing was lost: your next message starts it again. If it keeps happening, copy the details and report them.",
+        ),
+    };
+    let mut problem = Problem::new(ProblemKind::Internal, cause.unwrap_or_default()).with_subject(tool_name(kind)).with_copy(title, help);
+    if cause.is_none() {
+        problem.detail = None;
+    }
+    problem
 }
 
 /// The problem a `DriverError` that stopped a session means, when it has one.
@@ -254,6 +297,7 @@ pub fn classify_error(kind: ProviderKind, error: &DriverError) -> Option<Problem
                 )
                 .with_secondary(ProblemAction::retry("Check again")),
         ),
+        DriverError::OutcomeUnknown(text) => Some(outcome_unknown_problem(kind, text)),
         DriverError::ProcessExited(text) | DriverError::Protocol(text) => classify(kind, text),
         DriverError::Unsupported(text) if is_model_catalog_failure(text) => Some(model_catalog_problem(kind, text)),
         DriverError::Other(error) => classify(kind, &format!("{error:#}")),
@@ -1165,17 +1209,32 @@ mod tests {
         assert_eq!(codex_stalled_retry(None, "Reconnecting... 5/5").kind, ProblemKind::Offline);
     }
 
+    /// A process that exits mid-turn with no definite rejection in its cause
+    /// may already have run the message: outcome unknown, no retry offered,
+    /// attachments named. A definite rejection keeps its own problem.
     #[test]
-    fn an_exit_is_a_headline_with_the_stderr_as_details() {
+    fn an_exit_mid_turn_is_outcome_unknown_unless_the_cause_is_a_definite_rejection() {
         let stderr = "Error loading config.toml: unknown variant `fast` for key model_reasoning_effort";
         let problem = exited_problem(ProviderKind::Codex, Some(stderr), true);
-        assert_eq!((problem.kind, problem.subject.as_deref()), (ProblemKind::Internal, Some("codex")));
-        assert_eq!(problem.title.as_deref(), Some("Codex stopped unexpectedly"));
+        assert_eq!((problem.kind, problem.subject.as_deref()), (ProblemKind::Internal, Some(OUTCOME_UNKNOWN_SUBJECT)));
+        assert_eq!(problem.title.as_deref(), Some("Codex may have already run this message"));
         assert!(!problem.title.unwrap().contains("config.toml"));
         assert_eq!(problem.detail.as_deref(), Some(stderr));
-        assert!(problem.hint.clone().unwrap().starts_with("Send your message again"));
-        // What the stderr says comes first: a signed-out Codex says so.
+        assert!(!problem.retryable, "sending the same message again could run it twice");
+        assert!(problem.action.is_none(), "no one-click retry");
+        let hint = problem.hint.clone().unwrap();
+        assert!(hint.contains("attachments included"), "{hint}");
+        assert!(hint.contains("Check the thread and your files"), "{hint}");
+        // A signal exit and a lost connection mid-turn are ambiguous too.
+        for cause in ["Codex was stopped by SIGKILL", "connection reset by peer", "request timed out"] {
+            let problem = exited_problem(ProviderKind::Codex, Some(cause), true);
+            assert_eq!(problem.subject.as_deref(), Some(OUTCOME_UNKNOWN_SUBJECT), "{cause}");
+            assert!(!problem.retryable, "{cause}");
+        }
+        // Definite rejections stay retryable after their fix.
         assert_eq!(exited_problem(ProviderKind::Codex, Some("Error: not logged in"), true).kind, ProblemKind::SignedOut);
+        assert_eq!(exited_problem(ProviderKind::Codex, Some("You've hit your usage limit"), true).subject.as_deref(), Some("rate_limit"));
+        assert_eq!(exited_problem(ProviderKind::Codex, Some("413 Payload Too Large"), true).subject.as_deref(), Some("request_too_large"));
         assert_eq!(exited_problem(ProviderKind::Codex, Some("  "), true).detail, None);
     }
 
@@ -1191,8 +1250,8 @@ mod tests {
         assert_eq!(finished.title.as_deref(), Some("Antigravity reported an error as it finished"));
         assert!(finished.hint.unwrap().starts_with("Its answer is complete"));
         let lost = exited_problem(ProviderKind::Antigravity, None, true);
-        assert_eq!(lost.title.as_deref(), Some("Antigravity stopped before it answered"));
-        assert!(!lost.title.unwrap().contains("unexpectedly"));
+        assert_eq!(lost.title.as_deref(), Some("Antigravity may have already run this message"));
+        assert_eq!(lost.subject.as_deref(), Some(OUTCOME_UNKNOWN_SUBJECT));
     }
 
     #[test]
@@ -1206,6 +1265,12 @@ mod tests {
         assert_eq!(missing.action.unwrap().label, "Install Codex");
         let exited = DriverError::ProcessExited("Invalid API key · Please run /login".into());
         assert_eq!(classify_error(ProviderKind::ClaudeCode, &exited).unwrap().kind, ProblemKind::SignedOut);
+        // Written but never acknowledged: outcome unknown, not retryable.
+        let unknown = DriverError::OutcomeUnknown("turn/start was sent but Codex did not answer in time".into());
+        let problem = classify_error(ProviderKind::Codex, &unknown).unwrap();
+        assert_eq!(problem.subject.as_deref(), Some(OUTCOME_UNKNOWN_SUBJECT));
+        assert!(!problem.retryable);
+        assert!(problem.action.is_none());
         assert!(classify_error(ProviderKind::ClaudeCode, &DriverError::Unsupported("x".into())).is_none());
     }
 
