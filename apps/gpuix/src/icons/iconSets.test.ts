@@ -186,7 +186,7 @@ test('Add project breaks the folder outline in Line and Duo, unlike the project 
     const { artwork } = require(`./artwork/${set}.ts`) as { artwork: Record<string, string> }
     // The plus badge circle overlapping the corner is the distinct contour;
     // the plain folder has no badge, so the two never read as one glyph.
-    expect(artwork['folder-add']).toContain('A4.25 4.25')
-    expect(artwork['folder-01']).not.toContain('A4.25 4.25')
+    expect(artwork['folder-add']).toContain('A4.75 4.75')
+    expect(artwork['folder-01']).not.toContain('A4.75 4.75')
   }
 })
