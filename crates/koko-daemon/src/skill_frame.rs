@@ -47,10 +47,19 @@ fn foreign_skill(path: &Path, provider: ProviderKind, homes: &[(SkillHome, PathB
         return None;
     }
     let file = std::fs::canonicalize(path).ok()?;
-    homes
-        .iter()
-        .any(|(home, root)| !home.readers().contains(&provider) && std::fs::canonicalize(root).is_ok_and(|root| file.starts_with(root)))
-        .then_some(file)
+    // Homes can overlap or resolve to one folder (a configured home inside
+    // another, or a link between them). A home the provider reads wins: the
+    // skill keeps its native invocation instead of also being framed.
+    let mut foreign = false;
+    for (home, root) in homes {
+        if std::fs::canonicalize(root).is_ok_and(|root| file.starts_with(root)) {
+            if home.readers().contains(&provider) {
+                return None;
+            }
+            foreign = true;
+        }
+    }
+    foreign.then_some(file)
 }
 
 fn frame(name: &str, file: &Path) -> String {
@@ -151,6 +160,21 @@ mod tests {
         // A skill outside every home (a project's own, a plugin's) is never touched.
         let project = tree.skill("project", "local", "Body");
         assert!(expand(&message("local", &project), ProviderKind::Codex, &tree.homes()).is_none());
+    }
+
+    #[test]
+    fn a_skill_in_a_home_the_agent_reads_is_not_framed_for_an_overlapping_home() {
+        let tree = Home::new();
+        let shared = tree.skill("agents", "review", "Body");
+        // One folder serving as both homes, and a readable home nested in a
+        // foreign one: either way the agent loads the skill itself.
+        let same_folder = vec![(SkillHome::Claude, tree.0.join("agents")), (SkillHome::Agents, tree.0.join("agents"))];
+        assert!(expand(&message("review", &shared), ProviderKind::Codex, &same_folder).is_none());
+        let nested = vec![(SkillHome::Claude, tree.0.clone()), (SkillHome::Agents, tree.0.join("agents"))];
+        assert!(expand(&message("review", &shared), ProviderKind::Codex, &nested).is_none());
+        // A skill only in the foreign home still becomes its text.
+        let foreign = tree.skill("claude", "polish", "Body");
+        assert!(expand(&message("polish", &foreign), ProviderKind::Codex, &nested).is_some());
     }
 
     #[test]
