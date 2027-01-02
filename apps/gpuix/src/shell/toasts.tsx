@@ -401,7 +401,7 @@ function ToastLayer({ layer }: { layer: Layer }) {
   const { item, x, y, lift } = layer
   const renderer = useGpuixRequired()
   const card = useRef<PublicInstance>(null)
-  const occludeRef = useWebOcclusionRef(10, !item.leaving)
+  const occludeRef = useWebOcclusionRef(10, !item.leaving, 0, false, 'notice')
   const setCard = useCallback((node: PublicInstance | null) => {
     card.current = node
     occludeRef(node)
