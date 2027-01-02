@@ -8012,8 +8012,6 @@ impl Orchestrator {
         if !Repo::check(std::path::Path::new(&thread.cwd)).await? {
             return Err(anyhow!("project is not a git repository"));
         }
-        // The empty tree: the parent of a root commit, and the base of a repo with no commits yet.
-        const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
         let (from, to, base) = match &source {
             DiffSource::Turn { turn_id } => {
                 let c = self.inner.store.checkpoint_get(thread_id, *turn_id)?.ok_or_else(|| anyhow!("no checkpoint for that turn"))?;
@@ -8034,11 +8032,17 @@ impl Orchestrator {
                 (first.before, repo.snapshot("koko diff (now)").await?, None)
             }
             DiffSource::Uncommitted => {
-                let from = repo.head().await.unwrap_or_else(|| EMPTY_TREE.to_string());
+                let from = match repo.head().await {
+                    Some(head) => head,
+                    None => repo.empty_tree().await,
+                };
                 (from, repo.snapshot("koko diff (uncommitted)").await?, None)
             }
             DiffSource::Staged => {
-                let from = repo.head().await.unwrap_or_else(|| EMPTY_TREE.to_string());
+                let from = match repo.head().await {
+                    Some(head) => head,
+                    None => repo.empty_tree().await,
+                };
                 (from, repo.index_tree().await?, None)
             }
             DiffSource::Branch { base } => {
@@ -8057,7 +8061,10 @@ impl Orchestrator {
             }
             DiffSource::Commit { commit } => {
                 let to = repo.rev_parse(commit).await.map_err(|_| anyhow!("commit {commit} not found"))?;
-                let from = repo.rev_parse(&format!("{to}^")).await.unwrap_or_else(|_| EMPTY_TREE.to_string());
+                let from = match repo.rev_parse(&format!("{to}^")).await {
+                    Ok(parent) => parent,
+                    Err(_) => repo.empty_tree().await,
+                };
                 (from, to, None)
             }
         };

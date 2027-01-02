@@ -101,3 +101,55 @@ async fn diff_sources_compare_what_their_labels_say() {
 
     let _ = std::fs::remove_dir_all(&fixture.root);
 }
+
+#[tokio::test]
+async fn diff_sources_use_the_empty_tree_of_a_sha256_repository() {
+    let fixture = Fixture::new();
+    let repo = fixture.root.join("repo-sha256");
+    std::fs::create_dir_all(&repo).unwrap();
+    // Older Git cannot create a SHA-256 repository; skip with the reason
+    // instead of failing on a platform limit.
+    let init = std::process::Command::new("git").arg("-C").arg(&repo).args(["init", "-q", "--object-format=sha256"]).output().unwrap();
+    if !init.status.success() {
+        eprintln!("skipping SHA-256 diff test: git init --object-format=sha256 failed: {}", String::from_utf8_lossy(&init.stderr).trim());
+        let _ = std::fs::remove_dir_all(&fixture.root);
+        return;
+    }
+    diff_git(&repo, &["config", "core.autocrlf", "false"]);
+    diff_git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    diff_git(&repo, &["config", "user.name", "Diff Test"]);
+    diff_git(&repo, &["config", "user.email", "diff@example.com"]);
+    std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+    diff_git(&repo, &["add", "a.txt"]);
+    std::fs::write(repo.join("b.txt"), "two\n").unwrap();
+
+    let mut thread = fixture.thread(ThreadStatus::Idle);
+    thread.cwd = repo.to_string_lossy().into_owned();
+    fixture.store.thread_upsert(&thread).unwrap();
+    let paths = |diff: &Diff| diff.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+
+    // No commits yet: both sources compare against the SHA-256 empty tree.
+    let staged = fixture.orchestrator.diff(thread.id, DiffSource::Staged, true, None).await.unwrap();
+    assert_eq!(paths(&staged), ["a.txt"], "staged before the first commit");
+    assert!(staged.patch.contains("one"));
+    let uncommitted = fixture.orchestrator.diff(thread.id, DiffSource::Uncommitted, false, None).await.unwrap();
+    assert_eq!(paths(&uncommitted), ["a.txt", "b.txt"], "uncommitted before the first commit");
+
+    std::fs::remove_file(repo.join("b.txt")).unwrap();
+    diff_git(&repo, &["commit", "-q", "-m", "init"]);
+    let root_commit = diff_git(&repo, &["rev-parse", "HEAD"]);
+    assert_eq!(root_commit.len(), 64, "a SHA-256 object id: {root_commit}");
+    let root = fixture.orchestrator.diff(thread.id, DiffSource::Commit { commit: root_commit }, false, None).await.unwrap();
+    assert_eq!(paths(&root), ["a.txt"], "a root commit against the SHA-256 empty tree");
+
+    // After the first commit the same sources compare against HEAD.
+    std::fs::write(repo.join("a.txt"), "one edited\n").unwrap();
+    std::fs::write(repo.join("c.txt"), "three\n").unwrap();
+    let uncommitted = fixture.orchestrator.diff(thread.id, DiffSource::Uncommitted, false, None).await.unwrap();
+    assert_eq!(paths(&uncommitted), ["a.txt", "c.txt"], "uncommitted after the first commit");
+    diff_git(&repo, &["add", "a.txt"]);
+    let staged = fixture.orchestrator.diff(thread.id, DiffSource::Staged, false, None).await.unwrap();
+    assert_eq!(paths(&staged), ["a.txt"], "staged after the first commit");
+
+    let _ = std::fs::remove_dir_all(&fixture.root);
+}
