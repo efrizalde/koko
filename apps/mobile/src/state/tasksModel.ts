@@ -83,6 +83,17 @@ export function shortDuration(ms: number) {
   const rest = minutes % 60;
   return rest ? `${hours}h ${rest}m` : `${hours}h`;
 }
+
+/**
+ * A settled span as "12m", or null when it cannot be read. A start time the
+ * record could not parse reads as 0, and a span from the epoch would claim
+ * decades of work, so an unreadable or backwards span shows no duration.
+ */
+export function settledDuration(startedAt: number, endedAt: number | null): string | null {
+  if (!endedAt || !Number.isFinite(startedAt) || !Number.isFinite(endedAt)) return null;
+  if (startedAt <= 0 || endedAt < startedAt) return null;
+  return shortDuration(endedAt - startedAt);
+}
 export function runDuration(run: TaskRun, now: number) {
   const start = Date.parse(run.started_at);
   const end = run.ended_at ? Date.parse(run.ended_at) : now;

@@ -96,6 +96,10 @@ test("runs describe themselves: latest run, outcome, activity and diff", () => {
   assert.equal(model.runOutcome(t.runs[0], now), "Canceled after 2m");
   assert.equal(model.runOutcome(t.runs[1], now), "Running for 12m");
   assert.equal(model.shortDuration(64 * 60_000), "1h 4m");
+  assert.equal(model.settledDuration(now - 12 * 60_000, now), "12m");
+  assert.equal(model.settledDuration(0, now), null);
+  assert.equal(model.settledDuration(now, now - 60_000), null);
+  assert.equal(model.settledDuration(now - 60_000, null), null);
   assert.equal(model.shortActivity("Editing crates/koko-drivers/src/cursor.rs"), "Editing cursor.rs");
   assert.equal(model.diffLabel({ added: 48, removed: 12, files: 3 }), "+48 −12 in 3 files");
   assert.equal(model.diffLabel({ added: 1, removed: 0, files: 1 }), "+1 −0 in 1 file");
