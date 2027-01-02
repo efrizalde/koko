@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { hasOutputText, outputText, tokens, usd } from "./format.ts"
+import { duration, hasOutputText, outputText, tokens, usd } from "./format.ts"
 
 test("a token count that rounds up to the next unit takes that unit", () => {
   expect(tokens(999)).toBe("999")
@@ -20,6 +20,15 @@ test("a zero cost reads as zero, not as a fraction of a cent", () => {
   expect(usd(0.004)).toBe("<$0.01")
   expect(usd(0.01)).toBe("$0.01")
   expect(usd(12.5)).toBe("$12.50")
+})
+
+test("a sub-second duration reads as its tenths, not a full second", () => {
+  expect(duration(0)).toBe("0.1s")
+  expect(duration(100)).toBe("0.1s")
+  expect(duration(400)).toBe("0.4s")
+  expect(duration(900)).toBe("0.9s")
+  expect(duration(1000)).toBe("1s")
+  expect(duration(90_000)).toBe("1m 30s")
 })
 
 test("a blank tool output field does not hide later text or the stream", () => {

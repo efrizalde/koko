@@ -56,7 +56,7 @@ export function dayBucket(iso: string, now = Date.now()): "Today" | "Yesterday" 
 }
 
 export function duration(ms: number): string {
-  if (ms < 1000) return `${Math.max(1, Math.round(ms / 100) / 10)}s`
+  if (ms < 1000) return `${Math.max(0.1, Math.round(ms / 100) / 10)}s`
   const s = Math.round(ms / 1000)
   if (s < 60) return `${s}s`
   const m = Math.floor(s / 60)
