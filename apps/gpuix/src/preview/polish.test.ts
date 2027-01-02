@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { CRASH_WINDOW_MS, FAVICON_MAX_LENGTH, PAGE_STATE_MAX_TITLE, crashReloadDelay, createDebounced, effectiveMuted, installPageStateObserver, validateFavicon, validatePageState, watchableLocalFile, watchedFilePath } from './polish.ts'
+import { CRASH_WINDOW_MS, FAVICON_MAX_LENGTH, PAGE_STATE_MAX_TITLE, crashReloadDelay, createDebounced, effectiveMuted, historyStep, installPageStateObserver, swipeStep, validateFavicon, validatePageState, validateSwipe, watchableLocalFile, watchedFilePath } from './polish.ts'
 
 describe('hidden page mute', () => {
   test('switching away silences and returning restores unless user-muted', () => {
@@ -163,5 +163,39 @@ describe('site icon', () => {
     expect(validateFavicon('data:text/html;base64,PHNjcmlwdD4=')).toBeUndefined()
     expect(validateFavicon('data:image/png;base64,not base64!')).toBeUndefined()
     expect(validateFavicon(`data:image/png;base64,${'A'.repeat(FAVICON_MAX_LENGTH)}`)).toBeUndefined()
+  })
+})
+
+describe('swipe navigation', () => {
+  const server = { kind: 'server', index: 1, count: 3 }
+  const file = { kind: 'file', bridgeBack: 2, bridgeForward: 0, index: 1, count: 3 }
+
+  test('a step lands on the bridge inside a file page, else the neighbouring entry', () => {
+    expect(historyStep(file, -1)).toBe('bridge')
+    expect(historyStep(file, 1)).toBe('entries')
+    expect(historyStep(server, -1)).toBe('entries')
+    expect(historyStep({ kind: 'server', index: 0, count: 3 }, -1)).toBeNull()
+    expect(historyStep({ kind: 'server', index: 2, count: 3 }, 1)).toBeNull()
+    expect(historyStep({ index: -1, count: 0 }, -1)).toBeNull()
+  })
+
+  test('a swipe across an interactive file page stays with the page, an edge swipe navigates', () => {
+    expect(swipeStep(file, -1, 'page')).toBeNull()
+    expect(swipeStep(file, -1, 'edge')).toBe('bridge')
+    expect(swipeStep(file, 1, 'edge')).toBe('entries')
+  })
+
+  test('a server page swipes from anywhere, and stops at the ends', () => {
+    expect(swipeStep(server, -1, 'page')).toBe('entries')
+    expect(swipeStep(server, 1, 'page')).toBe('entries')
+    expect(swipeStep({ kind: 'server', index: 0, count: 1 }, -1, 'edge')).toBeNull()
+  })
+
+  test('a swipe report is a plain direction and a known origin, or dropped', () => {
+    expect(validateSwipe({ direction: -1, origin: 'edge' })).toEqual({ direction: -1, origin: 'edge' })
+    expect(validateSwipe({ direction: 1, origin: 'page' })).toEqual({ direction: 1, origin: 'page' })
+    expect(validateSwipe({ direction: 0, origin: 'edge' })).toBeNull()
+    expect(validateSwipe({ direction: -1, origin: 'middle' })).toBeNull()
+    expect(validateSwipe(undefined)).toBeNull()
   })
 })

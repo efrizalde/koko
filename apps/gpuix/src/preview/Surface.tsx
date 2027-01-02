@@ -7,13 +7,13 @@ import { WebSurface } from '../native/WebSurface.tsx'
 import { viewportLayout } from '../../../../packages/koko-client/src/previewViewport.ts'
 import { validateBridgeMessage } from '../../../../packages/koko-client/src/previewTarget.ts'
 import { useTheme } from '../ui.tsx'
-import { launchPreview, openPreview, previewState, releasePreviewEntry, setPreview, usePreview, type Entry } from './store.ts'
+import { launchPreview, navigatePreview, openPreview, previewState, releasePreviewEntry, setPreview, usePreview, type Entry } from './store.ts'
 import { recordRecent, recentsKeyForThread } from './recents.ts'
 import { currentAddress, reloadAddress } from './address.ts'
 import { DeviceRails } from './DeviceRails.tsx'
 import { applyPreviewControls } from './controls.ts'
 import { appendConsole, emptyConsole, installConsoleObserver, validateConsoleReport } from './console.ts'
-import { crashReloadDelay, createDebounced, effectiveMuted, installPageStateObserver, validatePageState, watchableLocalFile, watchedFilePath } from './polish.ts'
+import { crashReloadDelay, createDebounced, effectiveMuted, installPageStateObserver, swipeStep, validatePageState, validateSwipe, watchableLocalFile, watchedFilePath } from './polish.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { watch } from 'node:fs'
 import path from 'node:path'
@@ -124,6 +124,16 @@ export function PreviewSurface({ threadId }: { threadId: string }) {
       if (event.type === 'navigation') { setPreview(threadId, { loading: false, audible: undefined, navigatedAway: entry.kind === 'server' && event.url !== (entry.frameUrl ?? entry.url) }); applyPreviewControls(threadId); installPageState(id); if (entry.kind === 'server') installConsole(id) }
       if (event.type === 'visibility') visibility.current(!!event.visible)
       if (event.type === 'externalNavigation') setPreview(threadId, { error: 'This link opens outside the preview. Use Open in browser to continue.' })
+      if (event.type === 'swipe') {
+        // A native host reports the gesture; `polish.ts` decides whether
+        // the page keeps it, and the step is the chrome's own, so the
+        // entries, title, and icon stay in sync. The web view's own
+        // history is never walked.
+        const swipe = validateSwipe(event.data), current = live.current
+        const step = swipe && swipeStep({ kind: entry.kind, bridgeBack: current.bridge?.back, bridgeForward: current.bridge?.forward, index: current.index, count: current.entries.length }, swipe.direction, swipe.origin)
+        if (swipe && step === 'bridge') previewCommand(threadId, swipe.direction === -1 ? 'back' : 'forward')
+        else if (swipe && step === 'entries') navigatePreview(threadId, swipe.direction)
+      }
       if (event.type === 'frameMessage') {
         // Title and audible state from the page itself (`polish.ts`), so a
         // server page that renames itself or starts playing says so in the

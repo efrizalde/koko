@@ -1,7 +1,8 @@
 // Pure policy for preview page polish (#309): how hidden and user mute
 // combine, how a crashed page may reload itself, which local files are
-// watched for changes, how a page reports its title and audible state, and
-// which site icon the chrome may show. `Surface.tsx` owns the live wiring;
+// watched for changes, how a page reports its title and audible state,
+// which site icon the chrome may show, and where a back or forward step
+// lands. `Surface.tsx` owns the live wiring;
 // everything here is testable without a page.
 
 /** A page is silent while it is hidden, and stays silent on return only
@@ -171,4 +172,49 @@ export const FAVICON_MAX_LENGTH = 24_000
 export function validateFavicon(data: unknown): string | undefined {
   if (typeof data !== 'string' || data.length > FAVICON_MAX_LENGTH) return undefined
   return /^data:image\/(?:png|jpeg|gif|webp|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]+={0,2}$/.test(data) ? data : undefined
+}
+
+/** Where a back or forward step lands: inside a file page, through its
+ *  bridge history, or on the neighbouring entry the app itself holds.
+ *  One resolver for the chrome buttons and swipe navigation, so a gesture
+ *  can never walk a history the chrome does not show. */
+export type HistoryStep = 'bridge' | 'entries'
+
+export interface PreviewHistory {
+  kind?: string
+  bridgeBack?: number
+  bridgeForward?: number
+  index: number
+  count: number
+}
+
+export function historyStep(history: PreviewHistory, direction: -1 | 1): HistoryStep | null {
+  if (history.kind === 'file' && (direction === -1 ? history.bridgeBack : history.bridgeForward)) return 'bridge'
+  const next = history.index + direction
+  return next >= 0 && next < history.count ? 'entries' : null
+}
+
+/** Where a swipe started: at the page edge, or anywhere on the page. */
+export type SwipeOrigin = 'edge' | 'page'
+
+/**
+ * The step a swipe may take, or null when the page keeps the gesture.
+ * A file preview is an interactive page (HTML, a chart, 3D, an inline
+ * PDF), so a swipe across it belongs to the page and only an edge swipe
+ * navigates. A server page swipes like a browser page. Either way the
+ * step itself is the chrome's own step, never the web view's history.
+ */
+export function swipeStep(history: PreviewHistory, direction: -1 | 1, origin: SwipeOrigin): HistoryStep | null {
+  if (origin === 'page' && history.kind === 'file') return null
+  return historyStep(history, direction)
+}
+
+/** A swipe report from a native host is bounded again here: a plain
+ *  direction and a known origin, or it is dropped. */
+export function validateSwipe(data: unknown): { direction: -1 | 1; origin: SwipeOrigin } | null {
+  if (!data || typeof data !== 'object') return null
+  const { direction, origin } = data as Record<string, unknown>
+  if (direction !== -1 && direction !== 1) return null
+  if (origin !== 'edge' && origin !== 'page') return null
+  return { direction, origin }
 }

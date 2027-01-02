@@ -253,7 +253,7 @@ export const webHost = {
     panel.set(id, false)
     if (!SUPPORT.available) return generation
     const origin = new URL(url), pinned = trust && origin.protocol === 'https:' && ['localhost', '127.0.0.1'].includes(origin.hostname)
-    command({ op: 'create', id, category: kind === 'visual' || kind === 'mcp' ? 'visual' : 'preview', generation, allowedOrigins: [origin.origin], html: kind === 'mcp' ? mcpDocument(url, allow) : webDocument(url, kind),
+    command({ op: 'create', id, category: kind === 'visual' || kind === 'mcp' ? 'visual' : 'preview', kind, generation, allowedOrigins: [origin.origin], html: kind === 'mcp' ? mcpDocument(url, allow) : webDocument(url, kind),
       ...(pinned ? { trustedCertificates: [trust.sha256.toLowerCase()], trustedCertificatePems: [trust.pem] } : {}) })
     live.add(id)
     return generation

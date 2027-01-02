@@ -29,6 +29,7 @@ import { stripUrlCredentials } from '../nav/copySurface.ts'
 import { canShowFileInExplorer, showFileInExplorer } from '../dock/explorerSelection.ts'
 import { currentAddress } from './address.ts'
 import { closePreview, launchPreview, navigatePreview, openPreview, setPreview, setPreviewFast, setPreviewProxy, usePreview } from './store.ts'
+import { historyStep } from './polish.ts'
 import { browserOwner } from './identity.ts'
 import { RecordButton, RecordMenuItems } from './RecordBar.tsx'
 import { isUserPicking, startUserPick, stopUserPick, subscribeUserPicks } from '../pick/hub.ts'
@@ -50,8 +51,9 @@ export function PreviewChrome({ threadId, addressRef }: { threadId: string; /** 
   const owner = browserOwner(threadId)
   const thread = getState().threads.find(th => th.id === owner), project = getState().projects.find(p => p.id === thread?.project_id)
   const address = entry ? currentAddress(entry, s.pagePath, { projectRoot: thread?.cwd ?? project?.path, projectName: project?.name }) : null
-  const back = !!(entry?.kind === 'file' && s.bridge?.back) || s.index > 0
-  const forward = !!(entry?.kind === 'file' && s.bridge?.forward) || s.index < s.entries.length - 1
+  const history = { kind: entry?.kind, bridgeBack: s.bridge?.back, bridgeForward: s.bridge?.forward, index: s.index, count: s.entries.length }
+  const back = historyStep(history, -1) !== null
+  const forward = historyStep(history, 1) !== null
   const fileRemote = entry?.kind === 'file' && !environment.local
   const start = () => { setDraft(address?.full ?? ''); setEditing(true); setFocus(n => n + 1); setPreview(threadId, { error: null }) }
   const cancel = () => { setEditing(false); setDraft(''); setPreview(threadId, { error: null }) }
@@ -74,7 +76,7 @@ export function PreviewChrome({ threadId, addressRef }: { threadId: string; /** 
     else if (input.current) renderer?.focusElement?.(input.current.id)
   }
   const go = (direction: -1 | 1) => {
-    if (entry?.kind === 'file' && (direction === -1 ? s.bridge?.back : s.bridge?.forward)) previewCommand(threadId, direction === -1 ? 'back' : 'forward')
+    if (historyStep(history, direction) === 'bridge') previewCommand(threadId, direction === -1 ? 'back' : 'forward')
     else navigatePreview(threadId, direction)
   }
   const explorerPath = address?.full.split(/[?#]/)[0] ?? ''
