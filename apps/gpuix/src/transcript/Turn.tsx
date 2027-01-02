@@ -52,6 +52,8 @@ import { MessageAction } from './MessageAction.tsx'
 import { CopyAction, messageText, SaveToNoteAction, UserBubble } from './bubble.tsx'
 import { ShareImageAction } from './ShareImageDialog.tsx'
 import { PinAction } from './PinAction.tsx'
+import { toastProblem } from '../problems/toast.ts'
+import { runWorkspaceSkip } from './workspaceSkip.ts'
 import { T } from './glyphs.ts'
 import { ThreadImage } from './ThreadImage.tsx'
 import { ImageGallery } from './ImageGallery.tsx'
@@ -335,6 +337,15 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
     (!group.turnId || sessionStartup.turn_id === group.turnId)
       ? sessionStartup
       : undefined
+  // A failed skip says so with a retry, instead of seeding just carrying on.
+  const skipSeeding = () => runWorkspaceSkip(
+    async () => {
+      const client = threadClient(threadId)
+      if (!client) throw new Error('Reconnect and try again.')
+      await client.call('threads.workspace_skip', { thread_id: threadId })
+    },
+    (error, retry) => toastProblem(error, { action: 'skip seeding dependencies', retry }),
+  )
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -370,8 +381,8 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
                 <Working mark={preparing && !waiting ? 'setup' : undefined} size={14} label={waiting ?? (preparing ? (progress ? workspaceProgressLabel(progress) : PREPARING_WORKTREE) : 'Thinking')} color={muted(t)} lineHeight={TEXT.lineHeight} />
                 {preparing && progress?.step === 'seeding' && (
                   <div testId="workspace-seed-skip" role="button" aria-label="Skip seeding dependencies" tabIndex={0}
-                    onClick={() => void threadClient(threadId)?.call('threads.workspace_skip', { thread_id: threadId }).catch(() => {})}
-                    onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') void threadClient(threadId)?.call('threads.workspace_skip', { thread_id: threadId }).catch(() => {}) }}
+                    onClick={skipSeeding}
+                    onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') skipSeeding() }}
                     style={{ display: 'flex', alignItems: 'center', height: 22, paddingLeft: 8, paddingRight: 8, borderRadius: 7, cursor: 'pointer', hover: { backgroundColor: t.hover } }}>
                     <Label color={muted(t)} size={12} lineHeight={16} weight={500}>Skip</Label>
                   </div>
