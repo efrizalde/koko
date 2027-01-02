@@ -6,8 +6,18 @@ import * as realState from '../state.ts'
 let activeClient: { call: (method: string, params: unknown) => Promise<unknown> } | null = null
 const errors: string[] = []
 mock.module('../state.ts', () => ({ ...realState, getClient: () => activeClient }))
+// The full toast shape: this mock outlives the file in a shared test run, so
+// sibling files that toast through it must keep working.
 mock.module('../shell/toasts.tsx', () => ({
-  toast: Object.assign(() => '', { error: (title: string) => { errors.push(title); return '' }, dismiss: () => {} }),
+  toast: Object.assign(() => '', {
+    problem: () => '',
+    success: () => '',
+    info: () => '',
+    warning: () => '',
+    error: (title: string) => { errors.push(title); return '' },
+    dismiss: () => {},
+  }),
+  Toaster: () => null,
 }))
 
 const { getSpaces, moveSpace, setSpacesState } = await import('./store.ts')
