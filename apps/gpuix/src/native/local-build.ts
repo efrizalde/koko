@@ -68,6 +68,7 @@ if (EXTENDED_ARIA) {
   for (const prop of [
     'aria-checked',
     'aria-disabled',
+    'aria-pressed',
     'aria-invalid',
     'aria-valuetext',
     'aria-valuemin',
