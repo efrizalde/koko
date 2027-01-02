@@ -1,5 +1,6 @@
-// "Fork to another machine…" and "Continue on another machine…" (ADE-99 §2.2): pick a machine that has the project, read and
-// edit the hand-off note, and send. The daemon does the work (`threads.fork_to_machine`, `threads.move_to_machine`); a machine
+// "Fork to another machine…" and "Continue on another machine…": pick a machine that has the project and send. A move
+// asks for nothing else; the daemon writes the hand-off itself. Fork keeps its hand-off note field. The daemon does
+// the work (`threads.fork_to_machine`, `threads.move_to_machine`); a machine
 // that is away receives it when it is back. Machines without the project are listed disabled and offer Set up project.
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
@@ -41,7 +42,9 @@ export default function ForkMachine() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   // The thread's own machine writes the note; the sheet opens at once and the field fills when it is ready.
+  // A move asks for no note, so it never waits on one.
   useEffect(() => {
+    if (move) return;
     let live = true;
     rpc("threads.fork_note", { thread_id: threadId }).then(
       (result) => {
@@ -58,15 +61,15 @@ export default function ForkMachine() {
     return () => {
       live = false;
     };
-  }, [threadId]);
-  const ready = !!selected && generated !== null && !busy;
+  }, [threadId, move]);
+  const ready = !!selected && (move || generated !== null) && !busy;
   const send = async () => {
-    if (!selected || generated === null || busy) return;
+    if (!selected || (!move && generated === null) || busy) return;
     setBusy(true);
     setError("");
     try {
       if (move) {
-        const result = await rpc("threads.move_to_machine", moveParams(threadId, selected, { note }, generated));
+        const result = await rpc("threads.move_to_machine", moveParams(threadId, selected));
         showToast(moveQueuedText(result.target_name, selected.online));
       } else {
         const result = await rpc("threads.fork_to_machine", forkParams(threadId, selected, { note, pushOrigin: false }, generated));
@@ -110,7 +113,7 @@ export default function ForkMachine() {
             />
           </View>
         )}
-        <Field
+        {!move && <Field
           label={FORK_COPY.noteLabel}
           value={generated === null ? "" : note}
           onChangeText={setNote}
@@ -118,8 +121,8 @@ export default function ForkMachine() {
           editable={generated !== null && !busy}
           multiline
           style={{ minHeight: 132, textAlignVertical: "top" }}
-        />
-        {noteError ? (
+        />}
+        {!move && noteError ? (
           <T variant="footnote" tone="negative">
             {noteError}
           </T>

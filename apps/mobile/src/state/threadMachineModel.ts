@@ -192,7 +192,7 @@ export const FORK_COPY = {
   forkTitle: "Fork to another machine",
   moveTitle: "Continue on another machine",
   forkAction: "Fork thread",
-  moveAction: "Continue there",
+  moveAction: "Move there",
   forkHint: "Starts a copy there with a hand-off note. Both threads keep going.",
   moveHint: "Moves the thread and its uncommitted work. This one becomes read-only.",
   noteLabel: "Hand-off note",
