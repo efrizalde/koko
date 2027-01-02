@@ -83,8 +83,8 @@ export function PickerChip({ children, icon, motion, mark, dot, lead, secondary,
       role="button"
       tabIndex={disabled || !onClick ? -1 : 0}
       aria-label={label ?? (typeof children === 'string' ? children : undefined)}
-      aria-pressed={selected || undefined}
-      aria-expanded={open || undefined}
+      aria-pressed={!chevron || selected ? selected : undefined}
+      aria-expanded={chevron ? open : undefined}
       aria-disabled={disabled || undefined}
       onClick={disabled ? undefined : onClick}
       onKeyDown={onClick ? (e) => { if (!disabled && (e.key === 'enter' || e.key === 'space')) (onKeyboard ?? onClick)() } : undefined}

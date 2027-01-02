@@ -192,3 +192,15 @@ test("a task-list item in a cell is not double-marked and other inputs leak noth
   // A checkbox written as code stays literal text, not a state.
   assert.equal(cellText('`<input type="checkbox" checked>`'), '<input type="checkbox" checked>');
 });
+
+test("an escaped backslash before a pipe does not hide the cell split", () => {
+  // In the Markdown source the row reads: | a \\| b |
+  // The doubled backslash is one literal backslash, so the pipe after it
+  // is the delimiter and b is its own cell.
+  const table = onlyTable("| A | B |\n| --- | --- |\n| a \\\\| b |");
+  assert.deepEqual(table.rows, [["a \\\\", "b"]]);
+  assert.equal(tableCsv(table), "A,B\r\na \\,b");
+  // A lone escaped pipe still stays inside its cell.
+  const escaped = onlyTable("| A | B |\n| --- | --- |\n| a \\| b | c |");
+  assert.deepEqual(escaped.rows, [["a | b", "c"]]);
+});
