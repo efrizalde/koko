@@ -43,6 +43,7 @@ describe('when versions were checked', () => {
   test('the page is as old as its oldest answer; an install with no feed does not count', () => {
     const at = (latest_checked_at: string, latest_version?: string) => record('current', { latest_checked_at, latest_version })
     expect(lastChecked([at('2026-11-02T11:00:00Z', '1.5.0'), at('2026-11-02T09:00:00Z', '1.5.0'), at('2026-11-01T09:00:00Z')])).toBe('2026-11-02T09:00:00Z')
+    expect(lastChecked([at('not a date', '1.5.0'), at('2026-11-02T09:00:00Z', '1.5.0')])).toBe('2026-11-02T09:00:00Z')
     expect(lastChecked([record('current')])).toBeNull()
     expect(checkedPhrase('2026-11-02T09:00:00Z', now)).toBe('Checked 3h ago')
     expect(checkedPhrase('2026-11-02T11:59:50Z', now)).toBe('Checked just now')
