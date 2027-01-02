@@ -134,6 +134,15 @@ export function scrollCollapseDetent(current: QuestionSheetDetent): QuestionShee
   return current === "collapsed" ? null : "collapsed";
 }
 
+/**
+ * Android Back while the sheet is up: collapse it and stay in the thread,
+ * never answer or cancel the question. Already collapsed returns null, so
+ * Back falls through to leaving the thread as usual.
+ */
+export function backCollapseDetent(current: QuestionSheetDetent): QuestionSheetDetent | null {
+  return current === "collapsed" ? null : "collapsed";
+}
+
 /** Pulling the sheet body down past its top chains into a collapse, once the
  *  pull passes the same commit distance as a header drag. A smaller bounce
  *  settles back into the card. */

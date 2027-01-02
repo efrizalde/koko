@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  backCollapseDetent,
   bodyPullCollapseDetent,
   collapseQuestionDetent,
   expandQuestionDetent,
@@ -63,6 +64,13 @@ test("a new question resets to half; one settling does not move the sheet", () =
   assert.equal(resetQuestionDetent(["q1"], ["q1", "q2"]), "half");
   assert.equal(resetQuestionDetent(["q1", "q2"], ["q2"]), null);
   assert.equal(resetQuestionDetent(["q1"], ["q1"]), null);
+});
+
+test("Android Back collapses an open sheet and falls through once collapsed", () => {
+  assert.equal(backCollapseDetent("half"), "collapsed");
+  assert.equal(backCollapseDetent("full"), "collapsed");
+  // Null lets Back leave the thread instead of trapping the reader here.
+  assert.equal(backCollapseDetent("collapsed"), null);
 });
 
 test("scrolling the transcript collapses the sheet once", () => {

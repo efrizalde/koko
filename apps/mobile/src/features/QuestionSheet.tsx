@@ -4,13 +4,15 @@
 // drags by its header between a slim bar, half, and full, collapses when
 // the reader starts scrolling the transcript, and collapses when its body
 // is pulled down past the top (overscroll on iOS, a pan measured at the top
-// on Android, where the scroll view reports no negative offset).
+// on Android, where the scroll view reports no negative offset). Android
+// Back collapses an open sheet instead of leaving the thread.
 // Collapsing only hides the cards:
 // they stay mounted, so typed input survives and nothing is answered,
 // cancelled, or timed out by the sheet itself. Detent geometry and snap rules
 // live in `state/questionSheetModel.ts`.
 import { createContext, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Keyboard, Platform, StyleSheet, View, useWindowDimensions, type ScrollView } from "react-native";
+import { BackHandler, Keyboard, Platform, StyleSheet, View, useWindowDimensions, type ScrollView } from "react-native";
+import { useFocusEffect } from "expo-router";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, {
   FadeIn,
@@ -26,6 +28,7 @@ import { SIZE, withMomentum } from "../components/liquid/motion";
 import { QuestionScrollResetContext } from "../components/beui/ApprovalCard";
 import {
   QUESTION_BAR_HEIGHT,
+  backCollapseDetent,
   bodyPullCollapseDetent,
   collapseQuestionDetent,
   expandQuestionDetent,
@@ -92,7 +95,7 @@ export function QuestionSheet({
 
   const settle = (next: QuestionSheetDetent, velocityY = 0) => {
     // Every collapse path (tap, drag, transcript scroll, body pull,
-    // accessibility action) drops the keyboard from here.
+    // Android Back, accessibility action) drops the keyboard from here.
     if (next === "collapsed") Keyboard.dismiss();
     setDetent(next);
     const target = heightsRef.current[next];
@@ -101,6 +104,23 @@ export function QuestionSheet({
   };
   const settleRef = useRef(settle);
   settleRef.current = settle;
+
+  // Android Back with the sheet up collapses it and stays in the thread.
+  // It never answers or cancels the question, and once collapsed Back
+  // leaves the thread as usual. Focus-scoped, so a screen pushed above
+  // the thread keeps its own Back.
+  useFocusEffect(
+    useCallback(() => {
+      if (Platform.OS !== "android") return;
+      const listener = BackHandler.addEventListener("hardwareBackPress", () => {
+        const next = backCollapseDetent(detentRef.current);
+        if (!next) return false;
+        settleRef.current(next);
+        return true;
+      });
+      return () => listener.remove();
+    }, []),
+  );
 
   // A new question resets to half height so it is seen; one settling while
   // others remain leaves the sheet where the reader put it.
