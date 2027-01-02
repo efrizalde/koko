@@ -41,7 +41,10 @@ export function splitTableRow(line: string): string[] {
   let cell = "";
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]!;
-    if (ch === "\\" && line[i + 1] === "|") { cell += "|"; i++; }
+    // A doubled backslash is an escaped backslash, so a pipe after it still
+    // splits the row: only a lone escaped pipe stays in its cell.
+    if (ch === "\\" && line[i + 1] === "\\") { cell += "\\\\"; i++; }
+    else if (ch === "\\" && line[i + 1] === "|") { cell += "|"; i++; }
     else if (ch === "|") { cells.push(cell); cell = ""; }
     else cell += ch;
   }
