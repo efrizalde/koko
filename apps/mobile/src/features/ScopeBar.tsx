@@ -36,7 +36,7 @@ export function scopeMenuItems(
       children: [
         { title: "Global", icon: "network", checked: scope === "global", onPress: () => onChange("global") },
         ...projects.map<MenuItem>((p) => ({
-          title: p.name,
+          title: scopeLabel(p.id, projects),
           icon: isGroupProject(p) ? "square.stack.3d.up" : "folder",
           checked: scope === p.id,
           onPress: () => onChange(p.id),

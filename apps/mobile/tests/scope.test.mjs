@@ -17,4 +17,6 @@ test("the filter reads All projects, Global, or the project's name", () => {
   assert.equal(scopeLabel("global", projects), "Global");
   assert.equal(scopeLabel("p1", projects), "koko");
   assert.equal(scopeLabel("gone", projects), "Project");
+  assert.equal(scopeLabel("p1", [{ id: "p1", name: "  " }]), "Project");
+  assert.equal(scopeLabel("p1", [{ id: "p1", name: " koko " }]), "koko");
 });

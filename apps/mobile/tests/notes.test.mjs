@@ -410,6 +410,29 @@ test("project chips list All, Global, then projects with live notes by name", ()
     ["all", "global"],
     "All and Global always show, even with no notes",
   );
+  // A blank name falls back like the capsule, and a padded name trims, so a
+  // chip never renders empty or reads as Show followed by blank notes.
+  assert.deepEqual(
+    model
+      .noteProjectChips(
+        [
+          summary("blank-name", { scope: "project", project_id: "p4" }),
+          summary("padded-name", { scope: "project", project_id: "p5" }),
+        ],
+        [
+          { id: "p4", name: "  " },
+          { id: "p5", name: " koko " },
+        ],
+        "all",
+        inSpace,
+        isFreeChat,
+      )
+      .slice(2),
+    [
+      { id: "p5", label: "koko" },
+      { id: "p4", label: "Project" },
+    ],
+  );
 });
 
 test("pinned gallery is two columns until text size squeezes a card", () => {

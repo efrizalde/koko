@@ -1,6 +1,7 @@
 // Pure note logic: ordering, change folding, search, and grouping for the list.
 // Keep this file free of React and native imports so it stays unit-testable.
 import type { NoteSummary, Project, Thread } from "./protocol";
+import { scopeLabel } from "./scopeModel";
 import { matchSearchText, prepareSearchQuery, prepareSearchText } from "../../../../packages/koko-client/src/searchText.ts";
 import { capQuoteChars } from "../../../../packages/koko-client/src/quoteText.ts";
 
@@ -182,7 +183,7 @@ export function noteProjectChips(
   }
   if (scope !== "all" && scope !== "global") ids.add(scope);
   const chips = [...ids]
-    .map((id) => ({ id, label: projects.find((p) => p.id === id)?.name ?? "Project" }))
+    .map((id) => ({ id, label: scopeLabel(id, projects) }))
     .sort(
       (a, b) =>
         a.label.localeCompare(b.label, undefined, { sensitivity: "base" }) ||
