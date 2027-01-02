@@ -13,8 +13,7 @@ const LIMIT_TEXT = /quota|rate.?limit|usage limit|limit reached|too many request
 
 export const isLimitFailure = (block: ErrorBlockLike): boolean =>
   block.kind === "turn_end" &&
-  !!block.error &&
-  (LIMIT_TEXT.test(block.error) || /limit|quota|rate/i.test(block.problem?.kind ?? ""));
+  (LIMIT_TEXT.test(block.error ?? "") || /limit|quota|rate/i.test(block.problem?.kind ?? ""));
 
 /** The trailing limit failure's block id, or null when a newer turn has started since. */
 export function trailingLimitErrorId(blocks: readonly ErrorBlockLike[]): string | null {
