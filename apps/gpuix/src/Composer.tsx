@@ -175,6 +175,7 @@ import { accountLead, ModelPicker, ModelTriggerLabel } from './composer/ModelPic
 import { normalizeCompare, resolveCompareRun, retargetCompare, soleCompareRoute, toggleCompare, unavailableCompareKind, type CompareSelection } from './composer/compare.ts'
 import { PermissionPicker } from './composer/PermissionPicker.tsx'
 import { InteractionPicker } from './composer/InteractionPicker.tsx'
+import { runModeChange } from './composer/modeChange.ts'
 import { onlyFullAccess } from '../../../packages/koko-client/src/permissionModes.ts'
 import { hasExplicitPalModel } from './pals/PalModelControl.tsx'
 import { usePalForThread } from './pals/store.ts'
@@ -424,9 +425,9 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
       canSteer={handoffSelected || canSteer(thread.provider)}
       mode={mode}
       allowModeReselect={!!pendingPermissionMode(thread, target) && !targetChanged}
-      onModeChange={(m) => void setThreadMode(threadId, m, thread.machineId).catch((e) => toastProblem(e, { action: 'change the permission mode', retry: () => void setThreadMode(threadId, m, thread.machineId).catch(() => {}) }))}
+      onModeChange={(m) => runModeChange(() => setThreadMode(threadId, m, thread.machineId), (e, retry) => toastProblem(e, { action: 'change the permission mode', retry }))}
       interactionMode={thread.interaction_mode ?? 'default'}
-      onInteractionModeChange={(m) => void setThreadInteractionMode(threadId, m, thread.machineId).catch((e) => toastProblem(e, { action: 'change the interaction mode', retry: () => void setThreadInteractionMode(threadId, m, thread.machineId).catch(() => {}) }))}
+      onInteractionModeChange={(m) => runModeChange(() => setThreadInteractionMode(threadId, m, thread.machineId), (e, retry) => toastProblem(e, { action: 'change the interaction mode', retry }))}
       provider={provider}
       providers={composerProviders}
       accounts={accounts}
