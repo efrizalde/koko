@@ -1795,7 +1795,18 @@ impl CodexSession {
             st.starting_turn = true;
             st.stalled_start = false;
         }
-        let result = self.call(method, params).await;
+        // Written, then no acknowledgement: the turn may already be running,
+        // so this is outcome unknown, never a plain retryable failure. A
+        // definite RPC rejection from Codex stays a protocol error.
+        let result = self.call(method, params).await.map_err(|error| match error {
+            DriverError::ProcessExited(_) | DriverError::Io(_) => {
+                DriverError::OutcomeUnknown(format!("{method} was sent but Codex exited before answering"))
+            }
+            DriverError::Protocol(text) if text == format!("{method}: timed out") => {
+                DriverError::OutcomeUnknown(format!("{method} was sent but Codex did not answer in time"))
+            }
+            other => other,
+        });
         let mut st = self.state.lock().await;
         st.starting_turn = false;
         if let Ok(response) = &result {

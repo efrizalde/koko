@@ -8,11 +8,19 @@ import { openThreadModelPicker } from '../composer/focus.ts'
 import { ProblemRow } from '../kit/Problem.tsx'
 import { describe } from '../problems/describe.ts'
 import { problemProps } from '../problems/props.ts'
+import { toastProblem } from '../problems/toast.ts'
 import { threadClient, useApp } from '../state.ts'
 
-/** Sends the failed turn's message again: the same parts, as a new message, so nothing the failed turn did is rewritten. */
+/**
+ * Sends the failed turn's message again: the same parts, attachments
+ * included, as a new message, so nothing the failed turn did is rewritten.
+ * Only a definite rejection offers this; an outcome-unknown turn has no
+ * retry action. A failed resend says so instead of vanishing.
+ */
 function resend(threadId: ThreadId, parts: ContentPart[]) {
-  void threadClient(threadId)?.call('threads.send', { thread_id: threadId, message: { parts } }).catch(() => {})
+  void threadClient(threadId)
+    ?.call('threads.send', { thread_id: threadId, message: { parts } })
+    .catch((error) => toastProblem(error, { action: 'send your message again' }))
 }
 
 export function TurnProblem({ threadId, error, problem, parts, projectId }: { threadId: ThreadId; error: string; problem: Problem; parts?: ContentPart[]; projectId?: string }) {

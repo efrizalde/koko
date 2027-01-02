@@ -203,8 +203,12 @@ async fn a_silent_agent_fails_its_turn_and_the_next_message_works() {
     let DriverEvent::TurnFailed { error, problem, .. } = &failed else { panic!("{failed:?}") };
     assert!(error.contains("stopped responding"), "{error}");
     let problem = problem.as_ref().expect("a typed problem");
-    assert_eq!(problem.action.as_ref().map(|action| action.id.as_str()), Some("retry"));
-    assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("No progress for")), "{problem:?}");
+    // The prompt was sent and may already have run: outcome unknown, with
+    // the silence in the detail and no retry action to duplicate it.
+    assert_eq!(problem.subject.as_deref(), Some("outcome_unknown"));
+    assert!(problem.action.is_none(), "{problem:?}");
+    assert!(!problem.retryable, "{problem:?}");
+    assert!(problem.detail.as_deref().is_some_and(|detail| detail.contains("no turn progress")), "{problem:?}");
     // The session is usable: the cancel reached the agent and the next prompt answers.
     session.send_message("m2", &UserMessage::text("Again")).await.unwrap();
     let done = turn_end(&mut events, Duration::from_secs(10)).await.expect("the next turn ends");
