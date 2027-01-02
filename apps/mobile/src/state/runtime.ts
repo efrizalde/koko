@@ -1088,9 +1088,13 @@ export function isThreadCached(threadId: string): boolean {
   const machineId = cacheMachine(threadId);
   return !!machineId && diskSeqs.has(cacheKey(machineId, threadId));
 }
-/** True when the connected daemon makes the thread the client names (0.15.0 and later). Older
- *  daemons ignore the ids, so new chats there wait for `threads.create` and open its thread. */
-export function supportsOptimisticCreate() {
+/** True when the daemon that will make the chat makes the thread the client names (0.15.0 and
+ *  later): this computer's, or another machine's with `machineId`. Older daemons ignore the ids,
+ *  so new chats there wait for `threads.create` and open its thread. A machine whose version is
+ *  not known yet reads as older, so its create is awaited rather than retried under our id. */
+export function supportsOptimisticCreate(machineId?: MachineId) {
+  if (machineId && hub && machineId !== hub.primaryMachineId)
+    return clientThreadIds(hub.set.connection(machineId)?.info?.version);
   return clientThreadIds(client?.info?.version);
 }
 /** True when the daemon that runs `threadId` has `/clear` (`threads.session.clear`, `session.clear.v1`). */

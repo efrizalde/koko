@@ -27,3 +27,15 @@ test("typing without Edit never starts an edit", () => {
   edit.typed("");
   assert.equal(edit.take(), false);
 });
+
+test("a reachable other machine starts optimistically, so a failed start keeps its chat and Retry (#558)", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const screen = await readFile(new URL("../app/new-thread.tsx", import.meta.url), "utf8");
+  const runtime = await readFile(new URL("../src/state/runtime.ts", import.meta.url), "utf8");
+  // Only an older daemon (which ignores our thread id) is awaited; being on
+  // another machine no longer drops a failed start back to the draft.
+  assert.match(screen, /if \(!supportsOptimisticCreate\(chosenMachine\?\.machineId\)\)/);
+  assert.doesNotMatch(screen, /chosenMachine \|\| !supportsOptimisticCreate/);
+  assert.match(runtime, /export function supportsOptimisticCreate\(machineId\?: MachineId\)/);
+  assert.match(runtime, /hub\.set\.connection\(machineId\)\?\.info\?\.version/);
+});
