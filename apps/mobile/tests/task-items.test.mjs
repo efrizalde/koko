@@ -84,6 +84,10 @@ test("change folding adds, replaces, deletes and ignores late notifications", ()
   assert.equal(stale, list, "an older row never replaces a newer one");
   list = model.applyTaskChange(list, { task: task("1", { status: "done", updated_at: "2026-10-05T11:00:00Z" }) });
   assert.equal(list[0].status, "done");
+  const clockBack = model.applyTaskChange(list, { task: task("1", { title: "newer", revision: 2, updated_at: "2026-10-05T08:00:00Z" }) });
+  assert.equal(clockBack[0].title, "newer", "a higher revision wins even when its clock reads older");
+  const late = model.applyTaskChange(clockBack, { task: task("1", { title: "late", revision: 1, updated_at: "2026-10-05T12:00:00Z" }) });
+  assert.equal(late, clockBack, "a lower revision never wins on a newer clock");
   list = model.applyTaskChange(list, { deleted_id: "2" });
   assert.deepEqual(list.map((t) => t.id), ["1"]);
 });

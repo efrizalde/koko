@@ -168,10 +168,13 @@ export function applyTaskChange(
   const index = tasks.findIndex((task) => task.id === next.id);
   if (index < 0) return [...tasks, next];
   // Never replace a newer row with an older notification that arrived late.
+  // Revision is the order the daemon wrote in; the clock only breaks a tie,
+  // so a clock that stepped back cannot freeze the row at an older revision.
   const current = tasks[index]!;
   if (
     current.revision > next.revision ||
-    time(current.updated_at) > time(next.updated_at)
+    (current.revision === next.revision &&
+      time(current.updated_at) > time(next.updated_at))
   )
     return tasks;
   const copy = tasks.slice();
