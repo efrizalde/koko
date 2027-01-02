@@ -128,15 +128,19 @@ export async function deleteSpace(spaceId: SpaceId) {
   return result
 }
 
-/** Move `spaceId` one place up or down the rail. */
+/** Move `spaceId` one place up or down the rail. A refusal says so: the menu has already closed, so silence reads as moved. */
 export async function moveSpace(spaceId: SpaceId, delta: -1 | 1): Promise<void> {
   const ids = state.spaces.map((s) => s.id)
   const from = ids.indexOf(spaceId)
   const to = from + delta
   if (from < 0 || to < 0 || to >= ids.length) return
   ;[ids[from], ids[to]] = [ids[to]!, ids[from]!]
-  const result = await requireClient().call('spaces.reorder', { space_ids: ids })
-  adopt(result.spaces)
+  try {
+    const result = await requireClient().call('spaces.reorder', { space_ids: ids })
+    adopt(result.spaces)
+  } catch {
+    toast.error(SPACE_COPY.reorderFailure)
+  }
 }
 
 /** Put a project's id at the end of the reader's order, after the target space's ordered projects. */
