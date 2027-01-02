@@ -76,6 +76,19 @@ export function rankSkillMatches<T extends Pick<SkillInfo, "name" | "display_nam
     .map(({ skill }) => skill);
 }
 
+/**
+ * The browse list search for skills, plugins, and commands. It ranks the
+ * same way composer suggestions do, so accents fold and an abbreviation
+ * finds its row; a typed trigger marker (`$`, `@`, `/`) is syntax, not
+ * text to find.
+ */
+export function searchCapabilities<T extends Pick<SkillInfo, "name" | "display_name" | "description">>(
+  items: readonly T[],
+  query: string,
+): T[] {
+  return rankSkillMatches(items, query.trim().replace(/^[$@/]/, ""));
+}
+
 export interface ComposerTrigger {
   marker: "$" | "@" | "/" | "#";
   query: string;
