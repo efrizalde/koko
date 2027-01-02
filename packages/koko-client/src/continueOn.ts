@@ -2,8 +2,7 @@
 // banner says, what the sheet sends and how the move reads while it waits. The daemon does the work
 // (`threads.move_to_machine`, `threads.move_abandon`); the thread's `moved` record is the truth about the lease.
 import { threadLinkHref } from "./forkMachine.ts";
-import type { ForkSheetState } from "./forkMachine.ts";
-import type { MachineId, OutboxItem, PermissionMode, ProviderKind, Thread, ThreadId, ThreadsMoveToMachineParams } from "./types.ts";
+import type { MachineId, OutboxItem, Thread, ThreadId, ThreadsMoveToMachineParams } from "./types.ts";
 
 export interface MoveBanner {
   /** `departing` holds the lease (the thread takes no messages); `departed` is final. */
@@ -92,28 +91,13 @@ export function inboundBanner(thread: Pick<Thread, "inbound"> | null | undefined
   };
 }
 
-/** The `threads.move_to_machine` call for the sheet; an unedited note is sent as the generated one. */
-export function moveParams(
-  threadId: ThreadId,
-  target: { machineId: MachineId; projectId: string },
-  state: Pick<ForkSheetState, "note">,
-  generated: string,
-  permissionMode?: PermissionMode | null,
-  provider?: ProviderKind | null,
-  /** The model and effort picked in the sheet; null ones leave the choice to the target. */
-  choice?: { model: string | null; effort: string | null } | null,
-): ThreadsMoveToMachineParams {
-  const note = state.note.trim();
-  return {
-    thread_id: threadId,
-    machine: target.machineId,
-    project: target.projectId,
-    ...(note && note !== generated.trim() ? { handoff_note: note } : {}),
-    ...(permissionMode ? { permission_mode: permissionMode } : {}),
-    ...(provider ? { provider } : {}),
-    ...(choice?.model ? { model: choice.model } : {}),
-    ...(choice?.model && choice.effort ? { effort: choice.effort } : {}),
-  };
+/**
+ * The `threads.move_to_machine` call for the sheet: the machine is the only choice. The daemon
+ * writes the hand-off itself and keeps the thread's agent, model and effort where the target can
+ * run them, so the sheet sends no note, agent or model to fill in.
+ */
+export function moveParams(threadId: ThreadId, target: { machineId: MachineId; projectId: string }): ThreadsMoveToMachineParams {
+  return { thread_id: threadId, machine: target.machineId, project: target.projectId };
 }
 
 /** What the sheet says once the move is queued: it goes when the turn ends and the machine is up. */

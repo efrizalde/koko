@@ -216,7 +216,7 @@ test("the header says where the thread runs only with two machines, and flags an
 
 test("the sheet keeps the spec's words", () => {
   assert.equal(FORK_COPY.forkAction, "Fork thread");
-  assert.equal(FORK_COPY.moveAction, "Continue there");
+  assert.equal(FORK_COPY.moveAction, "Move there");
 });
 
 // ---- one row per machine (user feedback on #184) ----
