@@ -19,7 +19,9 @@ export interface Editor {
 }
 
 type Opener = (app: string, file: string, line: number) => { command: string; args: string[] }
-const url = (scheme: string, file: string, line: number) => `${scheme}://file${encodeURI(file)}:${line}:1`
+// encodeURI keeps # and ? for URL structure; in a file name they would cut the path into a fragment or query and lose the line.
+const encodePath = (file: string) => encodeURI(file).replaceAll('#', '%23').replaceAll('?', '%3F')
+const url = (scheme: string, file: string, line: number) => `${scheme}://file${encodePath(file)}:${line}:1`
 const KNOWN: { id: string; name: string; bundles: string[]; open: Opener }[] = [
   { id: 'vscode', name: 'Visual Studio Code', bundles: ['Visual Studio Code.app'], open: (_, file, line) => ({ command: 'open', args: [url('vscode', file, line)] }) },
   { id: 'cursor', name: 'Cursor', bundles: ['Cursor.app'], open: (_, file, line) => ({ command: 'open', args: [url('cursor', file, line)] }) },
@@ -56,7 +58,7 @@ const expandWindows = (template: string, env: Record<string, string | undefined>
 }
 /** `vscode://file/C:/Users/ada/a.ts:12:1`: a Windows path needs the slash after `file` and forward slashes. */
 export const editorUrl = (scheme: string, file: string, line: number, platform: NodeJS.Platform = process.platform) =>
-  platform === 'win32' ? `${scheme}://file/${encodeURI(file.replaceAll('\\', '/'))}:${line}:1` : url(scheme, file, line)
+  platform === 'win32' ? `${scheme}://file/${encodePath(file.replaceAll('\\', '/'))}:${line}:1` : url(scheme, file, line)
 
 /** Linux: the editor's command-line tool, which takes `file:line` or `--line`. Windows tools are in `WINDOWS_EDITORS`. */
 const COMMANDS: { id: string; name: string; command: string; args: (file: string, line: number) => string[] }[] = [
