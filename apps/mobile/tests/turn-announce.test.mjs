@@ -71,6 +71,9 @@ test("background threads are named, snoozed and archived stay silent", () => {
   assert.deepEqual(a.handle(event({ kind: "approval_requested" }), { ...behind, title: "" }), [
     "Thread: Needs approval.",
   ]);
+  assert.deepEqual(a.handle(event({ kind: "approval_requested" }), { ...behind, title: "   " }), [
+    "Thread: Needs approval.",
+  ]);
   assert.deepEqual(a.handle(event({ kind: "turn_failed" }), { ...behind, silenced: true }), []);
 });
 
