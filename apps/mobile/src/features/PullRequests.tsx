@@ -19,6 +19,7 @@ import { Icon } from "../ui/primitives";
 import { StatusGlyph } from "../ui/TaskGlyphs";
 import { showToast } from "../ui/Toast";
 import { useTheme, type Colors } from "../ui/theme";
+import { copyLinkWithToast } from "./copyLink";
 
 export function prStateColor(kind: PrStateKind, colors: Colors) {
   return kind === "open"
@@ -88,10 +89,7 @@ export function PrRow({ pr, repoName, onPress, separator }: { pr: PullRequest; r
         {
           title: "Copy link",
           icon: "doc.on.doc",
-          onPress: () => {
-            void Clipboard.setStringAsync(pr.url);
-            showToast("Link copied");
-          },
+          onPress: () => void copyLinkWithToast(pr.url, Clipboard.setStringAsync, showToast),
         },
       ]}
       menuTitle={`#${pr.number} ${pr.title}`}
