@@ -35,10 +35,12 @@ describe('keyEndsSuggestion', () => {
     }
     expect(keyEndsSuggestion({ key: 'a', modifiers: { ctrl: true } })).toBe(false)
     expect(keyEndsSuggestion({ key: 'e', modifiers: { ctrl: true } })).toBe(false)
+    expect(keyEndsSuggestion({ key: 'b', modifiers: { ctrl: true } })).toBe(false)
+    expect(keyEndsSuggestion({ key: 'f', modifiers: { ctrl: true } })).toBe(false)
   })
 
   test('editing, recalling, interrupting, and running end the marker', () => {
-    for (const key of ['enter', 'backspace', 'delete', 'tab', 'up', 'down', 'x', 'space']) {
+    for (const key of ['enter', 'backspace', 'delete', 'tab', 'up', 'down', 'x', 'b', 'f', 'space']) {
       expect(keyEndsSuggestion({ key })).toBe(true)
     }
     expect(keyEndsSuggestion({ key: 'c', modifiers: { ctrl: true } })).toBe(true)
