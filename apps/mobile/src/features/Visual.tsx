@@ -38,9 +38,18 @@ import { haptics } from "../ui/haptics";
 import { Button, ErrorBanner, Icon, T, Tap } from "../ui/primitives";
 import { MONO, radius, space, useTheme, type Colors } from "../ui/theme";
 import { agentFor, respondApproval } from "./RequestCards";
+import { failedToast } from "../ui/failedToast";
+import { openVisualLink } from "./visualLinkOpen";
 import { AuthedImage } from "../ui/AuthedImage";
 
 type VisualBlock = Extract<Block, { kind: "visual" }>;
+
+/** A link tapped in the page opens outside it; a failed open says so with Retry. */
+function openLink(url: string) {
+  void openVisualLink(url, (target) => Linking.openURL(target), (error, retry) =>
+    failedToast(error, "open the link", { retry }),
+  );
+}
 
 /** The page's CSS variables in this app's palette, as the daemon's own default theme names them. */
 function visualTheme(colors: Colors, dark: boolean): VisualTheme {
@@ -185,7 +194,7 @@ export const InlineVisual = memo(function InlineVisual({ block, threadId }: { bl
       }
     } else if (data.kind === "koko-visual-link") {
       const url = visualLink(data.url);
-      if (url) void Linking.openURL(url).catch(() => {});
+      if (url) openLink(url);
     }
   };
 
@@ -347,7 +356,7 @@ function LiveFrame({
       onShouldStartLoadWithRequest={(request) => {
         if (request.url.startsWith(url.split("#")[0]!) || request.url === "about:blank") return true;
         const link = visualLink(request.url);
-        if (link) void Linking.openURL(link).catch(() => {});
+        if (link) openLink(link);
         return false;
       }}
       style={{ ...style, backgroundColor: "transparent" }}
