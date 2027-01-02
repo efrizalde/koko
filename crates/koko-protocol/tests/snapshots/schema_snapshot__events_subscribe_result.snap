@@ -41,6 +41,14 @@ expression: schema_for!(EventsSubscribeResult)
     "ThreadsGetResult": {
       "type": "object",
       "properties": {
+        "consultation_pal_id": {
+          "description": "Internal sessions redirect before the client renders a restored transcript.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
         "notes": {
           "$ref": "#/$defs/ThreadNotes",
           "default": {

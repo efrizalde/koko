@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ApprovalRequest, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { useApp } from '../state.ts'
 import { ICONS } from '../icons.tsx'
-import { cancelApprovalTurn, chooseRow, handleCardKey, sendDecline } from './actions.ts'
+import { cancelApprovalTurn, chooseRow, handleCardKey, sendDecline, threadProvider } from './actions.ts'
 import { CancelLink, CardShell, GLYPHS, HintText, Hints, Kbd, NoteField, OptionList, OptionRow, RequestHeader, WellFor, wellExpandable } from './Card.tsx'
 import { answerFloorMs, approvalCard, forwardsDeclineReason } from './model.ts'
 import { claimCardAnswerFloor, patchCardUi, retainCardUi, useCardUi } from './ui.ts'
@@ -22,7 +22,7 @@ export function folderLabel(cwd: string | undefined): string | undefined {
 }
 
 export function ApprovalCard({ threadId, approval, count }: { threadId: ThreadId; approval: ApprovalRequest; count: number }) {
-  const provider = useApp((s) => s.open.thread?.provider.kind)
+  const provider = useApp(s => s.open.thread?.id === threadId ? s.open.thread.provider.kind : threadProvider(threadId))
   const cwd = useApp((s) => s.open.thread?.cwd)
   const pal = usePalForThread(threadId)
   const card = approvalCard(approval, provider, undefined, pal?.profile.name)

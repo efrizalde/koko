@@ -54,6 +54,10 @@ pub(super) struct ThreadPalRuntime {
 }
 
 struct ActiveThreadConsultation {
+    pal_id: PalId,
+    source_message_id: MessageId,
+    source_seq: EventSeq,
+    tools: Arc<StdMutex<Vec<PalConsultationToolActivity>>>,
     parent_thread_id: ThreadId,
     lane_thread_id: ThreadId,
     token: CancellationToken,
@@ -109,13 +113,15 @@ impl ThreadPalRuntime {
 }
 
 struct ActiveGuard<'a> {
-    runtime: &'a ThreadPalRuntime,
+    owner: &'a Orchestrator,
+    pal_id: PalId,
     consultation_id: Uuid,
 }
 
 impl Drop for ActiveGuard<'_> {
     fn drop(&mut self) {
-        self.runtime.remove(self.consultation_id);
+        self.owner.inner.thread_pals.remove(self.consultation_id);
+        self.owner.pals().publish(Some(self.pal_id), false);
     }
 }
 
@@ -153,7 +159,7 @@ pub(super) fn extract_pal_mentions(params: &methods::ThreadsSendParams) -> Vec<T
     out
 }
 
-fn consultation_unavailable_reason(pal: &Pal) -> Option<String> {
+pub(super) fn consultation_unavailable_reason(pal: &Pal) -> Option<String> {
     let name = pal.profile.name.trim();
     match pal.status {
         PalStatus::Archived => return Some(format!("{name} is archived.")),
@@ -432,6 +438,7 @@ fn append_text(text: &Arc<StdMutex<String>>, delta: &str) {
 struct ConsultationJob {
     parent_thread_id: ThreadId,
     source_message_id: MessageId,
+    source_seq: EventSeq,
     consultation_id: Uuid,
     mention: ThreadPalMention,
     message: UserMessage,
@@ -439,7 +446,66 @@ struct ConsultationJob {
     through_seq: EventSeq,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ConsultationSource {
+    pub(crate) thread_id: ThreadId,
+    pub(crate) message_id: MessageId,
+    pub(crate) pal_id: PalId,
+    pub(crate) consultation_id: Uuid,
+}
+
 impl Orchestrator {
+    /// The durable chat owns the interaction. The supervised lane still owns its execution.
+    pub(crate) fn consultation_source(&self, lane: ThreadId) -> Option<ConsultationSource> {
+        if lane.is_nil() {
+            return None;
+        }
+        let active = self.inner.thread_pals.active.lock().unwrap_or_else(|e| e.into_inner());
+        active.iter().find(|(_, entry)| entry.lane_thread_id == lane).map(|(&consultation_id, entry)| ConsultationSource {
+            thread_id: entry.parent_thread_id,
+            message_id: entry.source_message_id,
+            pal_id: entry.pal_id,
+            consultation_id,
+        })
+    }
+
+    /// Reload the very same cards that live subscribers saw, without copying an approval record.
+    pub(crate) fn conversation_approvals(&self, parent: ThreadId) -> Result<Vec<koko_protocol::ApprovalRequest>> {
+        let mut cards = self.inner.store.approvals_pending(Some(parent))?;
+        let lanes: Vec<_> = {
+            let active = self.inner.thread_pals.active.lock().unwrap_or_else(|e| e.into_inner());
+            active.values().filter(|e| e.parent_thread_id == parent && !e.lane_thread_id.is_nil()).map(|e| e.lane_thread_id).collect()
+        };
+        for lane in lanes {
+            cards.extend(self.inner.store.approvals_pending(Some(lane))?);
+        }
+        cards.sort_by_key(|a| a.created_at);
+        Ok(cards)
+    }
+
+    // Async questions outlive the original turn. Only a real consultation start in this
+    // conversation can route an answer. Never take a target thread from a client request.
+    pub(super) fn pal_question_origin(events: &[ThreadEvent], request_id: &str) -> Option<(ConsultationSource, ThreadId, String)> {
+        let (cid, _) = request_id.strip_prefix("pal:")?.split_once(':')?;
+        let id = Uuid::parse_str(cid).ok()?;
+        let source = events.iter().find_map(|ev| match &ev.payload {
+            EventPayload::AsyncQuestionsRequested { request } if request.id == request_id => ev.turn_id,
+            _ => None,
+        })?;
+        events.iter().find_map(|ev| match &ev.payload {
+            EventPayload::PalConsultationStarted { consultation_id, source_message_id, pal_id, pal_name, lane_thread_id, .. }
+                if *consultation_id == id && *source_message_id == source =>
+            {
+                Some((
+                    ConsultationSource { thread_id: ev.thread_id, message_id: source, pal_id: *pal_id, consultation_id: id },
+                    *lane_thread_id,
+                    pal_name.clone(),
+                ))
+            }
+            _ => None,
+        })
+    }
+
     /// Whether `thread_id` is a consultation lane created for tagging a Pal in a regular thread.
     pub(super) fn is_thread_consultation_lane(&self, thread_id: ThreadId) -> bool {
         self.pals().link_of(thread_id).is_some_and(|(_, role)| role == LinkRole::ThreadConsultation)
@@ -447,6 +513,84 @@ impl Orchestrator {
 
     pub(crate) fn has_active_thread_pal_consultations(&self, thread_id: ThreadId) -> bool {
         self.inner.thread_pals.has_active_for_parent(thread_id)
+    }
+
+    pub(crate) fn active_pal_consultations(&self, principal: &crate::auth::Principal) -> Result<Vec<koko_protocol::ActivePalConsultation>> {
+        // Release the runtime lock before doing any database reads.
+        let pending: Vec<_> = {
+            let active = self.inner.thread_pals.active.lock().unwrap_or_else(|e| e.into_inner());
+            active
+                .iter()
+                .map(|(&id, entry)| {
+                    (
+                        id,
+                        entry.pal_id,
+                        entry.parent_thread_id,
+                        entry.source_message_id,
+                        entry.source_seq,
+                        entry.lane_thread_id,
+                        entry.tools.clone(),
+                    )
+                })
+                .collect()
+        };
+        let mut rows = Vec::new();
+        for (consultation_id, pal_id, thread_id, source_message_id, source_seq, lane, tools) in pending {
+            let Some(thread) = self.inner.store.thread_get(thread_id)? else { continue };
+            if !principal.allows_project(thread.project_id) {
+                continue;
+            }
+            let tool = tools.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|tool| !tool.completed).cloned();
+            let card = if lane.is_nil() { None } else { self.inner.store.approvals_pending(Some(lane))?.into_iter().next() };
+            rows.push(koko_protocol::ActivePalConsultation {
+                pal_id,
+                consultation_id,
+                thread_id,
+                source_message_id,
+                source_seq,
+                title: thread.title,
+                queued: lane.is_nil(),
+                pending_request: card.as_ref().map(|a| a.pending_kind()),
+                pending_request_id: card.map(|a| a.id.to_string()),
+                finished: false,
+                tool,
+            });
+        }
+        for (start, request_id) in self.inner.store.pending_pal_questions()? {
+            let EventPayload::PalConsultationStarted { consultation_id, pal_id, source_message_id, lane_thread_id, .. } = start.payload
+            else {
+                continue;
+            };
+            if let Some(row) = rows.iter_mut().find(|row| row.consultation_id == consultation_id) {
+                if row.pending_request.is_none() {
+                    row.pending_request = Some(koko_protocol::PendingRequestKind::Question);
+                    row.pending_request_id = Some(request_id);
+                }
+                continue;
+            }
+            let Some(thread) = self.inner.store.thread_get(start.thread_id)? else { continue };
+            if thread.status == ThreadStatus::Archived
+                || !principal.allows_project(thread.project_id)
+                || !self.is_thread_consultation_lane(lane_thread_id)
+            {
+                continue;
+            }
+            rows.push(koko_protocol::ActivePalConsultation {
+                pal_id,
+                consultation_id,
+                thread_id: start.thread_id,
+                source_message_id,
+                source_seq: start.seq,
+                title: thread.title,
+                queued: false,
+                finished: true,
+                pending_request: Some(koko_protocol::PendingRequestKind::Question),
+                pending_request_id: Some(request_id),
+                tool: None,
+            });
+        }
+        rows.sort_by_key(|row| row.consultation_id);
+        Ok(rows)
     }
 
     /// Entry point for `threads.send` messages carrying structured Pal mentions in a regular thread.
@@ -497,6 +641,7 @@ impl Orchestrator {
             jobs.push(ConsultationJob {
                 parent_thread_id: parent_id,
                 source_message_id: message_id,
+                source_seq: sent.seq,
                 consultation_id,
                 mention,
                 message: params.message.clone(),
@@ -601,9 +746,18 @@ impl Orchestrator {
         let tools = Arc::new(StdMutex::new(Vec::new()));
         self.inner.thread_pals.register(
             job.consultation_id,
-            ActiveThreadConsultation { parent_thread_id: job.parent_thread_id, lane_thread_id: ThreadId::nil(), token: token.clone() },
+            ActiveThreadConsultation {
+                pal_id: pal.id,
+                source_message_id: job.source_message_id,
+                source_seq: job.source_seq,
+                tools: tools.clone(),
+                parent_thread_id: job.parent_thread_id,
+                lane_thread_id: ThreadId::nil(),
+                token: token.clone(),
+            },
         );
 
+        self.pals().publish(Some(pal.id), false);
         let this = self.clone();
         tokio::spawn(async move {
             this.run_thread_pal_consultation(job, pal, token, partial_text, tools).await;
@@ -618,7 +772,7 @@ impl Orchestrator {
         partial_text: Arc<StdMutex<String>>,
         tools: Arc<StdMutex<Vec<PalConsultationToolActivity>>>,
     ) {
-        let _active_guard = ActiveGuard { runtime: &self.inner.thread_pals, consultation_id: job.consultation_id };
+        let _active_guard = ActiveGuard { owner: self, pal_id: pal.id, consultation_id: job.consultation_id };
         let started_clock = Instant::now();
         let pal_name = pal.profile.name.trim().to_owned();
         let lane_lock = self.inner.thread_pals.lane_lock(job.parent_thread_id, job.mention.pal_id);
@@ -654,6 +808,7 @@ impl Orchestrator {
             }
         };
         self.inner.thread_pals.set_lane(job.consultation_id, lane_thread_id);
+        self.pals().publish(Some(pal.id), false);
 
         // Wait briefly if a just-stopped turn on the same lane is winding down.
         let free_deadline = tokio::time::Instant::now() + LANE_FREE_WAIT;
@@ -911,6 +1066,7 @@ impl Orchestrator {
                     is_error: false,
                 };
                 upsert_tool_activity(tools, activity.clone());
+                self.pals().publish(Some(job.mention.pal_id), false);
                 if let Err(error) = self.emit(
                     job.parent_thread_id,
                     Some(job.source_message_id),
@@ -940,6 +1096,7 @@ impl Orchestrator {
                 {
                     tracing::warn!(thread_id = %job.parent_thread_id, %error, "could not forward Pal consultation tool completion");
                 }
+                self.pals().publish(Some(job.mention.pal_id), false);
                 None
             }
             EventPayload::TurnCompleted { stop_reason, terminal_message_id, .. } => {
@@ -1147,11 +1304,11 @@ impl Orchestrator {
                 _ => None,
             })
             .ok_or_else(|| anyhow!("That Pal consultation was not found in this thread."))?;
-        let (message, reply_to_consultation_id) = events
+        let (message, reply_to_consultation_id, source_seq) = events
             .iter()
             .find_map(|event| match &event.payload {
                 EventPayload::PalMentionSent { message_id, message, reply_to_consultation_id, .. } if *message_id == source_message_id => {
-                    Some((message.clone(), *reply_to_consultation_id))
+                    Some((message.clone(), *reply_to_consultation_id, event.seq))
                 }
                 _ => None,
             })
@@ -1161,6 +1318,7 @@ impl Orchestrator {
         self.dispatch_thread_pal_consultation(ConsultationJob {
             parent_thread_id: params.thread_id,
             source_message_id,
+            source_seq,
             consultation_id,
             mention: ThreadPalMention { pal_id, display_name: pal_name },
             message,

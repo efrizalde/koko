@@ -485,6 +485,18 @@ impl PalDb {
         Ok(found.and_then(|(pal, role)| uuid(&pal).map(|pal| (pal, LinkRole::parse(&role)))))
     }
 
+    pub(crate) fn consultation_ids(&self) -> Result<std::collections::HashSet<ThreadId>, PalError> {
+        let mut statement = self.conn.prepare("SELECT thread_id FROM pal_session_links WHERE role = 'thread_consultation'")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        let mut ids = std::collections::HashSet::new();
+        for row in rows {
+            if let Some(id) = uuid(&row?) {
+                ids.insert(id);
+            }
+        }
+        Ok(ids)
+    }
+
     pub(crate) fn threads(&self, id: PalId) -> Result<Vec<(ThreadId, LinkRole)>, PalError> {
         let mut statement = self.conn.prepare("SELECT thread_id, role FROM pal_session_links WHERE pal_id = ?1 ORDER BY created_at")?;
         let rows = statement.query_map([id.to_string()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;

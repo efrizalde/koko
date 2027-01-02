@@ -2999,11 +2999,49 @@ impl Store {
         })
     }
 
+    /// Read just the indexed question events first. Only outstanding tagged
+    /// questions need a consultation lookup, including after daemon restart.
+    pub fn pending_pal_questions(&self) -> Result<Vec<(ThreadEvent, String)>> {
+        self.with(|c| {
+            let mut statement = c.prepare_cached(
+                "WITH pending AS MATERIALIZED (
+                    SELECT thread_id, coalesce(json_extract(payload,'$.request.id'),json_extract(payload,'$.request_id')) AS id
+                    FROM events WHERE kind IN ('async_questions_requested','async_questions_answered')
+                    GROUP BY thread_id,id HAVING id GLOB 'pal:*' AND max(kind='async_questions_answered')=0
+                 )
+                 SELECT e.seq,e.thread_id,e.turn_id,e.at,e.payload,q.id
+                 FROM pending q CROSS JOIN events e
+                 WHERE e.thread_id=q.thread_id AND e.kind='pal_consultation_started'
+                   AND json_extract(e.payload,'$.consultation_id')=substr(q.id,5,36)
+                   AND EXISTS (SELECT 1 FROM threads t WHERE t.id=json_extract(e.payload,'$.lane_thread_id'))
+                   AND NOT EXISTS (
+                      SELECT 1 FROM events f WHERE f.thread_id=e.thread_id AND f.seq>e.seq
+                       AND f.kind='pal_consultation_completed' AND json_extract(f.payload,'$.status') IN ('stopped','failed')
+                       AND json_extract(f.payload,'$.consultation_id')=substr(q.id,5,36)
+                   )
+                 ORDER BY e.seq,q.id",
+            )?;
+            Ok(statement.query_map([], |row| Ok((row_to_event(row)?, row.get(5)?)))?.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     pub fn pending_questions_through(&self, thread_id: ThreadId, through_seq: EventSeq) -> Result<Vec<AsyncQuestionRequest>> {
         self.with(|c| {
             let mut st = c.prepare_cached(PENDING_QUESTIONS_THROUGH_SQL)?;
             let events = st.query_map(params![thread_id.to_string(), through_seq], row_to_event)?.collect::<Result<Vec<_>, _>>()?;
-            Ok(project_pending_questions(&events))
+            let mut pending = project_pending_questions(&events);
+            if pending.iter().any(|r| r.id.starts_with("pal:")) {
+                let mut stopped = c.prepare_cached(
+                    "SELECT json_extract(payload, '$.consultation_id') FROM events
+                     WHERE thread_id=?1 AND seq<=?2 AND kind='pal_consultation_completed'
+                     AND json_extract(payload, '$.status') IN ('stopped','failed')",
+                )?;
+                for id in stopped.query_map(params![thread_id.to_string(), through_seq], |row| row.get::<_, String>(0))? {
+                    let prefix = format!("pal:{}:", id?);
+                    pending.retain(|q| !q.id.starts_with(&prefix));
+                }
+            }
+            Ok(pending)
         })
     }
 

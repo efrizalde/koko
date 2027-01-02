@@ -9,6 +9,7 @@ import { muted, Tip } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
 import { useNav } from '../nav/store.ts'
 import { useApp } from '../state.ts'
+import { useMachineConsultations, usePalMachine } from './store.ts'
 import { useTheme } from '../ui.tsx'
 
 const PAUSED = glyph('pause')
@@ -47,6 +48,11 @@ function useThreadFlags(ids: readonly string[]) {
 /** The mark a Pal's row shows now. */
 export function usePalMark(pal: Pal): PalMark {
   const flags = useThreadFlags(palThreads(pal))
+  const rows = useMachineConsultations(usePalMachine(pal))
+  const tagged = rows.some(row => row.pal_id === pal.id)
+  const waiting = rows.some(row => row.pal_id === pal.id && row.pending_request)
+  flags.waiting ||= waiting
+  flags.working ||= tagged
   const unread = flags.unread || (pal.status === 'active' && !!pal.heartbeat?.message)
   return palMark({ status: pal.status, attention: pal.attention, ...flags, unread })
 }
@@ -57,6 +63,11 @@ export function usePalMark(pal: Pal): PalMark {
  */
 export function usePalsMark(pals: readonly Pal[]): PalMark {
   const flags = useThreadFlags(pals.flatMap((pal) => palThreads(pal)))
+  const rows = useMachineConsultations(usePalMachine(pals[0]))
+  const tagged = rows.some(row => pals.some(pal => pal.id === row.pal_id && pal.status === 'active'))
+  const waiting = rows.some(row => row.pending_request && pals.some(pal => pal.id === row.pal_id && pal.status === 'active'))
+  flags.waiting ||= waiting
+  flags.working ||= tagged
   const attention = pals.find((pal) => pal.attention?.reason === 'blocked')?.attention ?? pals.find((pal) => pal.attention)?.attention
   const unread = flags.unread || pals.some((pal) => pal.status === 'active' && !!pal.heartbeat?.message)
   const mark = palMark({

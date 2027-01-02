@@ -7,21 +7,22 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import type { KokoClient } from '../../../../../packages/koko-client/src/client.ts'
 import { palThreadIds } from '../../../../../packages/koko-client/src/pals.ts'
-import { NETWORK_FEATURES, PALS_CHANGED_NOTIFICATION, type Pal } from '../../../../../packages/koko-client/src/types.ts'
+import { NETWORK_FEATURES, PALS_CHANGED_NOTIFICATION, type ActivePalConsultation, type Pal } from '../../../../../packages/koko-client/src/types.ts'
 import { openThread } from '../../nav/history.ts'
 import { machineHub, useMachines } from '../../machines/index.ts'
 import { toastProblem } from '../../problems/toast.ts'
-import { getClient } from '../../state.ts'
+import { clearDeletedPalQuestions, getClient } from '../../state.ts'
 import type { ComputerPals, MachineFacts } from './logic.ts'
 
 export interface RemotePalsState {
   /** By machine id; `null` while unread or on a daemon without Pals. */
+  consultations: ReadonlyMap<string, ActivePalConsultation[]>
   byMachine: ReadonlyMap<string, Pal[] | null>
   /** The computer whose Pals the sidebar lists; `null` is this computer. */
   selected: string | null
 }
 
-let state: RemotePalsState = { byMachine: new Map(), selected: null }
+let state: RemotePalsState = { byMachine: new Map(), consultations: new Map(), selected: null }
 const listeners = new Set<() => void>()
 
 function publish(next: Partial<RemotePalsState>) {
@@ -39,10 +40,12 @@ export function useRemotePals<T>(select: (s: RemotePalsState) => T): T {
 export const selectComputer = (machineId: string | null) => publish({ selected: machineId })
 
 /** One computer's list, as its feed read it (also how tests seed it). */
-export function setMachinePals(machineId: string, pals: Pal[] | null) {
+export function setMachinePals(machineId: string, pals: Pal[] | null, rows: ActivePalConsultation[] = []) {
   const byMachine = new Map(state.byMachine)
   byMachine.set(machineId, pals)
-  publish({ byMachine })
+  const consultations = new Map(state.consultations)
+  consultations.set(machineId, rows)
+  publish({ byMachine, consultations })
 }
 
 /** Every thread a Pal on another computer owns, kept out of the ordinary chat lists like this computer's. */
@@ -109,21 +112,25 @@ export function useRemotePalsFeed() {
     const ids = key ? key.split(',') : []
     // A computer that left the set, or went offline, publishes nothing until it is back.
     const byMachine = new Map([...state.byMachine].filter(([machineId]) => ids.includes(machineId)))
-    publish({ byMachine, ...(state.selected && !ids.includes(state.selected) ? { selected: null } : {}) })
+    const consultations = new Map([...state.consultations].filter(([id]) => ids.includes(id)))
+    publish({ byMachine, consultations, ...(state.selected && !ids.includes(state.selected) ? { selected: null } : {}) })
     let alive = true
     const offs: (() => void)[] = []
     const timers = new Map<string, ReturnType<typeof setTimeout>>()
     for (const machineId of ids) {
       let client: KokoClient
       try { client = machineHub().clientFor(machineId) } catch { continue }
+      let generation = 0
       const read = () => {
+        const current = ++generation
         client.call('pals.list', {}).then(
-          (result) => { if (alive) setMachinePals(machineId, Array.isArray(result.pals) ? result.pals : []) },
-          () => { if (alive) setMachinePals(machineId, null) },
+          (result) => { if (alive && current === generation) setMachinePals(machineId, Array.isArray(result.pals) ? result.pals : [], result.active_consultations) },
+          () => { if (alive && current === generation) setMachinePals(machineId, null) },
         )
       }
       read()
-      offs.push(client.onNotification(PALS_CHANGED_NOTIFICATION, () => {
+      offs.push(client.onNotification(PALS_CHANGED_NOTIFICATION, change => {
+        clearDeletedPalQuestions(change, machineId)
         clearTimeout(timers.get(machineId))
         timers.set(machineId, setTimeout(read, 80))
       }))

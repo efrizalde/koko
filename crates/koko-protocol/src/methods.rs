@@ -2789,6 +2789,9 @@ pub struct TranscriptOpeningGap {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsGetResult {
+    /// Internal sessions redirect before the client renders a restored transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consultation_pal_id: Option<crate::PalId>,
     #[serde(default)]
     pub notes: ThreadNotes,
     /// The thread's pinned messages in transcript order. Omitted when empty,

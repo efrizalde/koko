@@ -63,6 +63,7 @@ export interface AppState {
    */
   draft: { projectId?: string; purpose?: 'thread' | 'coordinator'; baseBranch?: string | undefined }
   open: ThreadState
+  selectedRequestId?: string
   collapsed: Record<string, boolean>
   sidebarOpen: boolean
   /** The project and thread lists have arrived at least once (the Welcome screen waits for them). */
@@ -94,6 +95,7 @@ export interface PaneState {
   /** The machine that owns `selectedId`; unset for the machine the user is at. */
   machineId?: MachineId
   open: ThreadState
+  selectedRequestId?: string
   draft: AppState['draft']
   generation: number
 }
@@ -138,7 +140,7 @@ export function getPaneState(id: string): AppState {
     if (pane && cached.snapshot && sameShallowProps(cached.snapshot, pane)) return cached.result
   }
   const result: AppState = pane
-    ? { ...state, ...pane, selectedMachineId: pane.machineId }
+    ? { ...state, ...pane, selectedRequestId: pane.selectedRequestId, selectedMachineId: pane.machineId }
     : { ...state, selectedId: null, selectedMachineId: undefined, open: emptyThreadState(), draft: {} }
   paneStateCache.set(id, {
     snapshot: pane ? { ...pane } : null,
@@ -165,7 +167,7 @@ function mirrorFocus() {
   // hidden pane may never read again, so waiting for its next read pins the old transcript.
   if (paneStateCache.size) paneStateCache.clear()
   const pane = panes.get(focusedPaneId)!
-  state = { ...state, selectedId: pane.selectedId, selectedMachineId: pane.machineId, open: pane.open, draft: pane.draft }
+  state = { ...state, selectedId: pane.selectedId, selectedMachineId: pane.machineId, selectedRequestId: pane.selectedRequestId, open: pane.open, draft: pane.draft }
 }
 export function createPane(id: string) {
   if (!panes.has(id)) panes.set(id, { selectedId: null, open: emptyThreadState(), draft: {}, generation: 0 })
@@ -184,6 +186,7 @@ export function setPane(id: string, patch: Partial<PaneState>) {
   if (!pane) return
   const next = { ...pane, ...patch }
   const left = pane.selectedId && (pane.selectedId !== next.selectedId || pane.machineId !== next.machineId) ? pane : undefined
+  if (left) next.selectedRequestId = undefined
   panes.set(id, next)
   if (patch.open && next.selectedId) {
     const session = sessions.get(paneSessionKey(next))
@@ -209,6 +212,16 @@ export function useApp<T>(select: (s: AppState) => T): T {
 }
 export const usePane = useApp
 export const getState = () => state
+
+/** One selection per pane for rendering, composer shortcuts and tagged jumps. */
+export function selectedApproval({ open, selectedRequestId }: AppState) {
+  if (selectedRequestId) {
+    const selected = open.pendingApprovals.find(a => a.id === selectedRequestId)
+    if (selected) return selected
+    if (open.pendingQuestions?.some(q => q.id === selectedRequestId)) return null
+  }
+  return open.pendingApprovals[0] ?? null
+}
 
 /** Observe every state change (navigation history, persistence). */
 export function subscribe(listener: () => void): () => void {
@@ -252,7 +265,7 @@ export function machineOfThreadId(id: ThreadId, hint?: MachineId): MachineId | u
   const child = getNav().children[id] as StateThread | undefined
   if (child) return child.machineId
   // A new remote fork can open before its machine publishes the updated list.
-  for (const pane of panes.values()) if (pane.selectedId === id) return pane.machineId
+  for (const pane of panes.values()) if (pane.selectedId === id || pane.open.pendingApprovals.some(card => card.thread_id === id)) return pane.machineId
   const owner = hub.machineOfThread(id)
   return owner === hub.localMachineId ? undefined : owner
 }
@@ -556,6 +569,20 @@ export function retainedPayloads() {
 }
 addMemoryContext('retained', retainedPayloads)
 export function getThreadOpen(id: string) { return sessionOf(id)?.open ?? [...panes.values()].find(p => p.selectedId === id)?.open }
+/** A deleted Pal cannot take an answer. Its source thread gets no new turn,
+ *  so clear the card in open and lingering sessions on the owning machine. */
+export function clearDeletedPalQuestions(change: unknown, machineId?: MachineId) {
+  const pal = change as { deleted?: boolean; pal_id?: string } | null
+  if (!pal?.deleted || !pal.pal_id) return
+  for (const session of sessions.values()) {
+    const { open, threadId } = session
+    if (session.machineId !== machineId || !open.pendingQuestions?.length) continue
+    const ids = new Set(open.blocks.flatMap(b => b.kind === 'pal_consultation' && b.palId === pal.pal_id ? [b.consultationId] : []))
+    const pendingQuestions = open.pendingQuestions.filter(q => !q.id.startsWith('pal:') || !ids.has(q.id.split(':')[1]!))
+    if (pendingQuestions.length !== open.pendingQuestions.length) setSessionOpen(threadId, machineId, { ...open, pendingQuestions })
+  }
+}
+
 export function setThreadOpen(id: string, open: ThreadState, paced = false, machineId?: MachineId) {
   setSessionOpen(id, machineId ?? machineOfThreadId(id), open, paced)
 }

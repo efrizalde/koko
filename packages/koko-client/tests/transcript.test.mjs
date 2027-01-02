@@ -53,6 +53,36 @@ function fold(payloads) {
 const start = { kind: "turn_started", message_id: "u1", message: { parts: [{ type: "text", text: "hi" }] } }
 const done = { kind: "turn_completed", stop_reason: "completed", usage: USAGE, cost_usd: null, duration_ms: 5 }
 
+test("stopping a tagged Pal clears only its own waiting card", () => {
+  const state = fold([
+    { kind: "pal_consultation_started", consultation_id: "writer", source_message_id: T, lane_thread_id: "lane1" },
+    { kind: "user_input_requested", approval: { id: "writer-q", thread_id: "lane1" } },
+    { kind: "user_input_requested", approval: { id: "reviewer-q", thread_id: "lane2" } },
+    { kind: "approval_requested", approval: { id: "main", thread_id: "source" } },
+    { kind: "async_questions_requested", request: { id: "pal:writer:1", questions: [] } },
+    { kind: "async_questions_requested", request: { id: "pal:reviewer:1", questions: [] } },
+    { kind: "pal_consultation_completed", consultation_id: "writer", status: "stopped", text: "" },
+  ])
+  assert.deepEqual(state.pendingApprovals.map(a => a.id), ["reviewer-q", "main"])
+  assert.deepEqual(state.pendingQuestions.map(q => q.id), ["pal:reviewer:1"])
+})
+
+test("tagged replies settle after a mirrored card, visual or async answer", () => {
+  for (const event of [
+    { kind: "user_input_requested", approval: { id: "q", thread_id: "lane1" } },
+    { kind: "html_published", visual: { id: "v", title: "Preview" } },
+    { kind: "async_questions_answered", message_id: "a", request_id: "pal:writer:q", message: { parts: [] } },
+  ]) {
+    const state = fold([
+      { kind: "pal_mention_sent", message_id: T, message: { parts: [] }, pal_mentions: [{ pal_id: "p" }] },
+      { kind: "pal_consultation_started", consultation_id: "writer", source_message_id: T, lane_thread_id: "lane1" },
+      event,
+      { kind: "pal_consultation_completed", consultation_id: "writer", status: "completed", text: "Done" },
+    ])
+    assert.equal(groupTurns(state.blocks).at(-1).running, false, event.kind)
+  }
+})
+
 test("seeded tool rows preserve omitted outputs until a later fetch fills them", () => {
   const state = seedFromGet({
     thread: { id: "t", last_seq: 2 },

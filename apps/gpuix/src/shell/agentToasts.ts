@@ -28,7 +28,8 @@ import { snoozeWakeOsNotice } from '../nav/wake.ts'
 import { getNav, subscribeNav } from '../nav/store.ts'
 import { notifications } from '../native/notifications.ts'
 import { isWindowVisible } from '../native/visibility.ts'
-import { getClient, getPane, getPaneIds, getState, subscribe } from '../state.ts'
+import { expandRequest } from '../requests/collapse.ts'
+import { getClient, getPane, getPaneIds, getState, getFocusedPaneId, setPane, subscribe } from '../state.ts'
 import { isWindowFocused } from './window.ts'
 import { toast } from './toasts.tsx'
 import { startReceivedNotices } from '../machines/utilities.ts'
@@ -111,13 +112,22 @@ export function startAgentToasts() {
   /** Done announcements quoting their turn's reply, waiting briefly for late reply text. */
   const doneQuotes = new DoneQuotes()
   stops.push(() => doneQuotes.dispose())
-  const targets = new Map<string, { environment: string; thread: string; owner?: string }>()
+  type Target = { environment: string; thread: string; owner?: string; requestId?: string }
+  const targets = new Map<string, Target>()
+  const openTarget = ({ thread, owner, requestId }: Target) => {
+    markNotificationOpen(thread)
+    openThread(thread, undefined, null, owner)
+    if (requestId && getState().selectedId === thread && !getState().selectedMachineId) {
+      expandRequest(requestId)
+      setPane(getFocusedPaneId(), { selectedRequestId: requestId })
+    }
+  }
   stops.push(notifications.onClick(id => {
     // A click on a post older than the remembered ones reports its group, which is the thread (`group` below).
     const target = targets.get(id) ?? (knownThread(id) ? { environment: environmentKey(), thread: id } : undefined)
     // The native delegate activates the app/window. Never open a thread on a
     // different daemon after an environment switch.
-    if (target?.environment === environmentKey()) { markNotificationOpen(target.thread); openThread(target.thread, undefined, null, target.owner) }
+    if (target?.environment === environmentKey()) openTarget(target)
   }))
   let enabled = true
   let needsYouOnly = false
@@ -155,10 +165,28 @@ export function startAgentToasts() {
   }))
 
   // Koko's own compactions of idle threads: their notice row in the thread is all they say.
+  const consultations = new Map<string, { lane: string; name: string; questions: Set<string> }>()
+  const resolveRequest = (thread: string, request: string) => {
+    const id = `agent-input:${request}`
+    forget(thread, id)
+    if (notices.resolved(thread, request)) void notifications.dismiss(thread)
+    toast.dismiss(id)
+  }
   const idleCompactions = new IdleCompactionTurns()
   stops.push(onLiveEvent((event: ThreadEvent) => {
     if (getClient() !== client) return
     if (idleCompactions.silent(event)) return
+    if (event.kind === 'pal_consultation_started') {
+      consultations.set(event.consultation_id, { lane: event.lane_thread_id, name: event.pal_name, questions: new Set() })
+      return
+    }
+    if (event.kind === 'pal_consultation_completed') {
+      if (event.status === 'stopped' || event.status === 'failed') {
+        for (const id of consultations.get(event.consultation_id)?.questions ?? []) resolveRequest(event.thread_id, id)
+      }
+      consultations.delete(event.consultation_id)
+      return
+    }
     if (event.kind === 'assistant_message_completed' && event.origin.kind === 'root') {
       doneQuotes.reply(event.thread_id, event.message_id, event.text, event.seq)
       return
@@ -171,17 +199,16 @@ export function startAgentToasts() {
       doneQuotes.archived(event.thread_id)
       return
     }
-    if (event.kind === 'approval_resolved') {
-      const id = `agent-input:${event.approval_id}`
-      forget(event.thread_id, id)
-      // Answered anywhere, so the notification that asked is stale too.
-      if (notices.resolved(event.thread_id, event.approval_id)) void notifications.dismiss(event.thread_id)
-      return toast.dismiss(id)
-    }
+    if (event.kind === 'approval_resolved') return resolveRequest(event.thread_id, event.approval_id)
+    if (event.kind === 'async_questions_answered' && event.request_id.startsWith('pal:')) return resolveRequest(event.thread_id, event.request_id)
+    const asyncId = event.kind === 'async_questions_requested' && event.request.id.startsWith('pal:') ? event.request.id : undefined
+    const requestId = event.kind === 'approval_requested' || event.kind === 'user_input_requested' ? event.approval.id : asyncId
+    const asking = asyncId ? consultations.get(asyncId.split(':')[1]!) : undefined
+    if (asyncId) asking?.questions.add(asyncId)
     const kind =
       event.kind === 'turn_failed'
         ? 'failed'
-        : event.kind === 'approval_requested' || event.kind === 'user_input_requested'
+        : requestId
           ? 'blocked'
           : event.kind === 'turn_completed' && event.stop_reason === 'completed' && !event.quiet
             ? 'done'
@@ -211,7 +238,12 @@ export function startAgentToasts() {
     }
     const title = thread.title || 'Thread'
     const named = agentName(thread.provider.kind)
-    const agent = delegatedName ?? named.charAt(0).toUpperCase() + named.slice(1)
+    const lane = event.kind === 'approval_requested' || event.kind === 'user_input_requested' ? event.approval.thread_id : null
+    const palName = lane && lane !== event.thread_id
+      ? [...consultations.values()].find(row => row.lane === lane)?.name
+        ?? getPals().pals.find(p => p.consultation_thread_ids?.includes(lane))?.profile.name ?? 'A Pal'
+      : undefined
+    const agent = (asyncId ? asking?.name ?? 'A Pal' : palName) ?? delegatedName ?? named.charAt(0).toUpperCase() + named.slice(1)
     // One announcement: the system notification when the window is unfocused, the toast unless the
     // thread is already on screen. Done announcements may deliver a few seconds late (below), so
     // focus and viewing are re-read at delivery, not captured from the event.
@@ -222,15 +254,15 @@ export function startAgentToasts() {
       const viewingNow = (onScreen(event.thread_id) || (!!delegated && onScreen(thread.id))) && navNow.page === 'home' && !navNow.settingsOpen
       if (viewingNow && isWindowVisible() && isWindowFocused()) return
       const currentTitle = current.title || title
+      const target = { environment: environmentKey(), thread: event.thread_id, owner: sideOwner(own), requestId }
       if (!isWindowFocused()) {
         const id = `agent:${event.thread_id}:${event.seq}`
-        targets.set(id, { environment: environmentKey(), thread: event.thread_id, owner: sideOwner(own) })
+        targets.set(id, target)
         if (targets.size > 256) targets.delete(targets.keys().next().value!)
         void notifications.requestPermission().then(status => {
           if (status === 'granted' && getClient() === client && allowed(kind) && !isWindowFocused()) {
-            const approval = event.kind === 'approval_requested' || event.kind === 'user_input_requested' ? event.approval.id : null
             return notifications.post({ id, title: currentTitle, body, group: event.thread_id }).then(posted => {
-              if (posted) notices.posted(event.thread_id, approval)
+              if (posted) notices.posted(event.thread_id, requestId ?? null)
               if (process.env.KOKO_DEBUG_NOTIFICATIONS) console.error('[notifications] posted', posted, id, currentTitle, body)
             })
           }
@@ -239,10 +271,9 @@ export function startAgentToasts() {
       }
       // Visible but not focused: the system notification above says it, and a toast would only sit on the page being read.
       if (viewingNow && isWindowVisible()) return
-      const owner = sideOwner(own)
-      const open = { label: owner ? 'Open side chat' : getPals().threadIds.has(event.thread_id) ? 'Open Pal' : 'Open thread', onClick: () => { markNotificationOpen(event.thread_id); openThread(event.thread_id, undefined, null, owner) } }
-      if (event.kind === 'user_input_requested' || event.kind === 'approval_requested') {
-        const id = `agent-input:${event.approval.id}`
+      const open = { label: target.owner ? 'Open side chat' : getPals().threadIds.has(event.thread_id) ? 'Open Pal' : 'Open thread', onClick: () => openTarget(target) }
+      if (requestId) {
+        const id = `agent-input:${requestId}`
         waiting.set(event.thread_id, (waiting.get(event.thread_id) ?? new Set()).add(id))
         watch ??= setInterval(clearViewed, 1000)
         toast(currentTitle, {
@@ -268,6 +299,7 @@ export function startAgentToasts() {
     deliver(event.kind === 'turn_failed' ? failureLine(event, thread.provider.kind)
       : event.kind === 'approval_requested' ? waitingLine(event.approval, agent)
       : event.kind === 'user_input_requested' ? questionLine(event.approval, agent)
+      : asyncId ? `${agent} asked a question`
       : event.kind === 'account_wait_ended' ? event.text : DONE_GENERIC_BODY)
   }))
 }

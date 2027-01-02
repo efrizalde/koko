@@ -523,12 +523,14 @@ impl Orchestrator {
                 if ask.is_some() {
                     self.ensure_one_visual_question(turn_id, &live).await?;
                 }
+                let (target, target_turn) =
+                    self.consultation_source(thread_id).map_or((thread_id, turn_id), |source| (source.thread_id, source.message_id));
                 let event = crate::visuals::publish(
                     &self.inner.store,
                     &self.inner.events,
                     &self.inner.paths,
-                    thread_id,
-                    turn_id,
+                    target,
+                    target_turn,
                     &params.html,
                     &params.title,
                     params.height,
@@ -556,7 +558,8 @@ impl Orchestrator {
                 let policy = crate::previews::GrantPolicy::new(&self.inner.paths.root);
                 let settings = self.inner.settings.get();
                 let clients = self.inner.preview_requests.receiver_count();
-                let outcome = crate::previews::agent::open(thread_id, &roots, &settings, &policy, arguments, clients)?;
+                let display = self.consultation_source(thread_id).map_or(thread_id, |source| source.thread_id);
+                let outcome = crate::previews::agent::open(display, &roots, &settings, &policy, arguments, clients)?;
                 if let Some(notification) = outcome.notify {
                     let _ = self.inner.preview_requests.send(notification);
                 }
@@ -2843,6 +2846,31 @@ impl Orchestrator {
             self.track_task_run(&ev);
         }
         drop(task_order);
+        let question = match &ev.payload {
+            EventPayload::AsyncQuestionsRequested { request } => Some(&request.id),
+            EventPayload::AsyncQuestionsAnswered { request_id, .. } => Some(request_id),
+            _ => None,
+        };
+        if question.is_some_and(|id| id.starts_with("pal:")) {
+            self.pals().publish(None, false);
+        }
+        // Keep one approval id and the original execution owner. Mirror only the
+        // already redacted request and receipt, never the lane prompt or private answer.
+        if matches!(
+            ev.payload,
+            EventPayload::ApprovalRequested { .. } | EventPayload::UserInputRequested { .. } | EventPayload::ApprovalResolved { .. }
+        ) && let Some(source) = self.consultation_source(thread_id)
+        {
+            // This is a display copy. Do not run the source agent's task or
+            // delegation hooks for another session's approval.
+            self.inner.store.event_append_publishing(source.thread_id, Some(source.message_id), ev.payload.clone(), |event| {
+                if events.send(event.clone()).is_err() {
+                    tracing::trace!("no subscribers for the Pal interaction");
+                }
+            })?;
+            self.wake_on_event(source.thread_id, &ev.payload);
+            self.pals().publish(Some(source.pal_id), false);
+        }
         if matches!(
             ev.payload,
             EventPayload::TurnStarted { .. }
@@ -6683,6 +6711,55 @@ impl Orchestrator {
             return Err(anyhow!("Unarchive this conversation before answering."));
         }
         let message_id = Uuid::now_v7();
+        let mut params = params;
+        let origin = Self::pal_question_origin(&events, &request.id);
+        if request.id.starts_with("pal:") && origin.is_none() {
+            return Err(anyhow!("This Pal question no longer has a recipient."));
+        }
+        let follow_up = async |source: thread_pals::ConsultationSource, name: &str| -> Result<()> {
+            let pal = self.pals().get(source.pal_id)?;
+            if let Some(reason) = thread_pals::consultation_unavailable_reason(&pal) {
+                return Err(anyhow!(reason));
+            }
+            self.send_thread_pal_mentions(
+                methods::ThreadsSendParams {
+                    thread_id: source.thread_id,
+                    message: message.clone(),
+                    message_id: Some(message_id),
+                    interaction_mode: None,
+                    pal_mentions: Vec::new(),
+                    reply_to_consultation_id: Some(source.consultation_id),
+                },
+                vec![koko_protocol::ThreadPalMention { pal_id: source.pal_id, display_name: name.to_owned() }],
+            )
+            .await?;
+            self.emit(
+                source.thread_id,
+                Some(message_id),
+                EventPayload::AsyncQuestionsAnswered {
+                    request_id: params.request_id.clone(),
+                    answers: params.answers.clone(),
+                    message_id,
+                    message: message.clone(),
+                },
+            )?;
+            Ok(())
+        };
+        let mut target = thread;
+        if let Some((source, lane, name)) = &origin {
+            // An async request can still be on screen after the Pal finished or
+            // after a restart. Start a tagged follow-up, never steer a newer turn.
+            let live = self.consultation_source(*lane).is_some_and(|s| s.consultation_id == source.consultation_id);
+            if let Some(active) = self.inner.store.thread_get(*lane)?.filter(|t| {
+                live && t.project_id == target.project_id && matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
+            }) {
+                params.thread_id = *lane;
+                target = active;
+            } else {
+                return follow_up(*source, name).await;
+            }
+        }
+        let thread = target;
         let turn_id = if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
             anyhow::ensure!(!self.is_rotating(params.thread_id), rotation::ROTATING_STEER_ERROR);
             let live = self
@@ -6701,6 +6778,12 @@ impl Orchestrator {
                     .as_ref()
                     .filter(|turn| !turn.completed && turn.internal.is_none())
                     .ok_or_else(|| anyhow!("The turn just ended. Submit your answer again to continue the conversation."))?;
+                if let Some((source, lane, _)) = &origin {
+                    anyhow::ensure!(
+                        self.consultation_source(*lane).is_some_and(|s| s.consultation_id == source.consultation_id),
+                        "The Pal finished this turn. Send your answer again to continue."
+                    );
+                }
                 anyhow::ensure!(!self.is_rotating(params.thread_id), rotation::ROTATING_STEER_ERROR);
                 live.touch();
                 let active_id = active.id;
@@ -6709,6 +6792,9 @@ impl Orchestrator {
                     Ok(()) => Some(active_id),
                     Err(koko_drivers::DriverError::SteerFallback) => {
                         drop(turn);
+                        if let Some((source, _, name)) = &origin {
+                            return follow_up(*source, name).await;
+                        }
                         let fallback = self
                             .fallback_steer_to_followup(methods::QueuedMessage {
                                 id: message_id,
@@ -6729,6 +6815,12 @@ impl Orchestrator {
                         .as_ref()
                         .filter(|turn| !turn.completed && turn.internal.is_none())
                         .ok_or_else(|| anyhow!("The turn just ended. Submit your answer again to continue the conversation."))?;
+                    if let Some((source, lane, _)) = &origin {
+                        anyhow::ensure!(
+                            self.consultation_source(*lane).is_some_and(|s| s.consultation_id == source.consultation_id),
+                            "The Pal finished this turn. Send your answer again to continue."
+                        );
+                    }
                     anyhow::ensure!(!self.is_rotating(params.thread_id), rotation::ROTATING_STEER_ERROR);
                     live.touch();
                     active.id
@@ -6810,6 +6902,9 @@ impl Orchestrator {
                         if removed.is_none() && self.inner.store.queue_receipt(message_id)?.is_some() {
                             None
                         } else {
+                            if let Some((source, _, name)) = &origin {
+                                return follow_up(*source, name).await;
+                            }
                             let fallback = self.fallback_steer_to_followup(queued).await?;
                             (!fallback.queued).then_some(fallback.turn_id)
                         }
@@ -6839,15 +6934,19 @@ impl Orchestrator {
                 (turn_id, ..) => Some(turn_id),
             }
         };
+        let (destination, turn_id) =
+            origin.as_ref().map_or((params.thread_id, turn_id), |(source, _, _)| (source.thread_id, Some(source.message_id)));
         self.emit(
-            params.thread_id,
+            destination,
             turn_id,
             EventPayload::AsyncQuestionsAnswered { request_id: params.request_id.clone(), answers: params.answers, message_id, message },
         )?;
         if let Some(live) = self.inner.sessions.lock().await.get(&params.thread_id).cloned()
             && let Some(turn) = live.turn.lock().await.as_mut()
         {
-            turn.progress_watch.question_answered(&params.request_id);
+            let id =
+                if origin.is_some() { params.request_id.splitn(3, ':').nth(2).unwrap_or(&params.request_id) } else { &params.request_id };
+            turn.progress_watch.question_answered(id);
         }
         Ok(())
     }
@@ -10284,7 +10383,7 @@ impl Orchestrator {
                     self.emit(thread_id, turn_id, EventPayload::AssistantThinkingCompleted { message_id: id, origin })?;
                 }
             }
-            DriverEvent::AsyncQuestions(request) => {
+            DriverEvent::AsyncQuestions(mut request) => {
                 // A question still in flight when its turn was rewound must
                 // not return as a card the person can answer (#556). The
                 // gate serializes this check against recording a removal,
@@ -10293,6 +10392,15 @@ impl Orchestrator {
                 if self.turn_was_removed(thread_id, turn_id.or(last_turn_id)) {
                     return Ok(());
                 }
+                let (thread_id, turn_id) = if let Some(source) = self.consultation_source(thread_id) {
+                    if self.turn_was_removed(source.thread_id, Some(source.message_id)) {
+                        return Ok(());
+                    }
+                    request.id = format!("pal:{}:{}", source.consultation_id, request.id);
+                    (source.thread_id, Some(source.message_id))
+                } else {
+                    (thread_id, turn_id)
+                };
                 let events = self.inner.store.events_for_thread(thread_id)?;
                 if !events.iter().any(|event| matches!(&event.payload, EventPayload::AsyncQuestionsRequested { request: previous } if previous.id == request.id)) {
                     self.emit(thread_id, turn_id, EventPayload::AsyncQuestionsRequested { request })?;

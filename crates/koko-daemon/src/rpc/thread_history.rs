@@ -41,6 +41,8 @@ pub(super) async fn dispatch_thread_history(
             if ctx.principal.allowed_projects.is_some() {
                 page.threads.retain(|t| ctx.principal.allows_project(t.thread.project_id));
             }
+            let hidden = state.orchestrator.pals().consultation_ids().map_err(internal)?;
+            page.threads.retain(|t| !hidden.contains(&t.thread.id));
             ok(ThreadsSearchResult { threads: page.threads, next_cursor: page.next_cursor })
         }
         ThreadsRead::NAME => {
@@ -123,11 +125,14 @@ fn threads_list(state: &AppState, principal: &crate::auth::Principal, p: Threads
         // clients nest it under the thread that started it (`Thread::origin`).
         threads.retain(|thread| (thread.subagent.is_none() && thread.delegation.is_none()) || thread.is_remote_child());
     }
+    // A tagged Pal replies on the source thread. Its execution session is never a chat.
+    let hidden = state.orchestrator.pals().consultation_ids().map_err(internal)?;
+    threads.retain(|thread| !hidden.contains(&thread.id));
     // The hidden threads that record other machines' tool calls are opt-in too.
     if !p.include_inbound {
         threads.retain(|thread| thread.inbound.is_none());
     }
-    let (own_pending, child_pending) = pending_request_kinds(&state.store).map_err(internal)?;
+    let (own_pending, child_pending) = pending_request_kinds(state).map_err(internal)?;
     let mut activity: Vec<ThreadActivitySummary> = threads
         .iter()
         .map(|thread| {
@@ -222,19 +227,21 @@ fn limit_settled(threads: &mut Vec<Thread>, activity: &[ThreadActivitySummary], 
 }
 
 /// Each thread's oldest waiting request kind and the highest priority request below each parent.
-fn pending_request_kinds(store: &koko_store::Store) -> anyhow::Result<(PendingKinds, PendingKinds)> {
+fn pending_request_kinds(state: &AppState) -> anyhow::Result<(PendingKinds, PendingKinds)> {
+    let store = &state.store;
     let mut own = PendingKinds::new();
     let mut below = PendingKinds::new();
     for approval in store.approvals_pending(None)? {
         // Activity is keyed to live threads: a request left on an archived
         // or deleted thread changes nothing and must not bring the thread
         // back into activity lists as needing attention.
-        let Some(owner) = store.thread_get(approval.thread_id)? else { continue };
+        let target = state.orchestrator.consultation_source(approval.thread_id).map_or(approval.thread_id, |s| s.thread_id);
+        let Some(owner) = store.thread_get(target)? else { continue };
         if owner.status == ThreadStatus::Archived {
             continue;
         }
         let kind = approval.pending_kind();
-        own.entry(approval.thread_id).or_insert(kind);
+        own.entry(target).or_insert(kind);
         let mut cursor = Some(owner);
         for _ in 0..16 {
             let Some(thread) = cursor.filter(|thread| thread.delegation.is_some()) else { break };
@@ -246,6 +253,11 @@ fn pending_request_kinds(store: &koko_store::Store) -> anyhow::Result<(PendingKi
             }
             let entry = below.entry(parent).or_insert(kind);
             *entry = (*entry).max(kind);
+        }
+    }
+    for (start, _) in store.pending_pal_questions()? {
+        if store.thread_get(start.thread_id)?.is_some_and(|t| t.status != ThreadStatus::Archived) {
+            own.entry(start.thread_id).or_insert(PendingRequestKind::Question);
         }
     }
     Ok((own, below))

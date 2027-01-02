@@ -1,6 +1,22 @@
 // Context-aware quiet activity phrases shown under a Pal's floating avatar (no pills in chat).
 // 11 categories × 10 phrases = 110 phrases adapted to whatever is happening in the background.
 
+import type { PalConsultationToolActivity } from '../../../../packages/koko-client/src/types.ts'
+
+export function consultationLabel(tool?: PalConsultationToolActivity | null): string {
+  if (!tool) return 'Working on your reply'
+  const name = tool.name.toLowerCase()
+  const summary = tool.summary.trim()
+  const detail = summary.toLowerCase() === name ? '' : summary.replace(/^(read|grep|search):\s*/i, '')
+  if (/^(looking|reading|checking|searching|running|opening|fetching)\b/i.test(detail)) return detail
+  if (/^(grep|rg|search|glob|find|list_files)$/.test(name)) return detail ? `Searching for ${detail}` : 'Searching files'
+  if (/^(read|read_file|open_file|koko_read_file)$/.test(name)) return detail ? `Reading ${detail}` : 'Reading a file'
+  if (/^(bash|shell|execute|exec_command|run_command)$/.test(name)) return 'Running a command'
+  if (/web_?search/.test(name)) return 'Searching the web'
+  if (/web_?fetch/.test(name)) return 'Reading a page'
+  return detail || 'Using a tool'
+}
+
 export type PalActivityCategory =
   | 'working'
   | 'searching'

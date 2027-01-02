@@ -236,6 +236,7 @@ export interface ThreadState {
   /** The thread's persistent goal (#114); `null` when none is set. */
   goal?: import("./types.ts").ThreadGoal | null
   thread: Thread | null
+  consultationPalId?: string
   blocks: Block[]
   pendingQuestions?: import("./types.ts").AsyncQuestionRequest[]
   pendingApprovals: ApprovalRequest[]
@@ -278,6 +279,7 @@ export function seedFromGet(res: ThreadsGetResult, prev?: ThreadState): ThreadSt
     providerCommands: res.provider_commands ?? [],
     providerUsage: res.provider_usage ?? {},
     thread: res.thread,
+    ...(res.consultation_pal_id ? { consultationPalId: res.consultation_pal_id } : {}),
     blocks: settleIdleCompactions(foldCompactionNotices(foldAccountNotices(foldRetryNotices(foldHookNotices(res.transcript.map(entryToBlock).filter((b): b is Block => !!b)))))),
     pendingApprovals: res.pending_approvals,
     pendingQuestions: res.pending_questions ?? [],
@@ -639,9 +641,14 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       break
     }
     case "pal_consultation_completed": {
+      if (ev.status === "stopped" || ev.status === "failed") {
+        pendingQuestions = pendingQuestions.filter(request => !request.id.startsWith(`pal:${ev.consultation_id}:`))
+      }
       const idx = blocks.findIndex((block) => block.kind === "pal_consultation" && block.consultationId === ev.consultation_id)
       const current = idx >= 0 ? blocks[idx] : undefined
       if (current?.kind === "pal_consultation") {
+        // Stop can close a consultation before its lane reports the cancellation.
+        if (pending.some(a => a.thread_id === current.laneThreadId)) pending = pending.filter(a => a.thread_id !== current.laneThreadId)
         blocks = replaceAt(blocks, idx, {
           ...current,
           status: ev.status,
@@ -1112,7 +1119,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
   if (removed && (ev.kind === "assistant_text_delta" || ev.kind === "assistant_thinking_delta") && blocks.length === state.blocks.length) {
     removedByHistory.set(blocks, removed)
   }
-  return { subagentMessages: state.subagentMessages, notes, pins, goal, pendingQuestions, providerCommands: state.providerCommands, providerUsage: state.providerUsage, contextMeter: state.contextMeter, thread, blocks, pendingApprovals: pending, checkpoints, lastSeq: ev.seq, loaded: state.loaded, nextBeforeSeq: state.nextBeforeSeq, loadingEarlier: state.loadingEarlier }
+  return { consultationPalId: state.consultationPalId, subagentMessages: state.subagentMessages, notes, pins, goal, pendingQuestions, providerCommands: state.providerCommands, providerUsage: state.providerUsage, contextMeter: state.contextMeter, thread, blocks, pendingApprovals: pending, checkpoints, lastSeq: ev.seq, loaded: state.loaded, nextBeforeSeq: state.nextBeforeSeq, loadingEarlier: state.loadingEarlier }
 }
 
 /** A model or effort change between turns: what it was and what it is now (absent: the harness default). */
@@ -2245,6 +2252,13 @@ export function discardedTurnIds(blocks: readonly Block[]): Set<TurnId> {
   return rewoundTurnIds(blocks, true)
 }
 
+// A tag has no root turn. Mirrored cards, answers and visuals must never
+// start a second working indicator or keep the source message locked.
+export function isPalOnlyTurn(g: TurnGroup): boolean {
+  return !g.continuation && (!!g.user?.pal_mentions?.length || !!g.consultations?.length
+    || (!!g.user?.message?.parts && extractPalMentions(g.user.message.parts).length > 0))
+}
+
 export function groupTurns(blocks: Block[]): TurnGroup[] {
   const groups: TurnGroup[] = []
   const currentByTurn = new Map<TurnId, TurnGroup>()
@@ -2359,16 +2373,7 @@ export function groupTurns(blocks: Block[]): TurnGroup[] {
     g.discarded = discarded.has(g.turnId)
     g.rewound = rewound.has(g.turnId)
     if (g.user) g.startedAt = g.user.at
-    const hasPalMentions = !!g.user?.pal_mentions?.length
-      || !!(g.consultations?.length)
-      || (g.user?.message?.parts ? extractPalMentions(g.user.message.parts).length > 0 : false)
-    const palOnly = hasPalMentions
-      && !g.continuation
-      && g.work.length === 0
-      && g.approvals.length === 0
-      && !(g.visuals?.length)
-      && !(g.pages?.length)
-      && !(g.apps?.length)
+    const palOnly = isPalOnlyTurn(g)
     g.running = !g.end && ((!!g.user && !palOnly) || g.continuation)
     // Explicit assistant image messages belong with the delivered response.
     // While running they stay in sequence; tool-result screenshots never enter

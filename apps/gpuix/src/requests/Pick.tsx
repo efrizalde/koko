@@ -108,14 +108,15 @@ const KEYS_HINT = (rows: number) => <><Kbd keys={['↑', '↓']} /><HintText>to 
 // ---- element ----
 
 function ElementPick({ approval, input, badge }: { approval: ApprovalRequest; input: PickRequestInput; badge?: string }) {
+  const displayThread = useApp(s => s.selectedId ?? approval.thread_id)
   const ui = usePickUi(approval.id)
   const source = input.kind === 'preview_element' ? 'preview' : 'visual'
   const where = source === 'preview' ? 'Preview' : 'visual'
   useEffect(() => () => { endPick(approval.id); forgetPickUi(approval.id) }, [approval.id])
   const confirming = ui.phase === 'confirm' || ui.phase === 'sending'
   const rows = confirming
-    ? [{ label: 'Send this element', run: () => void sendElementPick(approval) }, { label: 'Pick again', run: () => void beginElementPick(approval, source, pickOverlayLabel(agentFor(approval))) }, { label: DECLINE, run: () => void declinePick(approval) }]
-    : [{ label: source === 'preview' ? 'Pick in the Preview' : 'Pick in the visual', run: () => void beginElementPick(approval, source, pickOverlayLabel(agentFor(approval))) }, { label: DECLINE, run: () => void declinePick(approval) }]
+    ? [{ label: 'Send this element', run: () => void sendElementPick(approval) }, { label: 'Pick again', run: () => void beginElementPick(approval, source, pickOverlayLabel(agentFor(approval)), displayThread) }, { label: DECLINE, run: () => void declinePick(approval) }]
+    : [{ label: source === 'preview' ? 'Pick in the Preview' : 'Pick in the visual', run: () => void beginElementPick(approval, source, pickOverlayLabel(agentFor(approval)), displayThread) }, { label: DECLINE, run: () => void declinePick(approval) }]
   const highlight = Math.min(ui.highlight, rows.length - 1)
   const waiting = ui.phase === 'picking' || ui.phase === 'capturing'
   const choose = (index: number, keyboard: boolean) => { if (keyboard) keyboardAnswer(); patchPickUi(approval.id, { highlight: index }); rows[index]?.run() }
@@ -174,7 +175,7 @@ interface Row { entry: FileEntry; depth: number }
 function PathPick({ approval, input, badge }: { approval: ApprovalRequest; input: PickRequestInput; badge?: string }) {
   const k = useCardTokens()
   const renderer = useGpuixRequired()
-  const thread = useApp(s => s.threads.find(candidate => candidate.id === approval.thread_id))
+  const thread = useApp(s => s.threads.find(candidate => candidate.id === (s.selectedId ?? approval.thread_id)))
   const projectId = thread && ownProjectId(thread)
   const folder = input.kind === 'folder'
   const [listings, setListings] = useState<Record<string, FileEntry[] | 'loading' | 'error'>>({})

@@ -2,12 +2,22 @@ import { describe, expect, test } from 'bun:test'
 import {
   PAL_ACTIVITY_PHRASE_COUNT,
   PAL_ACTIVITY_PHRASES,
+  consultationLabel,
   pickPalActivityPhrase,
   resolvePalActivityCategory,
   type PalActivityCategory,
 } from './activityPhrases.ts'
 
 describe('Pal activity phrases', () => {
+  test('tagged activity translates driver summaries and keeps commands out of the status line', () => {
+    const label = (name: string, summary = name) => consultationLabel({ id: 'tool', name, summary })
+    expect(label('grep')).toBe('Searching files')
+    expect(label('Search', 'Care roles')).toBe('Searching for Care roles')
+    expect(label('Read', 'read: src/index.ts')).toBe('Reading src/index.ts')
+    expect(label('Bash', 'run: bun test')).toBe('Running a command')
+    expect(label('WebSearch')).toBe('Searching the web')
+  })
+
   test('contains 110 phrases across 11 categories', () => {
     const categories = Object.keys(PAL_ACTIVITY_PHRASES) as PalActivityCategory[]
     expect(categories).toHaveLength(11)

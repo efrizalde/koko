@@ -10,12 +10,13 @@ import { Label, useTheme } from '../ui.tsx'
 import { PalMarkGlyph, usePalMark } from './marks.tsx'
 import { PalAvatar } from './PalAvatar.tsx'
 import { PalMenu } from './PalsSection.tsx'
-import { openPalSettings } from './store.ts'
+import { openPalSettings, useTaggedThreads, taggedWaitLabel } from './store.ts'
 
 export function PalHeader({ pal, size = 'md' }: { pal: Pal; size?: 'md' | 'sm' }) {
   const t = useTheme()
   const mark = usePalMark(pal)
-  const status = palStatusLine(pal, mark)
+  const tagged = useTaggedThreads(pal.id)
+  const status = mark === 'waiting' && tagged.size ? taggedWaitLabel(tagged) : palStatusLine(pal, mark)
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
   const name = pal.profile.name || 'Untitled Pal'
   return (

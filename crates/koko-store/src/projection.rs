@@ -1730,6 +1730,14 @@ pub fn project_pending_questions(events: &[ThreadEvent]) -> Vec<AsyncQuestionReq
                     requests.push(request.clone());
                 }
             }
+            EventPayload::PalConsultationCompleted {
+                consultation_id,
+                status: PalConsultationStatus::Stopped | PalConsultationStatus::Failed,
+                ..
+            } => {
+                let prefix = format!("pal:{consultation_id}:");
+                requests.retain(|r| !r.id.starts_with(&prefix));
+            }
             EventPayload::AsyncQuestionsAnswered { request_id, .. } => {
                 answered.insert(request_id.clone());
                 requests.retain(|r| r.id != *request_id);

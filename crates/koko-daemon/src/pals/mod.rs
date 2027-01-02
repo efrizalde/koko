@@ -193,7 +193,7 @@ impl PalService {
         self.inner.changed.subscribe()
     }
 
-    fn publish(&self, pal_id: Option<PalId>, deleted: bool) {
+    pub(crate) fn publish(&self, pal_id: Option<PalId>, deleted: bool) {
         let _ = self.inner.changed.send(PalsChangedNotification { pal_id, deleted });
     }
 
@@ -272,7 +272,7 @@ impl PalService {
                 .cmp(&a.pinned)
                 .then_with(|| b.last_activity_at.unwrap_or(b.created_at).cmp(&a.last_activity_at.unwrap_or(a.created_at)))
         });
-        Ok(PalsListResult { pals, presets: presets::all() })
+        Ok(PalsListResult { pals, presets: presets::all(), active_consultations: Vec::new() })
     }
 
     /// The built-in Pal, Riri, is made once; deleting it is final (the upstream `.initial-companion` receipt).
@@ -531,6 +531,13 @@ impl PalService {
             self.publish(Some(pal_id), false);
         }
         Ok(())
+    }
+
+    pub(crate) fn consultation_ids(&self) -> PalResult<std::collections::HashSet<ThreadId>> {
+        if !self.db_available() {
+            return Ok(Default::default());
+        }
+        self.with_db(|db| db.consultation_ids())
     }
 
     fn db_available(&self) -> bool {
