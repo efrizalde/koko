@@ -44,6 +44,20 @@ test('search folds separators and camel-case, name before path', () => {
   expect(labelMatchesSearch('Free chat', 'add')).toBe(false)
 })
 
+test('search keeps non-Latin names and folds accents', () => {
+  const rows = orderPickerProjects([
+    project('jp', '日本語アプリ', '/home/me/日本語アプリ'),
+    project('cafe', 'café-app', '/home/me/café-app'),
+    project('plain', 'alpha', '/home/me/alpha'),
+  ], [], new Map())
+  // A query with no Latin letters used to fold to empty and keep every row.
+  expect(filterPickerProjects(rows, '日本語').map((row) => row.project.id)).toEqual(['jp'])
+  expect(filterPickerProjects(rows, 'cafe').map((row) => row.project.id)).toEqual(['cafe'])
+  expect(filterPickerProjects(rows, 'café').map((row) => row.project.id)).toEqual(['cafe'])
+  expect(labelMatchesSearch('Free chat', '日本語')).toBe(false)
+  expect(projectPickerSpoken({ query: '日本語', results: 1, selected: '日本語アプリ' })).toBe('1 project. Project: 日本語アプリ.')
+})
+
 test('same-name projects show a parent folder or machine hint', () => {
   const rows = orderPickerProjects([
     project('one', 'app', '/home/me/work/app'),
