@@ -30,6 +30,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
 import { sinceUserInput } from '../platform/userInput.ts'
 import { problemSentence } from '../problems/sentence.ts'
+import { toastProblem } from '../problems/toast.ts'
 import { useTranscriptRowLease } from './Window.tsx'
 import { ProblemState } from '../kit/Problem.tsx'
 import { AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../kit/AlertDialog.tsx'
@@ -293,7 +294,7 @@ export const McpAppCard = memo(function McpAppCard({ block, threadId }: { block:
       // visible app; it is never answered for a hidden one.
       ask: req => { exitFullscreen(); return entry.asks.ask(req) },
       pressedInApp: () => entry.pressed && !entry.retention.retained,
-      openUrl: url => void launchBrowser(url).catch(() => {}),
+      openUrl: url => void launchBrowser(url).catch(error => toastProblem(error, { action: 'open the link' })),
       send: async text => { await sendToThread(threadId, { parts: [{ type: 'text', text }] }, entry.live.status === 'running' ? 'queue' : 'send') },
       setContext: context => request(() => callThread(threadId, 'threads.mcp_apps.context', { ...scope, content: (context.content ?? null) as never, structured_content: (context.structuredContent ?? null) as never })).then(() => {}),
       save: async file => { await saveAppFile(entry.presenter?.renderer ?? entry.renderer, file.name, file.bytes) },

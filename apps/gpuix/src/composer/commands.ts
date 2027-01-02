@@ -84,7 +84,7 @@ export function useThreadCommands(thread: StateThread | null, attach: () => void
       environment: { icon: N.branch, run: panel('changes') },
       pr: { icon: N.pullRequest, run: () => {
         void call('github.pr.create', { thread_id: thread.id })
-          .then(pr => { autoFollowPull(thread.project_id, pr); toast('Pull request opened', { description: pr.title, action: { label: 'Open', onClick: () => void launchBrowser(pr.url) } }) })
+          .then(pr => { autoFollowPull(thread.project_id, pr); toast('Pull request opened', { description: pr.title, action: { label: 'Open', onClick: () => void launchBrowser(pr.url).catch(error => toastProblem(error, { action: 'open the pull request' })) } }) })
           .catch(error => toastProblem(error, { action: 'create the pull request', goal: 'create pull requests', projectId: thread.project_id }))
       } },
       archive: { icon: N.archive, run: () => void archiveThread(thread.id) },
