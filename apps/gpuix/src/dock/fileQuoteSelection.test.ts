@@ -32,3 +32,9 @@ test('a selection outside the chunk or blank quotes nothing', () => {
   expect(previewLineSelection(TEXT, 'four', 0, 2, 1)).toBeNull()
   expect(previewLineSelection(TEXT, '  ', 0, 4, 1)).toBeNull()
 })
+
+test('lines quoted from a CRLF file carry no carriage returns', () => {
+  const crlf = 'one\r\ntwo\r\nthree\r\nfour'
+  expect(editorLineSelection(crlf, 6, 12)).toEqual({ startLine: 2, endLine: 3, text: 'two\nthree' })
+  expect(previewLineSelection(crlf, 'two\r\nthree', 0, 4, 3)).toEqual({ startLine: 2, endLine: 3, text: 'two\nthree' })
+})
