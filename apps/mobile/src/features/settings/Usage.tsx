@@ -16,6 +16,7 @@ import { Segmented } from "../../ui/Segmented";
 import { View } from "react-native";
 import { space, radius, useTheme } from "../../ui/theme";
 import { Section } from "./common";
+import { saveUsagePrice } from "./usagePriceSave";
 import { limitLabel, resetsLabel, staleLabel, usageCostFooter, usageTokenLabel, usedPercent } from "./labels";
 import { UsageRing } from "./UsageRing";
 import { limitPace } from "../../../../../packages/koko-client/src/limitPace";
@@ -249,12 +250,14 @@ function PriceEditor({ model, onDone }: { model: string; onDone: () => void }) {
   const [cacheWrite, setCacheWrite] = useState("");
   const [cacheWrite1h, setCacheWrite1h] = useState("");
   const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
   const numeric = (value: string) => value.replace(/[^0-9.]/g, "");
   const parse = (value: string) => {
     const parsed = Number(value);
     return value.trim() && Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
   };
-  const save = () => {
+  const save = async () => {
+    if (saving) return;
     const inputPrice = parse(input);
     const outputPrice = parse(output);
     if (!settings || inputPrice === null || outputPrice === null) {
@@ -269,14 +272,23 @@ function PriceEditor({ model, onDone }: { model: string; onDone: () => void }) {
       ...(parse(cacheWrite) !== null ? { cache_write_per_million: parse(cacheWrite)! } : {}),
       ...(parse(cacheWrite1h) !== null ? { cache_write_1h_per_million: parse(cacheWrite1h)! } : {}),
     };
-    updateSettings((current) => ({
-      ...current,
-      usage: {
-        model_prices: [...(current.usage?.model_prices ?? []).filter((entry) => entry.model !== model), price],
-        model_mappings: current.usage?.model_mappings ?? [],
-      },
-    }));
-    onDone();
+    setSaving(true);
+    setError("");
+    // The editor closes only on a confirmed save; a refusal keeps the
+    // values here and names the failure instead of reading as saved.
+    const failure = await saveUsagePrice(
+      () =>
+        updateSettings((current) => ({
+          ...current,
+          usage: {
+            model_prices: [...(current.usage?.model_prices ?? []).filter((entry) => entry.model !== model), price],
+            model_mappings: current.usage?.model_mappings ?? [],
+          },
+        })),
+      onDone,
+    );
+    setSaving(false);
+    if (failure) setError(failure);
   };
   return (
     <Section title={`Price for ${model}`} footer="USD per million tokens. Totals priced this way are API-equivalent estimates.">
@@ -288,8 +300,8 @@ function PriceEditor({ model, onDone }: { model: string; onDone: () => void }) {
         <Field label="Cache write 1h / 1M (optional)" value={cacheWrite1h} onChangeText={(value) => setCacheWrite1h(numeric(value))} keyboardType="decimal-pad" placeholder="Cache write" />
         {error ? <ErrorBanner error={error} /> : null}
       </View>
-      <ListRow title="Save price" onPress={save} />
-      <ListRow title="Cancel" onPress={onDone} />
+      <ListRow title="Save price" disabled={saving} onPress={() => void save()} />
+      <ListRow title="Cancel" disabled={saving} onPress={onDone} />
     </Section>
   );
 }
