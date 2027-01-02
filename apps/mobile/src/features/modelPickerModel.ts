@@ -497,10 +497,19 @@ export function serializePickerFavoriteTraits(traits: PickerFavoriteTraits): str
   return JSON.stringify({ version: 1, traits });
 }
 
-/** Merge a late load without dropping stars toggled while it was in flight. */
+/**
+ * Merge a late load without dropping stars toggled while it was in flight.
+ * A trait cleared in that window stays cleared: the stored copy must not
+ * resurrect it, or un-starring before the load lands would quietly keep the
+ * UltraCode value for the next star. A key set again after clearing is in
+ * `current` and wins over its own removal.
+ */
 export function mergePickerFavoriteTraits(
   stored: PickerFavoriteTraits,
   current: PickerFavoriteTraits,
+  removed: ReadonlySet<string> = new Set(),
 ): PickerFavoriteTraits {
-  return { ...stored, ...current };
+  const merged = { ...stored, ...current };
+  for (const key of removed) if (!(key in current)) delete merged[key];
+  return merged;
 }
