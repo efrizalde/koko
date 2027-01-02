@@ -664,10 +664,7 @@ mod tests {
         while let Some(before) = cursor {
             let (older, next) = transcript_page_budget_ref(&rows, first_budget, Some(before));
             assert!(older.len() <= 500, "older page rows stay bounded");
-            assert!(
-                older.iter().map(transcript_entry_bytes).sum::<usize>() <= 1024 * 1024,
-                "older page bytes stay bounded"
-            );
+            assert!(older.iter().map(transcript_entry_bytes).sum::<usize>() <= 1024 * 1024, "older page bytes stay bounded");
             assert!(next.is_none_or(|next| next < before), "cursor must move back");
             collected.splice(0..0, older.iter().map(seq));
             cursor = next;
@@ -690,10 +687,7 @@ mod tests {
         }
         let (page, cursor) = transcript_page_budget_ref(&large, first_budget, None);
         assert!(page.len() < 500, "bytes cut before rows");
-        assert!(
-            page.iter().map(transcript_entry_bytes).sum::<usize>() <= 1024 * 1024,
-            "the page fits its byte budget"
-        );
+        assert!(page.iter().map(transcript_entry_bytes).sum::<usize>() <= 1024 * 1024, "the page fits its byte budget");
         assert_eq!(seq(page.last().expect("tail")), 202, "the newest large row is never missing");
         assert!(cursor.is_some_and(|cursor| cursor > 2), "the rest of the turn pages back");
     }
