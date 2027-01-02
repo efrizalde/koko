@@ -50,10 +50,37 @@ test("one pin runs at a time per set", async () => {
     });
   };
   const first = pins.ensure("asset-1", pin);
-  await pins.ensure("asset-1", pin);
+  const second = pins.ensure("asset-1", pin);
   expect(calls).toBe(1);
   release(true);
-  await first;
+  await Promise.all([first, second]);
   await pins.ensure("asset-1", pin);
   expect(calls).toBe(1);
+});
+
+test("a reconnect ensure during a running pin retries once when that pin fails", async () => {
+  const pins = new BorrowedPins();
+  let calls = 0;
+  let release: (ok: boolean) => void = () => {};
+  const pin = () => {
+    calls += 1;
+    // The first attempt hangs while the machine is away; the retry lands.
+    return calls === 1
+      ? new Promise<boolean>((resolve) => {
+          release = resolve;
+        })
+      : Promise.resolve(true);
+  };
+  const first = pins.ensure("asset-1", pin);
+  // The machine reconnects before the hanging attempt settles, and the
+  // effect fires more than once: still one queued retry, not one per call.
+  const reconnect = pins.ensure("asset-1", pin);
+  const again = pins.ensure("asset-1", pin);
+  expect(calls).toBe(1);
+  release(false);
+  await Promise.all([first, reconnect, again]);
+  expect(calls).toBe(2);
+  // Pinned by the retry: later ensures do not pin again.
+  await pins.ensure("asset-1", pin);
+  expect(calls).toBe(2);
 });
