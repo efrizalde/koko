@@ -300,10 +300,11 @@ fn agent_desktop_backend(data_dir: &Path) -> Arc<dyn ComputerBackend> {
     Arc::new(agent_desktop::AgentDesktopBackend::new(data_dir))
 }
 
-/// Whether this provider keeps its own computer-use plugin on this OS: OpenAI's
-/// exists for macOS and Windows, not Linux.
+/// Whether this provider keeps its own computer-use plugin on this OS. Only
+/// Codex on macOS: its Windows plugin now drives browsers only, so Koko offers
+/// its own tools there, as on Linux.
 fn keeps_own_plugin(os: Os, provider: ProviderKind) -> bool {
-    provider == ProviderKind::Codex && matches!(os, Os::Mac | Os::Windows)
+    provider == ProviderKind::Codex && os == Os::Mac
 }
 
 impl ComputerUse {
@@ -2989,8 +2990,8 @@ mod tests {
 
     #[test]
     fn codex_keeps_its_own_computer_use_where_it_has_one() {
-        assert!(keeps_own_plugin(Os::Mac, ProviderKind::Codex));
-        assert!(keeps_own_plugin(Os::Windows, ProviderKind::Codex));
+        assert!(keeps_own_plugin(Os::Mac, ProviderKind::Codex), "macOS Codex keeps its own plugin");
+        assert!(!keeps_own_plugin(Os::Windows, ProviderKind::Codex), "Windows Codex is offered Koko's tools");
         assert!(!keeps_own_plugin(Os::Linux, ProviderKind::Codex), "OpenAI ships no Linux plugin");
         for os in [Os::Mac, Os::Windows, Os::Linux] {
             assert!(!keeps_own_plugin(os, ProviderKind::ClaudeCode));
