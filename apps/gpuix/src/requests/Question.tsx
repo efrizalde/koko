@@ -44,6 +44,8 @@ import { focusCard } from './ui.ts'
 import { keyboardAnswer } from './Panel.tsx'
 import { DeadlineHint, usePauseController } from './Deadline.tsx'
 import { useThreadLive } from '../state.ts'
+import { toastProblem } from '../problems/toast.ts'
+import { runQuestionHold } from './hold.ts'
 import { actOnRequest, followDeadlineProgress, useRequestProgress } from './progress.ts'
 import { clearQuestionDraft, markQuestionDraftRestorePending, questionDraft, saveQuestionDraft } from './questionDrafts.ts'
 import { isPrimary } from '../platform/keys.ts'
@@ -56,7 +58,14 @@ function WaitForMe({ approvalId, disabled }: { approvalId: string; disabled: boo
   const [busy, setBusy] = useState(false)
   if (phase === 'held') return null
   const off = disabled || busy
-  const hold = () => { if (off) return; setBusy(true); void actOnRequest(approvalId, 'hold').catch(() => {}).finally(() => setBusy(false)) }
+  const hold = () => {
+    if (off) return
+    // A failed hold says so with a retry: the countdown is still running.
+    runQuestionHold(
+      async () => { setBusy(true); try { await actOnRequest(approvalId, 'hold') } finally { setBusy(false) } },
+      (error, retry) => toastProblem(error, { action: 'keep the question waiting', retry }),
+    )
+  }
   return (
     <div testId="question-hold" role="button" aria-label="Wait for me" aria-disabled={off || undefined} tabIndex={off ? -1 : 0}
       onClick={hold} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { keyboardAnswer(); hold() } }}
