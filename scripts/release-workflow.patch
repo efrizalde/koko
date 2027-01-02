@@ -225,7 +225,7 @@
            submodules: recursive
        - name: Install cached dist
          uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-@@ -274,66 +277,111 @@
+@@ -274,66 +277,130 @@
            pattern: artifacts-*
            path: target/distrib/
            merge-multiple: true
@@ -270,6 +270,15 @@
 +            nightly-*) test -s target/distrib/latest-nightly.json; test ! -e target/distrib/latest.json ;;
 +            *) test -s target/distrib/latest.json ;;
 +          esac
++      - name: Generate SBOMs and integrity manifest
++        env:
++          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
++        shell: bash
++        run: |
++          set -euo pipefail
++          version="${GITHUB_REF_NAME##*-v}"
++          node scripts/release-sbom.mjs generate --out target/distrib --version "$version" --tag "$GITHUB_REF_NAME" --commit "$RELEASE_COMMIT"
++          node scripts/release-sbom.mjs integrity --dir target/distrib --version "$version" --tag "$GITHUB_REF_NAME" --commit "$RELEASE_COMMIT"
 +      - name: Sign release assets
 +        env:
 +          RELEASE_SIGNING_KEY: ${{ secrets.KOKO_RELEASE_SIGNING_KEY }}
@@ -290,6 +299,16 @@
 +        uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661 # v3
 +        with:
 +          subject-path: target/distrib/*
++      - name: Gate publication on complete signed assets
++        env:
++          CHANNEL: ${{ needs.plan.outputs.channel }}
++          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
++        shell: bash
++        run: |
++          set -euo pipefail
++          version="${GITHUB_REF_NAME##*-v}"
++          node scripts/release-assets.mjs check --version "$version" --dir target/distrib --channel "$CHANNEL"
++          node scripts/release-sbom.mjs verify --dir target/distrib --tag "$GITHUB_REF_NAME" --commit "$RELEASE_COMMIT"
        - name: Create GitHub Release
          env:
 -          PRERELEASE_FLAG: "${{ fromJson(steps.host.outputs.manifest).announcement_is_prerelease && '--prerelease' || '' }}"
