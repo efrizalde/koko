@@ -30,7 +30,6 @@ import { PROJECT_PAGES, projectPageFor, type ProjectPage } from './projectPages.
 import { aimAt, pendingSection, SettingsList, type SettingsSectionId } from './anchor.ts'
 import { searchSettings, type SettingsSearchResult, type SettingsTabId } from './sections.ts'
 import { settingsSpoken } from './settingsSpoken.ts'
-import { toastProblem } from '../problems/toast.ts'
 import { General, Agents } from './primary.tsx'
 import { BrowserUse } from './Browser.tsx'
 import { Accounts, Integrations, Computer, Background } from './secondary.tsx'
@@ -76,8 +75,6 @@ export const TABS = [
 export type Tab = SettingsTabId
 let lastTab: Tab = 'general'
 const tabListeners = new Set<() => void>()
-/** The save failure already shown, so reopening Settings doesn't show it again. */
-let toasted: unknown = null
 /** Open Settings on `tab`, scrolled to `section` when given (a stable id on its `<Section>`; `anchor.ts`). */
 export function openSettings({ tab, section, control }: { tab: Tab; section?: SettingsSectionId; control?: string }) {
  aimAt(section ?? null, control ?? null)
@@ -123,10 +120,9 @@ export function SettingsScreen() {
   // A tab chosen by pointer rises in (heading and first section, `settings-section-in`); the keyboard, search and links from elsewhere show it at once.
   const [pointerSwitch, setPointerSwitch] = useState(false)
   const sectionEnter = useMemo(() => { let n = 0; return { play: pointerSwitch, next: () => n++ } }, [tab, pointerSwitch])
-  const { settings, error, readError } = useSettings()
+  const { settings, readError } = useSettings()
   useSettingsConnection()
-  // A failed save goes back to the saved value and says so in a toast: a line above the list would push the page down.
-  useEffect(() => { if (error && error !== toasted) { toasted = error; toastProblem(error.error, { action: error.action, id: 'settings-save' }) } }, [error])
+  // A failed save goes back to the saved value; the store toasts it, wherever the change was made.
   const listNode = useRef<PublicInstance | null>(null)
   // Settings is two F6 areas: the section list and the content pane. The list
   // remembers the open section; ↑/↓ walk it, Enter opens.

@@ -57,7 +57,7 @@ async function persist(mode: PermissionMode) {
       if (latestSettings()?.default_permission_mode === want) break
       await new Promise((resolve) => setTimeout(resolve, 150))
     }
-    if (target && latestSettings()?.default_permission_mode !== target) toast.error('Couldn’t save the permission mode.', { id: 'onboarding-permission-mode', description: 'Choose it in Settings › General.' })
+    if (target && latestSettings()?.default_permission_mode !== target) toast.error('Couldn’t save the permission mode.', { id: 'settings-save', description: 'Choose it in Settings › General.' })
   } finally { running = false; target = null }
 }
 
