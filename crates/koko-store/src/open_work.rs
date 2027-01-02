@@ -32,6 +32,10 @@ pub struct OpenWork {
 struct TurnState {
     open: bool,
     last_settled_seq: Option<EventSeq>,
+    /// Seq of the latest start or resume, so the latest open turn is the
+    /// one that most recently started or resumed, not the newest turn id
+    /// the log first mentioned.
+    last_opened_seq: EventSeq,
 }
 
 impl Store {
@@ -86,7 +90,6 @@ impl Store {
                 ))
             })?;
             let mut turns: HashMap<TurnId, TurnState> = HashMap::new();
-            let mut turn_order: Vec<TurnId> = Vec::new();
             let mut latest_turn: Option<TurnId> = None;
             let mut calls: Vec<OpenToolCall> = Vec::new();
             for row in rows {
@@ -95,18 +98,14 @@ impl Store {
                 match kind.as_str() {
                     "turn_started" | "turn_resumed" => {
                         if let Some(turn_id) = turn_id {
-                            if !turns.contains_key(&turn_id) {
-                                turn_order.push(turn_id);
-                            }
-                            turns.entry(turn_id).or_default().open = true;
+                            let state = turns.entry(turn_id).or_default();
+                            state.open = true;
+                            state.last_opened_seq = seq;
                             latest_turn = Some(turn_id);
                         }
                     }
                     "turn_completed" | "turn_failed" => {
                         if let Some(turn_id) = turn_id {
-                            if !turns.contains_key(&turn_id) {
-                                turn_order.push(turn_id);
-                            }
                             let state = turns.entry(turn_id).or_default();
                             state.open = false;
                             state.last_settled_seq = Some(seq);
@@ -141,7 +140,8 @@ impl Store {
                     None => true,
                 }
             });
-            let open_turn_id = turn_order.into_iter().rev().find(|turn_id| turns.get(turn_id).is_some_and(|state| state.open));
+            let open_turn_id =
+                turns.iter().filter(|(_, state)| state.open).max_by_key(|(_, state)| state.last_opened_seq).map(|(turn_id, _)| *turn_id);
             Ok(OpenWork { tool_calls: calls, open_turn_id })
         })
     }
@@ -245,6 +245,22 @@ mod tests {
         started(&store, thread, first, "late");
         let open = store.open_work(thread).unwrap();
         assert_eq!(open.tool_calls.iter().map(|call| call.id.as_str()).collect::<Vec<_>>(), ["dup", "open", "late"]);
+    }
+
+    #[test]
+    fn open_work_names_the_resumed_turn_as_the_latest_open_turn() {
+        let (store, thread) = fixture();
+        let first = Uuid::now_v7();
+        let second = Uuid::now_v7();
+        for turn in [first, second] {
+            store.event_append(thread, Some(turn), EventPayload::TurnResumed).unwrap();
+        }
+        assert_eq!(store.open_work(thread).unwrap().open_turn_id, Some(second));
+
+        // Resuming the older turn makes it the latest open turn again, even
+        // though the newer turn never settled.
+        store.event_append(thread, Some(first), EventPayload::TurnResumed).unwrap();
+        assert_eq!(store.open_work(thread).unwrap().open_turn_id, Some(first));
     }
 
     #[test]
