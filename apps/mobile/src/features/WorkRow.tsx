@@ -609,7 +609,7 @@ export const TaskWorkRow = memo(function TaskWorkRow({ task }: { task: RuntimeTa
   const command = displayCommand(task.title, { max: 240 }).text;
   const agent = task.kind === "agent";
   const verb = agent ? "Agent" : task.kind === "monitor" ? (info.active ? "Watching" : "Watched") : info.active ? "Running" : "Ran";
-  const word = runtimeTaskStatusWord(task.status, task.backgrounded);
+  const word = runtimeTaskStatusWord(task.status, task.backgrounded) ?? info.word;
   return (
     <WorkLine
       glyph={<StatusGlyph phase={info.phase} size={14} animated={info.active} />}
