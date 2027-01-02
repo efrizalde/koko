@@ -17,6 +17,9 @@ pub fn content_type(path: &Path) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "avif" => "image/avif",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        "tif" | "tiff" => "image/tiff",
         "ico" => "image/x-icon",
         "bmp" => "image/bmp",
         "woff" => "font/woff",
@@ -76,6 +79,17 @@ mod tests {
         assert_eq!(content_type(Path::new("take.flac")), "audio/flac");
         assert_eq!(content_type(Path::new("take.FLAC")), "audio/flac");
         assert_eq!(content_type(Path::new("take.flac.bak")), "application/octet-stream");
+    }
+
+    #[test]
+    fn heic_and_tiff_photos_are_served_as_images() {
+        // The client upload table names these image types; a preview page
+        // referencing one must not get a generic binary type with nosniff.
+        assert_eq!(content_type(Path::new("photo.heic")), "image/heic");
+        assert_eq!(content_type(Path::new("photo.HEIF")), "image/heif");
+        assert_eq!(content_type(Path::new("scan.tif")), "image/tiff");
+        assert_eq!(content_type(Path::new("scan.TIFF")), "image/tiff");
+        assert_eq!(content_type(Path::new("photo.heic.bak")), "application/octet-stream");
     }
 
     #[test]
