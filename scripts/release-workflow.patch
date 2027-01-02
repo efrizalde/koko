@@ -1,6 +1,8 @@
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+index 76bd80d..17b1049 100644
 --- a/.github/workflows/release.yml
 +++ b/.github/workflows/release.yml
-@@ -3,83 +3,64 @@
+@@ -3,84 +3,73 @@
  # Copyright 2022-2024, axodotdev
  # SPDX-License-Identifier: MIT or Apache-2.0
  #
@@ -18,7 +20,8 @@
  name: Release
  permissions:
 -  "contents": "write"
--
++  contents: read
+ 
 -# This task will run whenever you push a git tag that looks like a version
 -# like "1.0.0", "v0.1.0-prerelease.1", "my-app/0.1.0", "releases/v1.0.0", etc.
 -# Various formats will be parsed into a VERSION and an optional PACKAGE_NAME, where
@@ -40,8 +43,6 @@
 -#
 -# If there's a prerelease-style suffix to the version, then the release(s)
 -# will be marked as a prerelease.
-+  contents: read
-+
  on:
 -  pull_request:
    push:
@@ -64,6 +65,7 @@
 +      channel: ${{ steps.tag.outputs.channel }}
 +      commit: ${{ steps.tag.outputs.commit }}
 +      tag-flag: ${{ steps.tag.outputs.tag-flag }}
++      local-matrix: ${{ steps.plan.outputs.local-matrix }}
      env:
        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
      steps:
@@ -101,20 +103,27 @@
 -      # (PRs run on the *source* but secrets are usually on the *target* -- that's *good*
 -      # but also really annoying to build CI around when it needs secrets to work right.)
        - id: plan
--        run: |
++        env:
++          DIST_TAG_FLAG: ${{ steps.tag.outputs.tag-flag }}
++          CHANNEL: ${{ steps.tag.outputs.channel }}
++        shell: bash
+         run: |
 -          dist ${{ (!github.event.pull_request && format('host --steps=create --tag={0}', github.ref_name)) || 'plan' }} --output-format=json > plan-dist-manifest.json
 -          echo "dist ran successfully"
 -          cat plan-dist-manifest.json
-+        env:
-+          DIST_TAG_FLAG: ${{ steps.tag.outputs.tag-flag }}
-+        shell: bash
-+        run: |
 +          dist plan "$DIST_TAG_FLAG" --output-format=json > plan-dist-manifest.json
 +          jq -e '.ci.github.artifacts_matrix.include | length > 0' plan-dist-manifest.json >/dev/null
            echo "manifest=$(jq -c "." plan-dist-manifest.json)" >> "$GITHUB_OUTPUT"
++          # Public channels build each Mac archive inside its desktop bundle
++          # job (one hosted Mac runner acquisition per architecture instead
++          # of two serial ones). Staging has no desktop job, so it keeps
++          # every target here.
++          matrix=$(jq -c --arg channel "$CHANNEL" '.ci.github.artifacts_matrix | if $channel == "staging" then . else .include |= map(select(.targets | any(endswith("apple-darwin")) | not)) end' plan-dist-manifest.json)
++          echo "local-matrix=$matrix" >> "$GITHUB_OUTPUT"
        - name: "Upload dist-manifest.json"
          uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-@@ -93,7 +74,7 @@
+         with:
+@@ -93,7 +82,7 @@ jobs:
      # Let the initial task tell us to not run (currently very blunt)
      needs:
        - plan
@@ -123,7 +132,16 @@
      strategy:
        fail-fast: false
        # Target platforms/runners are computed by dist in create-release.
-@@ -124,7 +105,7 @@
+@@ -106,7 +95,7 @@ jobs:
+       # Typically there will be:
+       # - 1 "global" task that builds universal installers
+       # - N "local" tasks that build each platform's binaries and platform-specific installers
+-      matrix: ${{ fromJson(needs.plan.outputs.val).ci.github.artifacts_matrix }}
++      matrix: ${{ fromJson(needs.plan.outputs.local-matrix) }}
+     runs-on: ${{ matrix.runner }}
+     container: ${{ matrix.container && matrix.container.image || null }}
+     env:
+@@ -124,7 +113,7 @@ jobs:
          if: ${{ matrix.container }}
          run: |
            if ! command -v cargo > /dev/null 2>&1; then
@@ -132,7 +150,7 @@
              echo "$HOME/.cargo/bin" >> $GITHUB_PATH
            fi
        - name: "Cache cargo builds"
-@@ -133,7 +114,7 @@
+@@ -133,7 +122,7 @@ jobs:
            "save-if": false
            "shared-key": "dist-${{ join(matrix.targets, '-') }}"
        - name: Install dist
@@ -141,7 +159,7 @@
        # Get the dist-manifest
        - name: Fetch local artifacts
          uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-@@ -173,11 +154,9 @@
+@@ -173,13 +162,11 @@ jobs:
    custom-release-ci:
      needs:
        - plan
@@ -150,13 +168,25 @@
      with:
 -      plan: ${{ needs.plan.outputs.val }}
 -    secrets: inherit
--    permissions:
--      "actions": "read"
 +      commit: ${{ needs.plan.outputs.commit }}
-+    permissions:
+     permissions:
+-      "actions": "read"
 +      "actions": "write"
        "contents": "read"
-@@ -230,36 +209,61 @@
+ 
+   # Build and package all the platform-agnostic(ish) things
+@@ -188,6 +175,10 @@ jobs:
+       - plan
+       - build-local-artifacts
+       - custom-release-ci
++      - custom-desktop
++    # Mac archives arrive with the desktop bundles on public channels;
++    # staging skips desktop and builds every archive above.
++    if: ${{ always() && needs.plan.result == 'success' && needs.build-local-artifacts.result == 'success' && needs.custom-release-ci.result == 'success' && (needs.custom-desktop.result == 'success' || needs.custom-desktop.result == 'skipped') }}
+     runs-on: "ubuntu-22.04"
+     env:
+       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+@@ -230,36 +221,61 @@ jobs:
              ${{ steps.cargo-dist.outputs.paths }}
              ${{ env.BUILD_MANIFEST_NAME }}
  
@@ -225,19 +255,17 @@
            submodules: recursive
        - name: Install cached dist
          uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-@@ -274,66 +277,111 @@
+@@ -274,66 +290,111 @@ jobs:
            pattern: artifacts-*
            path: target/distrib/
            merge-multiple: true
 -      - id: host
--        shell: bash
--        run: |
 +      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
 +        with:
 +          node-version: 22
 +      - name: Generate release notes and manifests
-+        shell: bash
-+        run: |
+         shell: bash
+         run: |
 +          set -euo pipefail
 +          node scripts/release-tag.mjs notes "$RUNNER_TEMP/release-notes.md"
 +          node scripts/updater-manifest.mjs --tag "$GITHUB_REF_NAME" --dist target/distrib --notes-file "$RUNNER_TEMP/release-notes.md"
@@ -259,9 +287,6 @@
 -          path: artifacts
 -          merge-multiple: true
 -      - name: Cleanup
--        run: |
--          # Remove the granular manifests
--          rm -f artifacts/*-dist-manifest.json
 +          rm -f target/distrib/*-dist-manifest.json
 +          node scripts/release-tag.mjs manifest dist-manifest.json "$RUNNER_TEMP/release-notes.md"
 +          cp dist-manifest.json target/distrib/dist-manifest.json
@@ -274,7 +299,9 @@
 +        env:
 +          RELEASE_SIGNING_KEY: ${{ secrets.KOKO_RELEASE_SIGNING_KEY }}
 +        shell: bash
-+        run: |
+         run: |
+-          # Remove the granular manifests
+-          rm -f artifacts/*-dist-manifest.json
 +          set -euo pipefail
 +          test -n "$RELEASE_SIGNING_KEY" || { echo 'KOKO_RELEASE_SIGNING_KEY is required' >&2; exit 1; }
 +          key=$(mktemp "$RUNNER_TEMP/koko-signing-key.XXXXXX")
@@ -296,32 +323,12 @@
 -          ANNOUNCEMENT_TITLE: "${{ fromJson(steps.host.outputs.manifest).announcement_title }}"
 -          ANNOUNCEMENT_BODY: "${{ fromJson(steps.host.outputs.manifest).announcement_github_body }}"
 -          RELEASE_COMMIT: "${{ github.sha }}"
--        run: |
--          # Write and read notes from a file to avoid quoting breaking things
--          echo "$ANNOUNCEMENT_BODY" > $RUNNER_TEMP/notes.txt
--
--          gh release create "${{ needs.plan.outputs.tag }}" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" artifacts/*
--
--  announce:
--    needs:
--      - plan
--      - host
--    # use "always() && ..." to allow us to wait for all publish jobs while
--    # still allowing individual publish jobs to skip themselves (for prereleases).
--    # "host" however must run to completion, no skipping allowed!
--    if: ${{ always() && needs.host.result == 'success' }}
--    runs-on: "ubuntu-22.04"
--    env:
--      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
--    steps:
--      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
--        with:
--          persist-credentials: false
--          submodules: recursive
 +          CHANNEL: ${{ needs.plan.outputs.channel }}
 +          RELEASE_COMMIT: ${{ needs.plan.outputs.commit }}
 +        shell: bash
-+        run: |
+         run: |
+-          # Write and read notes from a file to avoid quoting breaking things
+-          echo "$ANNOUNCEMENT_BODY" > $RUNNER_TEMP/notes.txt
 +          set -euo pipefail
 +          case "$CHANNEL" in
 +            release) flags=(--latest=true) ;;
@@ -336,18 +343,22 @@
 +          [[ "$kind" == commit && "$object" == "$RELEASE_COMMIT" ]]
 +          gh release create "$tag" --verify-tag --target "$RELEASE_COMMIT" "${flags[@]}" --title "$tag" --notes-file "$RUNNER_TEMP/release-notes.md" target/distrib/*
  
-   custom-release-assets:
+-          gh release create "${{ needs.plan.outputs.tag }}" --target "$RELEASE_COMMIT" $PRERELEASE_FLAG --title "$ANNOUNCEMENT_TITLE" --notes-file "$RUNNER_TEMP/notes.txt" artifacts/*
++  custom-release-assets:
++    needs: host
++    uses: ./.github/workflows/release-assets.yml
++    permissions:
++      "contents": "read"
+ 
+-  announce:
 -    needs:
 -      - plan
--      - announce
-+    needs: host
-     uses: ./.github/workflows/release-assets.yml
--    with:
--      plan: ${{ needs.plan.outputs.val }}
--    secrets: inherit
-     permissions:
-       "contents": "read"
-+
+-      - host
+-    # use "always() && ..." to allow us to wait for all publish jobs while
+-    # still allowing individual publish jobs to skip themselves (for prereleases).
+-    # "host" however must run to completion, no skipping allowed!
+-    if: ${{ always() && needs.host.result == 'success' }}
+-    runs-on: "ubuntu-22.04"
 +  android-publish:
 +    name: attach signed APK to GitHub Release
 +    needs: [host, custom-release-assets, android-build]
@@ -358,14 +369,28 @@
 +      contents: write
 +      id-token: write
 +      attestations: write
-+    env:
-+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+     env:
+       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 +      GH_REPO: ${{ github.repository }}
 +      TAG: ${{ github.ref_name }}
 +      APK_NAME: ${{ needs.android-build.outputs.apk_name }}
-+    steps:
+     steps:
+-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
 +      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-+        with:
+         with:
+-          persist-credentials: false
+-          submodules: recursive
+-
+-  custom-release-assets:
+-    needs:
+-      - plan
+-      - announce
+-    uses: ./.github/workflows/release-assets.yml
+-    with:
+-      plan: ${{ needs.plan.outputs.val }}
+-    secrets: inherit
+-    permissions:
+-      "contents": "read"
 +          name: koko-android-apk
 +          path: dist
 +      - name: Sign APK with KOKO_RELEASE_SIGNING_KEY
