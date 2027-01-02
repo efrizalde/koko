@@ -154,6 +154,7 @@ const NoteRow = memo(function NoteRow({
 }: Omit<Extract<Row, { kind: "note" }>, "key" | "kind">) {
   const badge = checklistBadge(note);
   const deleted = !!note.deleted_at;
+  const left = deleted ? daysLeft(note.deleted_at!) : null;
   const preview = (snippet ?? note.preview).replace(/\s+/g, " ").trim();
   const title = noteTitle(note);
   // An untitled note borrows its first line as the title: don't repeat it underneath.
@@ -166,8 +167,14 @@ const NoteRow = memo(function NoteRow({
       subtitle={subtitle || undefined}
       subtitleLines={1}
       leading={nested ? "text.bubble" : undefined}
-      meta={deleted ? `${daysLeft(note.deleted_at!)}d left` : relativeTime(note.updated_at)}
-      label={[title, subtitle, deleted ? "deleted" : note.pinned ? "pinned" : ""].filter(Boolean).join(", ")}
+      meta={deleted ? (left === null ? undefined : `${left}d left`) : relativeTime(note.updated_at)}
+      label={[
+        title,
+        subtitle,
+        deleted ? (left === null ? "deleted" : `deleted, ${count(left, "day")} left`) : note.pinned ? "pinned" : "",
+      ]
+        .filter(Boolean)
+        .join(", ")}
       onPress={() => router.push({ pathname: "/note", params: { id: note.id } })}
       menu={noteMenuItems(note)}
       menuTitle={title}
