@@ -350,7 +350,7 @@ function ImagePick({ approval, input, badge }: { approval: ApprovalRequest; inpu
   return (
     <CardShell testId="pick-panel" stealFocus={false} onKey={e => (e.key === 'enter' && held ? (void send(), true) : false)}>
       <RequestHeader glyph={G.image} title={pickTitle('image', agentFor(approval))} badge={badge} meta={input.prompt ? quote(input.prompt) : undefined} />
-      <div testId="pick-drop" onFileDragChange={e => setOver(!!e.hovered)} onFileDrop={e => { setOver(false); if (e.paths?.[0]) void addPath(e.paths[0]) }}
+      <div testId="pick-drop" onFileDragChange={e => { (e as { stopPropagation?: () => void }).stopPropagation?.(); setOver(!!e.hovered) }} onFileDrop={e => { (e as { stopPropagation?: () => void }).stopPropagation?.(); setOver(false); if (e.paths?.[0]) void addPath(e.paths[0]) }}
         style={{ position: 'relative', display: 'flex', flexDirection: held ? 'row' : 'column', alignItems: 'center', justifyContent: held ? 'flex-start' : 'center', gap: held ? 12 : 6, minHeight: 112, marginTop: 10, paddingLeft: 14, paddingRight: 14, borderRadius: 11, backgroundColor: over ? k.c.acc(0.10) : k.wellFill, borderWidth: 1.5, borderColor: over ? k.c.acc(0.7) : k.c.ink(0.12), borderStyle: held ? 'solid' : 'dashed' }}>
         <DropHighlight over={over} radius={11} color={k.c.acc(0.7)} width={1.5} />
         {held ? (

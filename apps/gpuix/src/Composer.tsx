@@ -3210,8 +3210,9 @@ export function ComposerView(input: ComposerViewProps) {
           card.current = el
         }}
         testId="composer-drop-zone"
-        onFileDragChange={(e) => setDragOver(!!e.hovered && !props.readOnly)}
+        onFileDragChange={(e) => { (e as { stopPropagation?: () => void }).stopPropagation?.(); setDragOver(!!e.hovered && !props.readOnly) }}
         onFileDrop={(e) => {
+          (e as { stopPropagation?: () => void }).stopPropagation?.()
           setDragOver(false)
           if (props.readOnly || !e.paths?.length) return
           void addFiles(e.paths)
