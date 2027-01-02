@@ -225,16 +225,18 @@ function NewThreadScreen() {
       resetDraftChoices();
       return { threadId, messageId };
     }
-    if (chosenMachine || !supportsOptimisticCreate()) {
-      // Another machine (or an older daemon) names the thread itself: wait for it, read that machine's list, then open the thread.
+    if (!supportsOptimisticCreate(chosenMachine?.machineId)) {
+      // An older daemon names the thread itself: wait for it, read that machine's list, then open the thread.
       const thread = await rpc("threads.create", { ...params, message }, chosenMachine?.machineId);
       await refresh(chosenMachine?.machineId).catch(() => {});
       await ensureThread(thread.id).catch(() => {});
       resetDraftChoices();
       return { threadId: thread.id };
     }
-    // Optimistic: the thread id is ours, so the receipt is immediate and the thread opens with the
-    // message in flight while the daemon makes it. A failure shows on the thread with Retry.
+    // Optimistic, on this computer or another reachable one: the thread id is ours, so the receipt
+    // is immediate and the thread opens with the message in flight while the daemon makes it. A
+    // failure keeps the chat open with its prompt and Retry (#558), instead of dropping back to
+    // this draft with only an error.
     const threadId = newThreadId();
     const messageId = newThreadId();
     startNewChat(
@@ -243,6 +245,7 @@ function NewThreadScreen() {
         messageId,
         message,
         worktree,
+        ...(chosenMachine ? { machineId: chosenMachine.machineId, machineName: chosenMachine.name } : {}),
         thread: optimisticThread({
           id: threadId,
           projectId,
@@ -254,7 +257,12 @@ function NewThreadScreen() {
           quotedFrom: draft.quotedFrom ?? undefined,
         }),
       },
-      (first, id) => rpc("threads.create", { ...params, message: first, thread_id: threadId, message_id: id }),
+      async (first, id) => {
+        const thread = await rpc("threads.create", { ...params, message: first, thread_id: threadId, message_id: id }, chosenMachine?.machineId);
+        // Read that machine's list before the chat loads, so its thread routes to its owner.
+        if (chosenMachine) await refresh(chosenMachine.machineId).catch(() => {});
+        return thread;
+      },
     );
     resetDraftChoices();
     return { threadId, messageId };
