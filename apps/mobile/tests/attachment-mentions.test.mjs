@@ -201,3 +201,13 @@ test("editing a failed message keeps attachments already in the draft", () => {
     [["x", "image1"], ["b", "image2"], ["c", "image3"]],
   );
 });
+
+test("a mention hugged by fullwidth punctuation keeps its label on restore", () => {
+  // The shared token builder places a mention directly after fullwidth
+  // punctuation or inside fullwidth brackets, with no space. Editing that
+  // message must give the attachment its label back, not the next free one.
+  for (const text of ["見て。@image2。", "（@image2）", "@image2、次"]) {
+    const restored = restoreDraftAttachments([image("b")], text);
+    assert.deepEqual(restored.map((entry) => entry.label), ["image2"], text);
+  }
+});
