@@ -12,12 +12,18 @@ const keywords = new Set(
   ),
 );
 export function codeTokens(text: string, language: string): CodeToken[] {
-  const hashComments = /^(py|python|rb|ruby|sh|bash|zsh|yaml|yml|toml)$/.test(
-    language,
-  );
+  const lang = language.trim().toLowerCase();
+  const hashComments = /^(py|python|rb|ruby|sh|bash|zsh|yaml|yml|toml)$/.test(lang);
+  // Rust lifetimes (`'a`, `'static`) carry no closing quote, so a plain
+  // single-quote string rule paints everything up to the next quote as a
+  // string. Only a char literal (one character or one escape, quoted) is a
+  // string there; a lifetime stays plain.
+  const rust = lang === "rs" || lang === "rust";
   const expression = hashComments
     ? /(#.*$|"""[\s\S]*?(?:"""|(?![\s\S]))|'''[\s\S]*?(?:'''|(?![\s\S]))|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_]\w*\b)/gm
-    : /(\/\/.*$|\/\*[\s\S]*?(?:\*\/|(?![\s\S]))|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_]\w*\b)/gm;
+    : rust
+      ? /(\/\/.*$|\/\*[\s\S]*?(?:\*\/|(?![\s\S]))|"(?:\\.|[^"\\])*"|'(?:\\u\{[0-9a-fA-F_]+\}|\\.|[^'\\\n])'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_]\w*\b)/gmu
+      : /(\/\/.*$|\/\*[\s\S]*?(?:\*\/|(?![\s\S]))|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_]\w*\b)/gm;
   const result: CodeToken[] = [];
   let end = 0;
   for (const match of text.matchAll(expression)) {
