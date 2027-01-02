@@ -79,6 +79,7 @@ describe('timing words', () => {
   test('presets keep "certain days" apart from weekdays', () => {
     expect(presetOf(weekdays)).toBe('weekdays')
     expect(presetOf({ kind: 'weekly', days: [1, 3], time: '18:00' })).toBe('days')
+    expect(presetOf({ kind: 'weekly', days: [5, 1, 2, 3, 4, 5], time: '18:00' })).toBe('weekdays')
     expect(timingPhrase({ kind: 'weekly', days: [5, 1], time: '18:00' })).toBe(`every Monday and Friday at ${six}`)
     expect(timingPhrase({ kind: 'every_hours', hours: 1, from: '' })).toBe('every hour')
     expect(timingPhrase({ kind: 'after_finish', minutes: 30 })).toBe('30 minutes after each run finishes')
