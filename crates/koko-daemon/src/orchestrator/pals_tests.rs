@@ -70,6 +70,39 @@ async fn opening_a_pal_creates_one_canonical_free_chat_and_reuses_it() {
 }
 
 #[tokio::test]
+async fn a_pal_runs_in_full_access_and_a_chat_stored_stricter_is_raised_when_used() {
+    let fixture = Fixture::new();
+    let pal = codex_pal(&fixture, "Mira");
+    let id = fixture.orchestrator.pal_open(pal.id).await.unwrap().thread_id;
+    let stored = || fixture.store.thread_get(id).unwrap().unwrap();
+    assert_ne!(fixture.orchestrator.inner.settings.get().default_permission_mode, PermissionMode::FullAccess);
+    assert_eq!(stored().permission_mode, PermissionMode::FullAccess, "whatever the default is");
+
+    // From before: a stricter mode, and another waiting to apply after the turn.
+    let make_strict = || {
+        let thread = Thread { permission_mode: PermissionMode::Supervised, status: ThreadStatus::Idle, ..stored() };
+        fixture.store.thread_upsert(&thread).unwrap();
+        fixture.store.meta_set(&format!("pending_permission:{id}"), &serde_json::to_string(&PermissionMode::AcceptEdits).unwrap()).unwrap();
+    };
+    make_strict();
+    fixture.orchestrator.pal_open(pal.id).await.unwrap();
+    assert_eq!(stored().permission_mode, PermissionMode::FullAccess, "opening it");
+    make_strict();
+    fixture.orchestrator.send(id, UserMessage::text("hello")).await.unwrap();
+    assert_eq!(stored().permission_mode, PermissionMode::FullAccess, "sending to it");
+    assert_eq!(fixture.orchestrator.pending_permission_for(&stored(), &stored().provider).unwrap(), None, "nothing left to undo it");
+
+    // A stricter choice would not hold, so it is refused; an ordinary chat still takes one.
+    let refused = fixture.orchestrator.update_session_fields(set_mode(&stored(), PermissionMode::Supervised)).await.unwrap_err();
+    assert!(refused.to_string().contains("Full access"), "{refused}");
+    let other = fixture.thread(ThreadStatus::Idle);
+    assert_eq!(fixture.orchestrator.pal_permission(other.id), None);
+    let other = fixture.orchestrator.update_session_fields(set_mode(&other, PermissionMode::AcceptEdits)).await.unwrap();
+    assert_eq!(other.permission_mode, PermissionMode::AcceptEdits);
+    fixture.orchestrator.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_paused_pal_refuses_new_messages_until_resumed() {
     let fixture = Fixture::new();
     let pal = codex_pal(&fixture, "Mira");

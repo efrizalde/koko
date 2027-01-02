@@ -24,7 +24,8 @@ use koko_protocol::methods::ThreadsCreateParams;
 use koko_protocol::{
     ContentPart, PAL_GROUP_ATTACHMENTS_MAX, PAL_GROUP_MESSAGE_MAX_CHARS, PAL_GROUP_TURN_ATTACHMENTS_MAX, PalGroup, PalGroupAttachment,
     PalGroupAuthor, PalGroupId, PalGroupMessage, PalGroupMessageKind, PalGroupNotice, PalGroupPlanStatus, PalGroupsListResult,
-    PalGroupsSendParams, PalGroupsUpdateParams, PalId, PalStatus, SessionTarget, StopReason, ThreadId, ThreadStatus, TurnId, UserMessage,
+    PalGroupsSendParams, PalGroupsUpdateParams, PalId, PalStatus, PermissionMode, SessionTarget, StopReason, ThreadId, ThreadStatus,
+    TurnId, UserMessage,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -644,6 +645,7 @@ impl Orchestrator {
             "provider": provider,
             "model": model,
             "effort": effort,
+            "permission_mode": PermissionMode::FullAccess,
             "title": title,
         }))?;
         let thread = self.create_thread(params).await?;

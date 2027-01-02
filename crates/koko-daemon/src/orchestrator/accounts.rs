@@ -1533,6 +1533,17 @@ impl Orchestrator {
         }
         let mode_requested = params.permission_mode;
         if let Some(mode) = params.permission_mode.take() {
+            // The next message would put a Pal's conversation back in its own mode: say so
+            // instead of showing a choice that does not hold.
+            if let Some(own) = self.pal_permission(thread.id)
+                && own != mode
+            {
+                return Err(anyhow!(if self.pals().others_speak_in(thread.id) {
+                    "Guests can write in this chat, so its permissions follow the Guests setting of the Pal's chat app."
+                } else {
+                    "Pals always run in Full access."
+                }));
+            }
             let _workspace = self.inner.workspace_ops.lock().await;
             let gate = self.session_admission(thread.id).await;
             let _admission = gate.lock().await;

@@ -7,8 +7,8 @@
 use anyhow::{Result, anyhow};
 use koko_protocol::methods::ThreadsCreateParams;
 use koko_protocol::{
-    PalId, PalLifecycleAction, PalModel, PalStatus, PalsDeleteParams, PalsOpenResult, ProviderInstance, SessionTarget, ThreadId,
-    ThreadStatus,
+    PalChannelGuestAccess, PalId, PalLifecycleAction, PalModel, PalStatus, PalsDeleteParams, PalsOpenResult, PermissionMode,
+    ProviderInstance, SessionTarget, ThreadId, ThreadStatus,
 };
 
 use super::Orchestrator;
@@ -39,6 +39,15 @@ pub(super) fn chosen_target(own: &PalModel, group: Option<&PalModel>) -> Option<
     Some(SessionTarget { provider, model: Some(model), effort })
 }
 
+/// What a chat-app lane guests write in may do: the connection's guest access decides.
+pub(super) fn guest_permission(access: PalChannelGuestAccess) -> PermissionMode {
+    match access {
+        PalChannelGuestAccess::AskOwner => PermissionMode::Supervised,
+        PalChannelGuestAccess::Auto => PermissionMode::Auto,
+        PalChannelGuestAccess::SameAsOwner => PermissionMode::FullAccess,
+    }
+}
+
 impl Orchestrator {
     pub(crate) fn pals(&self) -> &PalService {
         &self.inner.pals
@@ -62,6 +71,27 @@ impl Orchestrator {
         Some(
             chosen_target(&pal.profile.capabilities.model, group.as_ref()).ok_or_else(|| PalNeedsModel(pal.profile.name.trim().to_owned())),
         )
+    }
+
+    /// The permission mode a Pal's conversation runs in, whatever it was stored with: Full
+    /// access, or the connection's guest access where guests write. `None`: not a Pal's
+    /// conversation, or a chat-app lane whose connection cannot be read (it keeps its mode).
+    pub(super) fn pal_permission(&self, thread_id: ThreadId) -> Option<PermissionMode> {
+        let (_, role) = self.inner.pals.link_of(thread_id)?;
+        if role != LinkRole::Channel {
+            return Some(PermissionMode::FullAccess);
+        }
+        let lane = self.inner.pals.channel_lane_of_thread(thread_id)?;
+        if !lane.shared {
+            return Some(PermissionMode::FullAccess);
+        }
+        match self.inner.pals.channel_row(lane.channel_id) {
+            Ok(row) => Some(guest_permission(row.guest_access)),
+            Err(error) => {
+                tracing::warn!(%thread_id, %error, "could not read a chat connection's guest access");
+                None
+            }
+        }
     }
 
     /// Refuse to start work in a Pal's conversation while its Pal has no model.
@@ -93,6 +123,17 @@ impl Orchestrator {
             && let Some(thread) = self.inner.store.thread_get(thread_id)?
             && thread.status != ThreadStatus::Archived
         {
+            // A chat stored with a stricter mode shows the mode it runs in. Its next message
+            // applies it too, so a failure here never keeps the chat from opening.
+            if thread.permission_mode != PermissionMode::FullAccess {
+                let params = serde_json::from_value(serde_json::json!({
+                    "thread_id": thread_id,
+                    "permission_mode": PermissionMode::FullAccess,
+                }))?;
+                if let Err(error) = Box::pin(self.update_session_fields(params)).await {
+                    tracing::warn!(%pal_id, %thread_id, %error, "could not give a Pal's conversation Full access yet");
+                }
+            }
             return Ok(PalsOpenResult { pal, thread_id });
         }
         let model = self.inner.pals.capabilities(pal_id)?.model;
@@ -103,6 +144,7 @@ impl Orchestrator {
             "provider": provider,
             "model": model.model,
             "effort": model.effort,
+            "permission_mode": PermissionMode::FullAccess,
             "title": pal.profile.name,
         }))?;
         let thread = match self.create_thread(params).await {
