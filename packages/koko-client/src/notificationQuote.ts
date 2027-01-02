@@ -109,7 +109,13 @@ function blockText(line: string): string | null {
   if (compact.includes("-") && [...compact].every((ch) => ch === "|" || ch === "-" || ch === ":")) return null;
   const hashes = runLength(text, "#");
   if (hashes >= 1 && hashes <= 6 && (text[hashes] === undefined || text[hashes] === " " || text[hashes] === "\t")) {
-    text = text.slice(hashes).replace(/[# ]+$/, "");
+    const rest = text.slice(hashes).replace(/[ \t]+$/, "");
+    const closing = rest.length - rest.replace(/#+$/, "").length;
+    const before = rest.slice(0, rest.length - closing);
+    // Only a closing sequence goes: hashes set off by a space, as in
+    // "## Done ##". A hash joined to the last word is part of it, as
+    // in "# C#", and stays.
+    text = closing > 0 && (before.trim() === "" || /[ \t]$/.test(before)) ? before : rest;
   }
   text = text.trimStart();
   const bullet = ["- ", "* ", "+ "].find((b) => text.startsWith(b));
