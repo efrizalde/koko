@@ -7,7 +7,9 @@ import { harness } from '../dialogs/gpuixHarness.tsx'
 import { Segmented } from './Segmented.tsx'
 import { ThemeProvider } from '../ui.tsx'
 
-test('segmented options speak count and unavailable reason with the label', () => {
+test('segmented options speak count and unavailable reason with the label', async () => {
+  const { UNIVERSAL_PROPS } = await import('@gpuix/native/host')
+  ;(UNIVERSAL_PROPS as Set<string>).add('aria-checked').add('aria-disabled')
   const h = harness()
   h.render(
     <ThemeProvider>

@@ -6,7 +6,9 @@ import { harness } from '../dialogs/gpuixHarness.tsx'
 import { RadioRow } from './RadioRow.tsx'
 import { ThemeProvider } from '../ui.tsx'
 
-test('radio rows speak title and description together', () => {
+test('radio rows speak title and description together', async () => {
+  const { UNIVERSAL_PROPS } = await import('@gpuix/native/host')
+  ;(UNIVERSAL_PROPS as Set<string>).add('aria-checked')
   const h = harness()
   h.render(
     <ThemeProvider><div testId="root" role="radiogroup" aria-label="Main folder">
