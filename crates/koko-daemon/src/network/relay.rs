@@ -547,8 +547,9 @@ fn forwarded_headers(headers: &HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Paths a relay never reaches: anything but an origin-relative path, onward relays, and
-/// network or device enrollment endpoints. See [`local_url`].
+/// Paths a relay never reaches: anything but an origin-relative path, onward relays,
+/// network or device enrollment endpoints, and the loopback-only native-tool endpoints.
+/// See [`local_url`].
 fn path_refused(path: &str) -> bool {
     local_url("http", std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 1)), path).is_none()
 }
@@ -580,7 +581,7 @@ fn local_url(scheme: &str, addr: std::net::SocketAddr, path: &str) -> Option<req
         return None;
     }
     let first = segments.next().unwrap_or_default().to_ascii_lowercase();
-    if matches!(first.as_str(), "relay" | "network" | "pair" | "session") {
+    if matches!(first.as_str(), "relay" | "network" | "pair" | "session" | "native-tools") {
         return None;
     }
     Some(url)
@@ -1656,12 +1657,26 @@ mod tests {
     fn the_relay_carries_no_onward_hops_and_no_handshakes() {
         assert!(path_refused("/relay/abc/ws"));
         assert!(path_refused("/network/session"));
-        for path in ["/pair", "/PAIR/", "/pair/device", "/session", "/session/", "/Session/device"] {
+        for path in [
+            "/pair",
+            "/PAIR/",
+            "/pair/device",
+            "/session",
+            "/session/",
+            "/Session/device",
+            "/native-tools",
+            "/native-tools/",
+            "/native-tools/mcp",
+            "/native-tools/askpass",
+            "/native-tools/browser",
+            "/Native-Tools/mcp",
+        ] {
             assert!(path_refused(path), "{path}");
         }
         assert!(!path_refused("/ws"));
         assert!(!path_refused("/.well-known/koko/machine"));
         assert!(!path_refused("/preview-files/t/index.html"));
+        assert!(!path_refused("/native-tools-extra/mcp"));
     }
 
     #[test]
@@ -1683,6 +1698,10 @@ mod tests {
             "/%70air",
             "/ok/../session",
             "/ok/%2e%2e/pair",
+            "/ok/../native-tools/mcp",
+            "/ok/%2e%2e/native-tools/askpass",
+            "/%6Eative-tools/browser",
+            "/x/..%2Fnative-tools/mcp",
             "/x/..%2Fnetwork/session",
             "/ws#frag",
             "",
