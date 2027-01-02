@@ -11,6 +11,11 @@ function sameDay(a: Date, b: Date) {
   return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
 }
 
+/** A stored date the app cannot read: Intl formatting throws on it, so every date word below answers empty or unknown instead. */
+function unreadable(at: Date) {
+  return Number.isNaN(at.getTime())
+}
+
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })
 const weekdayFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
@@ -24,6 +29,7 @@ const days = new Intl.ListFormat('en', { style: 'long', type: 'conjunction' })
 /** "Today 09:00", "Tomorrow 09:00", "Fri 09:00" within a week, else "Dec 4, 09:00". */
 export function whenLabel(iso: string, now = new Date()): string {
   const at = new Date(iso)
+  if (unreadable(at)) return ''
   const tomorrow = new Date(now)
   tomorrow.setDate(now.getDate() + 1)
   if (sameDay(at, now)) return `Today ${timeFormat.format(at)}`
@@ -36,6 +42,7 @@ export function whenLabel(iso: string, now = new Date()): string {
 /** The same instant inside a sentence: "today at 9:00 AM", "tomorrow at 9:00 AM", "Friday at 5:00 PM", "Thursday, December 3 at 10:00 AM". */
 export function whenPhrase(iso: string, now = new Date()): string {
   const at = new Date(iso)
+  if (unreadable(at)) return ''
   const tomorrow = new Date(now)
   tomorrow.setDate(now.getDate() + 1)
   const time = timeFormat.format(at)
@@ -47,6 +54,7 @@ export function whenPhrase(iso: string, now = new Date()): string {
 }
 
 export function fullWhen(iso: string, timeZone?: string): string {
+  if (unreadable(new Date(iso))) return ''
   if (timeZone) {
     return new Intl.DateTimeFormat(undefined, { ...fullOptions, timeZone }).format(new Date(iso))
   }
@@ -73,7 +81,7 @@ export const PRESETS: { value: Exclude<Preset, 'cron'>; label: string }[] = [
 ]
 
 export function presetOf(timing: ScheduleTiming): Preset {
-  if (timing.kind === 'weekly') return [...timing.days].sort().join() === WEEKDAYS ? 'weekdays' : 'days'
+  if (timing.kind === 'weekly') return [...new Set(timing.days)].sort().join() === WEEKDAYS ? 'weekdays' : 'days'
   return timing.kind
 }
 
@@ -82,7 +90,7 @@ export function timingPhrase(timing: ScheduleTiming): string {
   switch (timing.kind) {
     case 'once': {
       const at = new Date(timing.at)
-      return `once on ${longDateFormat.format(at)} at ${timeFormat.format(at)}`
+      return unreadable(at) ? 'once, date unknown' : `once on ${longDateFormat.format(at)} at ${timeFormat.format(at)}`
     }
     case 'every_hours':
       return timing.hours === 1 ? 'every hour' : `every ${timing.hours} hours`
@@ -113,8 +121,10 @@ function weeklyPhrase(daySet: readonly number[], time: string): string {
 /** The list's second line: how often, short. "Weekdays at 9:00 AM", "Every 4 hours", "Once, Thu, Dec 3". */
 export function timingShort(timing: ScheduleTiming): string {
   switch (timing.kind) {
-    case 'once':
-      return `Once, ${shortDateFormat.format(new Date(timing.at))}`
+    case 'once': {
+      const at = new Date(timing.at)
+      return unreadable(at) ? 'Once, date unknown' : `Once, ${shortDateFormat.format(at)}`
+    }
     case 'every_hours':
       return timing.hours === 1 ? 'Every hour' : `Every ${timing.hours} hours`
     case 'after_finish':
@@ -159,7 +169,10 @@ export function listLine(schedule: Schedule, names: { machine?: string; project?
   if (schedule.last_run?.queued) return { text: 'Queued behind the running turn', tone: 'muted' }
   if (schedule.last_run?.outcome === 'failed') return { text: schedule.last_run.thread_id ? 'Last run failed' : 'Last run didn’t start', tone: 'danger' }
   if (!schedule.enabled) return { text: 'Paused', tone: 'muted' }
-  if (schedule.timing.kind === 'once' && !schedule.next_run_at) return { text: schedule.cleanup_at ? `Done · removed ${shortDateFormat.format(new Date(schedule.cleanup_at))}` : 'Done', tone: 'muted' }
+  if (schedule.timing.kind === 'once' && !schedule.next_run_at) {
+    const cleanup = schedule.cleanup_at ? new Date(schedule.cleanup_at) : null
+    return { text: cleanup && !unreadable(cleanup) ? `Done · removed ${shortDateFormat.format(cleanup)}` : 'Done', tone: 'muted' }
+  }
   const where = schedule.machine.kind === 'fixed' ? (names.machine ?? schedule.machine.name) : schedule.machine.kind === 'any' ? 'any computer' : ''
   const line = (project?: string) => [timingShort(schedule.timing), project, where].filter(Boolean).join(' · ')
   const full = line(names.project)
@@ -172,7 +185,7 @@ export function listLine(schedule: Schedule, names: { machine?: string; project?
 
 /** What a finished one-time schedule's page says about its automatic removal (#1523). */
 export function cleanupNote(schedule: Pick<Schedule, 'cleanup_at'>): { title: string; body: string } | null {
-  if (!schedule.cleanup_at) return null
+  if (!schedule.cleanup_at || unreadable(new Date(schedule.cleanup_at))) return null
   return {
     title: `Removed on ${longDateFormat.format(new Date(schedule.cleanup_at))}`,
     body: 'This schedule is done. It and its run history are removed then unless you edit or run it. Its threads and files are kept.',
@@ -238,7 +251,9 @@ export function outcomeLabel(run: ScheduleRun): string {
 
 /** How long until a run: "in 5 min", "in 3 h 12 min", "in 14 h", "in 3 days"; "now" within the minute. */
 export function countdown(iso: string, now = new Date()): string {
-  const minutes = Math.round((new Date(iso).getTime() - now.getTime()) / 60_000)
+  const at = new Date(iso)
+  if (unreadable(at)) return ''
+  const minutes = Math.round((at.getTime() - now.getTime()) / 60_000)
   if (minutes < 1) return 'now'
   if (minutes < 60) return `in ${minutes} min`
   const hours = Math.floor(minutes / 60)
@@ -279,10 +294,12 @@ export function summaryParts({ draft, machine, keeper, projectName, next, creati
       ? keeper === undefined ? `${machine} keeps the timer, so this computer can sleep. ${asleep(machine)}` : `If ${machine} is offline then, that run is skipped.`
       : `${keeper ? `${keeper} goes first` : 'This computer goes first'}, else another online computer that has ${projectName ?? 'the project'}.`)
   if (!next) return { headline: draft.timing.kind === 'once' && !creating ? 'It has run' : draft.timing.kind === 'after_finish' && !creating ? 'Next run after this one finishes' : 'No run coming up', detail: how, next: null }
-  const headline = `${creating ? 'First run' : 'Next run'} ${whenPhrase(next, now)}`
   // The headline already says the time of day; the detail says only how often and where.
   const often = timeOfDay ? how.replace(` at ${clockLabel(timeOfDay)}`, '') : how
-  return { headline, detail: draft.timing.kind === 'once' ? missed : `${often} ${missed}`, next }
+  const detail = draft.timing.kind === 'once' ? missed : `${often} ${missed}`
+  if (unreadable(new Date(next))) return { headline: 'Next run unknown', detail, next: null }
+  const headline = `${creating ? 'First run' : 'Next run'} ${whenPhrase(next, now)}`
+  return { headline, detail, next }
 }
 
 export const PERMISSION_WORDS: Record<NonNullable<ScheduleDraft['permission_mode']>, string> = {

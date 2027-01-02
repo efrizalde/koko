@@ -239,8 +239,8 @@ function SpaceMenu({ spaces }: { spaces: Space[] }) {
     <ContextMenu at={menu.at} onClose={closeSpaceMenu} testId="space-menu">
       <MenuItem id="edit" testId="space-menu-edit" icon={N.pencil} label={SPACE_COPY.menuEdit} onSelect={() => openSpaceEditor({ anchor: space.id, mode: 'edit' })} />
       <MenuSeparator />
-      <MenuItem id="up" testId="space-menu-up" icon={N.arrowUp} label={SPACE_COPY.menuMoveUp} disabled={index === 0} onSelect={() => void moveSpace(space.id, -1).catch(() => {})} />
-      <MenuItem id="down" testId="space-menu-down" icon={N.arrowDown} label={SPACE_COPY.menuMoveDown} disabled={index === spaces.length - 1} onSelect={() => void moveSpace(space.id, 1).catch(() => {})} />
+      <MenuItem id="up" testId="space-menu-up" icon={N.arrowUp} label={SPACE_COPY.menuMoveUp} disabled={index === 0} onSelect={() => void moveSpace(space.id, -1)} />
+      <MenuItem id="down" testId="space-menu-down" icon={N.arrowDown} label={SPACE_COPY.menuMoveDown} disabled={index === spaces.length - 1} onSelect={() => void moveSpace(space.id, 1)} />
       <MenuSeparator />
       <MenuItem id="delete" testId="space-menu-delete" icon={N.trash} label={SPACE_COPY.menuDelete} destructive={canDeleteSpace(space)} disabled={!canDeleteSpace(space)} onSelect={() => askDeleteSpace(space.id)} />
       {!canDeleteSpace(space) && <MenuLabel>{SPACE_COPY.defaultCantDelete}</MenuLabel>}

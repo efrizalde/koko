@@ -246,3 +246,23 @@ test("@image1 is a token only when the message carries attachments", () => {
     2,
   );
 });
+
+test("an attachment label hugged by full-width punctuation is still a token", () => {
+  const image = {
+    type: "attachment",
+    asset_id: "a",
+    name: "shot.png",
+    media_type: "image/png",
+    size: 1,
+  };
+  const text = [{ type: "text", text: "見て。@image1、（@file2）" }];
+  const runs = inlineTextRuns(text, [...text, image]);
+  assert.deepEqual(
+    runs.filter((r) => r.highlighted).map((r) => [r.kind, r.label, r.text]),
+    [
+      ["photo", "image1", "@image1"],
+      ["document", "file2", "@file2"],
+    ],
+  );
+  assert.equal(runs.map((r) => r.text).join(""), text[0].text);
+});

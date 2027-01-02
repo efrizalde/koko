@@ -29,6 +29,8 @@ interface Entry<Result, Resume> {
   task?: DownloadTaskHandle<Result, Resume>;
   /** The task identity whose connection was already closed; closing is once per task. */
   closedTask?: DownloadTaskHandle<Result, Resume>;
+  /** The previous connection is still closing; a new view waits for its resume state. */
+  closing?: boolean;
   waiters: { resolve: (r: Result) => void; reject: (e: unknown) => void }[];
 }
 
@@ -61,7 +63,7 @@ export class ImageDownloadQueue<Result, Resume = unknown> {
     }
     entry.refs++;
     // A cancelled entry kept only its resume state; requeue it for this view.
-    if (entry.state === "queued" && !this.queue.includes(key)) this.queue.push(key);
+    if (entry.state === "queued" && !entry.closing && !this.queue.includes(key)) this.queue.push(key);
     // Touch for LRU order.
     this.entries.delete(key);
     this.entries.set(key, entry);
@@ -97,8 +99,11 @@ export class ImageDownloadQueue<Result, Resume = unknown> {
       // Intercepted before it was sent. A fresh read leaves nothing behind,
       // but a resumed one keeps its resume state for the next view.
       this.dequeue(entry.key);
-      if (entry.resume === undefined) this.entries.delete(entry.key);
-      else this.trim();
+      // Still closing: the close landing decides whether this entry stays.
+      if (!entry.closing) {
+        if (entry.resume === undefined) this.entries.delete(entry.key);
+        else this.trim();
+      }
       this.settle(entry, new Error("Download cancelled."));
       return;
     }
@@ -108,7 +113,20 @@ export class ImageDownloadQueue<Result, Resume = unknown> {
     entry.state = "queued";
     entry.task = undefined;
     this.settle(entry, new Error("Download cancelled."));
-    if (task) void this.closeOnce(entry, task);
+    if (task) {
+      entry.closing = true;
+      void this.closeOnce(entry, task).finally(() => {
+        entry.closing = false;
+        if (entry.refs > 0 && entry.state === "queued") {
+          if (!this.queue.includes(entry.key)) this.queue.push(entry.key);
+        } else if (entry.refs === 0 && entry.state === "queued") {
+          if (entry.resume === undefined && this.entries.get(entry.key) === entry)
+            this.entries.delete(entry.key);
+          else this.trim();
+        }
+        this.pump();
+      });
+    }
     // The entry stays, holding only its resume state, until evicted by age.
     this.trim();
     this.pump();
@@ -162,7 +180,7 @@ export class ImageDownloadQueue<Result, Resume = unknown> {
     while (active < this.concurrency && this.queue.length) {
       const key = this.queue.shift()!;
       const entry = this.entries.get(key);
-      if (!entry || entry.state !== "queued" || entry.refs === 0) continue;
+      if (!entry || entry.state !== "queued" || entry.refs === 0 || entry.closing) continue;
       active++;
       entry.state = "active";
       let task: DownloadTaskHandle<Result, Resume>;

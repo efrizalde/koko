@@ -489,7 +489,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
   const rename = useInlineRename({
     identity: thread?.id,
     current: () => thread?.title ?? '',
-    save: (next) => thread ? updateThread(thread.id, { title: next }) : Promise.resolve(),
+    save: (next) => thread ? updateThread(thread.id, { title: next }, thread as StateThread) : Promise.resolve(),
     onFailure: (e) => { if (thread) toastProblem(e, { action: 'rename the thread', projectId: thread.project_id }) },
   })
   const renaming = rename.open

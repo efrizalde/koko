@@ -127,7 +127,15 @@ test("command text stays untruncated and keeps wrappers, newlines and argv scope
 
   const nested = pendingViewFor(approval({ input: { input: { argv: undefined, cmd: ["bash", "-lc", "npm test"] } } }));
   assert.equal(nested.kind, "approval");
-  assert.equal(nested.detail, "bash -lc npm test");
+  assert.equal(nested.detail, "bash -lc 'npm test'");
+
+  // An argv word keeps its grouping: spaces, shell marks and an empty word
+  // must not read as separate words or a second command on the card.
+  const argv = pendingViewFor(approval({
+    input: { cmd: ["echo", "a; rm -rf /tmp/x", "it's", ""] },
+  }));
+  assert.equal(argv.kind, "approval");
+  assert.equal(argv.detail, "echo 'a; rm -rf /tmp/x' 'it'\\''s' ''");
 
   const multiline = pendingViewFor(approval({ input: { command: "cd apps/mobile/android\n./gradlew assembleRelease" } }));
   assert.equal(multiline.kind, "approval");
@@ -262,6 +270,17 @@ test("compact answers build the daemon's question payloads", () => {
   assert.deepEqual(pendingAnswerDecision(approval(), textView, "Because"), {
     decision: "submit",
     response: { value: "Because" },
+  });
+});
+
+test("a padded option label still answers the choice the card shows", () => {
+  const padded = questionApproval({ custom: false, options: [" Grid ", "List"] });
+  const view = pendingViewFor(padded);
+  assert.deepEqual(pendingSuggestions(view, []), ["Grid", "List"]);
+  assert.equal(answerForQuestion(view.question, "Grid"), " Grid ");
+  assert.deepEqual(pendingAnswerDecision(padded, view, "Grid"), {
+    decision: "submit",
+    response: { answers: { "Which layout?": " Grid " } },
   });
 });
 

@@ -84,6 +84,10 @@ test("change folding adds, replaces, deletes and ignores late notifications", ()
   assert.equal(stale, list, "an older row never replaces a newer one");
   list = model.applyTaskChange(list, { task: task("1", { status: "done", updated_at: "2026-10-05T11:00:00Z" }) });
   assert.equal(list[0].status, "done");
+  const clockBack = model.applyTaskChange(list, { task: task("1", { title: "newer", revision: 2, updated_at: "2026-10-05T08:00:00Z" }) });
+  assert.equal(clockBack[0].title, "newer", "a higher revision wins even when its clock reads older");
+  const late = model.applyTaskChange(clockBack, { task: task("1", { title: "late", revision: 1, updated_at: "2026-10-05T12:00:00Z" }) });
+  assert.equal(late, clockBack, "a lower revision never wins on a newer clock");
   list = model.applyTaskChange(list, { deleted_id: "2" });
   assert.deepEqual(list.map((t) => t.id), ["1"]);
 });
@@ -96,6 +100,10 @@ test("runs describe themselves: latest run, outcome, activity and diff", () => {
   assert.equal(model.runOutcome(t.runs[0], now), "Canceled after 2m");
   assert.equal(model.runOutcome(t.runs[1], now), "Running for 12m");
   assert.equal(model.shortDuration(64 * 60_000), "1h 4m");
+  assert.equal(model.settledDuration(now - 12 * 60_000, now), "12m");
+  assert.equal(model.settledDuration(0, now), null);
+  assert.equal(model.settledDuration(now, now - 60_000), null);
+  assert.equal(model.settledDuration(now - 60_000, null), null);
   assert.equal(model.shortActivity("Editing crates/koko-drivers/src/cursor.rs"), "Editing cursor.rs");
   assert.equal(model.diffLabel({ added: 48, removed: 12, files: 3 }), "+48 −12 in 3 files");
   assert.equal(model.diffLabel({ added: 1, removed: 0, files: 1 }), "+1 −0 in 1 file");
@@ -127,6 +135,16 @@ test("toggling a criterion changes only that checkbox", () => {
   assert.equal(model.toggleCriterion(body, 0), "Intro\n- [x] one\n```\n- [ ] fenced\n```\n* [X] two [ADE-3](koko://task/abc)\n");
   assert.equal(model.toggleCriterion(body, 1), "Intro\n- [ ] one\n```\n- [ ] fenced\n```\n* [ ] two [ADE-3](koko://task/abc)\n");
   assert.equal(model.toggleCriterion(body, 5), body, "a missing index leaves the body alone");
+});
+
+test("toggling a criterion in a CRLF body keeps its line endings", () => {
+  const body = "Intro\r\n- [ ] one\r\n- [x] two\r\n";
+  assert.deepEqual(model.splitTaskBody(body).criteria, [
+    { checked: false, text: "one" },
+    { checked: true, text: "two" },
+  ]);
+  assert.equal(model.toggleCriterion(body, 0), "Intro\r\n- [x] one\r\n- [x] two\r\n");
+  assert.equal(model.toggleCriterion(body, 1), "Intro\r\n- [ ] one\r\n- [ ] two\r\n");
 });
 
 test("the prompt reads as title, description, Done when and the saved follow-up", () => {

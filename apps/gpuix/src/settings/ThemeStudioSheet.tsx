@@ -150,6 +150,7 @@ function EditBody({ initial, isNew, active, onClose }: { initial: KokoThemeDefin
     category: 'custom',
     builtin: false,
     seed,
+    ...(initial.description ? { description: initial.description } : {}),
     ...(initial.syntax ? { syntax: initial.syntax } : {}),
     ...(isNew ? {} : { customFile: initial.customFile }),
   }
@@ -346,7 +347,10 @@ function ImportBody({ onClose }: { onClose: () => void }) {
       return
     }
     const finalName = customName?.trim() || parsed.theme.name
-    saveCustomTheme({ ...parsed.theme, name: finalName, id: themeSlug(finalName) }, true)
+    // Keep the imported id when the name is unchanged, so re-importing a share code updates the same
+    // theme instead of forking it under a slug of its name. A rename gets a fresh id from the new name.
+    const finalId = finalName === parsed.theme.name ? parsed.theme.id : themeSlug(finalName)
+    saveCustomTheme({ ...parsed.theme, name: finalName, id: finalId }, true)
     if (parsed.background) setBackground(parsed.theme.variant, parsed.background)
     toast.success(`${finalName} imported and applied.`)
     onClose()

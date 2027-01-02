@@ -14,7 +14,7 @@ export function checkedPhrase(iso: string | null, now = Date.now()): string {
 /** How old the page's version checks are: the oldest answer among agents with a release feed, or null before the first. */
 export function lastChecked(records: readonly HarnessUpdate[]): string | null {
   const times = records.flatMap((record) => (record.latest_version && record.latest_checked_at ? [record.latest_checked_at] : []))
-  return times.sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null
+  return times.filter((time) => !Number.isNaN(Date.parse(time))).sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null
 }
 
 export const isBusy = (record: HarnessUpdate | undefined): boolean => record?.status === 'waiting' || record?.status === 'updating'

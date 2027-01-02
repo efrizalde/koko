@@ -29,8 +29,14 @@ export function parityOn(subject: ParitySubject, off: boolean = gateDisabled()):
   return off || versionAtLeast(versionOf(subject), NETWORK_PARITY_MIN_VERSION);
 }
 
-/** "Update Koko on satyamas to 0.21 to manage more of your network here." for the first of the older members, or null. */
+/**
+ * "Update Koko on satyamas to 0.21 to manage more of your network here." for
+ * the first older member with a readable name. A blank name never hides the
+ * footer or reads as a gap: with no readable name it still says what to do,
+ * and only an empty list says nothing.
+ */
 export function parityFooter(olderNames: readonly string[]): string | null {
-  const [first] = olderNames;
-  return first ? `Update Koko on ${first} to 0.21 to manage more of your network here.` : null;
+  const first = olderNames.map((name) => name.trim()).find(Boolean);
+  if (first) return `Update Koko on ${first} to 0.21 to manage more of your network here.`;
+  return olderNames.length ? "Update Koko on the older machine to 0.21 to manage more of your network here." : null;
 }

@@ -1,4 +1,6 @@
 import {
+  COMPOSER_TRIGGER_AFTER,
+  COMPOSER_TRIGGER_BEFORE,
   createComposerMentionReference,
   createComposerPullReference,
   fencedCodeRanges,
@@ -135,7 +137,12 @@ export function partTokenLabel(
   return token.slice(1);
 }
 
-const ATTACHMENT_LABEL = /(^|[\s([{"'“‘])(@(image|file|audio|pasted)\d+)(?=[\s,.;:!?)\]}"'”’]|$)/g;
+// The shared composer boundaries, so a label hugged by full-width
+// punctuation or a full-width bracket reads as a token here too.
+const ATTACHMENT_LABEL = new RegExp(
+  String.raw`(^|[\s${COMPOSER_TRIGGER_BEFORE}"'“‘])(@(image|file|audio|pasted)\d+)(?=[\s,.;:!?${COMPOSER_TRIGGER_AFTER}"'”’]|$)`,
+  "g",
+);
 const ATTACHMENT_KINDS = {
   image: "photo",
   file: "document",

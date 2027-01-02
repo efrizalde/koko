@@ -1,8 +1,9 @@
 // "Fork to another machine…" (design §7.1): pick a machine that has the project, read and edit the hand-off note, and
 // fork. The daemon snapshots the work to a branch, sends it to the machine and starts a thread there; the source thread
 // gets a notice when it arrives (`transcript/rows.tsx`). Both threads stay live. An offline machine receives the fork
-// when it is back, through the outbox. In `move` mode ("Continue on another machine…", design §7.2) the same sheet moves
-// the thread instead: the work and the conversation go there and this thread becomes read-only with a link.
+// when it is back, through the outbox. In `move` mode ("Continue on another machine…") the sheet is only the machine
+// list and one Move to action: no agent, model or note to fill in, because the daemon writes the hand-off itself and
+// keeps the thread's agent and model where the target can run them. Fork keeps its agent, model and note choices.
 import { problemSentence } from '../problems/sentence.ts'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
@@ -60,14 +61,16 @@ export function ForkSheet({ threadId, machineId, close, mode = 'fork' }: { threa
   const [busy, setBusy] = useState(false)
   const [action, setAction] = useState<string | null>(null)
   // The note is written by the thread's own machine; the sheet opens at once and the field fills when it is ready.
+  // A move asks for no note, so it never waits on one.
   useEffect(() => {
+    if (move) return
     let live = true
     callThread(threadId, 'threads.fork_note', { thread_id: threadId }, machineId).then(
       (result) => { if (live) { setGenerated(result.note); setState((current) => ({ ...current, note: result.note })) } },
       (e) => { if (live) { setGenerated(''); setNoteError(`${problemSentence(e, { action: 'write the hand-off note' })} Write one yourself, or fork without it.`) } },
     )
     return () => { live = false }
-  }, [threadId, machineId])
+  }, [threadId, machineId, move])
   // A filled field puts the caret at the end, and the note is read from its title down, so it opens at the top. The host
   // takes the text and lays it out over the next frames while the sheet settles, so keep the caret there for a moment,
   // until the note is focused.
@@ -102,18 +105,18 @@ export function ForkSheet({ threadId, machineId, close, mode = 'fork' }: { threa
   const provision = target?.missing ? { provision: { ...(addPath ? { path: expandPath(addPath, addPlan?.target_home, addPlan?.target.os) } : {}) } } : {}
   const addShown = addPlan && addPath ? displayPath(addPath, addPlan.target_home, addPlan.target.os) : null
   // The new thread starts a turn at once, so it needs an agent that can sign in there: the thread's own when it can, else one that is.
-  const agents = useMachineAgents(target?.machineId)
+  const agents = useMachineAgents(move ? undefined : target?.machineId)
   const [picked, setPicked] = useState<{ machine: string; kind: ProviderKind } | null>(null)
   const preferred = thread?.provider.kind
   const fallback = agents ? defaultAgent(agents, preferred) : null
   const agent = picked && picked.machine === target?.machineId ? picked.kind : fallback
   const warning = agents && target ? noAgentWarning(agents, target.machineName) : null
   const [anyway, setAnyway] = useState(false)
-  const blocked = !!warning && !anyway && target?.online !== false
+  const blocked = !move && !!warning && !anyway && target?.online !== false
   // The model and effort come from that machine's catalog of the chosen agent: the source thread's when it has them,
   // else its default; a pick the user made stays while it still fits the machine and agent.
   const lists = useComposer((d) => (target ? d.remote[target.machineId] : undefined))
-  useEffect(() => { if (target?.online) void loadMachineLists(target.machineId, false, target.projectId) }, [target?.machineId, target?.online, target?.projectId])
+  useEffect(() => { if (!move && target?.online) void loadMachineLists(target.machineId, false, target.projectId) }, [move, target?.machineId, target?.online, target?.projectId])
   const catalog = lists?.providers.find((item) => item.kind === agent)?.models ?? []
   const [modelPick, setModelPick] = useState<(KindedChoice & { machine: string }) | null>(null)
   const source = thread ? { kind: thread.provider.kind, model: thread.model ?? null, effort: thread.effort ?? null } : null
@@ -123,14 +126,14 @@ export function ForkSheet({ threadId, machineId, close, mode = 'fork' }: { threa
     return Promise.resolve(true)
   }
   const fork = async () => {
-    if (!target || generated === null || blocked || !addReady) return
+    if (!target || (!move && generated === null) || blocked || !addReady) return
     setBusy(true); setAction(move ? `Moving the thread to ${target.machineName}.` : `Forking the thread to ${target.machineName}.`); setError('')
     try {
       if (move) {
-        const result = await callThread(threadId, 'threads.move_to_machine', { ...moveParams(threadId, target, state, generated, null, agent, choice), ...provision }, machineId)
+        const result = await callThread(threadId, 'threads.move_to_machine', { ...moveParams(threadId, target), ...provision }, machineId)
         toast.success(moveQueuedText(result.target_name, target.online), { description: target.online ? 'This thread becomes read-only with a link once it arrives.' : 'It waits in the outbox; nothing is locked meanwhile.' })
       } else {
-        const result = await callThread(threadId, 'threads.fork_to_machine', { ...forkParams(threadId, target, state, generated, null, agent, choice), ...provision }, machineId)
+        const result = await callThread(threadId, 'threads.fork_to_machine', { ...forkParams(threadId, target, state, generated ?? '', null, agent, choice), ...provision }, machineId)
         toast.success(forkQueuedText(result.target_name, target.online), { description: target.online ? 'A notice in this thread links to the new one when it arrives.' : 'It waits in the outbox.' })
       }
       close()
@@ -142,10 +145,10 @@ export function ForkSheet({ threadId, machineId, close, mode = 'fork' }: { threa
   return <Dialog onClose={dismiss} width={560} testId={move ? 'move-sheet' : 'fork-sheet'}>
     <div role="status" aria-live="polite" aria-label={forkSheetSpoken({
       action,
-      writing: generated === null,
-      checkingAgents: target?.online && agents === undefined ? target.machineName : null,
+      writing: !move && generated === null,
+      checkingAgents: !move && target?.online && agents === undefined ? target.machineName : null,
       asking: target?.missing && !addPlan && !addPlanError ? target.machineName : null,
-      noteReady: generated !== null && !noteError,
+      noteReady: !move && generated !== null && !noteError,
     })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
     <DialogHeader title={move ? 'Continue on another machine' : 'Fork to another machine'} description={move ? 'Moves the thread and its uncommitted work. This one becomes read-only.' : 'Starts a copy there with a hand-off note. Both threads keep going.'} onClose={dismiss} />
     <DialogBody footer scroll>
@@ -164,7 +167,7 @@ export function ForkSheet({ threadId, machineId, close, mode = 'fork' }: { threa
           </div>}
       </div>}
       {/* Only the agents installed there; a signed-out Claude, Codex or Cursor says so (omp, OpenCode and pi have no sign-in). */}
-      {target && installed.length > 0 && <Field label="Agent"><div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+      {!move && target && installed.length > 0 && <Field label="Agent"><div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
           <div role="radiogroup" aria-label="Agent" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, flexGrow: 1 }}>
             {installed.map((item) => <PickerChip key={item.kind} testId={`fork-agent-${item.kind}`} mark={item.kind} chevron={false} selected={agent === item.kind} secondary={item.signedIn === false ? 'Signed out' : undefined} disabled={busy} label={agentLine(item, target.machineName)} onClick={() => setPicked({ machine: target.machineId, kind: item.kind })}>{item.label}</PickerChip>)}
@@ -179,13 +182,13 @@ export function ForkSheet({ threadId, machineId, close, mode = 'fork' }: { threa
           <Label color={t.text} size={14} lineHeight={22}>Start anyway; I will sign in there</Label>
         </div>}
       </div></Field>}
-      {target && agents && installed.length === 0 && warning && <ErrorText testId="fork-agent-warning">{warning}</ErrorText>}
+      {!move && target && agents && installed.length === 0 && warning && <ErrorText testId="fork-agent-warning">{warning}</ErrorText>}
       {/* Holds the agent row's place while the machine answers, so the note below does not jump. */}
-      {target?.online && agents === undefined && <Field label="Agent"><div style={{ display: 'flex', alignItems: 'center', height: 28 }}><Hint>{`Checking which agents ${target.machineName} has…`}</Hint></div></Field>}
-      <Field label="Hand-off note">
+      {!move && target?.online && agents === undefined && <Field label="Agent"><div style={{ display: 'flex', alignItems: 'center', height: 28 }}><Hint>{`Checking which agents ${target.machineName} has…`}</Hint></div></Field>}
+      {!move && <Field label="Hand-off note">
         <TextArea ref={noteField} onFocus={() => { noteTouched.current = true }} key={generated === null ? 'writing' : 'written'} testId="fork-note" label="Hand-off note" value={generated === null ? '' : state.note} placeholder={generated === null ? 'Writing the hand-off note…' : 'What the other machine needs to pick this up'} disabled={generated === null || busy} minRows={6} maxRows={12} onChange={(note) => setState((current) => ({ ...current, note }))} />
         {noteError && <ErrorText testId="fork-note-error">{noteError}</ErrorText>}
-      </Field>
+      </Field>}
       {!move && <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
         <Checkbox testId="fork-push-origin" aria-label="Also push to origin" checked={state.pushOrigin} disabled={busy} onCheckedChange={(pushOrigin) => setState((current) => ({ ...current, pushOrigin }))} style={{ marginTop: 3 }} />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexShrink: 1, minWidth: 0 }}>
@@ -197,7 +200,7 @@ export function ForkSheet({ threadId, machineId, close, mode = 'fork' }: { threa
     </DialogBody>
     <DialogFooter>
       <Button size="lg" variant="secondary" disabled={busy} onClick={dismiss}>Cancel</Button>
-      <Button size="lg" variant="primary" testId={move ? 'move-confirm' : 'fork-confirm'} busy={busy} disabled={!target || generated === null || blocked || !addReady} onClick={() => void fork()}>{target ? `${move ? 'Continue on' : 'Fork to'} ${target.machineName}` : move ? 'Continue there' : 'Fork'}</Button>
+      <Button size="lg" variant="primary" testId={move ? 'move-confirm' : 'fork-confirm'} busy={busy} disabled={!target || (!move && generated === null) || blocked || !addReady} onClick={() => void fork()}>{target ? `${move ? 'Move to' : 'Fork to'} ${target.machineName}` : move ? 'Move there' : 'Fork'}</Button>
     </DialogFooter>
   </Dialog>
 }

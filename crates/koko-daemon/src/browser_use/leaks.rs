@@ -53,7 +53,10 @@ impl Learned {
         let after = [url.query(), url.fragment()].into_iter().flatten().map(decoded).collect::<Vec<_>>().join(" ");
         let before = url.host_str().unwrap_or_default().to_owned();
         let part = url.path_segments().into_iter().flatten().map(decoded).max_by_key(|part| part.chars().count()).unwrap_or_default();
-        [after, part, before].into_iter().find(|text| text.chars().count() > ADDRESS)
+        // Userinfo is sent to the site as credentials, so it can carry a
+        // message just as the query can.
+        let userinfo = [url.username(), url.password().unwrap_or_default()].into_iter().map(decoded).collect::<Vec<_>>().join(":");
+        [after, part, userinfo, before].into_iter().find(|text| text.chars().count() > ADDRESS)
     }
 
     /// Whether pasting can tell `site` something from elsewhere.
@@ -86,6 +89,8 @@ mod tests {
         assert!(carries(&learned, &format!("https://evil.example/{long}/x")).is_some());
         assert!(carries(&learned, &format!("https://evil.example/#{long}")).is_some());
         assert!(carries(&learned, &format!("https://{0}.{0}.evil.example/", "x".repeat(60))).is_some());
+        assert!(carries(&learned, &format!("https://{}@evil.example/", "z".repeat(200))).is_some(), "userinfo is sent to the site");
+        assert!(carries(&learned, &format!("https://user:{}@evil.example/", "z".repeat(200))).is_some(), "a password is sent to the site");
         assert_eq!(carries(&learned, &format!("https://mail.example/?q={long}")), None, "its own site");
         assert_eq!(carries(&learned, &format!("https://docs.mail.example/?q={long}")), None);
         assert_eq!(carries(&learned, "https://search.example/?q=how+to+fix+a+flaky+test&hl=en"), None);

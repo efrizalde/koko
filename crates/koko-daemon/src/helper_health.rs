@@ -243,6 +243,12 @@ pub fn classify(error: &koko_drivers::DriverError) -> HelperFailureKind {
 
 fn deterministic_text(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
+    // A status code is three digits: a longer number that starts with one,
+    // such as a 4030 ms timeout, is not a refusal.
+    let status = |code: &str| text.match_indices(code).any(|(i, _)| !text[i + code.len()..].starts_with(|c: char| c.is_ascii_digit()));
+    if status(" 401") || status(" 403") {
+        return true;
+    }
     [
         "unauthorized",
         "not signed in",
@@ -256,8 +262,6 @@ fn deterministic_text(text: &str) -> bool {
         "insufficient credit",
         "insufficient quota",
         "billing",
-        " 401",
-        " 403",
     ]
     .iter()
     .any(|needle| text.contains(needle))
@@ -366,5 +370,11 @@ mod tests {
         assert_eq!(classify(&DriverError::BinaryNotFound("codex".into())), HelperFailureKind::Configuration);
         assert_eq!(classify(&DriverError::Protocol("claude exited with 1: not signed in".into())), HelperFailureKind::Deterministic);
         assert_eq!(classify(&DriverError::Protocol("codex one-shot timed out".into())), HelperFailureKind::Runtime);
+        assert_eq!(classify(&DriverError::Protocol("provider returned 403".into())), HelperFailureKind::Deterministic);
+        // A longer number starting with a status code is not the status: a
+        // timeout measured in milliseconds stays a runtime failure, so it
+        // neither surfaces at once nor pauses the candidate.
+        assert_eq!(classify(&DriverError::Protocol("codex one-shot timed out after 4030 ms".into())), HelperFailureKind::Runtime);
+        assert_eq!(classify(&DriverError::Protocol("request took 4012 ms and timed out".into())), HelperFailureKind::Runtime);
     }
 }

@@ -70,3 +70,15 @@ test('other groups keep one tier for label and keyword matches', () => {
   expect(ids(ranked)).toEqual(['keyword', 'label'])
   expect(ranked[1]?.ranges).toEqual([{ start: 0, end: 6 }])
 })
+
+test('a folded title with an exact project name ranks below an exact title', () => {
+  const ranked = rankPaletteMatches(
+    [
+      thread('folded-title-exact-project', 'Café menu', 'Cafe'),
+      thread('exact-title', 'Cafe menu', 'Zeus'),
+      thread('folded-title', 'Café notes', 'Zeus'),
+    ],
+    prepareSearchQuery('cafe'),
+  )
+  expect(ids(ranked)).toEqual(['exact-title', 'folded-title-exact-project', 'folded-title'])
+})

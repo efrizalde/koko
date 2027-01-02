@@ -9,6 +9,7 @@ import { Checkbox } from '../kit/Checkbox.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { Dialog, useDialogClose } from '../nav/overlay.tsx'
 import { problemSentence } from '../problems/sentence.ts'
+import { cloneProjectSpoken } from './cloneProjectSpoken.ts'
 import { currentSpaceId } from '../spaces/current.ts'
 import { getSpaces } from '../spaces/store.ts'
 import { getClient, refreshLists } from '../state.ts'
@@ -75,7 +76,7 @@ function CloneSheet({ close }: { close: () => void }) {
   const valid = looksLikeRepositoryAddress(url)
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 14, paddingLeft: 20, paddingRight: 20, paddingTop: 20, paddingBottom: 16 }}>
-      <div role="status" aria-live="polite" aria-label={clones.map((c) => `${c.name}: ${cloneStatusLine(c)}`).join('. ')} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
+      <div role="status" aria-live="polite" aria-label={cloneProjectSpoken({ busy, error, clones })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
       <Label color={t.text} size={17} lineHeight={22} weight={600}>{CLONE_COPY.title}</Label>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <Label color={t.textSecondary} size={12} lineHeight={16}>{CLONE_COPY.address}</Label>

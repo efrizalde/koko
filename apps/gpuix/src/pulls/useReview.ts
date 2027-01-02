@@ -1,6 +1,8 @@
 import { problemLine } from '../problems/describe.ts'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { asError } from '../../../../packages/koko-client/src/problem.ts'
+import { asError, problemOf } from '../../../../packages/koko-client/src/problem.ts'
+import { NEGATIVE_CACHE_MAX_ENTRIES, permanentMissKind, sharedNegativeCache } from '../../../../packages/koko-client/src/negativeCache.ts'
+import { activeEnvironment } from '../shell/environment.ts'
 import { afterReviewSubmission, assertReviewDraftHead, bindReviewDraft, emptyReviewDraft, repairReviewPrompt, restoreReviewDraft, type ReviewDraft } from '@/state/prReviewModel'
 import type { MergeMethod, PrActionKind, PrDetailResult, PrPageKind, PrPageResult } from '../../../../packages/koko-client/src/types.ts'
 import { load, save as persist } from './persist.ts'
@@ -11,6 +13,8 @@ import { useMachines } from '../machines/index.ts'
 import { prCall, prClient, pullProjectKey, usePullMachine } from './client.ts'
 
 const details = new Map<string, PrDetailResult>()
+/** The exact failure behind each remembered permanent miss, so a served miss reads like the probe that found it. */
+const misses = new Map<string, Error>()
 
 /** `repo`: the member repository of a group project the pull request is in. */
 export function useReview(projectId: string, number: number, repo?: string) {
@@ -26,6 +30,9 @@ export function useReview(projectId: string, number: number, repo?: string) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<Error | null>(null)
   const [revision, refresh] = useState(0)
+  // A refresh the user asked for bypasses the remembered miss below; a remount and a reconnect do not (#479).
+  const explicitRefresh = useRef(false)
+  const manualRefresh = () => { explicitRefresh.current = true; refresh(n => n + 1) }
   const [restored] = useState(() => restoreReviewDraft(load(key, null)))
   const [draft, setDraft] = useState(restored.draft)
   const draftRef = useRef(draft)
@@ -53,11 +60,26 @@ export function useReview(projectId: string, number: number, repo?: string) {
     setDraftUnreadable(false)
     save(emptyReviewDraft())
   }
+  const lastDetailKey = useRef<string | null>(null)
   useEffect(() => {
     if (connection !== 'open') return
+    // Opening another pull request is the user asking; the first read, a remount and a reconnect are not.
+    // A deleted or denied pull request answers the same way to all of those, so its permanent miss is
+    // remembered for the shared window instead of re-probed (#479).
+    const explicit = explicitRefresh.current || (lastDetailKey.current !== null && lastDetailKey.current !== detailKey)
+    explicitRefresh.current = false
+    lastDetailKey.current = detailKey
+    const account = activeEnvironment().id
+    const missKey = `pr-detail:${detailKey}`
+    if (sharedNegativeCache.lookup(account, missKey, explicit)) {
+      const remembered = misses.get(missKey)
+      if (remembered) { setError(remembered); setLoading(false); return }
+    }
+    const probe = sharedNegativeCache.begin(account)
     let canceled = false
     setLoading(true)
     void prCall(projectId, 'github.pr.detail', { project_id: projectId, number, ...member }, machine).then(next => {
+      if (activeEnvironment().id === account) { sharedNegativeCache.forget(account, missKey); misses.delete(missKey) }
       if (!canceled) {
         const known = details.get(detailKey)
         const value = known && JSON.stringify(known) === JSON.stringify(next) ? known : next
@@ -65,7 +87,17 @@ export function useReview(projectId: string, number: number, repo?: string) {
         while (details.size > 8) details.delete(details.keys().next().value!)
         setDetail(value); setError(null); setLoading(false)
       }
-    }, e => { if (!canceled) { setError(asError(e)); setLoading(false) } })
+    }, e => {
+      // A rate limit reaches clients as a permission problem; it is transient and never remembered.
+      const miss = problemOf(e)?.subject === 'gh_rate_limit' ? null : permanentMissKind(e)
+      if (miss) {
+        if (sharedNegativeCache.record(probe, missKey, miss)) {
+          misses.delete(missKey); misses.set(missKey, asError(e))
+          while (misses.size > NEGATIVE_CACHE_MAX_ENTRIES) misses.delete(misses.keys().next().value!)
+        }
+      } else if (activeEnvironment().id === account) { sharedNegativeCache.forget(account, missKey); misses.delete(missKey) }
+      if (!canceled) { setError(asError(e)); setLoading(false) }
+    })
     return () => { canceled = true }
   }, [projectId, number, repo, revision, connection, client, detailKey])
   /** `options`: `merge` and `enable_auto_merge` take a method; `merge` may be an admin merge ("Merge anyway"). */
@@ -141,7 +173,7 @@ export function useReview(projectId: string, number: number, repo?: string) {
       return false
     } finally { submitting.current = false }
   }
-  return { detail, loading, error, refresh: () => refresh(n => n + 1), revision, draft, draftUnreadable, discardUnreadableDraft, updateDraft, saveDraft: save, busy, actionError, renameError, submit, repair, rename }
+  return { detail, loading, error, refresh: manualRefresh, revision, draft, draftUnreadable, discardUnreadableDraft, updateDraft, saveDraft: save, busy, actionError, renameError, submit, repair, rename }
 }
 
 /** Page data is tagged by source and page so stale replies cannot replace a tab. */

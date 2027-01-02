@@ -1,6 +1,7 @@
 // Pure note logic: ordering, change folding, search, and grouping for the list.
 // Keep this file free of React and native imports so it stays unit-testable.
 import type { NoteSummary, Project, Thread } from "./protocol";
+import { scopeLabel } from "./scopeModel";
 import { matchSearchText, prepareSearchQuery, prepareSearchText } from "../../../../packages/koko-client/src/searchText.ts";
 import { capQuoteChars } from "../../../../packages/koko-client/src/quoteText.ts";
 
@@ -182,7 +183,7 @@ export function noteProjectChips(
   }
   if (scope !== "all" && scope !== "global") ids.add(scope);
   const chips = [...ids]
-    .map((id) => ({ id, label: projects.find((p) => p.id === id)?.name ?? "Project" }))
+    .map((id) => ({ id, label: scopeLabel(id, projects) }))
     .sort(
       (a, b) =>
         a.label.localeCompare(b.label, undefined, { sensitivity: "base" }) ||
@@ -342,8 +343,16 @@ export function noteMarkdown(title: string, body: string) {
 
 /** Deleted notes stay for 30 days; after that the daemon removes them. */
 export const RETENTION_DAYS = 30;
-export function daysLeft(deletedAt: string, now = Date.now()) {
-  const left =
-    RETENTION_DAYS - Math.floor((now - Date.parse(deletedAt)) / 86_400_000);
-  return Math.max(0, left);
+
+/**
+ * Whole days a deleted note has left, capped at the retention so a future
+ * deleted time (clock skew, a damaged cached record) never promises more.
+ * Null when the deleted time cannot be read: the row then shows no count
+ * instead of "NaNd left".
+ */
+export function daysLeft(deletedAt: string, now = Date.now()): number | null {
+  const deleted = Date.parse(deletedAt);
+  if (!Number.isFinite(deleted) || !Number.isFinite(now)) return null;
+  const left = RETENTION_DAYS - Math.floor((now - deleted) / 86_400_000);
+  return Math.min(RETENTION_DAYS, Math.max(0, left));
 }

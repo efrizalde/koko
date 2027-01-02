@@ -36,7 +36,7 @@ pub(super) struct Facts {
     pub editable: bool,
     /// Its form asks for a password or a one-time code.
     pub password: bool,
-    /// A card is being entered here.
+    /// Card details are shown somewhere in the tab, in this document or another frame.
     pub card: bool,
     pub multiline: bool,
     /// It stands in a cookie notice.

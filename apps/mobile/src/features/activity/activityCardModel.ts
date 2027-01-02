@@ -72,6 +72,12 @@ function meaningfulSummary(approval: Pick<ApprovalRequest, "summary" | "tool_nam
 
 const NESTED_INPUT_KEYS = ["raw", "raw_input", "rawInput", "input", "arguments", "args", "params", "item", "data", "call"] as const;
 
+// One argv word as shell text: a word that needs no quoting stays bare, and
+// any other word is single-quoted so its spaces and shell marks stay inside
+// the one argument they belong to.
+const quoteArg = (part: string) =>
+  /^[A-Za-z0-9_@%+=:,./-]+$/.test(part) ? part : `'${part.replace(/'/g, "'\\''")}'`;
+
 /** The full command in any provider wrapper, with its working-directory hops and pipes intact. */
 function fullCommandFrom(input: unknown, depth = 0): string {
   if (depth > 4) return "";
@@ -80,8 +86,7 @@ function fullCommandFrom(input: unknown, depth = 0): string {
     const value = current[key];
     if (typeof value === "string" && value.trim()) return value.trim();
     if (Array.isArray(value) && value.every((part): part is string => typeof part === "string")) {
-      const joined = value.join(" ").trim();
-      if (joined) return joined;
+      if (value.some((part) => part.trim())) return value.map(quoteArg).join(" ");
     }
   }
   for (const key of NESTED_INPUT_KEYS) {
@@ -246,7 +251,10 @@ export function answerForQuestion(
 ): string | null {
   const value = text.trim();
   if (!value) return null;
-  if (question.options.some((option) => option.label === value)) return value;
+  // The card shows each option trimmed, so a label padded by the agent still
+  // matches the choice that was tapped; the exact label is what sends.
+  const option = question.options.find((candidate) => candidate.label.trim() === value);
+  if (option) return option.label;
   return question.custom ? value : null;
 }
 

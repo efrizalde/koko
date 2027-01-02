@@ -71,7 +71,7 @@ export function UsagePage() {
   const [forecastOpen, setForecastOpen] = useState(false)
   const running = useApp(s => s.threads.filter(t => t.status === 'running').length)
   const limits = useNav(s => s.limits)
-  const { settings, error: settingsError } = useSettings()
+  const { settings } = useSettings()
   const excluded = settings?.usage?.untracked_providers ?? ALL_TRACKED
   const toggle = (kind: ProviderKind) => {
     const next = excluded.includes(kind) ? excluded.filter(p => p !== kind) : [...excluded, kind]
@@ -200,7 +200,6 @@ export function UsagePage() {
       </div>
     </div> },
   ]
-  if (tab === 'limits' && settingsError) sections.push({ key: 'tracking-error', content: <Label color={t.red}>Could not save provider tracking. Try again.</Label> })
   if (tab === 'limits' && excluded.length === TRACKABLE.length) sections.push({ key: 'tracking-empty', content: <Label color={t.textSecondary}>Select a tracked provider to see its limits.</Label> })
   else if (tab === 'limits' && !groups.length) sections.push({ key: 'limits-empty', content: refreshing || readingLimits ? <UsageLoading limits /> : <div style={{ ...column, gap: 10, paddingTop: 30, paddingBottom: 30, alignItems: 'flex-start' }}><Label color={t.text}>No account limits yet</Label><Label color={t.textSecondary} size={13} lineHeight={20.8} style={{ maxWidth: 440 }}>Limits appear here once a signed-in agent reports its plan windows. Refresh to read them now.</Label></div> })
   if (tab === 'limits' && groups.length) {

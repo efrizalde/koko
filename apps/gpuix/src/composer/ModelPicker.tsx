@@ -63,6 +63,7 @@ import { SpinIcon } from '../kit/Spin.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { useFooterFit } from './footerWidth.tsx'
 import { modelPickerSpoken } from './modelPickerSpoken.ts'
+import { modelNameIn } from './modelName.ts'
 import { ModelRail, RAIL_WIDTH } from './ModelRail.tsx'
 import { observeElementBounds } from '../native/layout.ts'
 import { G } from './glyphs.ts'
@@ -1234,7 +1235,7 @@ const ModelRow = memo(function ModelRow({
     title = row.id
     detail = disabled ? 'Not available for this agent' : selected ? 'Custom ID' : 'Use as model ID'
   } else {
-    title = row.model.display_name
+    title = modelNameIn([row.model], row.model.id)
     description = disabled ? 'Not available for this agent' : row.model.description ?? null
     detail = disabled ? null : [favoriteDetail, row.showBackend && row.model.provider ? backendLabel(row.model.provider) : null].filter(Boolean).join(' · ') || null
   }

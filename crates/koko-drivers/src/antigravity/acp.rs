@@ -446,16 +446,10 @@ impl AcpFlavor for AgyAcp {
     }
 
     fn silent_failure(&self, silent_for: Duration) -> DriverEvent {
+        // The prompt was sent and may already have run: outcome unknown.
         let detail = format!("agy acp made no progress for {} while a prompt was open", crate::acp::idle_words(silent_for));
-        let problem = Problem::new(ProblemKind::Internal, detail)
-            .with_subject("antigravity")
-            .with_copy("Antigravity stopped responding", "Send your message again to continue.")
-            .with_action(ProblemAction::retry("Try again"));
-        DriverEvent::TurnFailed {
-            error: "Antigravity stopped responding. Send your message again.".into(),
-            problem: Some(problem),
-            accounting: None,
-        }
+        let problem = crate::failure::outcome_unknown_problem(ProviderKind::Antigravity, &detail);
+        DriverEvent::TurnFailed { error: "Antigravity stopped responding.".into(), problem: Some(problem), accounting: None }
     }
 
     fn prompt_mark(&self, session_id: &str) -> Option<i64> {
@@ -756,17 +750,12 @@ fn outlives_prompt(call: &AcpToolCall) -> bool {
 fn prompt_failure(error: &agent_client_protocol::Error) -> DriverEvent {
     let text = error.to_string();
     let lower = text.to_ascii_lowercase();
-    // The connection went with the process: the daemon respawns it on the next message.
+    // The connection went with the process after the prompt was sent: it
+    // may already have run, so the outcome is unknown and no retry is
+    // offered. The daemon respawns it on the next message.
     if ["connection closed", "broken pipe", "channel closed", "server shut down", "transport"].iter().any(|needle| lower.contains(needle)) {
-        let problem = Problem::new(ProblemKind::Internal, text)
-            .with_subject("antigravity")
-            .with_copy("Antigravity stopped unexpectedly", "Send your message again to continue. This thread's work is safe.")
-            .with_action(ProblemAction::retry("Try again"));
-        return DriverEvent::TurnFailed {
-            error: "Antigravity stopped unexpectedly. Send your message again.".into(),
-            problem: Some(problem),
-            accounting: None,
-        };
+        let problem = crate::failure::outcome_unknown_problem(ProviderKind::Antigravity, &text);
+        return DriverEvent::TurnFailed { error: "Antigravity stopped unexpectedly.".into(), problem: Some(problem), accounting: None };
     }
     failed(&text, false)
 }

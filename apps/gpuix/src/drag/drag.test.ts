@@ -12,6 +12,10 @@ test('edge speed grows with depth and is zero in the middle', () => {
   expect(past).toBeGreaterThanOrEqual(deep)
   expect(edgeSpeed(10, 0, 600)).toBeLessThan(0)
 })
+test('edge speed follows the nearer edge when both zones overlap', () => {
+  expect(edgeSpeed(50, 0, 80)).toBeGreaterThan(0)
+  expect(edgeSpeed(30, 0, 80)).toBeLessThan(0)
+})
 test('a resting pointer releases with no velocity', async () => {
   const tracker = createVelocityTracker()
   tracker.reset(0, 0)

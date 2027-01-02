@@ -11,7 +11,7 @@ export function SearchField({ value, onChange, onClear, trailing, ...props }: Om
   const t = useTheme()
   const c = useControls()
   const clear = value && !props.disabled ? (
-    <div role="button" aria-label="Clear search" onClick={() => { onChange(''); onClear?.() }} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, borderRadius: 8, flexShrink: 0, backgroundColor: c.ink(0.12), cursor: 'pointer', hover: { backgroundColor: c.ink(0.2) } }}>
+    <div testId={props.testId ? `${props.testId}-clear` : undefined} role="button" tabIndex={0} aria-label="Clear search" onClick={() => { onChange(''); onClear?.() }} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { onChange(''); onClear?.() } }} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, borderRadius: 8, flexShrink: 0, backgroundColor: c.ink(0.12), cursor: 'pointer', hover: { backgroundColor: c.ink(0.2) }, active: { backgroundColor: c.ink(0.28) }, focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }}>
       <Icon source={N.x} size={9} color={t.variant === 'dark' ? '#181818' : '#ffffff'} style={{ pointerEvents: 'none' }} />
     </div>
   ) : null

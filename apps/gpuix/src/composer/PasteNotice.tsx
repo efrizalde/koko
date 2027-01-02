@@ -5,7 +5,7 @@ import { Icon } from '../icons.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { pasteInk } from './token-icons.ts'
 import { G } from './glyphs.ts'
-import { pastePreview, type LargePaste } from './largePaste.ts'
+import { pasteLineCount, pastePreview, type LargePaste } from './largePaste.ts'
 import {
   claimPasteSpoken,
   deliverPasteSpoken,
@@ -59,7 +59,7 @@ export function PasteNotice({ paste, name, token, onPreview, onInline, onKeep, o
   const t = useTheme()
   const { preview, lines } = useMemo(() => ({
     preview: pastePreview(paste.text, 1),
-    lines: paste.text.split('\n').length,
+    lines: pasteLineCount(paste.text),
   }), [paste.text])
   return (
     <div testId="paste-notice" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', flexShrink: 0, gap: 6, marginBottom: 8, padding: 6, paddingLeft: 10, borderRadius: 12, borderWidth: 1, borderColor: t.borderLight }}>

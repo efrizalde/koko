@@ -14,6 +14,7 @@
 //! hidden prompt text. Coordinator threads keep their rotation handoff.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use anyhow::Result;
 use koko_protocol::*;
@@ -127,22 +128,18 @@ impl Orchestrator {
         if let Err(error) = self.ensure_account_signed_in(&thread.provider) {
             return Err(format!("The previous harness is signed out ({error})."));
         }
-        let live = match self.inner.sessions.lock().await.get(&thread.id).cloned().filter(|live| !live.is_released()) {
-            Some(live) => live,
-            None => {
-                if thread.provider_session_id.is_none() {
-                    return Err("The previous session had no conversation to hand off.".into());
-                }
-                match self.ensure_session(thread).await {
-                    Ok((live, _)) => live,
-                    Err(error) => return Err(format!("The previous session could not be resumed: {error}")),
-                }
-            }
-        };
-        if live.turn.lock().await.is_some() {
-            return Err("The previous session was busy.".into());
+        if thread.status == ThreadStatus::Failed {
+            return Err("The previous turn failed.".into());
         }
-        let text = Box::pin(self.internal_turn(&live, thread.provider.kind, SWITCH_HANDOFF_PROMPT)).await?;
+        // Never restart an old provider just to switch away from it. Resuming
+        // here also used to re-enter the sessions lock held by the match.
+        let current = self.inner.sessions.lock().await.get(&thread.id).cloned();
+        let Some(live) = current.filter(|live| !live.is_released()) else {
+            return Err("The previous session was no longer open.".into());
+        };
+        // The user's send waits for this optional summary.
+        let budget = self.handoff_timeout().min(Duration::from_secs(15));
+        let text = Box::pin(self.internal_turn(&live, thread.provider.kind, SWITCH_HANDOFF_PROMPT, budget)).await?;
         let mut summary = text.trim().to_owned();
         if summary.is_empty() {
             return Err("The previous harness wrote an empty handoff.".into());

@@ -4,7 +4,9 @@
 export function reportSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return ''
   if (bytes < 1024) return `${Math.round(bytes)} B`
-  if (bytes < 1024 * 1024) return `${trim(bytes / 1024)} KB`
+  // Promote at 1023.5 KB, where rounding would read 1024 KB for a report
+  // just under 1 MB. That size takes the next unit instead.
+  if (bytes < 1023.5 * 1024) return `${trim(bytes / 1024)} KB`
   return `${trim(bytes / 1024 / 1024)} MB`
 }
 

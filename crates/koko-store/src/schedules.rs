@@ -100,8 +100,14 @@ fn read_schedule(c: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Sche
             |r| r.get::<_, String>(0),
         )
         .optional()?
-        .map(|json| serde_json::from_str::<ScheduleRun>(&json).map_err(other))
-        .transpose()?;
+        .and_then(|json| match serde_json::from_str::<ScheduleRun>(&json) {
+            Ok(run) => Some(run),
+            Err(error) => {
+                // A damaged last run must not hide the schedule itself.
+                tracing::warn!(target: "koko::store", id = %id, %error, "skipped a schedule last run that could not be read");
+                None
+            }
+        });
     // Failed runs since a person last opened it (#106), counting only failures no later run has
     // superseded: a run that started, succeeded, skipped, or is still starting after a failure means
     // the schedule recovered (or is rerunning), so the older failure no longer counts as a current
@@ -264,13 +270,28 @@ impl Store {
         })
     }
 
-    /// Every schedule, oldest first, or one project's.
+    /// Every schedule, oldest first, or one project's. One record that no
+    /// longer decodes is skipped and logged by row id, so it cannot hide
+    /// every other schedule from the scheduler. Database errors still
+    /// surface; only the damaged record is isolated.
     pub fn schedules_list(&self, project_id: Option<Uuid>) -> Result<Vec<Schedule>> {
         self.with(|c| {
             let mut statement =
                 c.prepare(&format!("SELECT {COLUMNS} FROM schedules WHERE ?1 IS NULL OR project_id = ?1 ORDER BY created_at, id"))?;
-            let rows = statement.query_map([project_id.map(|id| id.to_string())], |r| read_schedule(c, r))?;
-            Ok(rows.collect::<rusqlite::Result<_>>()?)
+            let rows = statement
+                .query_map([project_id.map(|id| id.to_string())], |r| Ok((r.get::<_, String>(0)?, read_schedule(c, r))))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut schedules = Vec::with_capacity(rows.len());
+            for (id, row) in rows {
+                match row {
+                    Ok(schedule) => schedules.push(schedule),
+                    Err(rusqlite::Error::FromSqlConversionFailure(_, _, error)) => {
+                        tracing::warn!(target: "koko::store", id = %id, %error, "skipped a schedule record that could not be read");
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Ok(schedules)
         })
     }
 
@@ -605,13 +626,25 @@ impl Store {
         })
     }
 
-    /// A schedule's runs, newest first.
+    /// A schedule's runs, newest first. A run record that no longer
+    /// decodes is skipped and logged by row id instead of hiding the rest.
     pub fn schedule_runs(&self, id: ScheduleId, limit: u32) -> Result<Vec<ScheduleRun>> {
         self.with(|c| {
             let mut statement =
-                c.prepare("SELECT run FROM schedule_runs WHERE schedule_id = ?1 ORDER BY started_at DESC, id DESC LIMIT ?2")?;
-            let rows = statement.query_map(params![id.to_string(), limit], |r| r.get::<_, String>(0))?;
-            rows.map(|json| Ok(serde_json::from_str(&json?)?)).collect()
+                c.prepare("SELECT id, run FROM schedule_runs WHERE schedule_id = ?1 ORDER BY started_at DESC, id DESC LIMIT ?2")?;
+            let rows = statement
+                .query_map(params![id.to_string(), limit], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut runs = Vec::with_capacity(rows.len());
+            for (run_id, json) in rows {
+                match serde_json::from_str(&json) {
+                    Ok(run) => runs.push(run),
+                    Err(error) => {
+                        tracing::warn!(target: "koko::store", id = %run_id, %error, "skipped a schedule run record that could not be read");
+                    }
+                }
+            }
+            Ok(runs)
         })
     }
 
@@ -663,16 +696,29 @@ impl Store {
         })
     }
 
-    /// Runs a daemon claimed but did not finish starting, with their message ids.
+    /// Runs a daemon claimed but did not finish starting, with their message
+    /// ids. A record that no longer decodes is skipped and logged by row id,
+    /// so restart recovery still settles every other starting run.
     pub fn schedule_runs_starting(&self) -> Result<Vec<(ScheduleRun, Uuid)>> {
         self.with(|c| {
-            let mut statement = c.prepare("SELECT run, message_id FROM schedule_runs WHERE outcome = 'starting' ORDER BY started_at")?;
-            let rows = statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-            rows.map(|row| {
-                let (json, message_id) = row?;
-                Ok((serde_json::from_str(&json)?, message_id.parse()?))
-            })
-            .collect()
+            let mut statement =
+                c.prepare("SELECT id, run, message_id FROM schedule_runs WHERE outcome = 'starting' ORDER BY started_at")?;
+            let rows = statement
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut starting = Vec::with_capacity(rows.len());
+            for (run_id, json, message_id) in rows {
+                match (serde_json::from_str::<ScheduleRun>(&json), message_id.parse::<Uuid>()) {
+                    (Ok(run), Ok(message_id)) => starting.push((run, message_id)),
+                    (Err(error), _) => {
+                        tracing::warn!(target: "koko::store", id = %run_id, %error, "skipped a starting schedule run record that could not be read");
+                    }
+                    (_, Err(error)) => {
+                        tracing::warn!(target: "koko::store", id = %run_id, %error, "skipped a starting schedule run record that could not be read");
+                    }
+                }
+            }
+            Ok(starting)
         })
     }
 }
@@ -1487,5 +1533,107 @@ mod tests {
         let finish = store.schedule_run_finish(&succeeded, ScheduleRunBlockEffect::Clear { key: &key }).unwrap();
         assert!(finish.written);
         assert_eq!(stored_count(), None);
+    }
+
+    #[test]
+    fn one_damaged_schedule_or_run_record_does_not_block_the_rest() {
+        let store = Store::open_in_memory().unwrap();
+        let project_id = Uuid::now_v7();
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO projects(id, name, path, is_git, created_at, updated_at) VALUES (?1, 'p', '/scratch-damaged', 0, 'a', 'a')",
+                    [project_id.to_string()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let base = at("2026-11-01T08:00:00Z");
+        let schedule = Schedule {
+            id: Uuid::now_v7(),
+            name: "Good".into(),
+            prompt: "Check".into(),
+            pre_run_check: None,
+            script: None,
+            project_id,
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            machine: ScheduleMachine::Home,
+            timing: ScheduleTiming::Once { at: at("2026-11-01T09:00:00Z") },
+            time_zone: "UTC".into(),
+            thread_policy: ScheduleThreadPolicy::NewEach,
+            delivery: koko_protocol::ScheduleDelivery::Queue,
+            missed: ScheduleMissed::Skip,
+            enabled: true,
+            next_run_at: None,
+            thread_id: None,
+            thread_machine_id: String::new(),
+            last_run: None,
+            created_at: base,
+            updated_at: base,
+            home_machine_id: String::new(),
+            paused_reason: None,
+            waiting_reason: None,
+            cleanup_at: None,
+            proposal: None,
+            unseen_failed_runs: 0,
+            moved_thread: None,
+            repo: None,
+        };
+        store.schedule_insert(&schedule).unwrap();
+        let damaged =
+            Schedule { id: Uuid::now_v7(), name: "Damaged".into(), created_at: base + chrono::Duration::minutes(1), ..schedule.clone() };
+        store.schedule_insert(&damaged).unwrap();
+        let run = ScheduleRun {
+            id: Uuid::now_v7(),
+            schedule_id: schedule.id,
+            due_at: None,
+            occurrences: 1,
+            trigger: ScheduleRunTrigger::Manual,
+            started_at: base,
+            machine_id: String::new(),
+            machine_name: String::new(),
+            thread_id: None,
+            outcome: ScheduleRunOutcome::Starting,
+            queued: false,
+            reason: None,
+            late_note: None,
+            after_sleep: false,
+            ended_at: None,
+            check_output: None,
+            output: None,
+        };
+        let message_id = Uuid::now_v7();
+        store
+            .with(|c| {
+                c.execute("UPDATE schedules SET config = '{not a record' WHERE id = ?1", [damaged.id.to_string()])?;
+                c.execute(
+                    "INSERT INTO schedule_runs(id, schedule_id, message_id, outcome, started_at, run) VALUES (?1, ?2, ?3, 'starting', ?4, ?5)",
+                    params![run.id.to_string(), schedule.id.to_string(), message_id.to_string(), ts(run.started_at), serde_json::to_string(&run)?],
+                )?;
+                // The newest run is the damaged one, so it is also the last run read.
+                c.execute(
+                    "INSERT INTO schedule_runs(id, schedule_id, message_id, outcome, started_at, run) VALUES (?1, ?2, ?3, 'starting', ?4, '{not a record')",
+                    params![
+                        Uuid::now_v7().to_string(),
+                        schedule.id.to_string(),
+                        Uuid::now_v7().to_string(),
+                        ts(base + chrono::Duration::minutes(2))
+                    ],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let listed = store.schedules_list(None).unwrap();
+        assert_eq!(listed.iter().map(|s| s.id).collect::<Vec<_>>(), vec![schedule.id]);
+        assert!(listed[0].last_run.is_none(), "a damaged last run does not hide the schedule");
+        assert_eq!(store.schedule_runs(schedule.id, 10).unwrap().iter().map(|r| r.id).collect::<Vec<_>>(), vec![run.id]);
+        let starting = store.schedule_runs_starting().unwrap();
+        assert_eq!(starting.len(), 1);
+        assert_eq!(starting[0].0.id, run.id);
+        assert_eq!(starting[0].1, message_id);
     }
 }

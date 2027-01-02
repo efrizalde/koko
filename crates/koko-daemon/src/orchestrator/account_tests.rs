@@ -195,6 +195,63 @@ async fn account_selection_does_not_mutate_running_session_and_invalid_selection
 }
 
 #[tokio::test]
+async fn archived_thread_refuses_a_model_change_but_cancel_still_clears_the_arm() {
+    let fixture = Fixture::new();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let pick = |model: &str| SessionTarget { provider: thread.provider.clone(), model: Some(model.into()), effort: None };
+    // Arm a model pick, then archive: the arm survives, a new pick does not.
+    fixture
+        .orchestrator
+        .set_thread_target(methods::ThreadTargetParams { thread_id: thread.id, target: pick("sonnet"), inherit_account: true })
+        .await
+        .unwrap();
+    let mut archived = fixture.store.thread_get(thread.id).unwrap().unwrap();
+    archived.status = ThreadStatus::Archived;
+    fixture.store.thread_upsert(&archived).unwrap();
+    let error = fixture
+        .orchestrator
+        .set_thread_target(methods::ThreadTargetParams { thread_id: thread.id, target: pick("opus"), inherit_account: true })
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "Unarchive this conversation before changing its agent or model.");
+    assert_eq!(fixture.orchestrator.thread_target(thread.id).unwrap().target, pick("sonnet"), "the armed pick is untouched");
+    let row = fixture.store.thread_get(thread.id).unwrap().unwrap();
+    assert_eq!(row.status, ThreadStatus::Archived);
+    assert_eq!(row.model, None);
+    // Cancel picks exactly what the thread runs, so it still clears the arm.
+    let settled = fixture
+        .orchestrator
+        .set_thread_target(methods::ThreadTargetParams {
+            thread_id: thread.id,
+            target: SessionTarget { provider: thread.provider.clone(), model: None, effort: None },
+            inherit_account: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(settled.target.model, None);
+    assert!(fixture.store.meta_get(&format!("target:{}", thread.id)).unwrap().is_none_or(|saved| saved.is_empty()));
+
+    // An empty archived thread would switch in place, so it refuses too.
+    let mut empty = fixture.thread(ThreadStatus::Archived);
+    empty.provider_session_id = None;
+    fixture.store.thread_upsert(&empty).unwrap();
+    assert!(
+        fixture
+            .orchestrator
+            .set_thread_target(methods::ThreadTargetParams {
+                thread_id: empty.id,
+                target: SessionTarget { provider: empty.provider.clone(), model: Some("sonnet".into()), effort: None },
+                inherit_account: true,
+            })
+            .await
+            .is_err()
+    );
+    let row = fixture.store.thread_get(empty.id).unwrap().unwrap();
+    assert_eq!(row.status, ThreadStatus::Archived);
+    assert_eq!(row.model, None);
+}
+
+#[tokio::test]
 async fn removing_an_account_resets_thread_overrides_and_signed_out_accounts_fail_fast() {
     let fixture = Fixture::new();
     let mut thread = fixture.thread(ThreadStatus::Idle);

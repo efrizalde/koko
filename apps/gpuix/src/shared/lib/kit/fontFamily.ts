@@ -91,19 +91,11 @@ function normalizeSingleFontFamily(family: string): string {
   return /\s/.test(trimmedFamily) ? quoteFontFamily(trimmedFamily) : trimmedFamily;
 }
 
-function unquoteFontFamily(family: string): string {
-  const trimmedFamily = family.trim();
-  const quote = trimmedFamily[0];
-  if ((quote === '"' || quote === "'") && trimmedFamily.endsWith(quote)) {
-    return trimmedFamily.slice(1, -1);
-  }
-
-  return trimmedFamily;
-}
-
 function hasGenericFontFamily(value: string): boolean {
+  // A quoted generic name is a named font in CSS, not the generic fallback,
+  // so only an unquoted family counts here.
   return splitFontFamilyList(value).some((family) =>
-    GENERIC_FONT_FAMILIES.has(unquoteFontFamily(family).toLowerCase()),
+    GENERIC_FONT_FAMILIES.has(family.trim().toLowerCase()),
   );
 }
 

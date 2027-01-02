@@ -110,6 +110,14 @@ test("seeded attachments are admitted against the budget; other parts join as be
   });
 });
 
+test("a blank attachment name still names the refusal", () => {
+  const current = { count: MAX_ATTACHMENTS_PER_MESSAGE, bytes: 0 };
+  const picked = admitFiles(current, [{ name: "  ", size: 1 }]);
+  assert.deepEqual(picked.refused.map((file) => file.name), ["Attachment"]);
+  const seeded = admitSeededParts(current, [{ type: "attachment", name: "", size: 1 }]);
+  assert.deepEqual(seeded.refused.map((part) => part.name), ["Attachment"]);
+});
+
 test("mobile tiles load thumbnails first and fall back to the original", () => {
   const requests = read("../src/state/machineRequests.ts");
   assert.match(requests, /\/thumb`/);

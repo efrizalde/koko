@@ -161,6 +161,20 @@ test("favorites from other agents and accounts resolve, unavailable ones stay li
   assert.deepEqual(removeFavoriteModel(favorites, favorites[0]).length, 4);
 });
 
+test("a blank unavailable reason still keeps a favorite unchoosable", () => {
+  const entries = favoriteEntries(
+    [{ kind: "codex", id: "gpt-5.5" }, { kind: "claude-code", id: "opus" }],
+    [
+      { kind: "codex", display_name: "Codex", available: false, unavailable_reason: "", instances: ["default"], models: [{ id: "gpt-5.5", display_name: "GPT-5.5" }] },
+      { kind: "claude-code", display_name: "Claude Code", available: false, unavailable_reason: "  ", instances: ["default"], models: [{ id: "opus", display_name: "Opus" }] },
+    ],
+  );
+  assert.deepEqual(entries.map((e) => [e.available, e.unavailableReason]), [
+    [false, "Agent unavailable"],
+    [false, "Agent unavailable"],
+  ]);
+});
+
 test("cross-agent favorite search folds accents and capital I", () => {
   const entries = favoriteEntries(
     [

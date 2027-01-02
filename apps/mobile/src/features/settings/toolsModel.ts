@@ -56,19 +56,34 @@ export function mcpStatusLine(view: McpGatewayServerView, gatewayOn: boolean, ma
       return left ? `${line}. ${left} left out of agents' lists.` : `${line}.`;
     }
     case "needs_sign_in":
-      return status.problem ?? `The server refused the sign-in. Fix it on ${machineName}.`;
+      return status.problem?.trim() || `The server refused the sign-in. Fix it on ${machineName}.`;
     case "failed":
-      return status.problem ?? "It did not start. Check the connection to try again.";
+      return status.problem?.trim() || "It did not start. Check the connection to try again.";
     case "off":
       return "Turned off.";
-    default:
+    case "not_running":
       return status.stopped_idle
         ? "Stopped because no thread used it for a while. It starts again when a thread needs it."
         : "Starts when a thread that may use it begins a turn.";
+    default:
+      // "unknown" is the state before a server is ever checked, and a newer
+      // machine can report a state this build has no word for. Neither means
+      // configured and waiting, so say only what is known.
+      return "Status unknown. Check the connection to see where it stands.";
   }
 }
 
-/** Checking starts the server, so only an on server under an on gateway can be checked. */
+/**
+ * Checking starts the server, so only an on server under an on gateway can
+ * be checked, and only once nothing it needs is missing. A missing secret
+ * or environment variable is added on the machine first, as the status
+ * line says; checking before that can only fail the same way.
+ */
 export function mcpCanCheck(view: McpGatewayServerView, gatewayOn: boolean): boolean {
-  return gatewayOn && view.server.enabled !== false && !view.status.missing_secrets?.length;
+  return (
+    gatewayOn &&
+    view.server.enabled !== false &&
+    !view.status.missing_secrets?.length &&
+    !view.status.missing_variables?.length
+  );
 }

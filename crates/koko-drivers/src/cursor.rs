@@ -278,6 +278,13 @@ impl DeliveryState {
         }
     }
 
+    /// Admission was never answered and the host is gone: the prompt may
+    /// have been taken in, so the guide and carried prompts it carried are
+    /// not offered again. Restoring them could run the message twice.
+    fn apply_admission_unknown(&mut self) {
+        self.in_flight = None;
+    }
+
     fn apply_prewarm_cancelled(&mut self) {
         let Some(flight) = self.in_flight.take() else { return };
         if self.guide.is_none() {
@@ -385,7 +392,20 @@ impl AgentSession for Session {
                 Ok(())
             }
             Err(error) => {
-                // The agent never saw it; offer the guide and prior interrupted prompt again.
+                // Written to the host, then admission was never answered: the
+                // agent may already have it. No guide restore, no retry.
+                let text = error.to_string();
+                if text.contains("host stopped during admission")
+                    || text.contains("Cursor host closed")
+                    || text.contains("stopped accepting requests")
+                {
+                    self.delivery.lock().unwrap_or_else(|poison| poison.into_inner()).apply_admission_unknown();
+                    return Err(DriverError::OutcomeUnknown(
+                        "the message was sent to the Cursor host but admission was never answered".into(),
+                    ));
+                }
+                // A definite refusal: the agent never saw it, so offer the
+                // guide and prior interrupted prompt again.
                 self.delivery.lock().unwrap_or_else(|poison| poison.into_inner()).apply_admission_failed();
                 Err(error)
             }

@@ -277,6 +277,8 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   // Density (`density.ts`): a fold whose contents all fold away hides its header too; Find reveals it.
   const density = useTranscriptDensity()
   const foldVisible = settled.disclosureBlocks.length > 0 && (density === 'all' || !!foldFindInside || anyVisible(settled.disclosureBlocks, density, group.liveThinkingId, ctx.childrenByParent))
+  const workedFor = group.end ? clockDuration(group.end.durationMs) : ''
+  const workedLabel = workedFor ? `Worked for ${workedFor}` : 'Worked'
   const promptTarget = useFindTarget(group.user?.seq, 'message')
   const promptMark = useFindMark(promptTarget, promptTarget?.occurrence ?? null)
   const markPrompt = promptMark.ref
@@ -401,7 +403,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
                 role="button"
                 tabIndex={0}
                 aria-expanded={expanded || folding}
-                aria-label={group.end ? `Worked for ${clockDuration(group.end.durationMs)}` : 'Worked'}
+                aria-label={workedLabel}
                 onClick={() => { if (!expanded) markTreeOpen(); setExpanded(!expanded) }}
                 onKeyDown={(e) => {
                   const k = e.key?.toLowerCase()
@@ -416,7 +418,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
                 {(expanded || folding) && <TreeLines shape={HEADER_STEM} />}
                 <RowIcon source={T.hammer} color={muted(t)} />
                 <Label color={muted(t)} lineHeight={ROW_LINE} truncate style={{ flexGrow: 1, hover: { color: t.text } }}>
-                  {group.end ? `Worked for ${clockDuration(group.end.durationMs)}` : 'Worked'}
+                  {workedLabel}
                 </Label>
                 <Chevron open={expanded || folding} color={muted(t, 0.65)} />
               </div>

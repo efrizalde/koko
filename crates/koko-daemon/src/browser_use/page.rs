@@ -347,11 +347,17 @@ impl<'a> Page<'a> {
             }
             let [left, top, width, height] = raw.bounds;
             let corner = place.of(left, top);
+            let (mut facts, mut under) = (raw.facts.unwrap_or_default(), raw.under.unwrap_or_default());
+            if !facts.card || !under.card {
+                let card = self.card_in_tab().await;
+                facts.card |= card;
+                under.card |= card;
+            }
             return Ok(Aimed::At(Box::new(Aim {
                 x,
                 y,
-                facts: raw.facts.unwrap_or_default(),
-                under: raw.under.unwrap_or_default(),
+                facts,
+                under,
                 bounds: [corner.0, corner.1, width * place.scale, height * place.scale],
             })));
         }
@@ -398,8 +404,11 @@ impl<'a> Page<'a> {
         let (mut px, mut py) = (x, y);
         loop {
             let Some(hit) = self.run::<Option<Hit>>(&frame, "at", &[json!(px), json!(py)]).await? else { return Ok(None) };
-            let facts = hit.facts.unwrap_or_default();
+            let mut facts = hit.facts.unwrap_or_default();
             if facts.tag != "IFRAME" && facts.role != "frame" {
+                if !facts.card {
+                    facts.card = self.card_in_tab().await;
+                }
                 return Ok(Some((Element { frame, id: hit.id }, facts)));
             }
             let children: Vec<String> = self
@@ -430,10 +439,43 @@ impl<'a> Page<'a> {
         for frame in self.frames() {
             if self.run::<bool>(&frame, "active", &[]).await.unwrap_or(false) {
                 let facts: Option<Facts> = self.run(&frame, "facts", &[Value::Null]).await?;
-                return Ok(facts.map(|facts| (frame, facts)));
+                let Some(mut facts) = facts else { return Ok(None) };
+                if !facts.card {
+                    facts.card = self.card_in_tab().await;
+                }
+                return Ok(Some((frame, facts)));
             }
         }
         Ok(None)
+    }
+
+    /// Whether card details are shown anywhere in the tab, gathered fresh on each gesture so no stale
+    /// signal carries over a navigation. Card fields often live in a frame of another origin, and a
+    /// payment frame still loading shows an empty document, so the button's own document is not enough.
+    /// A shown frame that cannot be read counts, as what cannot be read counts as serious.
+    async fn card_in_tab(&self) -> bool {
+        let reads = self.frames().into_iter().map(|frame| async move {
+            if !self.shown(&frame.id).await {
+                return false;
+            }
+            tokio::time::timeout(Duration::from_secs(2), self.run::<bool>(&frame, "cardPresent", &[]))
+                .await
+                .map_or(true, |read| read.unwrap_or(true))
+        });
+        futures::future::join_all(reads).await.into_iter().any(|card| card)
+    }
+
+    /// Whether a frame is shown in the pages around it, all the way to the tab.
+    fn shown<'b>(&'b self, id: &'b str) -> BoxFuture<'b, bool> {
+        Box::pin(async move {
+            if id == self.tab.target {
+                return true;
+            }
+            // A frame whose holder cannot be found is not counted on its own; a payment frame is
+            // still named by the page around it, which the scan reads.
+            let Ok((parent, element)) = self.owner(id).await else { return false };
+            self.run::<bool>(&parent, "frameShown", &[json!(element)]).await.unwrap_or(false) && self.shown(&parent.id).await
+        })
     }
 
     // ---- input ----

@@ -350,7 +350,19 @@
 
   // ---- acting ----
   const describe = (el, extra) => ({ role: roleOf(el) || el.tagName.toLowerCase(), name: nameOf(el, roleOf(el)), ...extra });
-  const SHOWN_CARD = "input[autocomplete*='cc-' i]";
+  // Card details shown in this document, or a shown frame that names payment while its own document is still empty.
+  const cardPresent = () =>
+    [...document.querySelectorAll("input,textarea")].some((f) => visible(f) && secretKind(f) === "card") ||
+    [...document.querySelectorAll("iframe")].some((f) => {
+      const r = f.getBoundingClientRect();
+      return r.width >= 2 && r.height >= 2 && f.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && /payment/i.test([attr(f, "title"), attr(f, "name"), attr(f, "allow")].join(" "));
+    });
+  const frameShown = (id) => {
+    const el = get(id);
+    if (!el) return false;
+    const r = el.getBoundingClientRect();
+    return r.width >= 2 && r.height >= 2 && el.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+  };
   const SENDS = ["submit", "image"];
   const unescaped = (text) => { try { return decodeURIComponent(text); } catch { return text; } };
   // A link that opens an address and does nothing else, as far as its markup tells. A place on this page counts when it is there.
@@ -408,7 +420,7 @@
       search: !!form && !cardHere && (form.getAttribute("role") === "search" || !!form.querySelector("input[type=search]")),
       secret: secretKind(el), editable: el.isContentEditable || el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && !["button", "submit", "reset", "checkbox", "radio", "file", "image", "range", "color"].includes(el.type)),
       password: fields.some((f) => (form || !f.form) && (secretKind(f) === "password" || secretKind(f) === "code")),
-      card: cardHere || [...document.querySelectorAll(SHOWN_CARD)].some(visible),
+      card: cardPresent(),
       cookies: button && inCookies(hit),
       multiline: el instanceof HTMLTextAreaElement || el.isContentEditable, disabled: !!el.disabled || attr(el, "aria-disabled") === "true",
       checked: hit.checked ?? attr(hit, "aria-checked") === "true", file: el instanceof HTMLInputElement && el.type === "file", multiple: !!el.multiple, select: el instanceof HTMLSelectElement,
@@ -559,5 +571,5 @@
     return { view: [innerWidth, innerHeight], scroll: [scrollX, scrollY, doc?.scrollWidth || 0, doc?.scrollHeight || 0] };
   };
   const active = () => document.hasFocus() && deepActive()?.tagName !== "IFRAME";
-  globalThis.__koko = { snapshot, text, has, facts, aim, focusField, setValue, scrollBy, quiet, state, active, at, frameBox, boxOf, valueNow, reveal, element: get, idOf, hide, filled, cover, uncover, repeats };
+  globalThis.__koko = { snapshot, text, has, facts, cardPresent, frameShown, aim, focusField, setValue, scrollBy, quiet, state, active, at, frameBox, boxOf, valueNow, reveal, element: get, idOf, hide, filled, cover, uncover, repeats };
 })();

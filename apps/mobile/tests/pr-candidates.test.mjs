@@ -26,6 +26,8 @@ const group = logical([
 test("repository slugs come from the remotes daemons report", () => {
   assert.equal(repoSlug("git@github.com:Acme/App.git"), "acme/app");
   assert.equal(repoSlug("https://github.com/acme/app/"), "acme/app");
+  // The suffix is part of the remote spelling, not the repository name, in any case.
+  assert.equal(repoSlug("git@github.com:Acme/App.GIT"), "acme/app");
   assert.equal(repoSlug("https://gitlab.com/acme/app"), null);
   // A lookalike host, or a path that only contains the host name, is not GitHub.
   assert.equal(repoSlug("https://notgithub.com/acme/app"), null);

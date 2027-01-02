@@ -474,6 +474,9 @@ fn judge_prompt_and_verdicts() {
     assert_eq!(judge::parse("I think the assistant should probably reply here"), None);
     assert_eq!(judge::parse("REPLYING"), None);
     assert_eq!(judge::parse(""), None);
+    assert_eq!(judge::parse("REPLY or SKIP"), None, "both words decide nothing, and unknown stays silent");
+    assert_eq!(judge::parse("SKIP, not REPLY"), None, "the first word must not win over the second");
+    assert_eq!(judge::parse("REPLY REPLY"), Some(judge::Verdict::Reply), "one word repeated still decides");
 }
 
 // ---- secrets ----

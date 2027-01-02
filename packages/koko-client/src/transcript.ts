@@ -504,7 +504,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
   // matched and is left as is.
   let removed: ReadonlySet<TurnId> | undefined
   if (
-    (isAssistantEvent(ev) || ev.kind === "async_questions_requested" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered" || ev.kind === "image_received" || ev.kind === "html_published" || ev.kind === "browser_open_requested" || ev.kind === "approval_requested" || ev.kind === "user_input_requested" || ev.kind === "approval_auto_allowed") &&
+    (isAssistantEvent(ev) || ev.kind === "async_questions_requested" || ev.kind === "assistant_thinking_completed" || ev.kind === "assistant_message_blocks_recovered" || ev.kind === "image_received" || ev.kind === "html_published" || ev.kind === "browser_open_requested" || ev.kind === "approval_requested" || ev.kind === "user_input_requested" || ev.kind === "approval_auto_allowed" || ev.kind === "mcp_app_attached") &&
     (!("origin" in ev) || !ev.origin || ev.origin.kind === "root")
   ) {
     removed = removedByHistory.get(blocks) ?? removedTurnIdSet(blocks)

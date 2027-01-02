@@ -133,7 +133,7 @@ function Header({ page, wide, onOpenFile, onClose, onPick }: { page: SkillsReadR
           {!wide && <Label color={t.textTertiary} size={12} lineHeight={17} truncate>{`${skillSource(skill)} · ${filesWord(page.files.length, page.files_truncated)}`}</Label>}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-          <IconButton size="sm" icon={A.copyFolderPath} label="Copy folder path" testId="skill-page-copy-path" onClick={() => { copyText(page.folder); toast('Copied the folder path') }} />
+          <IconButton size="sm" icon={A.copyFolderPath} label="Copy folder path" testId="skill-page-copy-path" onClick={() => { void copyText(page.folder).then((ok) => { if (ok) toast('Copied the folder path') }) }} />
           {onOpenFile && <Button size="sm" variant="ghost" testId="skill-page-open-file" onClick={onOpenFile}>Open in editor</Button>}
           {onClose && <IconButton size="sm" icon={A.closeDialog} label="Close" testId="skill-page-close" onClick={onClose} />}
         </div>
@@ -202,8 +202,8 @@ function FolderRow({ folder }: { folder: string }) {
       <Label color={t.textTertiary} size={12} lineHeight={16}>Folder</Label>
       <Tip label={`${folder} · click to copy`}>
         <div role="button" tabIndex={0} aria-label={`Copy ${folder}`} testId="skill-page-folder"
-          onClick={() => { copyText(folder); toast('Copied the folder path') }}
-          onKeyDown={(e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space' || e.key === ' ') { copyText(folder); toast('Copied the folder path') } }}
+          onClick={() => { void copyText(folder).then((ok) => { if (ok) toast('Copied the folder path') }) }}
+          onKeyDown={(e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space' || e.key === ' ') { void copyText(folder).then((ok) => { if (ok) toast('Copied the folder path') }) } }}
           style={{ display: 'flex', minWidth: 0, cursor: 'pointer', borderRadius: 4, hover: { backgroundColor: t.hover } }}>
           <Label color={t.textSecondary} size={12} lineHeight={18} font={FONT_MONO} truncate>{folder}</Label>
         </div>

@@ -38,6 +38,8 @@ describe('agent and model picks', () => {
     expect(agentLabel(null, 'Known', 'Agent')).toBe('Known')
     expect(agentLabel(null, undefined, 'claude-code')).toBe('claude-code')
     expect(agentLabel('  ', undefined, 'claude-code')).toBe('claude-code')
+    expect(agentLabel('some-model-x', '   ', 'Agent')).toBe('some-model-x')
+    expect(agentLabel(null, '', 'claude-code')).toBe('claude-code')
   })
   test('picking a different agent clears the model unless one was picked from its list', () => {
     expect(modelAfterAgentPick('claude-code', 'codex', 'opus')).toBeNull()

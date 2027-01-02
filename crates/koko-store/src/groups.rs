@@ -11,7 +11,7 @@ use chrono::Utc;
 use koko_protocol::{MemberStatus, Project, ProjectId, ProjectKind, ProjectMember};
 use rusqlite::{Connection, params};
 
-use crate::{Store, other};
+use crate::Store;
 
 /// "." is the group folder itself.
 pub const GROUP_FOLDER_MEMBER: &str = ".";
@@ -70,19 +70,23 @@ pub(crate) fn write_members(c: &Connection, project_id: ProjectId, paths: &[Stri
 }
 
 /// Fill `members` for the group projects among `projects` with one query.
+/// One member record whose status no longer decodes is logged and skipped,
+/// so it cannot hide every project; database errors still surface.
 pub(crate) fn attach_members(c: &Connection, projects: &mut [Project]) -> Result<()> {
     if !projects.iter().any(|p| p.kind == ProjectKind::Group) {
         return Ok(());
     }
     let mut by_project: HashMap<String, Vec<(String, MemberStatus)>> = HashMap::new();
     let mut st = c.prepare("SELECT project_id, path, status FROM project_members ORDER BY project_id, position")?;
-    let rows = st.query_map([], |r| {
-        let status: String = r.get(2)?;
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, parse_status(&status).map_err(other)?))
-    })?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
     for row in rows {
         let (project, path, status) = row?;
-        by_project.entry(project).or_default().push((path, status));
+        match parse_status(&status) {
+            Ok(status) => by_project.entry(project).or_default().push((path, status)),
+            Err(error) => {
+                tracing::warn!(target: "koko::store", %project, %path, %error, "skipped a group member record that could not be read");
+            }
+        }
     }
     for project in projects.iter_mut().filter(|p| p.kind == ProjectKind::Group) {
         let rows = by_project.remove(&project.id.to_string()).unwrap_or_default();
@@ -216,6 +220,23 @@ mod tests {
         assert!(stored.instructions_offer_dismissed);
         assert!(stored.worktree_copy.is_empty());
         assert_eq!(stored.members.len(), 4, "a project update leaves the members alone");
+    }
+
+    #[test]
+    fn one_damaged_member_record_does_not_hide_every_project() {
+        let store = Store::open_in_memory().unwrap();
+        let project = group(&store, &["api", "web"]);
+        store
+            .with(|c| {
+                Ok(c.execute(
+                    "UPDATE project_members SET status = 'bogus' WHERE project_id = ?1 AND path = 'web'",
+                    [project.id.to_string()],
+                )?)
+            })
+            .unwrap();
+        let stored = store.project_get(project.id).unwrap().unwrap();
+        assert_eq!(paths(&stored), ["api"], "the readable member still lists");
+        assert_eq!(store.projects_list().unwrap().len(), 1, "the project list still loads");
     }
 
     #[test]

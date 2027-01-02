@@ -131,6 +131,7 @@ async fn a_chat_message_opens_its_lane_once_and_answers_the_owner_and_guests_in_
     assert!(!lane.lane_key_hash.contains("111"));
     let thread = fixture.store.thread_get(owner_lane).unwrap().unwrap();
     assert_eq!(thread.title, "Mira on Telegram: Ef");
+    assert_eq!(thread.permission_mode, PermissionMode::FullAccess);
     assert_eq!(thread.project_id, FREE_CHAT_PROJECT_ID);
 
     // A redelivery of the same message is not answered twice.
@@ -195,5 +196,23 @@ async fn a_chat_message_opens_its_lane_once_and_answers_the_owner_and_guests_in_
         .filter(|lane| lane.kind == "group")
         .count();
     assert_eq!(group_lanes, 1);
+
+    // A lane that exists follows the guest setting both ways, and the owner's chat never does.
+    let mode = |thread_id| fixture.store.thread_get(thread_id).unwrap().unwrap().permission_mode;
+    for (access, expected) in [
+        (koko_protocol::PalChannelGuestAccess::SameAsOwner, PermissionMode::FullAccess),
+        (koko_protocol::PalChannelGuestAccess::Auto, PermissionMode::Auto),
+        (koko_protocol::PalChannelGuestAccess::AskOwner, PermissionMode::Supervised),
+    ] {
+        let change = serde_json::from_value(json!({ "channel_id": channel.id, "guest_access": access })).unwrap();
+        fixture.orchestrator.pals().channel_update(change).unwrap();
+        for lane in [guest_lane, owner_lane] {
+            until(async || !matches!(fixture.store.thread_get(lane).unwrap().unwrap().status, ThreadStatus::Running)).await;
+            fixture.orchestrator.send(lane, UserMessage::text("hello")).await.unwrap();
+        }
+        assert_eq!((mode(guest_lane), mode(owner_lane)), (expected, PermissionMode::FullAccess));
+    }
+    let widen = set_mode(&fixture.store.thread_get(guest_lane).unwrap().unwrap(), PermissionMode::FullAccess);
+    assert!(fixture.orchestrator.update_session_fields(widen).await.unwrap_err().to_string().contains("Guests setting"));
     fixture.orchestrator.shutdown().await;
 }

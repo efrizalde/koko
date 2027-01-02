@@ -136,6 +136,10 @@ test("draft chips pick the part's own glyph and keep failure states distinct", (
     "photo",
   );
   assert.equal(
+    draftPartIcon({ type: "attachment", name: "photo", media_type: " IMAGE/JPEG " }),
+    "photo",
+  );
+  assert.equal(
     draftPartIcon({ type: "attachment", name: "clip.mov", media_type: "video/quicktime" }),
     "paperclip",
   );

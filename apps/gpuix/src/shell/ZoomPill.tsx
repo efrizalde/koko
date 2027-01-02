@@ -14,6 +14,7 @@ import { frostFill, useGlass } from '../platform/glass.ts'
 import { TITLEBAR } from '../nav/TitleBar.tsx'
 import { formatZoom, onZoomAnnounce, type ZoomAnnouncement } from './uiZoom.ts'
 import { nextZoomSpoken, type ZoomSpoken } from './zoomSpoken.ts'
+import { useWebOcclusionRef } from '../native/web-occlusion.ts'
 
 const HOLD_MS = 1000
 const ENTER = 0.18, EXIT = 0.15, FADE = 0.12
@@ -77,10 +78,11 @@ function Pill({ shown }: { shown: Shown }) {
   const { width } = useWindowSize()
   // Stable per phase: a new number in the same pill must not replay the entrance.
   const motion = useMemo(() => transform(shown.leaving), [shown.leaving])
+  const occludeRef = useWebOcclusionRef(14, !shown.leaving, 0, false, 'notice')
   const shadow = { offsetX: 0, offsetY: 8, blurRadius: 24, spreadRadius: -6, color: t.variant === 'dark' ? 'rgba(0, 0, 0, 0.5)' : 'rgba(0, 0, 0, 0.18)' }
   return (
     <anchored position={{ x: width / 2, y: TITLEBAR + 8 }} anchor="topCenter" fit="snap" snapMargin={8} deferred priority={7} backdrop={BACKING} style={{ borderRadius: 14 }}>
-      <div testId="ui-zoom-pill" paintTransform={motion}
+      <div ref={occludeRef} testId="ui-zoom-pill" paintTransform={motion}
         style={{ display: 'flex', alignItems: 'center', height: 28, paddingLeft: 12, paddingRight: 12, borderRadius: 14, borderWidth: 1, borderColor: t.cardEdge, backgroundColor: frostFill(g, 'pills', t.glass.dense), boxShadow: shadow, pointerEvents: 'none' }}>
         <Label color={t.text} size={13} lineHeight={18} weight={500} style={{ fontVariantNumeric: 'tabular-nums', pointerEvents: 'none' } as never}>{formatZoom(shown.zoom)}</Label>
         {shown.limit && <Label color={t.textSecondary} size={13} lineHeight={18} weight={400} style={{ pointerEvents: 'none' }}>{' · Largest that fits'}</Label>}

@@ -447,8 +447,15 @@ function QuestionCard({ specs, count, busy, error, onHide, onSend, onDecline, de
     else if (how === 'choose') setSelected({ ...selected, [q.id]: current.includes(option.label) ? current.filter((v) => v !== option.label) : [...current, option.label] })
   }
   const onKey = (e: { key?: string; modifiers?: { cmd?: boolean } }): boolean => {
-    if (busy || reviewing || isPrimary(e.modifiers) || !q) return false
+    if (busy || isPrimary(e.modifiers)) return false
     const key = e.key ?? ''
+    if (reviewing) {
+      if (key !== 'enter' || !canContinue) return false
+      keyboardAnswer()
+      next()
+      return true
+    }
+    if (!q) return false
     if (/^([1-9]|up|down|space|enter)$/.test(key) || key.length === 1) pause.touch()
     setPointer(false)
     if (/^[1-9]$/.test(key)) { const i = Number(key) - 1; if (i >= total) return false; keyboardAnswer(); choose(i, 'choose'); return true }

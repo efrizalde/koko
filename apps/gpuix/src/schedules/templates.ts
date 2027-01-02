@@ -21,9 +21,9 @@ export function suggestedTemplates(input: {
   return SCHEDULE_TEMPLATES.filter((template) => !input.dismissed.has(template.id) && !existing.has(template.name.toLowerCase()))
 }
 
-/** A saved agent or model the current lists don't know stays visible by its saved name, never blank. */
+/** A saved agent or model the current lists don't know, or know only by a blank name, stays visible by its saved name, never blank. */
 export function agentLabel(saved: string | null | undefined, known: string | undefined, fallback: string): string {
-  return known ?? (saved?.trim() ? saved : fallback)
+  return known?.trim() ? known : saved?.trim() ? saved : fallback
 }
 
 /**

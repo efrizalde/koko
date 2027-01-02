@@ -22,6 +22,9 @@ test("markdown marks strip from the quoted line", () => {
 
 test("a heading first line quotes its text", () => {
   assert.equal(firstLineQuote("## Done\n\nThe login bug is fixed."), "Done");
+  assert.equal(firstLineQuote("# C#\n\nThe parser is fixed."), "C#");
+  assert.equal(firstLineQuote("## F# and C# ##"), "F# and C#");
+  assert.equal(firstLineQuote("## Done ##"), "Done");
 });
 
 test("blank lines, rules and quotes before the first text line are skipped", () => {

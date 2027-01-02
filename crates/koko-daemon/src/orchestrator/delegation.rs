@@ -2199,13 +2199,16 @@ impl Orchestrator {
 
     /// Work already lined up that will start this thread again: a queued
     /// follow-up that has not started yet (a paused one will not start, so it
-    /// never holds), or an agent this thread delegated to whose result has
-    /// not reached it. A store error reads as nothing pending, so a broken
-    /// read settles the delegation instead of holding it forever.
+    /// never holds), or an agent this thread delegated to, here or on
+    /// another machine, whose result has not reached it. A store error reads
+    /// as nothing pending, so a broken read settles the delegation instead
+    /// of holding it forever.
     fn delegation_restart_pending(&self, thread_id: ThreadId) -> bool {
         let queued =
             self.inner.store.queue_list(Some(thread_id)).map(|queued| queued.iter().any(|message| !message.paused)).unwrap_or(false);
-        queued || self.inner.store.delegation_active_count(thread_id).unwrap_or(0) > 0
+        queued
+            || self.inner.store.delegation_active_count(thread_id).unwrap_or(0) > 0
+            || self.inner.store.remote_children_active_count(thread_id).unwrap_or(0) > 0
     }
 
     async fn delegation_complete_child(&self, child: &Thread, turn_id: TurnId, outcome: TurnOutcome) -> Result<()> {

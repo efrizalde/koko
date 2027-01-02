@@ -74,9 +74,50 @@ function replaceNames(text: string, names: string[], replacement: string): strin
 const SECRET_KEY = String.raw`(?:[\w.-]*?(?:token|secret|passw(?:or)?d|passwd|pwd|api[_-]?key|apikey|auth(?:orization)?|credential|cookie|session|private[_-]?key|signature|bearer)[\w.-]*)`
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+/**
+ * Quoted credential values, masked to their closing quote. A log line that carries JSON as text escapes its quotes
+ * (`{\"password\": \"correct horse\"}`), and a quoted flag value can hold spaces too, so the word-sized rules below
+ * would leave everything after the first space readable. A quote inside the value is escaped one level deeper than
+ * the closing quote (`\\\"` inside `\"…\"`, `\"` inside `"…"`), so the closing quote is the one with the same number
+ * of backslashes before it as the opening quote. An unterminated value is masked to the end of its line.
+ */
+function maskQuotedSecrets(input: string): string {
+  const start = new RegExp(
+    String.raw`(?:(\\?["'])(?:set-cookie|cookie|authorization)[ \t]*:[ \t]*)|(?:(?:\\?["'])?${SECRET_KEY}(?:\\?["'])?[ \t]*[:=][ \t]*(\\?["']))|(?:--${SECRET_KEY}(?:[ \t]+|\\?["'][ \t]*,[ \t]*)(\\?["']))`,
+    "gi",
+  )
+  let out = ""
+  let cursor = 0
+  for (let match = start.exec(input); match; match = start.exec(input)) {
+    const delimiter = match[1] ?? match[2] ?? match[3]
+    const valueStart = match.index + match[0].length
+    const quote = delimiter.at(-1) ?? '"'
+    const slashes = delimiter.length - 1
+    let end = valueStart
+    while (end < input.length && input[end] !== "\n") {
+      if (input[end] === quote) {
+        let run = 0
+        while (input[end - run - 1] === "\\") run++
+        if (run === slashes) break
+      }
+      end++
+    }
+    const closed = end < input.length && input[end] === quote
+    out += input.slice(cursor, valueStart) + REDACTED.secret
+    if (closed) {
+      out += delimiter
+      cursor = end + 1
+    } else {
+      cursor = end
+    }
+    start.lastIndex = cursor
+  }
+  return out + input.slice(cursor)
+}
+
 /** Credentials and secret-looking strings. */
 function stripSecrets(input: string): string {
-  let text = input
+  let text = maskQuotedSecrets(input)
   // Pairing links carry the one-time code and the address.
   text = text.replace(/(?:koko|koko):\/\/pair\?[^\s"'<>)]*/gi, REDACTED.link)
   // `user:password@host` in any URL.
@@ -92,10 +133,21 @@ function stripSecrets(input: string): string {
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, REDACTED.secret)
   // "Authorization: Bearer abc", "Bearer abc".
   // Whole header values: a cookie header carries several credentials at once, and only the first looks like a key.
-  text = text.replace(/\b(Cookie|Set-Cookie|Authorization)(\s*:\s*)[^\r\n]+/gi, `$1$2${REDACTED.secret}`)
+  text = text.replace(/\b(Cookie|Set-Cookie|Authorization)(\s*:\s*)[^\r\n]+/gi, (whole, name: string, separator: string, offset: number, full: string) => {
+    // A header inside a quoted log line was already masked to its closing quote above; keep the text after it.
+    const quoted = /(\\?["'])$/.exec(full.slice(0, offset))
+    if (!quoted) return `${name}${separator}${REDACTED.secret}`
+    const rest = whole.slice(name.length + separator.length)
+    const close = rest.indexOf(quoted[1])
+    return close >= 0 ? `${name}${separator}${REDACTED.secret}${rest.slice(close)}` : `${name}${separator}${REDACTED.secret}`
+  })
   text = text.replace(/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${REDACTED.secret}`)
   // key=value, key: value, "key": "value" for credential-like keys.
-  text = text.replace(new RegExp(String.raw`(["']?${SECRET_KEY}["']?\s*[:=]\s*)(["']?)(?:(?:Bearer|Basic|Token)\s+)?[^\s"',;&]+\2`, "gi"), `$1$2${REDACTED.secret}$2`)
+  text = text.replace(
+    new RegExp(String.raw`(["']?${SECRET_KEY}["']?\s*[:=]\s*)(["']?)((?:(?:Bearer|Basic|Token)\s+)?[^\s"',;&]+)\2`, "gi"),
+    // A value already masked above keeps its closing escaped quote, which the value pattern would otherwise eat.
+    (whole, prefix: string, quote: string, value: string) => (value === REDACTED.secret || value === `${REDACTED.secret}\\` ? whole : `${prefix}${quote}${REDACTED.secret}${quote}`),
+  )
   // A long run of letters and digits that is not a word, a path or an id: a key someone pasted.
   text = text.replace(/[A-Za-z0-9_+/=-]{32,}/g, (run) => {
     if (UUID.test(run) || run === REDACTED.secret) return run

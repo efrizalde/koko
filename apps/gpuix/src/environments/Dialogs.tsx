@@ -519,7 +519,7 @@ function DeviceAccess({ close }: { close: () => void }) {
               <Caption testId="pairing-expiry-note" color={expired ? t.red : undefined}>{expired ? 'This code has expired.' : `Single use, valid until ${expiresAt}`}</Caption>
               {expired
                 ? <Button size="md" variant="primary" icon="plus" testId="pairing-create" disabled={!access.writes} busy={busy} onClick={createInvitation} style={{ alignSelf: 'flex-start' }}>New code</Button>
-                : <Button size="md" variant="primary" icon="copy" testId="pairing-copy" disabled={!link} onClick={() => { if (link) { copyText(link); toast('Copied pairing invitation') } }} style={{ alignSelf: 'flex-start' }}>Copy invitation link</Button>}
+                : <Button size="md" variant="primary" icon="copy" testId="pairing-copy" disabled={!link} onClick={() => { if (link) void copyText(link).then((ok) => { if (ok) toast('Copied pairing invitation') }) }} style={{ alignSelf: 'flex-start' }}>Copy invitation link</Button>}
             </div>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>

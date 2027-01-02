@@ -45,6 +45,13 @@ const info = (phase: StatusPhase, word: string): StatusInfo => ({
   active: phase === "working" || phase === "waiting" || phase === "queued",
 });
 
+/**
+ * A status this build does not know, as a newer machine can report one.
+ * It reads as Unknown and stays inactive: never running, never finished,
+ * and never a missing value for a row to trip over.
+ */
+const unknown = (): StatusInfo => info("idle", "Unknown");
+
 /** A process or provider subagent task. */
 export function runtimeStatus(status: RuntimeTaskStatus): StatusInfo {
   switch (status) {
@@ -64,6 +71,8 @@ export function runtimeStatus(status: RuntimeTaskStatus): StatusInfo {
       return info("stopped", "Stopped");
     case "interrupted":
       return info("stopped", "Interrupted");
+    default:
+      return unknown();
   }
 }
 
@@ -80,6 +89,8 @@ export function delegationStatus(status: DelegationStatus): StatusInfo {
       return info("stopped", "Canceled");
     case "interrupted":
       return info("stopped", "Interrupted");
+    default:
+      return unknown();
   }
 }
 
@@ -123,5 +134,7 @@ export function taskStatus(status: TaskStatus): StatusInfo {
       return info("done", "Done");
     case "canceled":
       return info("stopped", "Canceled");
+    default:
+      return unknown();
   }
 }

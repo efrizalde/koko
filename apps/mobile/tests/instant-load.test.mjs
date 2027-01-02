@@ -317,6 +317,7 @@ test("a cached thread shows at once, resumes from its cursor with a gap snapshot
   await settle();
   assert.equal(gets.length, 2, "two first pages in flight");
   assert.ok(gets.every((g) => g.params.page_budget?.turns === 10 && g.params.transcript_limit === 60), "first pages by budget, with the old daemons' limit");
+  assert.ok(gets.every((g) => g.params.include_tool_output === false), "first pages leave tool outputs out, so hydration cannot blow the byte budget");
   for (let round = 0; round < 6 && gets.length; round++) {
     for (const request of gets.splice(0)) host.reply(request, page(request.params.thread_id, 3));
     await settle();
@@ -348,6 +349,7 @@ test("a cached thread shows at once, resumes from its cursor with a gap snapshot
   assert.equal(resume.params.thread_id, "p7");
   assert.equal(resume.params.after_seq, 5, "resumes from the cached cursor");
   assert.equal(resume.params.gap_snapshot.page_budget.turns, 10, "a big gap comes back as a first page");
+  assert.equal(resume.params.gap_snapshot.include_tool_output, false, "a gap snapshot leaves tool outputs out too");
   // A live event of the main stream arrives meanwhile: it waits for the catch-up.
   host.frame({ jsonrpc: "2.0", method: "event", params: { subscription_id: "all", event: { thread_id: "p7", turn_id: "turn", at: "", seq: 52, kind: "assistant_text_delta", message_id: "m2", origin: { kind: "root" }, delta: "Live" } } });
   await settle();

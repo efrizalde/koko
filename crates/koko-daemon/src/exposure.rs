@@ -297,10 +297,8 @@ fn serve_on(listener: tokio::net::TcpListener, addr: SocketAddr, router: Router,
     tokio::spawn(async move {
         let shutdown = async move { cancelled.cancelled().await };
         use axum::serve::ListenerExt as _;
-        // TCP_NODELAY: the machine network's session frames and relayed pages are small, latency-bound writes.
-        let listener = listener.tap_io(|socket| {
-            let _ = socket.set_nodelay(true);
-        });
+        // Accepted connections get TCP_NODELAY and keepalive (`socket_limits`).
+        let listener = listener.tap_io(crate::socket_limits::tune_accepted);
         if let Err(error) =
             axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(shutdown).await
         {

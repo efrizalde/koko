@@ -40,6 +40,11 @@ describe('fitAttachmentName', () => {
     expect(fitted.length).toBeLessThan('quarterly-review-recording-final.mp3'.length)
   })
 
+  test('a joined character at the cut stays whole', () => {
+    expect(fitAttachmentName('🇯🇵quarterly-report.pdf', 40, 10)).toBe('🇯🇵….pdf')
+    expect(fitAttachmentName('😀quarterly-report.pdf', 30, 10)).toBe('😀….pdf')
+  })
+
   test('names without a short extension return unchanged', () => {
     expect(fitAttachmentName('.gitignore', 44, 10)).toBe('.gitignore')
     expect(fitAttachmentName('README', 44, 10)).toBe('README')

@@ -36,6 +36,7 @@ import { showToast } from "../ui/Toast";
 import { MONO, gutter, radius, space, useTheme, type Colors } from "../ui/theme";
 import { Working } from "../ui/Working";
 import { openPullPage } from "./openPull";
+import { openChangesPullLink } from "./changesPullLink";
 import { CommentablePatch, DiffCommentBar, DiffCommentCards } from "./DiffComments";
 import { useDiffDisplay } from "../state/diffDisplay";
 import { diffPaletteColors } from "../state/diffDisplayModel";
@@ -193,6 +194,8 @@ export function Changes({ threadId, turnId, initialPath }: { threadId: string; t
   const [failure, setFailure] = useState<{ problem: ProblemModel; retry: () => void } | null>(null);
   const fail = (e: unknown, action: string | { action: string; goal?: string }, retry: () => void) =>
     setFailure({ problem: problemFor(e, action, { params: { thread_id: threadId } }), retry });
+  const openPullUrl = (url: string) =>
+    void openChangesPullLink(url, (target) => Linking.openURL(target), showToast);
   // Overlapping reloads commit by latest success, not latest start (#1072):
   // a reload that succeeds still lands when a newer one failed or is pending.
   const refreshKey = `changes:${threadId}:${turnId ?? ""}`;
@@ -285,7 +288,7 @@ export function Changes({ threadId, turnId, initialPath }: { threadId: string; t
         onPress: () =>
           thread?.project_id
             ? openPullPage({ projectId: thread.project_id, number: r.number, threadId })
-            : void Linking.openURL(r.url),
+            : openPullUrl(r.url),
       });
       await reload();
     } catch (e) {
@@ -398,6 +401,7 @@ export function Changes({ threadId, turnId, initialPath }: { threadId: string; t
           showGit={!turnId}
           busy={busy}
           onOpen={(path) => void file(path)}
+          onOpenPull={openPullUrl}
           onCommit={() =>
             confirm({
               title: "Commit changes in every repository?",
@@ -460,7 +464,7 @@ export function Changes({ threadId, turnId, initialPath }: { threadId: string; t
                             number: status.pull_request!.number,
                             threadId,
                           })
-                        : void Linking.openURL(status.pull_request!.url)
+                        : openPullUrl(status.pull_request!.url)
                     }
                   />
                 ) : (
@@ -509,6 +513,7 @@ function GroupedChanges({
   showGit,
   busy,
   onOpen,
+  onOpenPull,
   onCommit,
   onCreatePrs,
 }: {
@@ -517,6 +522,7 @@ function GroupedChanges({
   showGit: boolean;
   busy: boolean;
   onOpen: (path: string) => void;
+  onOpenPull: (url: string) => void;
   onCommit: () => void;
   onCreatePrs: (count: number) => void;
 }) {
@@ -570,7 +576,7 @@ function GroupedChanges({
                   subtitle={pull.pullRequest.title}
                   subtitleLines={1}
                   leading="arrow.up.right"
-                  onPress={() => void Linking.openURL(pull.pullRequest.url)}
+                  onPress={() => onOpenPull(pull.pullRequest.url)}
                 />
               ))}
             </InsetGroup>

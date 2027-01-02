@@ -11,9 +11,16 @@ export interface AccountMenuRow {
   disabled: boolean;
 }
 
-const identityKey = (account: AccountSummary): string | null =>
-  account.key?.toLowerCase() ??
-  (account.identity?.email ? `${account.provider.kind}:${account.identity.email.toLowerCase()}` : null);
+// A blank field from the daemon is no field: it must not title a row, pad a
+// subtitle, or stand in for the identity that deduplicates two instances.
+const present = (value: string | null | undefined): string | undefined => value?.trim() || undefined;
+
+const identityKey = (account: AccountSummary): string | null => {
+  const key = present(account.key);
+  if (key) return key.toLowerCase();
+  const email = present(account.identity?.email);
+  return email ? `${account.provider.kind}:${email.toLowerCase()}` : null;
+};
 
 export function accountMenuRows(
   instances: readonly string[],
@@ -53,12 +60,13 @@ export function accountMenuRows(
 function rowFor(instance: string, account: AccountSummary | undefined, ran: boolean): AccountMenuRow {
   if (!account) return { instance, title: accountLabel(instance, ran), disabled: false };
   const signedOut = account.status === "signed_out" || account.status === "needs_sign_in";
-  const email = account.identity?.email;
-  const title = email ?? account.name ?? accountLabel(instance, ran);
+  const email = present(account.identity?.email);
+  const name = present(account.name);
+  const title = email ?? name ?? accountLabel(instance, ran);
   const detail = [
-    email && account.name && account.name !== email ? account.name : null,
-    account.identity?.plan ?? null,
-    signedOut ? "Signed out. Sign in on your computer." : null,
+    email && name && name !== email ? name : null,
+    present(account.identity?.plan) ?? null,
+    signedOut ? "Signed out. Sign in on your computer to use this account." : null,
   ].filter(Boolean);
   return {
     instance,

@@ -1246,7 +1246,10 @@ mod session {
         let crate::SpawnedSession { session, events: mut rx } = spawn(&driver, fake.config(PermissionMode::FullAccess, &[])).await.unwrap();
         let events = send(&*session, &mut rx, "crash").await;
         let problem = failure(end(&events));
-        assert_eq!(problem.title.as_deref(), Some("Antigravity stopped unexpectedly"), "{events:?}");
+        // The prompt was sent before the crash, so it may already have run.
+        assert_eq!(problem.subject.as_deref(), Some("outcome_unknown"), "{events:?}");
+        assert_eq!(problem.title.as_deref(), Some("Antigravity may have already run this message"), "{events:?}");
+        assert!(!problem.retryable, "{events:?}");
         let exited = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("the session ends");
         assert!(matches!(exited, Some(DriverEvent::Exited { .. })), "{exited:?}");
         // The daemon's next send respawns it on the same conversation.
