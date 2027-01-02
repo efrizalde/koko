@@ -106,6 +106,7 @@ export const SPACE_COPY = {
   deleteConfirm: "Delete space",
   deletedToast: (name: string) => `Deleted ${name}`,
   deleteFailure: "Unable to delete the space. Check the connection and try again.",
+  reorderFailure: "Unable to move the space. Check the connection and try again.",
   moveToSpace: "Move to space",
   newSpaceMenu: "New space…",
   movedToast: (project: string, space: string) => `Moved ${project} to ${space}`,
