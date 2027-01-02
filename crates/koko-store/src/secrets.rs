@@ -76,13 +76,33 @@ impl Store {
     }
 
     /// Every secret's name, source and time, ordered by name. Never the value.
+    /// One record that no longer decodes (a damaged row, or a time written by
+    /// a version with a different shape) is skipped and logged by name, so it
+    /// cannot hide every other secret from the list. Database errors still
+    /// surface; only the damaged record is isolated, and it stays stored
+    /// untouched. Reading that one secret directly still reports the error.
     pub fn secret_list(&self) -> Result<Vec<SecretMeta>> {
         self.with(|c| {
             let mut statement = c.prepare("SELECT name, source, updated_at FROM secrets ORDER BY name")?;
-            let rows = statement.query_map([], |r| {
-                Ok(SecretMeta { name: r.get(0)?, source: r.get(1)?, updated_at: parse_time(r.get::<_, String>(2)?)? })
-            })?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            let rows = statement
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        (|| Ok(SecretMeta { name: r.get(0)?, source: r.get(1)?, updated_at: parse_time(r.get::<_, String>(2)?)? }))(),
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut secrets = Vec::with_capacity(rows.len());
+            for (name, row) in rows {
+                match row {
+                    Ok(secret) => secrets.push(secret),
+                    Err(rusqlite::Error::FromSqlConversionFailure(_, _, error)) => {
+                        tracing::warn!(target: "koko::store", %name, %error, "skipped a secret record that could not be read");
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Ok(secrets)
         })
     }
 
@@ -135,6 +155,22 @@ mod tests {
         assert!(!store.secret_delete_from("b", "local").unwrap(), "another source keeps the row");
         assert!(store.secret_delete_from("b", "pushed:m1").unwrap());
         assert!(store.secret_list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn one_damaged_secret_record_does_not_block_the_rest() {
+        let store = Store::open_in_memory().unwrap();
+        store.secret_put(&row("good", 1, "local")).unwrap();
+        store.secret_put(&row("damaged", 2, "local")).unwrap();
+        store
+            .with(|c| {
+                c.execute("UPDATE secrets SET updated_at = 'not-a-time' WHERE name = 'damaged'", [])?;
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(store.secret_list().unwrap().iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), vec!["good"]);
+        assert!(store.secret_get("damaged").is_err(), "reading the damaged secret itself still reports the error");
     }
 
     #[test]
