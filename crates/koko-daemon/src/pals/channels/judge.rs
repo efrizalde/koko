@@ -82,16 +82,17 @@ pub(crate) fn prompt(input: &JudgeInput<'_>) -> String {
 }
 
 /// Upstream `parseAmbientJudgeVerdict`: `None` unless the answer is short and says one of
-/// the two words.
+/// the two words. An answer naming both decided nothing, so it is unknown too, and
+/// unknown counts as no.
 pub(crate) fn parse(text: &str) -> Option<Verdict> {
     let normalized = text.trim().to_uppercase();
     if normalized.is_empty() || normalized.chars().count() > 40 {
         return None;
     }
     let words: Vec<&str> = normalized.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|word| !word.is_empty()).collect();
-    words.iter().find_map(|word| match *word {
-        "REPLY" => Some(Verdict::Reply),
-        "SKIP" => Some(Verdict::Skip),
+    match (words.contains(&"REPLY"), words.contains(&"SKIP")) {
+        (true, false) => Some(Verdict::Reply),
+        (false, true) => Some(Verdict::Skip),
         _ => None,
-    })
+    }
 }
