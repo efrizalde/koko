@@ -17,7 +17,24 @@ export const ALERT_LABELS: Record<AlertKind, string> = {
 
 export type MdSegment = { kind: 'text'; text: string } | { kind: 'alert'; alert: AlertKind; body: string }
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/
+
+/**
+ * The fence in force after `line`, or null when the line is prose. A closing
+ * fence carries no info string, so a ```ts line inside a fence is code, not
+ * its close; a backtick fence whose info string holds a backtick is prose,
+ * not an opening fence. The same rule tableCopy and fileRefs apply.
+ */
+function fenceAfter(line: string, fence: string): { fence: string } | null {
+  const marker = FENCE.exec(line)
+  if (fence) {
+    const closes = marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !marker[2]!.trim()
+    return { fence: closes ? '' : fence }
+  }
+  if (!marker || (marker[1]![0] === '`' && marker[2]!.includes('`'))) return null
+  return { fence: marker[1]! }
+}
+
 const ALERT_START = /^ {0,3}>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(.*)$/i
 const QUOTE_LINE = /^ {0,3}>[ \t]?(.*)$/
 
@@ -31,13 +48,8 @@ export function splitAlerts(text: string): MdSegment[] {
   const source = text.split('\n')
   for (let i = 0; i < source.length; i++) {
     const line = source[i]!
-    const marker = FENCE.exec(line)
-    if (fence) {
-      if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = ''
-      lines.push(line)
-      continue
-    }
-    if (marker) { fence = marker[1]!; lines.push(line); continue }
+    const boundary = fenceAfter(line, fence)
+    if (boundary) { fence = boundary.fence; lines.push(line); continue }
     const start = ALERT_START.exec(line)
     if (!start) { lines.push(line); continue }
     flush()
@@ -91,12 +103,8 @@ export function resolveWikiLinks(text: string, resolve: (target: string) => stri
 function eachOutsideCode(text: string, fn: (stretch: string) => string): string {
   let fence = ''
   return text.split('\n').map((line) => {
-    const marker = FENCE.exec(line)
-    if (fence) {
-      if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = ''
-      return line
-    }
-    if (marker) { fence = marker[1]!; return line }
+    const boundary = fenceAfter(line, fence)
+    if (boundary) { fence = boundary.fence; return line }
     return line.split(/(`+[^`]*`+)/).map((piece, i) => (i % 2 ? piece : fn(piece))).join('')
   }).join('\n')
 }
@@ -144,12 +152,8 @@ export function repairTables(text: string): string {
   let changed = false
   for (let i = 0; i < lines.length - 1; i++) {
     const line = lines[i]!
-    const marker = FENCE.exec(line)
-    if (fence) {
-      if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = ''
-      continue
-    }
-    if (marker) { fence = marker[1]!; continue }
+    const boundary = fenceAfter(line, fence)
+    if (boundary) { fence = boundary.fence; continue }
     const header = tableCells(line)
     if (header.length < 2 || !line.includes('|')) continue
     const delimiterLine = lines[i + 1]!
