@@ -1,5 +1,841 @@
 [
   {
+    "version": "0.5.9",
+    "channel": "Stable",
+    "date": "2027-01-02",
+    "summary": "Drop files anywhere on a thread or new chat, read a pull request review guide in its own tab, move a thread by choosing only the machine, and start new chats in the last used project from a searchable recent first picker. Long menus cap and scroll to the active row, terminal paste no longer stalls other terminals, branch switches refuse to overwrite ignored local files, and the daemon keeps dead connections from holding open files. A long run of fixes keeps names, counts, labels, previews, links, and failure notices true across desktop, mobile, and daemon in 207 updates.",
+    "links": [
+      {
+        "label": "Drop app attachments from rewound turns",
+        "url": "https://github.com/efrizalde/koko/pull/2507"
+      },
+      {
+        "label": "One damaged schedule record must not block the rest",
+        "url": "https://github.com/efrizalde/koko/pull/2509"
+      },
+      {
+        "label": "Sequence image types claim their formats",
+        "url": "https://github.com/efrizalde/koko/pull/2511"
+      },
+      {
+        "label": "Stay running while a remote delegated agent will restart the child",
+        "url": "https://github.com/efrizalde/koko/pull/2512"
+      },
+      {
+        "label": "A new message cancels a waiting move",
+        "url": "https://github.com/efrizalde/koko/pull/2513"
+      },
+      {
+        "label": "One damaged note record must not block the rest",
+        "url": "https://github.com/efrizalde/koko/pull/2514"
+      },
+      {
+        "label": "An unreadable space logo must not hide every space",
+        "url": "https://github.com/efrizalde/koko/pull/2515"
+      },
+      {
+        "label": "One damaged pin record must not block the rest",
+        "url": "https://github.com/efrizalde/koko/pull/2516"
+      },
+      {
+        "label": "Remember a deleted or denied repository for the miss window",
+        "url": "https://github.com/efrizalde/koko/pull/2519"
+      },
+      {
+        "label": "Open another machine's folder in an editor over SSH",
+        "url": "https://github.com/efrizalde/koko/pull/2520"
+      },
+      {
+        "label": "Keep alerts, sheets and cards in front of video and pages",
+        "url": "https://github.com/efrizalde/koko/pull/2521"
+      },
+      {
+        "label": "One damaged folder record must not hide every project",
+        "url": "https://github.com/efrizalde/koko/pull/2522"
+      },
+      {
+        "label": "Speak clone state by name, not live progress",
+        "url": "https://github.com/efrizalde/koko/pull/2523"
+      },
+      {
+        "label": "One invalid UTF-8 byte must not end a provider reader",
+        "url": "https://github.com/efrizalde/koko/pull/2525"
+      },
+      {
+        "label": "One damaged task record must not hide every task",
+        "url": "https://github.com/efrizalde/koko/pull/2526"
+      },
+      {
+        "label": "Extensionless pasted files keep their type in the name",
+        "url": "https://github.com/efrizalde/koko/pull/2527"
+      },
+      {
+        "label": "One unreadable stored date must not hide every schedule",
+        "url": "https://github.com/efrizalde/koko/pull/2528"
+      },
+      {
+        "label": "Speak disabled and invalid toggle state",
+        "url": "https://github.com/efrizalde/koko/pull/2529"
+      },
+      {
+        "label": "An evicted answer still blocks a second answerer",
+        "url": "https://github.com/efrizalde/koko/pull/2530"
+      },
+      {
+        "label": "Find a row older than the search window",
+        "url": "https://github.com/efrizalde/koko/pull/2531"
+      },
+      {
+        "label": "Disabled tabs stay unselectable by keyboard and menu",
+        "url": "https://github.com/efrizalde/koko/pull/2532"
+      },
+      {
+        "label": "A damaged deleted date must not read NaNd left",
+        "url": "https://github.com/efrizalde/koko/pull/2533"
+      },
+      {
+        "label": "Speak disabled and invalid field state",
+        "url": "https://github.com/efrizalde/koko/pull/2534"
+      },
+      {
+        "label": "One damaged member record must not hide every project",
+        "url": "https://github.com/efrizalde/koko/pull/2535"
+      },
+      {
+        "label": "An unreadable duration must not read NaNh NaNm",
+        "url": "https://github.com/efrizalde/koko/pull/2536"
+      },
+      {
+        "label": "Clear and trigger buttons work by keyboard and speak state",
+        "url": "https://github.com/efrizalde/koko/pull/2537"
+      },
+      {
+        "label": "A blank unavailable reason must not make a favorite choosable",
+        "url": "https://github.com/efrizalde/koko/pull/2539"
+      },
+      {
+        "label": "Keep a hash joined to a heading word",
+        "url": "https://github.com/efrizalde/koko/pull/2540"
+      },
+      {
+        "label": "One damaged record must not stall every delivery",
+        "url": "https://github.com/efrizalde/koko/pull/2541"
+      },
+      {
+        "label": "An unknown status must not crash the task rows",
+        "url": "https://github.com/efrizalde/koko/pull/2542"
+      },
+      {
+        "label": "Speak picker chip state and name a clickable badge",
+        "url": "https://github.com/efrizalde/koko/pull/2543"
+      },
+      {
+        "label": "Speak the radio row description with its title",
+        "url": "https://github.com/efrizalde/koko/pull/2544"
+      },
+      {
+        "label": "An unknown ending must not read as a turn limit",
+        "url": "https://github.com/efrizalde/koko/pull/2545"
+      },
+      {
+        "label": "One damaged loan record must not block the rest",
+        "url": "https://github.com/efrizalde/koko/pull/2546"
+      },
+      {
+        "label": "Speak segmented count and unavailable reason",
+        "url": "https://github.com/efrizalde/koko/pull/2547"
+      },
+      {
+        "label": "One damaged token id must not keep the rest active",
+        "url": "https://github.com/efrizalde/koko/pull/2548"
+      },
+      {
+        "label": "An unknown MCP server status must not read as waiting to start",
+        "url": "https://github.com/efrizalde/koko/pull/2549"
+      },
+      {
+        "label": "Keep a $0 replacement literal",
+        "url": "https://github.com/efrizalde/koko/pull/2554"
+      },
+      {
+        "label": "A blank saved operation id must not block a fresh start",
+        "url": "https://github.com/efrizalde/koko/pull/2555"
+      },
+      {
+        "label": "A malformed range on an empty file must not read as unsatisfiable",
+        "url": "https://github.com/efrizalde/koko/pull/2556"
+      },
+      {
+        "label": "Keep removed and added lines that look like file headers",
+        "url": "https://github.com/efrizalde/koko/pull/2557"
+      },
+      {
+        "label": "A missing variable must not leave Check offered",
+        "url": "https://github.com/efrizalde/koko/pull/2558"
+      },
+      {
+        "label": "Refuse the Alibaba metadata address in probes",
+        "url": "https://github.com/efrizalde/koko/pull/2559"
+      },
+      {
+        "label": "An unreadable reset time must not read NaNd NaNh",
+        "url": "https://github.com/efrizalde/koko/pull/2560"
+      },
+      {
+        "label": "An unreadable stored date must not crash schedule words",
+        "url": "https://github.com/efrizalde/koko/pull/2561"
+      },
+      {
+        "label": "One damaged secret record must not hide every secret",
+        "url": "https://github.com/efrizalde/koko/pull/2562"
+      },
+      {
+        "label": "One damaged record must not hide the rest",
+        "url": "https://github.com/efrizalde/koko/pull/2563"
+      },
+      {
+        "label": "An unreadable duration must not read NaNh NaNm",
+        "url": "https://github.com/efrizalde/koko/pull/2564"
+      },
+      {
+        "label": "A blank identity must not title a row",
+        "url": "https://github.com/efrizalde/koko/pull/2565"
+      },
+      {
+        "label": "Damaged hex must not read as fabricated bytes",
+        "url": "https://github.com/efrizalde/koko/pull/2566"
+      },
+      {
+        "label": "An unreadable last seen time must not read NaNd ago",
+        "url": "https://github.com/efrizalde/koko/pull/2567"
+      },
+      {
+        "label": "Keep same-length windows with different names",
+        "url": "https://github.com/efrizalde/koko/pull/2568"
+      },
+      {
+        "label": "Keep archived child hits in search order",
+        "url": "https://github.com/efrizalde/koko/pull/2569"
+      },
+      {
+        "label": "A page starting with wide characters must not panic the doctype check",
+        "url": "https://github.com/efrizalde/koko/pull/2570"
+      },
+      {
+        "label": "A returning view waits for the closing connection",
+        "url": "https://github.com/efrizalde/koko/pull/2571"
+      },
+      {
+        "label": "Drop the ssh port from a remote web link",
+        "url": "https://github.com/efrizalde/koko/pull/2572"
+      },
+      {
+        "label": "Fold German sharp s so capital payment buttons match",
+        "url": "https://github.com/efrizalde/koko/pull/2573"
+      },
+      {
+        "label": "Keep mobile startup progress while a screen still follows the thread",
+        "url": "https://github.com/efrizalde/koko/pull/2574"
+      },
+      {
+        "label": "Keep deep media references reachable",
+        "url": "https://github.com/efrizalde/koko/pull/2575"
+      },
+      {
+        "label": "A report just under a megabyte must not read 1024 KB",
+        "url": "https://github.com/efrizalde/koko/pull/2576"
+      },
+      {
+        "label": "A stale archive replay must not strip approval cards",
+        "url": "https://github.com/efrizalde/koko/pull/2577"
+      },
+      {
+        "label": "An unreadable last seen time must not crash the status",
+        "url": "https://github.com/efrizalde/koko/pull/2578"
+      },
+      {
+        "label": "Retry a failed tab save",
+        "url": "https://github.com/efrizalde/koko/pull/2579"
+      },
+      {
+        "label": "An unreadable child start must not read as decades",
+        "url": "https://github.com/efrizalde/koko/pull/2580"
+      },
+      {
+        "label": "A blank instance must not read as a blank account",
+        "url": "https://github.com/efrizalde/koko/pull/2581"
+      },
+      {
+        "label": "An oversized event between retained ones must read as lag",
+        "url": "https://github.com/efrizalde/koko/pull/2582"
+      },
+      {
+        "label": "Keep the all time chart on the shown provider",
+        "url": "https://github.com/efrizalde/koko/pull/2583"
+      },
+      {
+        "label": "A blank saved catalog entry must not read as a row",
+        "url": "https://github.com/efrizalde/koko/pull/2584"
+      },
+      {
+        "label": "One unreadable check time must not hide the rest",
+        "url": "https://github.com/efrizalde/koko/pull/2585"
+      },
+      {
+        "label": "A resumed turn is the latest open turn",
+        "url": "https://github.com/efrizalde/koko/pull/2586"
+      },
+      {
+        "label": "A blank tool output field must not hide later text",
+        "url": "https://github.com/efrizalde/koko/pull/2587"
+      },
+      {
+        "label": "A blank account key must not collapse distinct accounts",
+        "url": "https://github.com/efrizalde/koko/pull/2588"
+      },
+      {
+        "label": "An unreadable wake time must not remind",
+        "url": "https://github.com/efrizalde/koko/pull/2589"
+      },
+      {
+        "label": "Rank a folded title by its best match",
+        "url": "https://github.com/efrizalde/koko/pull/2592"
+      },
+      {
+        "label": "Keep a word that ends exactly at the preview cap",
+        "url": "https://github.com/efrizalde/koko/pull/2593"
+      },
+      {
+        "label": "Judge a pending compaction from the next starting size",
+        "url": "https://github.com/efrizalde/koko/pull/2594"
+      },
+      {
+        "label": "Keep a joined character whole when fitting a name",
+        "url": "https://github.com/efrizalde/koko/pull/2595"
+      },
+      {
+        "label": "A blank name must not blank a refusal",
+        "url": "https://github.com/efrizalde/koko/pull/2596"
+      },
+      {
+        "label": "A blank email must not match another blank email",
+        "url": "https://github.com/efrizalde/koko/pull/2597"
+      },
+      {
+        "label": "A blank project name must not blank the filter",
+        "url": "https://github.com/efrizalde/koko/pull/2598"
+      },
+      {
+        "label": "A blank catalog name must not title a model",
+        "url": "https://github.com/efrizalde/koko/pull/2599"
+      },
+      {
+        "label": "An unknown issue state must not read as closed",
+        "url": "https://github.com/efrizalde/koko/pull/2600"
+      },
+      {
+        "label": "Keep a joined character whole when cutting a long word",
+        "url": "https://github.com/efrizalde/koko/pull/2601"
+      },
+      {
+        "label": "A blank thread title must not name a background announcement",
+        "url": "https://github.com/efrizalde/koko/pull/2602"
+      },
+      {
+        "label": "A blank comparison group must not link threads",
+        "url": "https://github.com/efrizalde/koko/pull/2603"
+      },
+      {
+        "label": "A readable skill home must not read as foreign",
+        "url": "https://github.com/efrizalde/koko/pull/2604"
+      },
+      {
+        "label": "Quote CRLF file lines without carriage returns",
+        "url": "https://github.com/efrizalde/koko/pull/2605"
+      },
+      {
+        "label": "Activity follows the thread's own machine",
+        "url": "https://github.com/efrizalde/koko/pull/2606"
+      },
+      {
+        "label": "Refresh expanded folders inside a pinned folder",
+        "url": "https://github.com/efrizalde/koko/pull/2607"
+      },
+      {
+        "label": "A longer number starting with 401 or 403 is not a status code",
+        "url": "https://github.com/efrizalde/koko/pull/2608"
+      },
+      {
+        "label": "Quote the repeated block the pointer is inside",
+        "url": "https://github.com/efrizalde/koko/pull/2609"
+      },
+      {
+        "label": "A newer revision must not lose to an older clock",
+        "url": "https://github.com/efrizalde/koko/pull/2610"
+      },
+      {
+        "label": "A closed details block must not hide later headings",
+        "url": "https://github.com/efrizalde/koko/pull/2611"
+      },
+      {
+        "label": "Serve HEIC and TIFF photos as images",
+        "url": "https://github.com/efrizalde/koko/pull/2612"
+      },
+      {
+        "label": "Quote CRLF diff lines without carriage returns",
+        "url": "https://github.com/efrizalde/koko/pull/2613"
+      },
+      {
+        "label": "A diff for a file named * must not read as the whole change set",
+        "url": "https://github.com/efrizalde/koko/pull/2614"
+      },
+      {
+        "label": "An image type in another case must still page",
+        "url": "https://github.com/efrizalde/koko/pull/2615"
+      },
+      {
+        "label": "A reply repeated in another case must not show twice",
+        "url": "https://github.com/efrizalde/koko/pull/2616"
+      },
+      {
+        "label": "A cut at the start of a line must not swallow its first character",
+        "url": "https://github.com/efrizalde/koko/pull/2617"
+      },
+      {
+        "label": "Scroll toward the nearer edge in a short pane",
+        "url": "https://github.com/efrizalde/koko/pull/2618"
+      },
+      {
+        "label": "A mention hugged by fullwidth punctuation keeps its label",
+        "url": "https://github.com/efrizalde/koko/pull/2619"
+      },
+      {
+        "label": "A # or ? in a file name must not cut the editor URL",
+        "url": "https://github.com/efrizalde/koko/pull/2620"
+      },
+      {
+        "label": "Blank parts must not speak as empty segments",
+        "url": "https://github.com/efrizalde/koko/pull/2621"
+      },
+      {
+        "label": "Keep a picture whose title is in parentheses",
+        "url": "https://github.com/efrizalde/koko/pull/2622"
+      },
+      {
+        "label": "A tall icon must count its largest edge",
+        "url": "https://github.com/efrizalde/koko/pull/2624"
+      },
+      {
+        "label": "A clip whose size cannot be read must not attach",
+        "url": "https://github.com/efrizalde/koko/pull/2625"
+      },
+      {
+        "label": "An escaped footnote bracket must stay literal",
+        "url": "https://github.com/efrizalde/koko/pull/2626"
+      },
+      {
+        "label": "A picked element box must not carry a negative size",
+        "url": "https://github.com/efrizalde/koko/pull/2627"
+      },
+      {
+        "label": "A details block closed on its opening line must not hide later checkboxes",
+        "url": "https://github.com/efrizalde/koko/pull/2628"
+      },
+      {
+        "label": "A home path with a trailing slash must still shorten",
+        "url": "https://github.com/efrizalde/koko/pull/2629"
+      },
+      {
+        "label": "A blank initial path must not reach the folders editor",
+        "url": "https://github.com/efrizalde/koko/pull/2630"
+      },
+      {
+        "label": "A fast turn with no tokens must not read as unpriced",
+        "url": "https://github.com/efrizalde/koko/pull/2631"
+      },
+      {
+        "label": "An array default must not read as a record",
+        "url": "https://github.com/efrizalde/koko/pull/2632"
+      },
+      {
+        "label": "A media type in another case must still name the real type",
+        "url": "https://github.com/efrizalde/koko/pull/2633"
+      },
+      {
+        "label": "A project root with a trailing slash must still name its file",
+        "url": "https://github.com/efrizalde/koko/pull/2634"
+      },
+      {
+        "label": "A repeated carried attachment must not merge twice",
+        "url": "https://github.com/efrizalde/koko/pull/2635"
+      },
+      {
+        "label": "A final sigma must find a capital sigma",
+        "url": "https://github.com/efrizalde/koko/pull/2636"
+      },
+      {
+        "label": "A blank stored source label must still name its source",
+        "url": "https://github.com/efrizalde/koko/pull/2637"
+      },
+      {
+        "label": "A Windows image path must upload under its file name only",
+        "url": "https://github.com/efrizalde/koko/pull/2638"
+      },
+      {
+        "label": "A blank catalog name must not blank the schedule model label",
+        "url": "https://github.com/efrizalde/koko/pull/2639"
+      },
+      {
+        "label": "A long userinfo in an address must ask first",
+        "url": "https://github.com/efrizalde/koko/pull/2640"
+      },
+      {
+        "label": "A padded option label must still answer its choice",
+        "url": "https://github.com/efrizalde/koko/pull/2641"
+      },
+      {
+        "label": "A config holding only a comment must read as empty",
+        "url": "https://github.com/efrizalde/koko/pull/2642"
+      },
+      {
+        "label": "An image type in another case must still read as a photo",
+        "url": "https://github.com/efrizalde/koko/pull/2643"
+      },
+      {
+        "label": "A blank machine name must not dangle after a shell tab",
+        "url": "https://github.com/efrizalde/koko/pull/2644"
+      },
+      {
+        "label": "A repository path with a trailing slash must still name the repository",
+        "url": "https://github.com/efrizalde/koko/pull/2645"
+      },
+      {
+        "label": "An empty battery bay must not read as a battery",
+        "url": "https://github.com/efrizalde/koko/pull/2646"
+      },
+      {
+        "label": "A limit problem with no error text must still read as a limit",
+        "url": "https://github.com/efrizalde/koko/pull/2647"
+      },
+      {
+        "label": "A lone tilde must stay in the preview",
+        "url": "https://github.com/efrizalde/koko/pull/2648"
+      },
+      {
+        "label": "A media type in another case must still name its kind",
+        "url": "https://github.com/efrizalde/koko/pull/2649"
+      },
+      {
+        "label": "A blank machine name must not blank the picker",
+        "url": "https://github.com/efrizalde/koko/pull/2650"
+      },
+      {
+        "label": "A blank relay or pairing note must not blank the status",
+        "url": "https://github.com/efrizalde/koko/pull/2651"
+      },
+      {
+        "label": "A period after the closing quote must not keep the quote",
+        "url": "https://github.com/efrizalde/koko/pull/2652"
+      },
+      {
+        "label": "A .GIT suffix in another case must still name its repository",
+        "url": "https://github.com/efrizalde/koko/pull/2653"
+      },
+      {
+        "label": "A gigabyte file must not read as thousands of megabytes",
+        "url": "https://github.com/efrizalde/koko/pull/2657"
+      },
+      {
+        "label": "A criterion in a CRLF body must still toggle",
+        "url": "https://github.com/efrizalde/koko/pull/2658"
+      },
+      {
+        "label": "Unnamed HEIC, BMP and TIFF photos must move out of the log",
+        "url": "https://github.com/efrizalde/koko/pull/2659"
+      },
+      {
+        "label": "A shorter or other fence inside a fence must not end it",
+        "url": "https://github.com/efrizalde/koko/pull/2660"
+      },
+      {
+        "label": "A queue past the thread cap must not outlive a restart",
+        "url": "https://github.com/efrizalde/koko/pull/2661"
+      },
+      {
+        "label": "A fresh list must not resurrect wiped lists",
+        "url": "https://github.com/efrizalde/koko/pull/2662"
+      },
+      {
+        "label": "Moving the caret by character must keep the suggestion marker",
+        "url": "https://github.com/efrizalde/koko/pull/2663"
+      },
+      {
+        "label": "An argv argument must not read as separate words",
+        "url": "https://github.com/efrizalde/koko/pull/2664"
+      },
+      {
+        "label": "A repeated weekday must still read as the weekdays preset",
+        "url": "https://github.com/efrizalde/koko/pull/2665"
+      },
+      {
+        "label": "An uppercase or long extension must not double on save",
+        "url": "https://github.com/efrizalde/koko/pull/2666"
+      },
+      {
+        "label": "A whitespace-only last line must hide past its no-newline marker",
+        "url": "https://github.com/efrizalde/koko/pull/2667"
+      },
+      {
+        "label": "An answer naming both verdicts must not speak up",
+        "url": "https://github.com/efrizalde/koko/pull/2668"
+      },
+      {
+        "label": "A sub-second duration must not read as a full second",
+        "url": "https://github.com/efrizalde/koko/pull/2669"
+      },
+      {
+        "label": "A later using mention must name the substitute",
+        "url": "https://github.com/efrizalde/koko/pull/2670"
+      },
+      {
+        "label": "A BMP or TIFF photo must save under its real format",
+        "url": "https://github.com/efrizalde/koko/pull/2671"
+      },
+      {
+        "label": "A quote in a custom model name must not end the quoted identity value",
+        "url": "https://github.com/efrizalde/koko/pull/2672"
+      },
+      {
+        "label": "A trailing line break must not add a line",
+        "url": "https://github.com/efrizalde/koko/pull/2673"
+      },
+      {
+        "label": "A short hex fill must still fade",
+        "url": "https://github.com/efrizalde/koko/pull/2674"
+      },
+      {
+        "label": "A short hex color with alpha must still import",
+        "url": "https://github.com/efrizalde/koko/pull/2675"
+      },
+      {
+        "label": "A trailing dot on localhost must still keep its forward",
+        "url": "https://github.com/efrizalde/koko/pull/2676"
+      },
+      {
+        "label": "A JSON fence in another case must still parse",
+        "url": "https://github.com/efrizalde/koko/pull/2677"
+      },
+      {
+        "label": "A blank older machine name must not hide the update footer",
+        "url": "https://github.com/efrizalde/koko/pull/2678"
+      },
+      {
+        "label": "A quoted generic name must not count as the fallback",
+        "url": "https://github.com/efrizalde/koko/pull/2679"
+      },
+      {
+        "label": "An unreadable window height must not blank the first screen",
+        "url": "https://github.com/efrizalde/koko/pull/2680"
+      },
+      {
+        "label": "Keep thread machine and project mapping on actions",
+        "url": "https://github.com/efrizalde/koko/pull/2683"
+      },
+      {
+        "label": "Cap long menus and scroll to the active row",
+        "url": "https://github.com/efrizalde/koko/pull/2684"
+      },
+      {
+        "label": "Drop files anywhere on a thread or new chat pane",
+        "url": "https://github.com/efrizalde/koko/pull/2685"
+      },
+      {
+        "label": "Find the terminal login when only USERPROFILE names home",
+        "url": "https://github.com/efrizalde/koko/pull/2686"
+      },
+      {
+        "label": "Use the empty tree of the repository object format",
+        "url": "https://github.com/efrizalde/koko/pull/2687"
+      },
+      {
+        "label": "Resolve file actions from the repository top",
+        "url": "https://github.com/efrizalde/koko/pull/2688"
+      },
+      {
+        "label": "Refuse onward presses beside card frames",
+        "url": "https://github.com/efrizalde/koko/pull/2689"
+      },
+      {
+        "label": "Start new chats in the last-used project",
+        "url": "https://github.com/efrizalde/koko/pull/2690"
+      },
+      {
+        "label": "Mask quoted credentials whole in report logs",
+        "url": "https://github.com/efrizalde/koko/pull/2691"
+      },
+      {
+        "label": "Remember a deleted or denied pull request for the miss window",
+        "url": "https://github.com/efrizalde/koko/pull/2692"
+      },
+      {
+        "label": "Share codes round-trip without a local image path",
+        "url": "https://github.com/efrizalde/koko/pull/2693"
+      },
+      {
+        "label": "Read the review guide in a Guide tab",
+        "url": "https://github.com/efrizalde/koko/pull/2694"
+      },
+      {
+        "label": "Move sheet asks only for the machine",
+        "url": "https://github.com/efrizalde/koko/pull/2696"
+      },
+      {
+        "label": "End Claude turn when notification result covers a taken-in steer",
+        "url": "https://github.com/efrizalde/koko/pull/2697"
+      },
+      {
+        "label": "Queue terminal input per terminal so a non-reading program cannot stall other terminals",
+        "url": "https://github.com/efrizalde/koko/pull/2698"
+      },
+      {
+        "label": "Fix the model selector for migrated Cursor and individual ACP agents",
+        "url": "https://github.com/efrizalde/koko/pull/2699"
+      },
+      {
+        "label": "Keep a failed remote start open with Retry",
+        "url": "https://github.com/efrizalde/koko/pull/2700"
+      },
+      {
+        "label": "Hide the Steered label on follow-up messages",
+        "url": "https://github.com/efrizalde/koko/pull/2701"
+      },
+      {
+        "label": "Remember a deleted or denied repository for the miss window",
+        "url": "https://github.com/efrizalde/koko/pull/2702"
+      },
+      {
+        "label": "Fix provider switches that hang during handoff",
+        "url": "https://github.com/efrizalde/koko/pull/2703"
+      },
+      {
+        "label": "Run every Pal conversation in full access",
+        "url": "https://github.com/efrizalde/koko/pull/2704"
+      },
+      {
+        "label": "Refuse deeply nested image description boxes",
+        "url": "https://github.com/efrizalde/koko/pull/2705"
+      },
+      {
+        "label": "A failed save says so wherever it was made",
+        "url": "https://github.com/efrizalde/koko/pull/2706"
+      },
+      {
+        "label": "Refuse agent and model changes on archived threads",
+        "url": "https://github.com/efrizalde/koko/pull/2707"
+      },
+      {
+        "label": "A message with no acknowledgement may have run",
+        "url": "https://github.com/efrizalde/koko/pull/2708"
+      },
+      {
+        "label": "Keep huge-turn pages inside their budget",
+        "url": "https://github.com/efrizalde/koko/pull/2709"
+      },
+      {
+        "label": "Fix Enter on question review cards",
+        "url": "https://github.com/efrizalde/koko/pull/2710"
+      },
+      {
+        "label": "A failed Undo must say so, not vanish",
+        "url": "https://github.com/efrizalde/koko/pull/2711"
+      },
+      {
+        "label": "A failed copy must not read as copied",
+        "url": "https://github.com/efrizalde/koko/pull/2712"
+      },
+      {
+        "label": "A failed draft save stays pending for the close flush",
+        "url": "https://github.com/efrizalde/koko/pull/2713"
+      },
+      {
+        "label": "Say when copying a link fails",
+        "url": "https://github.com/efrizalde/koko/pull/2714"
+      },
+      {
+        "label": "A failed pause must not block retrying",
+        "url": "https://github.com/efrizalde/koko/pull/2715"
+      },
+      {
+        "label": "A refused space reorder must say so",
+        "url": "https://github.com/efrizalde/koko/pull/2716"
+      },
+      {
+        "label": "A plus key binding must round-trip",
+        "url": "https://github.com/efrizalde/koko/pull/2720"
+      },
+      {
+        "label": "A heading fragment is not part of a file path",
+        "url": "https://github.com/efrizalde/koko/pull/2721"
+      },
+      {
+        "label": "A full-width hugged attachment label must still read as a token",
+        "url": "https://github.com/efrizalde/koko/pull/2722"
+      },
+      {
+        "label": "Keep navigation and transcript wrappers unflattened",
+        "url": "https://github.com/efrizalde/koko/pull/2723"
+      },
+      {
+        "label": "Refuse to overwrite an ignored local file",
+        "url": "https://github.com/efrizalde/koko/pull/2724"
+      },
+      {
+        "label": "A failed mode retry must say so",
+        "url": "https://github.com/efrizalde/koko/pull/2725"
+      },
+      {
+        "label": "A copied code block must say so",
+        "url": "https://github.com/efrizalde/koko/pull/2726"
+      },
+      {
+        "label": "Raise the open-file limit and reap dead connections",
+        "url": "https://github.com/efrizalde/koko/pull/2727"
+      },
+      {
+        "label": "A failed emergency stop must say so",
+        "url": "https://github.com/efrizalde/koko/pull/2728"
+      },
+      {
+        "label": "A failed price save must not close the editor",
+        "url": "https://github.com/efrizalde/koko/pull/2729"
+      },
+      {
+        "label": "A failed pin must say so",
+        "url": "https://github.com/efrizalde/koko/pull/2730"
+      },
+      {
+        "label": "A failed pull request open must say so",
+        "url": "https://github.com/efrizalde/koko/pull/2731"
+      },
+      {
+        "label": "A prompt or pairing host in another case must still read",
+        "url": "https://github.com/efrizalde/koko/pull/2732"
+      },
+      {
+        "label": "An escaped backslash must not hide a cell split",
+        "url": "https://github.com/efrizalde/koko/pull/2733"
+      },
+      {
+        "label": "A failed Wait for me must say so",
+        "url": "https://github.com/efrizalde/koko/pull/2734"
+      },
+      {
+        "label": "A failed link open must say so",
+        "url": "https://github.com/efrizalde/koko/pull/2735"
+      }
+    ]
+  },
+  {
     "version": "0.5.8",
     "channel": "Stable",
     "date": "2026-12-31",
