@@ -276,5 +276,5 @@ function DraftLayout({ rootRef, blockRef, gutter, dropKey, enter = false, headli
     </div>
   )
   // The frozen send-transition copy keeps its exact geometry and takes no drops.
-  return frozen || !dropKey ? layout : <PaneDropSurface draftKey={dropKey} enabled>{layout}</PaneDropSurface>
+  return frozen || !dropKey ? layout : <PaneDropSurface draftKey={dropKey} enabled pillAboveComposer>{layout}</PaneDropSurface>
 }
