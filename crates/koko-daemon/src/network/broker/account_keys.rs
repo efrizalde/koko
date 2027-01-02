@@ -24,5 +24,23 @@ pub(super) fn parse_account_key<'a>(prefix: &str, key: &'a str) -> Option<(Provi
 }
 
 pub(super) fn same_email(a: &str, b: &str) -> bool {
-    a.trim().eq_ignore_ascii_case(b.trim())
+    // A blank email is no identity at all: two accounts that both lack one
+    // are not the same account, so a blank stored email must never match a
+    // blank offered one and bind the borrower to an anonymous account.
+    let a = a.trim();
+    !a.is_empty() && a.eq_ignore_ascii_case(b.trim())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_email;
+
+    #[test]
+    fn a_blank_email_matches_nothing() {
+        assert!(!same_email("", ""));
+        assert!(!same_email(" ", ""));
+        assert!(!same_email("", "dev@example.com"));
+        assert!(same_email(" Dev@Example.com ", "dev@example.com"));
+        assert!(!same_email("dev@example.com", "other@example.com"));
+    }
 }
