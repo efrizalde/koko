@@ -69,6 +69,23 @@ test('lines a reader does not see as task items are not scanned', () => {
   ])
 })
 
+test('a details block that opens and closes on one line does not hide later items', () => {
+  const body = [
+    '<details><summary>Old plan</summary>done</details>',
+    '',
+    '- [ ] still a checkbox',
+    '<details>',
+    '- [ ] in details',
+    '</details><details><summary>More</summary></details>',
+    '',
+    '- [x] after both',
+  ].join('\n')
+  expect(found(body)).toEqual([
+    [false, 'still a checkbox', 0, null],
+    [true, 'after both', 0, null],
+  ])
+})
+
 test('a deeply indented item after a blank line declines instead of guessing', () => {
   // It may be a nested item or indented code inside the parent; either way the
   // native rendering stays read-only rather than risking a wrong rewrite.
