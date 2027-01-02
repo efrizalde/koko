@@ -198,7 +198,11 @@ export function flush() {
     writeFileSync(tmp, job.body)
     renameSync(tmp, job.target)
   } catch {
-    // Nothing to do: the next change tries again.
+    // The write stays pending: `prepareFlush` already cleared `dirty`, and
+    // re-saving the same value is a no-op in `save`, so without this the
+    // close and exit flushes would never retry and the draft would be lost
+    // on restart. The next change, close, or exit tries again.
+    dirty = true
   }
 }
 
@@ -219,7 +223,8 @@ function flushAsync() {
       await writeFile(tmp, job.body)
       await rename(tmp, job.target)
     } catch {
-      // Nothing to do: the next change tries again.
+      // Stays pending, like the sync flush above: the close flush retries it.
+      dirty = true
     }
   })
 }
