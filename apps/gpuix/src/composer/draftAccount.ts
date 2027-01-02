@@ -7,6 +7,10 @@ import { savedProvider } from '../../../../packages/koko-client/src/unifiedProvi
 
 export type DraftProvider = ProviderInstance & { pinAccount?: boolean }
 
+/** Key for a draft's remembered model/effort: per instance for ACP agents, per kind otherwise. */
+export const draftModelKey = (provider: ProviderInstance): string =>
+  provider.kind === 'acp' ? `acp:${provider.instance}` : provider.kind
+
 const listed = (accounts: readonly AccountSummary[], kind: ProviderKind, instance: string) =>
   accounts.some((account) => account.provider.kind === kind && account.provider.instance === instance)
 
@@ -43,21 +47,44 @@ export function draftProvider({ stored, available, accounts, settings, projectPa
   projectPath?: string
 }): ProviderInstance | null {
   const known = (kind: ProviderKind, instance: string) => instance === CLI_INSTANCE || !accounts.length || listed(accounts, kind, instance)
+  const acpInstanceFor = (preferred?: string | null): string | null => {
+    if (preferred && preferred !== CLI_INSTANCE && known('acp', preferred)) return preferred
+    const config = settings?.providers.acp
+    const chosen = (projectPath ? config?.project_accounts?.[projectPath] : undefined) ?? config?.default_account
+    if (chosen && chosen !== CLI_INSTANCE && known('acp', chosen)) return chosen
+    return accounts.find((account) => account.provider.kind === 'acp' && account.provider.instance !== CLI_INSTANCE)?.provider.instance ?? null
+  }
   const instanceFor = (kind: ProviderKind) => {
     const config = settings?.providers[kind]
     const chosen = (projectPath ? config?.project_accounts?.[projectPath] : undefined) ?? config?.default_account ?? CLI_INSTANCE
     return known(kind, chosen) ? chosen : CLI_INSTANCE
   }
   if (stored && available.some((p) => p.kind === stored.kind)) {
-    if ((stored.pinAccount || stored.instance !== CLI_INSTANCE) && known(stored.kind, stored.instance)) return { kind: stored.kind, instance: stored.instance }
-    return { kind: stored.kind, instance: instanceFor(stored.kind) }
+    if (stored.kind === 'acp') {
+      const instance = acpInstanceFor(stored.instance)
+      if (instance) return { kind: 'acp', instance }
+    } else if ((stored.pinAccount || stored.instance !== CLI_INSTANCE) && known(stored.kind, stored.instance)) {
+      return { kind: stored.kind, instance: stored.instance }
+    } else {
+      return { kind: stored.kind, instance: instanceFor(stored.kind) }
+    }
   }
-  const pick = savedProvider(available, stored?.kind) ?? savedProvider(available, settings?.default_provider) ?? available[0]
-  return pick ? { kind: pick.kind, instance: instanceFor(pick.kind) } : null
+  const usable = (candidate: ProviderStatus | undefined) => candidate && (candidate.kind !== 'acp' || acpInstanceFor() !== null) ? candidate : undefined
+  const pick =
+    (stored?.kind !== 'acp' ? usable(savedProvider(available, stored?.kind)) : undefined)
+    ?? usable(savedProvider(available, settings?.default_provider))
+    ?? available.find((candidate) => candidate.kind !== 'acp' || acpInstanceFor() !== null)
+  if (!pick) return null
+  if (pick.kind === 'acp') {
+    const instance = acpInstanceFor()
+    return instance ? { kind: 'acp', instance } : null
+  }
+  return { kind: pick.kind, instance: instanceFor(pick.kind) }
 }
 
-/** The account `threads.create` gets: the shown one when the draft chose it, else the machine's default (`pin_account` off). */
+/** The account `threads.create` gets: the shown one when the draft chose it, else the machine's default (`pin_account` off). ACP agents always pin their instance. */
 export function draftSendAccount(stored: DraftProvider | null, provider: ProviderInstance): { provider: ProviderInstance; pin: boolean } {
+  if (provider.kind === 'acp') return { provider, pin: true }
   const pin = !!stored && provider.kind === stored.kind && provider.instance === stored.instance && pinned(stored)
   return { provider: pin ? provider : { ...provider, instance: CLI_INSTANCE }, pin }
 }

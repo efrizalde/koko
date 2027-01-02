@@ -206,3 +206,15 @@ fn a_generic_agent_records_its_prompt_usage() {
     let broken: Meta = json!({ acp::wire::PROMPT_USAGE: { "inputTokens": "many" } }).as_object().cloned().expect("an object");
     assert_eq!(agent.turn_usage(Some(&broken)), (Usage::default(), None));
 }
+
+#[test]
+fn learned_persists_signed_out_flag() {
+    let dir = std::env::temp_dir().join(format!("koko-acp-learned-{}", uuid::Uuid::now_v7()));
+    let path = dir.join("copilot.json");
+    assert!(!Learned::read(&path).signed_out);
+    Learned::set_signed_out(&path, true);
+    assert!(Learned::read(&path).signed_out);
+    Learned::set_signed_out(&path, false);
+    assert!(!Learned::read(&path).signed_out);
+    let _ = std::fs::remove_dir_all(&dir);
+}

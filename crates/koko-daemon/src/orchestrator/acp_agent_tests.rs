@@ -35,7 +35,6 @@ fn acp_fixture(recording: &str, program: &str) -> (Fixture, ProviderInstance, st
     (fixture, ProviderInstance { kind: ProviderKind::Acp, instance: "echo".into() }, probe_cache)
 }
 
-#[cfg(unix)]
 fn acp_create(project: &Project, provider: &ProviderInstance, mode: PermissionMode) -> methods::ThreadsCreateParams {
     methods::ThreadsCreateParams { provider: provider.clone(), permission_mode: Some(mode), ..antigravity_create(project, Some(mode)) }
 }
@@ -341,5 +340,45 @@ async fn a_terminal_sign_in_starts_the_next_chat_on_a_fresh_agent_process() {
         "no authenticate request for a terminal sign-in: {received:?}"
     );
     let _ = std::fs::remove_dir_all(&cache);
+    fixture.orchestrator.shutdown().await;
+}
+
+#[tokio::test]
+async fn switching_between_acp_agents_pins_instance_and_arms_harness_switch() {
+    let fixture = Fixture::new();
+    let mut settings = fixture.orchestrator.inner.settings.get();
+    let acp = settings.providers.entry(ProviderKind::Acp).or_default();
+    for (id, name) in [("copilot", "GitHub Copilot"), ("goose", "Goose")] {
+        acp.accounts.insert(
+            id.into(),
+            ProviderAccount {
+                name: name.into(),
+                directory: fixture.root.join(id).to_string_lossy().into_owned(),
+                acp: Some(AcpAgent { source: AcpAgentSource::Local, program: "echo".into(), ..Default::default() }),
+                ..Default::default()
+            },
+        );
+    }
+    fixture.orchestrator.inner.settings.set(settings).unwrap();
+    let copilot = ProviderInstance { kind: ProviderKind::Acp, instance: "copilot".into() };
+    let goose = ProviderInstance { kind: ProviderKind::Acp, instance: "goose".into() };
+    let thread = fixture.orchestrator.create_thread(acp_create(&fixture.project, &copilot, PermissionMode::Supervised)).await.unwrap();
+    conversation(&fixture, &thread);
+
+    // Even when inherit_account is true, ACP must pin its explicit instance and arm a harness switch.
+    let state = fixture
+        .orchestrator
+        .set_thread_target(methods::ThreadTargetParams {
+            thread_id: thread.id,
+            target: SessionTarget { provider: goose.clone(), model: None, effort: None },
+            inherit_account: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(state.target.provider, goose);
+    assert!(state.account_override);
+    assert!(state.armed_switch_id.is_some());
+    assert!(super::accounts::different_harness(&copilot, &goose));
+    assert!(!super::accounts::different_harness(&copilot, &copilot));
     fixture.orchestrator.shutdown().await;
 }

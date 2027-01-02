@@ -16,7 +16,7 @@ import { createPress } from './once.ts'
 import { SceneHeading } from './sceneKit.tsx'
 
 const HEADLINE = 'Run coding agents in parallel.'
-const SUBLINE = 'Claude Code, Codex, OpenCode, Cursor, Antigravity, and ACP agents in one workbench.'
+const SUBLINE = 'Claude Code, Codex, OpenCode, Grok Build, Antigravity, and ACP agents in one workbench.'
 const RUN_KEY = process.platform === 'darwin' ? 'Return' : 'Enter'
 
 export function Hero() {

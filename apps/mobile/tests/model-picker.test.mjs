@@ -199,6 +199,29 @@ test("switching target keeps model/effort for an account and resets them for a n
   });
   assert.equal(permissionAfterSwitch(provider("antigravity", "Antigravity", { supported_permission_modes: [] }), "auto"), "full-access");
   assert.equal(permissionAfterSwitch(provider("codex", "Codex", { supported_permission_modes: [] }), "auto"), "auto");
+  // Switching between two ACP agents resets model and effort because they are distinct harnesses.
+  const acpCurrent = { kind: "acp", instance: "copilot", model: "gpt-4.1", effort: "high", permission: "supervised" };
+  assert.deepEqual(
+    switchTargetDraft(acpCurrent, provider("acp", "ACP agents", { supported_permission_modes: ["supervised"] }), "goose"),
+    { kind: "acp", instance: "goose", model: "", effort: "", permission: "supervised" },
+  );
+  const acpRows = combinedProviderRows({
+    providers: [provider("acp", "ACP agents", { instances: ["default", "copilot", "goose"] })],
+    accounts: [
+      account("acp", "copilot", { name: "GitHub Copilot", status: "unknown" }),
+      account("acp", "goose", { name: "Goose", status: "unknown" }),
+    ],
+    currentKind: "acp",
+    currentInstance: "copilot",
+  });
+  assert.deepEqual(
+    acpRows.map((row) => [row.kind, row.instance, row.providerName, row.accountChip, row.active]),
+    [
+      ["acp", "copilot", "GitHub Copilot", undefined, true],
+      ["acp", "goose", "Goose", undefined, false],
+    ],
+  );
+  assert.equal(providerAccountChip(provider("acp", "ACP agents", { instances: ["copilot"] }), [], "copilot"), undefined);
 });
 
 const opus = {

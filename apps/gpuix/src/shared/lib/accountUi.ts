@@ -2,10 +2,11 @@
 // strip, its "follow defaults" line and the status glyph. No React and no `@/`
 // imports, so node tests load it directly.
 
-import type { AccountSummary, ProviderInstance, ProviderKind, ProviderLimits, Thread } from "../../../../../packages/koko-client/src/types.ts"
+import type { AccountSummary, AcpAgentSummary, ProviderInstance, ProviderKind, ProviderLimits, Thread } from "../../../../../packages/koko-client/src/types.ts"
 import { hasSignIn } from "../../../../../packages/koko-client/src/machineAgents.ts"
 import { plainSentence } from "../../../../../packages/koko-client/src/problems.ts"
 import { versionAtLeast } from "../../../../../packages/koko-client/src/newChat.ts"
+import { neededKey } from "../../settings/acpAgentsModel.ts"
 import { CLI_ACCOUNT_NAME, CLI_INSTANCE, isCliInstance, withoutSignIn } from "./accounts.ts"
 
 /**
@@ -58,6 +59,10 @@ export type PickerTab =
       notSetUp: boolean
       /** Another agent while the thread can't change agent. */
       disabled: boolean
+      /** Registry id for an ACP agent's logo, when it came from the ACP registry. */
+      registryId?: string | null
+      /** Specific ACP remediation state when the row needs setup or credentials. */
+      acpFix?: "sign_in" | "add_key" | "missing" | null
     }
 
 /** The account list of one agent, CLI account first, then named accounts in list order. */
@@ -67,7 +72,7 @@ export function accountsOfKind(accounts: readonly AccountSummary[], kind: Provid
 }
 
 export function accountNeedsSignIn(account: Pick<AccountSummary, "provider" | "status">): boolean {
-  if (withoutSignIn(account.provider.kind)) return false
+  if (account.provider.kind !== "acp" && withoutSignIn(account.provider.kind)) return false
   return !isCliInstance(account.provider.instance) && (account.status === "needs_sign_in" || account.status === "signed_out")
 }
 
@@ -78,6 +83,7 @@ export function pickerTabs({
   canPickProvider,
   starredView,
   machineName,
+  acpAgents,
 }: {
   agents: readonly PickerAgent[]
   accounts: readonly AccountSummary[]
@@ -86,14 +92,19 @@ export function pickerTabs({
   starredView: boolean
   /** The thread runs on another machine: list only the agents installed there, and mark one that is signed out there. */
   machineName?: string
+  /** ACP agent summaries for real icons, missing-key, missing-binary, and signed-out state. */
+  acpAgents?: readonly AcpAgentSummary[]
 }): PickerTab[] {
-  const tabs: PickerTab[] = [{ type: "starred", key: "starred", selected: starredView, label: "Starred", tooltip: "Starred models" }]
+  const readyTabs: PickerTab[] = []
+  const missingTabs: PickerTab[] = []
   // Agents that aren't installed follow the ones that are, each group in its own order, so the usable rows come first.
   const ordered = [...agents.filter((agent) => agent.available), ...agents.filter((agent) => !agent.available)]
   for (const agent of ordered) {
     if (machineName && !agent.available) continue
-    const own = accountsOfKind(accounts, agent.kind)
-    const multi = own.length > 1
+    const isAcp = agent.kind === "acp"
+    const own = accountsOfKind(accounts, agent.kind).filter((account) => !isAcp || !isCliInstance(account.provider.instance))
+    if (isAcp && !own.length) continue
+    const multi = !isAcp && own.length > 1
     const isCurrentKind = agent.kind === current.kind
     const currentInstance = current.instance || CLI_INSTANCE
     // A current instance this machine doesn't list (a removed account, another machine's) marks no account: the send
@@ -104,43 +115,70 @@ export function pickerTabs({
       : [{ provider: { kind: agent.kind, instance: CLI_INSTANCE }, name: CLI_ACCOUNT_NAME, status: "unknown" } as Pick<AccountSummary, "provider" | "name" | "status"> & { color?: string }]
     for (const account of entries) {
       const instance = account.provider.instance
-      const cli = isCliInstance(instance)
+      const cli = !isAcp && isCliInstance(instance)
       const name = cli ? CLI_ACCOUNT_NAME : account.name
+      const acpEntry = isAcp ? acpAgents?.find((item) => item.instance === instance) : undefined
+      const acpMissing = isAcp && acpEntry?.problem?.kind === "tool_missing"
+      const acpNeedsKey = isAcp && !!acpEntry && !!neededKey(acpEntry)
+      const acpSignedOut = isAcp && (acpEntry?.problem?.kind === "signed_out" || accountNeedsSignIn(account))
+      const notSetUp = !agent.available || acpMissing
+      if (machineName && notSetUp) continue
       // The CLI account is the machine's own login: on another machine, "signed out" there is worth saying.
-      const signedOutThere = !!machineName && cli && hasSignIn(agent.kind) && (account.status === "signed_out" || account.status === "needs_sign_in")
-      const needsSignIn = accountNeedsSignIn(account) || signedOutThere
-      const selected = !starredView && isCurrentKind && listed && (!multi || instance === currentInstance)
-      const base = multi ? `${agent.display_name} · ${name}` : agent.display_name
+      const signedOutThere = !!machineName && (isAcp
+        ? acpNeedsKey || acpSignedOut
+        : cli && hasSignIn(agent.kind) && (account.status === "signed_out" || account.status === "needs_sign_in"))
+      const needsSignIn = isAcp ? acpNeedsKey || acpSignedOut : accountNeedsSignIn(account) || signedOutThere
+      const acpFix: "sign_in" | "add_key" | "missing" | null = acpMissing ? "missing" : acpNeedsKey ? "add_key" : acpSignedOut ? "sign_in" : null
+      const selected = !starredView && isCurrentKind && listed && (isAcp ? instance === currentInstance : !multi || instance === currentInstance)
+      const disabled = isAcp ? !(isCurrentKind && instance === currentInstance) && !canPickProvider : !isCurrentKind && !canPickProvider
+      const base = isAcp ? name : multi ? `${agent.display_name} · ${name}` : agent.display_name
+      const remoteStatus = acpNeedsKey ? "needs an API key" : "signed out"
       const tooltip = !agent.available
-        ? plainSentence(agent.unavailable_reason ?? "") ?? `${agent.display_name} is unavailable`
-        : !isCurrentKind && !canPickProvider
-          ? `Start a new thread to use ${agent.display_name}`
-          : signedOutThere
-            ? `${base} · signed out on ${machineName}`
+        ? plainSentence(agent.unavailable_reason ?? "") ?? `${base} is unavailable`
+        : acpMissing
+          ? `${base}’s program is missing`
+          : disabled
+            ? `Start a new thread to use ${base}`
+            : signedOutThere
+              ? `${base} · ${remoteStatus} on ${machineName}`
+              : acpNeedsKey
+                ? `${base}, needs an API key`
+                : needsSignIn
+                  ? `${base}, needs sign-in`
+                  : base
+      const ariaLabel = notSetUp
+        ? `${base}, unavailable`
+        : signedOutThere
+          ? `${base}, ${remoteStatus} on ${machineName}`
+          : acpNeedsKey
+            ? `${base}, needs an API key`
             : needsSignIn
               ? `${base}, needs sign-in`
               : base
-      tabs.push({
+      const tab: PickerTab = {
         type: "account",
         key: `${agent.kind}:${instance}`,
         kind: agent.kind,
         instance,
         name,
-        color: cli ? null : account.color ?? null,
+        color: isAcp || cli ? null : account.color ?? null,
         selected,
         multi,
         label: multi && selected ? (cli ? "CLI" : name) : null,
-        rail: !multi ? agent.display_name : cli ? `${agent.display_name.replace(/ Code$/, "")} CLI` : name,
+        rail: isAcp ? name : !multi ? agent.display_name : cli ? `${agent.display_name.replace(/ Code$/, "")} CLI` : name,
         tooltip,
-        ariaLabel: !agent.available ? `${base}, unavailable` : signedOutThere ? `${base}, signed out on ${machineName}` : needsSignIn ? `${base}, needs sign-in` : base,
+        ariaLabel,
         needsSignIn,
         ...(signedOutThere ? { signedOutOn: machineName } : {}),
-        notSetUp: !agent.available,
-        disabled: !isCurrentKind && !canPickProvider,
-      })
+        notSetUp,
+        disabled,
+        ...(isAcp ? { registryId: acpEntry?.agent.registry_id ?? null, ...(acpFix ? { acpFix } : {}) } : {}),
+      }
+      if (notSetUp) missingTabs.push(tab)
+      else readyTabs.push(tab)
     }
   }
-  return tabs
+  return [{ type: "starred", key: "starred", selected: starredView, label: "Starred", tooltip: "Starred models" }, ...readyTabs, ...missingTabs]
 }
 
 /** Next enabled tab for arrow keys in the tablist, wrapping at the ends. */
@@ -193,7 +231,7 @@ export function followLine({
   followsDefaults: boolean | undefined
   kept?: boolean | undefined
 }): FollowLine | null {
-  if (followsDefaults === undefined) return null
+  if (followsDefaults === undefined || current.kind === "acp") return null
   const own = accountsOfKind(accounts, current.kind)
   if (own.length < 2) return null
   const account = own.find((a) => a.provider.instance === (current.instance || CLI_INSTANCE))

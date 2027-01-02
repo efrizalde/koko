@@ -84,3 +84,23 @@ test("the list line names the pending pick and clears once it runs (#496)", () =
   // The send consumed the pick: the thread runs it now, so no line.
   assert.equal(label({ provider: listed.provider, model: "opus", effort: "high" }), null);
 });
+
+test("switching between two ACP agents arms a harness switch and uses real names", () => {
+  const copilot = { provider: { kind: "acp", instance: "copilot" }, coordinator_project_id: null };
+  const goose = { provider: { kind: "acp", instance: "goose" }, model: "default", effort: null };
+  const names = (provider) => ({ copilot: "GitHub Copilot", goose: "Goose" })[provider.instance] ?? provider.kind;
+  assert.equal(armedHarnessSwitch(copilot, goose), goose);
+  assert.equal(armedHarnessSwitch(copilot, { provider: { kind: "acp", instance: "copilot" } }), null);
+  assert.equal(
+    armedHarnessSwitchLabel(copilot, goose, names),
+    "Switch to Goose (default) on send. GitHub Copilot writes a handoff first.",
+  );
+  assert.equal(
+    harnessSwitchProgressLabel({ ...goose, model: null }, names),
+    "Switching to Goose. Writing the handoff…",
+  );
+  assert.equal(
+    nextTurnListLabel({ provider: copilot.provider, model: null, effort: null, next_turn_target: goose }, names),
+    "Next: Goose",
+  );
+});

@@ -15,6 +15,7 @@ import { SheetGrabber } from "../../ui/Sheet";
 import { IconButton, T } from "../../ui/primitives";
 import { space, useTheme } from "../../ui/theme";
 import { combinedProviderRows, type ProviderAccountRow } from "../modelPickerModel";
+import { selectableProviders } from "../../../../../packages/koko-client/src/unifiedProviders.ts";
 
 type Source = ProviderAccountRow | "openrouter";
 type Props = {
@@ -32,7 +33,7 @@ export function ReplyModelSheet({ machine, providers, choice, savedKey, onSelect
   const { height } = useWindowDimensions();
   const current = connectedReplyTarget(choice, machine);
   const rows = combinedProviderRows({
-    providers, accounts, currentKind: current?.provider ?? "", currentInstance: current?.instance ?? "",
+    providers: selectableProviders(providers, current?.provider ?? null), accounts, currentKind: current?.provider ?? "", currentInstance: current?.instance ?? "",
     ran: true,
   });
   useEffect(() => {

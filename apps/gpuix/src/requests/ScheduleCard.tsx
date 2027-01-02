@@ -1,6 +1,7 @@
 import { useWindowSize } from '@gpuix/react'
 import { useEffect, useId, useState } from 'react'
 import { findModel } from '../../../../packages/koko-client/src/models.ts'
+import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 import { describeProblem } from '../../../../packages/koko-client/src/problems.ts'
 import type { ScheduleDraft } from '../../../../packages/koko-client/src/types.ts'
 import { focusThreadComposer } from '../composer/focus.ts'
@@ -375,7 +376,7 @@ function RunSettings({ stack, schedule, draft, info, home, patch }: {
     <FactPair stacked={stack}
       left={<Setting stack={stack} label="Model & effort" provider={draft.provider.kind} value={agent}
         tip={[draft.model || draft.provider.kind, draft.effort && draft.effort + ' effort'].filter(Boolean).join(' · ')}
-        control={patch && (trigger => <ModelPicker provider={draft.provider} providers={catalog ? [catalog] : providers} model={draft.model} effort={draft.effort}
+        control={patch && (trigger => <ModelPicker provider={draft.provider} providers={catalog ? [catalog] : selectableProviders(providers, draft.provider.kind)} model={draft.model} effort={draft.effort}
           accounts={accounts} accountInstance={draft.provider.instance} canPickModel canPickProvider={false}
           canReload={!!status?.supports_model_switch} loading={loading || refreshing} busy={false}
           onReload={() => void loadCatalog(threadId, draft.provider, draft.project_id, true, schedule.holder || undefined)

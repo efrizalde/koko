@@ -781,6 +781,107 @@ test('unknown, fixed, and absent effort tiers each get their own status line', (
   }
 })
 
+test('hides Cursor when Grok Build is listed and lets a user pick an ACP agent with zero cached models', async () => {
+  const h = harness()
+  const picks: Parameters<ModelPickerProps['onProviderChange']>[] = []
+  const accountChanges: (string | null)[] = []
+  const providers: ProviderStatus[] = [
+    { kind: 'grok-build', display_name: 'Grok Build', available: true, supported_permission_modes: [], supports_fork: false, supports_model_switch: true, models: [{ id: 'grok-4', display_name: 'Grok 4', is_default: true }], instances: ['default'] },
+    { kind: 'cursor', display_name: 'Cursor', available: false, supported_permission_modes: [], supports_fork: false, supports_model_switch: false, models: [], instances: ['default'] },
+    { kind: 'acp', display_name: 'ACP agents', available: true, supported_permission_modes: ['supervised'], supports_fork: false, supports_model_switch: false, models: [], instances: ['copilot', 'goose'] },
+  ]
+  const accounts = [
+    { provider: { kind: 'grok-build' as const, instance: 'default' }, name: 'CLI account', status: 'signed_in' as const, is_default: true, projects: [], managed: false, can_sign_out: false },
+    { provider: { kind: 'acp' as const, instance: 'copilot' }, name: 'GitHub Copilot', status: 'unknown' as const, is_default: false, projects: [], managed: true, can_sign_out: false },
+    { provider: { kind: 'acp' as const, instance: 'goose' }, name: 'Goose', status: 'signed_out' as const, is_default: false, projects: [], managed: true, can_sign_out: false },
+  ]
+  const acpAgents = [
+    { instance: 'copilot', name: 'GitHub Copilot', agent: { source: 'registry' as const, registry_id: 'github-copilot-cli', program: '/bin/copilot', args: [], env: {} }, permission_modes: ['supervised' as const] },
+    { instance: 'goose', name: 'Goose', agent: { source: 'registry' as const, registry_id: 'goose', program: '/bin/goose', args: [], env: {} }, permission_modes: ['supervised' as const], problem: { kind: 'signed_out' as const, detail: 'auth', subject: 'acp', title: 'Sign in to Goose' } },
+  ]
+  h.render(
+    <ThemeProvider>
+      <ModelPicker
+        provider={{ kind: 'grok-build', instance: 'default' }}
+        providers={providers}
+        accounts={accounts}
+        acpAgents={acpAgents}
+        model="grok-4"
+        canPickModel
+        canPickProvider
+        canReload={false}
+        loading={false}
+        busy={false}
+        onModelChange={async () => true}
+        onEffortChange={async () => true}
+        onAccountChange={async (instance) => { accountChanges.push(instance); return true }}
+        onProviderChange={async (...args) => { picks.push(args); return true }}
+        onReload={() => {}}
+        label={() => null}
+      />
+    </ThemeProvider>,
+  )
+  h.fire(h.find('model-picker')!, { eventType: 'mouseDown' })
+  h.fire(h.find('model-picker')!, { eventType: 'click' })
+  // Cursor is filtered out even when the caller passed raw providers.
+  expect(h.find('model-tab-cursor:default')).toBeUndefined()
+  // Real ACP provider names show instead of "ACP agents".
+  expect(h.text()).toContain('GitHub Copilot')
+  expect(h.text()).toContain('Goose')
+  expect(h.text()).not.toContain('ACP agents')
+  // A signed-out ACP agent is dimmed with its short reason in the rail, like mobile.
+  expect(h.text()).toContain('Signed out')
+  // Browsing an ACP agent with zero models shows a clickable "Use GitHub Copilot" row and commits with pinAccount: true.
+  h.fire(h.find('model-tab-acp:copilot')!, { eventType: 'click' })
+  expect(h.text()).toContain('Use GitHub Copilot')
+  h.fire(h.find('model-row-default')!, { eventType: 'click' })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(picks).toEqual([[{ kind: 'acp', instance: 'copilot' }, { pinAccount: true }]])
+  expect(accountChanges).toEqual([])
+})
+
+test('switching between two ACP agents previews the target instead of calling onAccountChange', async () => {
+  const h = harness()
+  const picks: Parameters<ModelPickerProps['onProviderChange']>[] = []
+  const accountChanges: (string | null)[] = []
+  const providers: ProviderStatus[] = [
+    { kind: 'acp', display_name: 'ACP agents', available: true, supported_permission_modes: ['supervised'], supports_fork: false, supports_model_switch: false, models: [], instances: ['copilot', 'goose'] },
+  ]
+  const accounts = [
+    { provider: { kind: 'acp' as const, instance: 'copilot' }, name: 'GitHub Copilot', status: 'unknown' as const, is_default: false, projects: [], managed: true, can_sign_out: false },
+    { provider: { kind: 'acp' as const, instance: 'goose' }, name: 'Goose', status: 'unknown' as const, is_default: false, projects: [], managed: true, can_sign_out: false },
+  ]
+  h.render(
+    <ThemeProvider>
+      <ModelPicker
+        provider={{ kind: 'acp', instance: 'copilot' }}
+        providers={providers}
+        accounts={accounts}
+        model="gpt-4.1"
+        canPickModel
+        canPickProvider
+        canReload={false}
+        loading={false}
+        busy={false}
+        onModelChange={async () => true}
+        onEffortChange={async () => true}
+        onAccountChange={async (instance) => { accountChanges.push(instance); return true }}
+        onProviderChange={async (...args) => { picks.push(args); return true }}
+        onReload={() => {}}
+        label={() => null}
+      />
+    </ThemeProvider>,
+  )
+  h.fire(h.find('model-picker')!, { eventType: 'mouseDown' })
+  h.fire(h.find('model-picker')!, { eventType: 'click' })
+  h.fire(h.find('model-tab-acp:goose')!, { eventType: 'click' })
+  expect(accountChanges).toEqual([])
+  expect(h.text()).toContain('Use Goose')
+  h.fire(h.find('model-row-default')!, { eventType: 'click' })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(picks).toEqual([[{ kind: 'acp', instance: 'goose' }, { pinAccount: true }]])
+})
+
 test('a blank catalog name titles the picker row with the readable id', () => {
   const h = harness()
   open(h, [{ id: 'claude-opus-5-6', display_name: '   ' }])

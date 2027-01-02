@@ -89,7 +89,7 @@ impl Orchestrator {
     /// transcript-derived summary: the switch still proceeds.
     pub(super) async fn prepare_harness_switch(&self, thread: &Thread, target: &SessionTarget, mode: Option<PermissionMode>) -> Result<()> {
         if thread.coordinator_project_id.is_some()
-            || target.provider.kind == thread.provider.kind
+            || !super::accounts::different_harness(&target.provider, &thread.provider)
             || !matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Failed)
             || self.is_rotating(thread.id)
             || !self.thread_has_conversation(thread.id)?
@@ -168,8 +168,8 @@ impl Orchestrator {
         let mut carried = RotationCarried::default();
         let mut facts = format!(
             "- Harness: {} → {}{}\n- Permission mode: {}\n",
-            thread.provider.kind.display_name(),
-            target.provider.kind.display_name(),
+            self.session_provider_name(&thread.provider).unwrap_or_else(|| thread.provider.kind.display_name().to_owned()),
+            self.session_provider_name(&target.provider).unwrap_or_else(|| target.provider.kind.display_name().to_owned()),
             target.model.as_deref().map(|model| format!(" ({model})")).unwrap_or_default(),
             permission_name(mode),
         );
@@ -216,18 +216,18 @@ impl Orchestrator {
             return Ok(None);
         };
         let prepared: SwitchHandoff = serde_json::from_str(&saved)?;
+        let from_name = self.session_provider_name(&prepared.from).unwrap_or_else(|| prepared.from.kind.display_name().to_owned());
+        let to_name =
+            self.session_provider_name(&prepared.to.provider).unwrap_or_else(|| prepared.to.provider.kind.display_name().to_owned());
         let source = match prepared.source {
-            HandoffSource::PreviousHarness => format!("written by {}", prepared.from.kind.display_name()),
+            HandoffSource::PreviousHarness => format!("written by {from_name}"),
             HandoffSource::Transcript => {
                 format!("derived by Koko from the transcript{}", prepared.why.as_deref().map(|why| format!(" ({why})")).unwrap_or_default())
             }
         };
         Ok(Some(format!(
-            "[Koko] This thread switched harness from {} to {}. Handoff summary ({source}):\n\n{}\n\n## Facts (from Koko, not summarized)\n{}",
-            prepared.from.kind.display_name(),
-            prepared.to.provider.kind.display_name(),
-            prepared.summary,
-            prepared.facts,
+            "[Koko] This thread switched harness from {from_name} to {to_name}. Handoff summary ({source}):\n\n{}\n\n## Facts (from Koko, not summarized)\n{}",
+            prepared.summary, prepared.facts,
         )))
     }
 

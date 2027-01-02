@@ -54,6 +54,7 @@ import {
   type BranchListState,
 } from "../src/state/branchListModel";
 import { selectableProviders } from "../../../packages/koko-client/src/unifiedProviders";
+import { useMachineAccounts } from "../src/state/accounts";
 
 const permissions: { value: PermissionMode; title: string; detail: string }[] =
   [
@@ -121,7 +122,9 @@ export default function Configure() {
   // A new thread's agents are those of the machine it will run on (`state/machineTarget.ts`); an open thread keeps its own.
   const target = useMachineTarget(threadId ? undefined : project);
   const connection = useThreadConnection(threadId);
-  const listed = useProviders(threadId ? threadProviderMachine(connection) : providerMachine(target));
+  const providerSource = threadId ? threadProviderMachine(connection) : providerMachine(target);
+  const listed = useProviders(providerSource);
+  const accountSummaries = useMachineAccounts(providerSource);
   const providers = selectableProviders(listed, thread && !handoff ? thread.provider.kind : null);
   const provider = providers.find((p) => p.kind === options.provider);
   const { models: visibleModels, customId } = modelChoices(
@@ -328,41 +331,91 @@ export default function Configure() {
         </Group>
       )}
       <Group title={handoff ? "Hand off to" : "Agent"}>
-        {providers.map((p) => (
-          <Tap
-            key={p.kind}
-            label={`${p.display_name}${p.available ? "" : ", unavailable"}`}
-            disabled={
-              !p.available ||
-              (!!threadId && !handoff && p.kind !== options.provider)
-            }
-            onPress={() => chooseProvider(p.kind)}
-            style={[
-              styles.spread,
-              {
-                padding: 14,
-                borderRadius: 15,
-                backgroundColor:
-                  p.kind === options.provider ? colors.raised : undefined,
-              },
-            ]}
-          >
-            <View style={[styles.line, { flex: 1 }]}>
-              <ProviderMark kind={p.kind} size={22} />
-              <View style={{ flex: 1 }}>
-                <T variant="label">{p.display_name}</T>
-                {!p.available && (
-                  <T variant="footnote" tone="secondary">
-                    Set up this agent on your computer.
-                  </T>
-                )}
+        {providers.flatMap((p) => {
+          if (p.kind === "acp") {
+            const acpEntries = accountSummaries.filter((a) => a.provider.kind === "acp" && a.provider.instance !== "default");
+            return acpEntries.map((a) => {
+              const selected = options.provider === "acp" && options.instance === a.provider.instance;
+              return (
+                <Tap
+                  key={`acp:${a.provider.instance}`}
+                  label={`${a.name}${p.available ? "" : ", unavailable"}`}
+                  disabled={!p.available || (!!threadId && !handoff && !selected)}
+                  onPress={() => {
+                    if (!p.available) return;
+                    setModelQuery("");
+                    patch({
+                      provider: "acp",
+                      instance: a.provider.instance,
+                      model: "",
+                      effort: "",
+                      permission: p.supported_permission_modes.includes(options.permission)
+                        ? options.permission
+                        : (p.supported_permission_modes[0] ?? "supervised"),
+                    });
+                    void Haptics.selectionAsync();
+                  }}
+                  style={[
+                    styles.spread,
+                    {
+                      padding: 14,
+                      borderRadius: 15,
+                      backgroundColor: selected ? colors.raised : undefined,
+                    },
+                  ]}
+                >
+                  <View style={[styles.line, { flex: 1 }]}>
+                    <ProviderMark kind={p.kind} size={22} />
+                    <View style={{ flex: 1 }}>
+                      <T variant="label">{a.name}</T>
+                      {!p.available && (
+                        <T variant="footnote" tone="secondary">
+                          Set up this agent on your computer.
+                        </T>
+                      )}
+                    </View>
+                  </View>
+                  {selected && <Icon name="checkmark" size={16} />}
+                </Tap>
+              );
+            });
+          }
+          return [(
+            <Tap
+              key={p.kind}
+              label={`${p.display_name}${p.available ? "" : ", unavailable"}`}
+              disabled={
+                !p.available ||
+                (!!threadId && !handoff && p.kind !== options.provider)
+              }
+              onPress={() => chooseProvider(p.kind)}
+              style={[
+                styles.spread,
+                {
+                  padding: 14,
+                  borderRadius: 15,
+                  backgroundColor:
+                    p.kind === options.provider ? colors.raised : undefined,
+                },
+              ]}
+            >
+              <View style={[styles.line, { flex: 1 }]}>
+                <ProviderMark kind={p.kind} size={22} />
+                <View style={{ flex: 1 }}>
+                  <T variant="label">{p.display_name}</T>
+                  {!p.available && (
+                    <T variant="footnote" tone="secondary">
+                      Set up this agent on your computer.
+                    </T>
+                  )}
+                </View>
               </View>
-            </View>
-            {p.kind === options.provider && <Icon name="checkmark" size={16} />}
-          </Tap>
-        ))}
+              {p.kind === options.provider && <Icon name="checkmark" size={16} />}
+            </Tap>
+          )];
+        })}
       </Group>
-      {(provider?.instances.length ?? 0) > 1 && (
+      {provider?.kind !== "acp" && (provider?.instances.length ?? 0) > 1 && (
         <Group title="Account">
           {provider!.instances.map((instance) =>
             choose(instance, instance, options.instance === instance, () =>

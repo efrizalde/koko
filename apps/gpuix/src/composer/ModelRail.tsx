@@ -1,14 +1,14 @@
 // The model picker's harness rail (#249): Favorites at the top, then one row per agent account, each a mark and its name. The
 // selected row is the kit's accent-tint pill, like every other selection. It scrolls instead of growing, so the popover keeps
 // one size whichever agent is selected and however many are installed (a new one, such as Grok Build, is just another row).
-import { memo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { nextTabIndex, type PickerTab } from '@/lib/accountUi'
 import { PROVIDER_LABEL } from '@/lib/format'
 import { Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
 import { useControls } from '../kit/controls.ts'
-import { toneColor } from '../kit/tone.ts'
 import { Tip } from '../nav/overlay.tsx'
+import { useAcpIcons } from '../settings/acpIcons.ts'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { G } from './glyphs.ts'
 import { A } from '../motion/actionGlyphs.ts'
@@ -41,6 +41,11 @@ export const ModelRail = memo(function ModelRail({
   tipPriority?: number
 }) {
   const controls = useControls()
+  const registryIds = useMemo(
+    () => tabs.flatMap((tab) => (tab.type === 'account' && tab.registryId ? [tab.registryId] : [])),
+    [tabs],
+  )
+  const acpIcons = useAcpIcons(registryIds)
   const select = (tab: PickerTab) => {
     if (tab.type === 'starred') onStarred()
     else if (!tab.disabled) onAccount(tab)
@@ -54,7 +59,7 @@ export const ModelRail = memo(function ModelRail({
   }
   const [first, ...rest] = tabs
   const row = (tab: PickerTab, at: number) => (
-    <RailRow key={tab.key} tab={tab} dimmed={tab.type === 'account' && (tab.disabled || tab.notSetUp || (busy && !tab.selected))} focusable={at === Math.max(0, selectedAt)} onSelect={select} onStep={step} at={at} tipPriority={tipPriority} />
+    <RailRow key={tab.key} tab={tab} iconSvg={tab.type === 'account' && tab.registryId ? acpIcons[tab.registryId] : undefined} dimmed={tab.type === 'account' && (tab.disabled || tab.notSetUp || (tab.needsSignIn && !tab.selected) || (busy && !tab.selected))} focusable={at === Math.max(0, selectedAt)} onSelect={select} onStep={step} at={at} tipPriority={tipPriority} />
   )
   const divider = <div style={{ height: 1, marginTop: 4, marginBottom: 4, marginLeft: 6, marginRight: 6, flexShrink: 0, backgroundColor: controls.ink(0.07) }} />
   return (
@@ -73,10 +78,12 @@ export const ModelRail = memo(function ModelRail({
   )
 })
 
-// A row that isn't ready says so before it is clicked (#313): an agent that isn't installed is dimmed, one that needs a sign-in
-// carries a small amber dot on its trailing edge. Clicking either still opens its setup or sign-in, and both stay in the tab order.
+// A row that isn't ready says so before it is clicked (#313): an agent that isn't installed is dimmed, and one that needs a
+// sign-in or a key is dimmed with the short reason under its name, like the mobile provider sheet. Clicking either still opens
+// its setup or sign-in, and both stay in the tab order.
 const RailRow = memo(function RailRow({
   tab,
+  iconSvg,
   at,
   dimmed,
   focusable,
@@ -85,6 +92,7 @@ const RailRow = memo(function RailRow({
   tipPriority,
 }: {
   tab: PickerTab
+  iconSvg?: string
   at: number
   dimmed: boolean
   focusable: boolean
@@ -95,6 +103,9 @@ const RailRow = memo(function RailRow({
   const t = useTheme()
   const controls = useControls()
   const label = railLabel(tab)
+  const reason = tab.type === 'account' && tab.needsSignIn && !tab.notSetUp
+    ? tab.acpFix === 'add_key' ? 'Needs API key' : tab.signedOutOn ? `Signed out on ${tab.signedOutOn}` : 'Signed out'
+    : null
   const selected = tab.selected
   const color = selected ? controls.accentFg : t.textSecondary
   const hint = tab.type === 'account' && tab.tooltip !== label ? tab.tooltip : null
@@ -119,7 +130,7 @@ const RailRow = memo(function RailRow({
         ...(hint ? { flexGrow: 1 } : {}),
         flexShrink: 0,
         minWidth: 0,
-        height: ROW_HEIGHT,
+        height: reason ? 44 : ROW_HEIGHT,
         paddingLeft: 8,
         paddingRight: 8,
         borderRadius: ROW_RADIUS,
@@ -130,16 +141,26 @@ const RailRow = memo(function RailRow({
       }}
     >
       <div style={{ display: 'flex', width: 14, height: 14, flexShrink: 0, alignItems: 'center', justifyContent: 'center', pointerEvents: 'none' }}>
-        {tab.type === 'starred' ? <Icon source={selected ? G.starFilled : G.star} size={14} color={selected ? t.v('--color-accent-yellow') : t.textSecondary} /> : <ProviderMark kind={tab.kind} size={14} />}
+        {tab.type === 'starred'
+          ? <Icon source={selected ? G.starFilled : G.star} size={14} color={selected ? t.v('--color-accent-yellow') : t.textSecondary} />
+          : iconSvg
+            ? <svg source={iconSvg} style={{ width: 14, height: 14, flexShrink: 0, color, pointerEvents: 'none' }} />
+            : <ProviderMark kind={tab.kind} size={14} />}
       </div>
-      <Label color={color} weight={500} lineHeight={18} truncate style={{ flexGrow: 1, minWidth: 0, pointerEvents: 'none' }}>
-        {label}
-      </Label>
-      {tab.type === 'account' && tab.needsSignIn && !tab.notSetUp ? <div testId={`model-tab-${tab.key}-signin`} style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: toneColor(t, 'warning'), pointerEvents: 'none' }} /> : null}
+      <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, pointerEvents: 'none' }}>
+        <Label color={color} weight={500} lineHeight={18} truncate>
+          {label}
+        </Label>
+        {reason ? (
+          <Label color={t.textSecondary} size={11} lineHeight={14} truncate>
+            {reason}
+          </Label>
+        ) : null}
+      </div>
     </div>
   )
   return hint ? (
-    <Tip label={hint} side="right" size={ROW_HEIGHT} priority={tipPriority}>
+    <Tip label={hint} side="right" size={reason ? 44 : ROW_HEIGHT} priority={tipPriority}>
       {body}
     </Tip>
   ) : (

@@ -193,6 +193,7 @@ export function clearManualMachine(key: string, paneId = getFocusedPaneId()) {
 
 const NO_PROVIDERS: RemoteLists['providers'] = []
 const NO_ACCOUNTS: RemoteLists['accounts'] = []
+const NO_ACP_AGENTS: RemoteLists['acpAgents'] = []
 
 /**
  * The agents, accounts and settings the composer offers for a machine: the machine you are at reads the composer's own, another
@@ -201,6 +202,7 @@ const NO_ACCOUNTS: RemoteLists['accounts'] = []
 export function useMachineLists(machineId: MachineId | undefined) {
   const providers = useComposer((d) => (machineId ? d.remote[machineId]?.providers ?? NO_PROVIDERS : d.providers))
   const accounts = useComposer((d) => (machineId ? d.remote[machineId]?.accounts ?? NO_ACCOUNTS : d.accounts))
+  const acpAgents = useComposer((d) => (machineId ? d.remote[machineId]?.acpAgents ?? NO_ACP_AGENTS : d.acpAgents))
   const settings = useComposer((d) => (machineId ? d.remote[machineId]?.settings ?? null : d.settings))
   const loading = useComposer((d) => (machineId ? d.remote[machineId]?.loading ?? false : d.providersLoading))
   const loaded = useComposer((d) => (machineId ? d.remote[machineId]?.loaded ?? false : true))
@@ -209,5 +211,5 @@ export function useMachineLists(machineId: MachineId | undefined) {
   useEffect(() => {
     if (machineId && reachable) void loadMachineLists(machineId)
   }, [machineId, reachable])
-  return { providers, accounts, settings, loading, loaded }
+  return { providers, accounts, acpAgents, settings, loading, loaded }
 }

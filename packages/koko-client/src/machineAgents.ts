@@ -5,6 +5,7 @@
 import { findModel, selectedVariant } from "./models.ts";
 import { providerDisplayName } from "./types.ts";
 import type { AccountSummary, HarnessSummary, ProviderKind, ProviderModel } from "./types.ts";
+import { selectableProviders } from "./unifiedProviders.ts";
 
 /** The harnesses with an account. */
 export const SIGN_IN_KINDS: readonly ProviderKind[] = ["claude-code", "codex", "cursor", "antigravity", "grok-build", "muse"];
@@ -31,7 +32,7 @@ export function signedInOf(kind: ProviderKind, accounts: readonly AccountSummary
 
 /** The machine's harnesses (`machines.info`) with their sign-in state, installed ones first and in the harness order. */
 export function machineAgents(harnesses: readonly HarnessSummary[], accounts: readonly AccountSummary[] | null | undefined): MachineAgent[] {
-  return harnesses
+  return selectableProviders(harnesses)
     .map((harness) => ({
       kind: harness.kind,
       label: providerDisplayName(harness.kind) ?? harness.kind,

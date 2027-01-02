@@ -42,6 +42,11 @@ export function harnessSwitchDetails(notice: HarnessSwitchNotice): string {
   return notice.facts ? `${source}\n\n${notice.summary}\n\nCarried by Koko\n${notice.facts.trimEnd()}` : `${source}\n\n${notice.summary}`;
 }
 
+/** Two provider instances run the same harness when their kinds match, and for ACP their instances match too. */
+export function sameHarness(a: ProviderInstance, b: ProviderInstance): boolean {
+  return a.kind === b.kind && (a.kind !== "acp" || a.instance === b.instance);
+}
+
 /**
  * The armed switch on an ordinary thread: the stored next-message target is
  * another harness than the one the thread runs. A Coordinator switches at
@@ -50,7 +55,7 @@ export function harnessSwitchDetails(notice: HarnessSwitchNotice): string {
  */
 export function armedHarnessSwitch(thread: Pick<Thread, "provider" | "coordinator_project_id">, target: SessionTarget | null | undefined): SessionTarget | null {
   if (!target || thread.coordinator_project_id) return null;
-  return target.provider.kind !== thread.provider.kind ? target : null;
+  return !sameHarness(thread.provider, target.provider) ? target : null;
 }
 
 /**
@@ -80,10 +85,11 @@ export function pendingNextTurn(
  */
 export function nextTurnListLabel(
   thread: Pick<Thread, "provider" | "model" | "effort" | "next_turn_target">,
+  nameOf: (provider: ProviderInstance) => string = (provider) => providerName(provider.kind),
 ): string | null {
   const target = thread.next_turn_target;
   if (!target) return null;
-  if (target.provider.kind !== thread.provider.kind) return `Next: ${providerName(target.provider.kind)}`;
+  if (!sameHarness(thread.provider, target.provider)) return `Next: ${nameOf(target.provider)}`;
   if ((target.model ?? null) !== (thread.model ?? null)) return target.model ? `Next: ${target.model}` : null;
   if ((target.effort ?? null) !== (thread.effort ?? null)) return target.effort ? `Next: ${target.effort} effort` : null;
   if (target.provider.instance !== thread.provider.instance) return "Next: another account";
@@ -122,9 +128,13 @@ export function pendingNextTurnLabel(
 }
 
 /** The composer's armed line: what happens on send, and that nothing has yet. */
-export function armedHarnessSwitchLabel(thread: Pick<Thread, "provider">, target: SessionTarget): string {
+export function armedHarnessSwitchLabel(
+  thread: Pick<Thread, "provider">,
+  target: SessionTarget,
+  nameOf: (provider: ProviderInstance) => string = (provider) => providerName(provider.kind),
+): string {
   const model = target.model ? ` (${target.model})` : "";
-  return `Switch to ${providerName(target.provider.kind)}${model} on send. ${providerName(thread.provider.kind)} writes a handoff first.`;
+  return `Switch to ${nameOf(target.provider)}${model} on send. ${nameOf(thread.provider)} writes a handoff first.`;
 }
 
 /**
@@ -139,7 +149,10 @@ export function harnessSwitchExecuting(pending: readonly { delivery: "send" | "s
 }
 
 /** The composer's line while the switch executes: the delay is the handoff, named plainly. */
-export function harnessSwitchProgressLabel(target: SessionTarget): string {
+export function harnessSwitchProgressLabel(
+  target: SessionTarget,
+  nameOf: (provider: ProviderInstance) => string = (provider) => providerName(provider.kind),
+): string {
   const model = target.model ? ` (${target.model})` : "";
-  return `Switching to ${providerName(target.provider.kind)}${model}. Writing the handoff…`;
+  return `Switching to ${nameOf(target.provider)}${model}. Writing the handoff…`;
 }

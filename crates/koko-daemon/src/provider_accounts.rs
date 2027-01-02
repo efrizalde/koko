@@ -807,9 +807,13 @@ pub async fn catalog(state: &AppState, params: AccountsCatalogParams) -> Result<
         .await;
     let mut status = statuses.remove(0);
     let settings = state.settings.get();
-    status.instances = std::iter::once("default".to_string())
-        .chain(settings.providers.get(&params.provider.kind).into_iter().flat_map(|p| p.accounts.keys().cloned()))
-        .collect();
+    status.instances = if params.provider.kind == ProviderKind::Acp {
+        settings.providers.get(&params.provider.kind).into_iter().flat_map(|p| p.accounts.keys().cloned()).collect()
+    } else {
+        std::iter::once("default".to_string())
+            .chain(settings.providers.get(&params.provider.kind).into_iter().flat_map(|p| p.accounts.keys().cloned()))
+            .collect()
+    };
     Ok(status)
 }
 
@@ -1280,5 +1284,35 @@ mod grok_build_tests {
         assert_eq!((default["META_API_KEY"].as_str(), default.get("XDG_CONFIG_HOME")), ("key", None));
         let unset = environment(&ProviderSettings::default(), ProviderKind::Muse, "default").unwrap();
         assert_eq!(unset["META_API_KEY"], "", "one the daemon inherited is not used either");
+    }
+
+    #[tokio::test]
+    async fn acp_catalog_never_prepends_default_instance() {
+        let dir = crate::network::testutil::TempDir::new("acp-catalog-instances");
+        let paths = crate::config::Paths::resolve(Some(dir.path().join("data"))).unwrap();
+        let state = AppState::initialize_in_memory(&paths).unwrap();
+        let mut settings = state.settings.get();
+        settings.providers.entry(ProviderKind::Acp).or_default().accounts.insert(
+            "copilot".into(),
+            ProviderAccount {
+                name: "GitHub Copilot".into(),
+                directory: dir.path().join("copilot").to_string_lossy().into_owned(),
+                acp: Some(AcpAgent { source: AcpAgentSource::Local, program: "nonexistent-copilot-bin".into(), ..Default::default() }),
+                ..Default::default()
+            },
+        );
+        state.settings.set(settings).unwrap();
+        let status = catalog(
+            &state,
+            AccountsCatalogParams {
+                provider: ProviderInstance { kind: ProviderKind::Acp, instance: "copilot".into() },
+                project_id: None,
+                force_refresh: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(status.instances, vec!["copilot".to_string()]);
+        assert!(!status.instances.contains(&"default".to_string()));
     }
 }

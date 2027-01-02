@@ -290,6 +290,11 @@ impl AccountIdentities {
         };
         let digest = context_digest(&context);
         let key = (instance.kind, instance.instance.clone());
+        if instance.kind == ProviderKind::Acp
+            && let Some(status) = crate::acp_agents::cached_identity(state, &instance.instance)
+        {
+            return Readiness { status, identity: None, checked_at: Some(Utc::now()), identity_unconfirmed: false };
+        }
         if !refresh && let Some(cached) = self.lock().cache.get(&key).filter(|cached| cached.digest == digest).cloned() {
             if cached.at.elapsed() < FRESH {
                 return cached.readiness();
@@ -311,7 +316,7 @@ impl AccountIdentities {
         {
             return cached.readiness();
         }
-        self.refresh_locked(state, instance, context, digest).await
+        self.refresh_locked(state, instance, context, digest, refresh).await
     }
 
     fn schedule_refresh(&self, state: &AppState, instance: &ProviderInstance) {
@@ -338,11 +343,19 @@ impl AccountIdentities {
         instance: &ProviderInstance,
         mut context: koko_drivers::ProbeContext,
         mut digest: String,
+        force: bool,
     ) -> Readiness {
         loop {
             let probed = {
                 let _permit = self.gate.acquire().await.expect("probe gate is never closed");
-                match tokio::time::timeout(PROBE_TIMEOUT, probe_context(instance.kind, &context)).await {
+                let fut = async {
+                    if instance.kind == ProviderKind::Acp {
+                        crate::acp_agents::probe_identity(state, &instance.instance, &context, force).await
+                    } else {
+                        probe_context(instance.kind, &context).await
+                    }
+                };
+                match tokio::time::timeout(PROBE_TIMEOUT, fut).await {
                     Ok(probed) => probed,
                     Err(_) => (AccountStatus::Unknown, None),
                 }

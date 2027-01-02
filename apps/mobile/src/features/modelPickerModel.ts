@@ -178,7 +178,7 @@ export function providerAccountChip(
   instance: string,
   ran = false,
 ): string | undefined {
-  if (!provider) return undefined;
+  if (!provider || provider.kind === "acp") return undefined;
   const instances = providerInstances(provider);
   const rows = accountMenuRows(instances, accounts, provider.kind, instance, ran);
   const current = rows.find((row) => row.instance === instance);
@@ -210,7 +210,12 @@ export function combinedProviderRows({
   const rows: ProviderAccountRow[] = [];
   for (const provider of providers) {
     if (!provider.available) continue;
-    const instances = providerInstances(provider);
+    const isAcp = provider.kind === "acp";
+    const rawInstances = isAcp
+      ? (provider.instances ?? []).filter((item) => item && item !== "default")
+      : providerInstances(provider);
+    if (isAcp && rawInstances.length === 0) continue;
+    const instances = rawInstances;
     const providerRan = provider.kind === currentKind ? ran : false;
     const accountRows = accountMenuRows(
       instances,
@@ -219,13 +224,13 @@ export function combinedProviderRows({
       provider.kind === currentKind ? currentInstance : instances[0] ?? "default",
       providerRan,
     );
-    const multiple = accountRows.length > 1;
+    const multiple = !isAcp && accountRows.length > 1;
     for (const row of accountRows) {
-      const chip = multiple || !isGenericDefault(row, providerRan) ? row.title : undefined;
+      const chip = isAcp ? undefined : multiple || !isGenericDefault(row, providerRan) ? row.title : undefined;
       rows.push({
         key: `${provider.kind}:${row.instance}`,
         kind: provider.kind,
-        providerName: provider.display_name,
+        providerName: isAcp ? row.title : provider.display_name,
         instance: row.instance,
         ...(chip ? { accountChip: chip } : {}),
         ...(row.disabled && row.subtitle ? { subtitle: row.subtitle } : {}),
@@ -255,7 +260,7 @@ export function switchTargetDraft(
   effort: string;
   permission: PermissionMode;
 } {
-  const kindChanged = next.kind !== current.kind;
+  const kindChanged = next.kind !== current.kind || (next.kind === "acp" && nextInstance !== current.instance);
   return {
     kind: next.kind,
     instance: nextInstance,
