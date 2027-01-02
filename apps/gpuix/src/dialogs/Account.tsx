@@ -728,7 +728,7 @@ function RemoteNote({ host, transport }: { host: string; transport: 'SSH' | 'Tai
 function CopyButton({ text, label }: { text: string; label: string }) {
   const [done, setDone] = useState(false)
   useEffect(() => { if (!done) return; const timer = setTimeout(() => setDone(false), 1400); return () => clearTimeout(timer) }, [done])
-  return <Button testId="account-copy" icon={done ? N.check : S.copy} onClick={() => { void copyText(text); setDone(true) }}>{done ? 'Copied' : label}</Button>
+  return <Button testId="account-copy" icon={done ? N.check : S.copy} onClick={() => { void copyText(text).then((ok) => { if (ok) setDone(true) }) }}>{done ? 'Copied' : label}</Button>
 }
 
 export function PickStep(props: { providers: AccountPickerOption[]; kind: ProviderKind | undefined; onKind: (kind: ProviderKind) => void; folder: string; onFolder: (value: string) => void; advancedOpen: boolean; onAdvancedOpen: (open: boolean) => void; remote: boolean; children?: ReactNode }) {
@@ -796,5 +796,5 @@ function PasteStep({ title, login, problem, remote, host, transport, wrong, unse
 function CopyButtonGhost({ text }: { text: string }) {
   const [done, setDone] = useState(false)
   useEffect(() => { if (!done) return; const timer = setTimeout(() => setDone(false), 1400); return () => clearTimeout(timer) }, [done])
-  return <Button testId="account-copy-link" variant="ghost" icon={done ? N.check : S.copy} onClick={() => { void copyText(text); setDone(true) }}>{done ? 'Copied' : 'Copy link'}</Button>
+  return <Button testId="account-copy-link" variant="ghost" icon={done ? N.check : S.copy} onClick={() => { void copyText(text).then((ok) => { if (ok) setDone(true) }) }}>{done ? 'Copied' : 'Copy link'}</Button>
 }

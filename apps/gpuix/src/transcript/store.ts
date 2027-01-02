@@ -24,6 +24,7 @@ import type { ApprovalDecision, Diff, ForkEnvironment, Thread, ThreadEvent, Thre
 import { useNav } from '../nav/store.ts'
 import { machineOfThreadId, seenThrough, threadClient, getPaneIds, getThreadSession, primeThreadHistory, historySession, sessionClient, setSessionOpen, threadSyncKey, reloadPaneThread, getThreadOpen, setThreadOpen, getFocusedPaneId, getPane, getPaneState, onThreadEvent, subscribe, useApp, usePaneAccess, usePaneId } from '../state.ts'
 import { readClipboardText as readSystemClipboardText, writeClipboardText } from '../platform/os.ts'
+import { attemptCopy } from './copyText.ts'
 
 export type ToolBlock = Extract<Block, { kind: 'tool' }>
 
@@ -166,8 +167,9 @@ function unpin(map: Map<string, number>, key: string) {
 
 // ---- clipboard ----
 
-export function copyText(text: string) {
-  void writeClipboardText(text).catch(() => {})
+/** Copy text, surfacing a failed write as a problem toast. Resolves true only when the text landed, so a caller may show its "Copied" label then and not before. */
+export function copyText(text: string): Promise<boolean> {
+  return attemptCopy(writeClipboardText, text, (error) => toastProblem(error, { action: 'copy the text' }))
 }
 
 /** The clipboard's text (a pasted sign-in code). Empty when it holds none or cannot be read. */

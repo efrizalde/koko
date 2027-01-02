@@ -63,7 +63,7 @@ export const TERMINAL_COMMANDS: Partial<Record<ProviderKind, { signIn: string; s
   'grok-build': { signIn: 'grok login', signOut: 'grok logout' },
   muse: { signIn: 'muse login', signOut: 'muse logout' },
 }
-const copyCommand = (command: string) => { void copyText(command); toast.success(`Copied ${command}`) }
+const copyCommand = (command: string) => { void copyText(command).then((ok) => { if (ok) toast.success(`Copied ${command}`) }) }
 
 /** The heading's end-aligned action. Hidden for older daemons, which cannot add accounts from the app. */
 export function AccountsHeaderAction() {

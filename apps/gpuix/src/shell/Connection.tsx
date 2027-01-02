@@ -387,7 +387,7 @@ function StartupFailed({ failure }: { failure: StartupFailure }) {
   const installing = update.phase === 'installing' || update.downloading
   const view = describe(failure.error, { action: 'start Koko' })
   const details = useDetails(view.detail, 'startup-failed')
-  const copy = () => { copyText(startupDiagnostics(failure)); setCopied(true) }
+  const copy = () => { void copyText(startupDiagnostics(failure)).then((ok) => { if (ok) setCopied(true) }) }
   const quit = () => { void quitOtherWindows(2000).catch(() => []).finally(() => process.exit(0)) }
   return (
     <div testId="startup-failed" style={{ display: 'flex', flexDirection: 'column', gap: 10, width: 480, maxWidth: '100%', paddingLeft: 20, paddingRight: 20, paddingTop: 18, paddingBottom: 16, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.popover }}>

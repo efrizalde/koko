@@ -491,8 +491,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       const result = await callThread(thread.id, 'threads.diff', { thread_id: thread.id, source, include_patch: true, ...historyScope })
       const verdict = patchCopyVerdict(result)
       if (!verdict.ok) { toast.warning(verdict.reason); return }
-      copyText(verdict.patch)
-      toast.success('Patch copied')
+      if (await copyText(verdict.patch)) toast.success('Patch copied')
     } catch (e) { toastProblem(e, { action: 'copy the patch' }) } finally { setCopying(false) }
   }
   // "Open diff" from a chat file link (#385): show the thread source (the one the menu checked), fold
