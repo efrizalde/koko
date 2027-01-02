@@ -18,6 +18,10 @@ let traits: PickerFavoriteTraits = {};
 let loadStarted = false;
 let loaded = false;
 let toggledBeforeLoad = false;
+// Traits cleared while the stored copy is still loading. The merge must not
+// resurrect them, and nothing writes to disk before the load lands: a save
+// in that window would erase every other stored trait from the file.
+const removedBeforeLoad = new Set<string>();
 const listeners = new Set<() => void>();
 
 function publish(next: PickerFavoriteTraits) {
@@ -47,11 +51,17 @@ function loadOnce() {
     .then((raw) => {
       loaded = true;
       const stored = parsePickerFavoriteTraits(raw);
-      publish(toggledBeforeLoad ? mergePickerFavoriteTraits(stored, traits) : stored);
+      publish(
+        toggledBeforeLoad ? mergePickerFavoriteTraits(stored, traits, removedBeforeLoad) : stored,
+      );
+      removedBeforeLoad.clear();
       if (toggledBeforeLoad) save();
     })
     .catch(() => {
       loaded = true;
+      removedBeforeLoad.clear();
+      // The stored copy could not be read; keep the toggles made meanwhile.
+      if (toggledBeforeLoad) save();
     });
 }
 
@@ -60,12 +70,18 @@ export function usePickerFavoriteTraits() {
   const current = useSyncExternalStore(subscribe, read, read);
   useEffect(loadOnce, []);
   const setTrait = useCallback((key: string, value: string | undefined) => {
-    if (!loaded) toggledBeforeLoad = true;
+    if (!loaded) {
+      toggledBeforeLoad = true;
+      if (value) removedBeforeLoad.delete(key);
+      else removedBeforeLoad.add(key);
+    }
     const next = { ...traits };
     if (value) next[key] = value;
     else delete next[key];
     publish(next);
-    save();
+    // Before the load lands the merged save writes this toggle back; writing
+    // the partial map now would erase the stored traits still in flight.
+    if (loaded) save();
   }, []);
   return { traits: current, setTrait };
 }

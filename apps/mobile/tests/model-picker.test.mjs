@@ -5,6 +5,7 @@ import {
   combinedProviderRows,
   favoriteStarState,
   fastModeParameter,
+  mergePickerFavoriteTraits,
   nextTraitSelector,
   orderModelChoices,
   parsePickerFavoriteTraits,
@@ -485,4 +486,22 @@ test("picker favorite traits round-trip tolerantly and normalize the default ins
   assert.deepEqual(parsePickerFavoriteTraits("42"), {});
   assert.deepEqual(parsePickerFavoriteTraits('{"version":1,"traits":{"a":"on","b":5,"c":""}}'), { a: "on" });
   assert.deepEqual(parsePickerFavoriteTraits('{"a":"on"}'), { a: "on" });
+});
+
+test("a favorite trait cleared before the stored copy loads stays cleared", () => {
+  const stored = { a: "true", b: "true" };
+  // Un-starred while loading: the stored value must not come back, and the
+  // other stored trait survives the merge.
+  assert.deepEqual(mergePickerFavoriteTraits(stored, {}, new Set(["a"])), { b: "true" });
+  // Set again after clearing: the new value wins over its own removal.
+  assert.deepEqual(
+    mergePickerFavoriteTraits(stored, { a: "on" }, new Set(["a"])),
+    { a: "on", b: "true" },
+  );
+  // No removal recorded: toggles made in flight still merge over the store.
+  assert.deepEqual(mergePickerFavoriteTraits(stored, { c: "true" }), {
+    a: "true",
+    b: "true",
+    c: "true",
+  });
 });
