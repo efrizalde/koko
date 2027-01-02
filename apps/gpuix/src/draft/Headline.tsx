@@ -46,9 +46,11 @@ export const Headline = memo(function Headline({ projects, projectId, name, coor
   const pick = (id: string | null) => { close(); onPick(id) }
   const add = () => { close(); onAddProject?.() }
   // Enter in the search field picks the highlighted row, else the first
-  // match, so typing a name and pressing Enter is the whole gesture.
+  // match, so typing a name and pressing Enter is the whole gesture. While
+  // a query is present the first match is highlighted, so the row Enter
+  // will pick is never invisible.
+  const visible = [...rows.map((row) => row.project.id), ...(showFree ? ['free'] : []), ...(showAdd ? ['add'] : [])]
   const submit = () => {
-    const visible = [...rows.map((row) => row.project.id), ...(showFree ? ['free'] : []), ...(showAdd ? ['add'] : [])]
     const chosen = active && visible.includes(active) ? active : visible[0]
     if (chosen === 'free') pick(null)
     else if (chosen === 'add') add()
@@ -72,6 +74,7 @@ export const Headline = memo(function Headline({ projects, projectId, name, coor
             open={open}
             onOpenChange={(next) => { setOpen(next); if (!next) setQuery('') }}
             onActiveChange={setActive}
+            highlightId={query ? visible[0] ?? null : null}
             rootStyle={{ maxWidth: COLUMN - 48 }}
             trigger={(isOpen) => [...label].length > 40
               ? <Tip label={label} side="bottom" size={Math.min(COLUMN - 48, [...label].length * 13)}><div style={{ display: 'flex', minWidth: 0 }}>{hero(isOpen)}</div></Tip>

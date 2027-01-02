@@ -356,6 +356,9 @@ export interface PickerMenuProps {
   onTriggerBlur?: () => void
   /** The highlighted row, for a search field whose Enter picks it. */
   onActiveChange?: (id: string | null) => void
+  /** Row to highlight whenever this changes, for a search whose first match is the Enter target.
+   *  Pointer and keys move the highlight freely after; null clears it. */
+  highlightId?: string | null
   side?: 'top' | 'bottom'
   align?: 'start' | 'center' | 'end'
   sideOffset?: number
@@ -384,6 +387,7 @@ export function PickerMenu({
   onTriggerFocus,
   onTriggerBlur,
   onActiveChange,
+  highlightId,
   side = 'top',
   align = 'start',
   sideOffset = 4,
@@ -409,6 +413,10 @@ export function PickerMenu({
     setActiveState(id)
     onActiveChange?.(id)
   }, [onActiveChange])
+  // A search owner names its Enter target; typing moves the highlight to it
+  // so Enter never picks an invisible row. Menus without a search pass
+  // nothing and still highlight nothing until the pointer or a key moves.
+  useLayoutEffect(() => { if (highlightId !== undefined) setActive(highlightId) }, [highlightId, setActive])
   const entries = useRef<Entry[]>([])
   const triggerRef = useRef<PublicInstance | null>(null)
   const pressedWhileOpen = useRef(false)

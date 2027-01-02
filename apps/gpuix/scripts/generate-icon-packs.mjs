@@ -60,6 +60,21 @@ function glyphFile(pack, meaning) {
   }
 }
 
+// House redraws that replace a source glyph whose contour collides with
+// another meaning at control size. Line and Duo draw folder-add as the
+// plain folder outline with a small plus inside, near-identical to the
+// project folder beside it in the new chat picker; the badge breaking the
+// folder outline keeps Add project distinct at 14 to 18 px, the way the
+// Hugeicons and Koko Duotone sets already draw it.
+const ARTWORK_OVERRIDES = {
+  line: {
+    'folder-add': '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.5 A2 2 0 0 1 4.5 5.5 H8.5 L10.5 7.5 H16 A2 2 0 0 1 18 9.5 V13.25 M13.25 18.5 H4.5 A2 2 0 0 1 2.5 16.5 V7.5"/><path d="M21.75 17.5 A4.25 4.25 0 1 1 13.25 17.5 A4.25 4.25 0 1 1 21.75 17.5 Z"/><path d="M17.5 15.5 V19.5"/><path d="M15.5 17.5 H19.5"/></svg>',
+  },
+  duo: {
+    'folder-add': '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.5 A2 2 0 0 1 4.5 5.5 H8.5 L10.5 7.5 H16 A2 2 0 0 1 18 9.5 V16.5 A2 2 0 0 1 16 18.5 H4.5 A2 2 0 0 1 2.5 16.5 Z" fill="currentColor" fill-opacity="0.2" stroke="none" fill-rule="evenodd"/><path d="M21.75 17.5 A4.25 4.25 0 1 1 13.25 17.5 A4.25 4.25 0 1 1 21.75 17.5 Z" fill="currentColor" fill-opacity="0.2" stroke="none" fill-rule="evenodd"/><path d="M2.5 7.5 A2 2 0 0 1 4.5 5.5 H8.5 L10.5 7.5 H16 A2 2 0 0 1 18 9.5 V13.25 M13.25 18.5 H4.5 A2 2 0 0 1 2.5 16.5 V7.5"/><path d="M21.75 17.5 A4.25 4.25 0 1 1 13.25 17.5 A4.25 4.25 0 1 1 21.75 17.5 Z"/><path d="M17.5 15.5 V19.5" stroke="currentColor"/><path d="M15.5 17.5 H19.5" stroke="currentColor"/></svg>',
+  },
+}
+
 function readPack(pack) {
   const artwork = {}
   const missing = []
@@ -80,6 +95,7 @@ function readPack(pack) {
   if (missing.length > 0 && pack.source !== 'kubai') {
     throw new Error(`${pack.id}: source is missing ${missing.join(', ')}`)
   }
+  Object.assign(artwork, ARTWORK_OVERRIDES[pack.id])
   return { artwork, missing, size }
 }
 
