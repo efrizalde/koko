@@ -90,7 +90,7 @@ try {
   await app.getByTestId('responded-submit').waitFor({ timeoutMs: 5000 })
   console.log('ok: queue badge and slivers; connector 1 = once')
 
-  // 7. A question: a digit picks, Return continues.
+  // 7. A question: a digit picks, Return continues and submits from review.
   await app.getByTestId('fixture-question').click()
   await app.getByTestId('question-next').waitFor({ timeoutMs: 5000 })
   await settle()
@@ -98,7 +98,12 @@ try {
   await app.getByTestId('question-panel').press('enter')
   await settle()
   await app.getByText('2 of 2').waitFor({ timeoutMs: 5000 })
-  console.log('ok: question digit and Return')
+  await app.call('keystrokes', { keys: 'enter' })
+  await app.getByText('Review your answers').waitFor({ timeoutMs: 5000 })
+  assert.ok(!(await has('rpc-approvals.respond')), 'Opening review does not send the answers')
+  await app.call('keystrokes', { keys: 'enter' })
+  await app.getByTestId('responded-submit').waitFor({ timeoutMs: 5000 })
+  console.log('ok: question digit and Return through review')
 
   // 8. The expand shortcut toggles a clamped chain (all 8 lines).
   const expand = isMacKeys() ? 'cmd-e' : 'ctrl-e'
