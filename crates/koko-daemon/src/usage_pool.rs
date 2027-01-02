@@ -133,7 +133,13 @@ pub fn summarize_in(detail: &[UsageDetailRow], pricing: &UsageSettings, params: 
 }
 
 fn window_key(limit: &UsageLimit) -> String {
-    limit.window_minutes.map(|minutes| format!("window:{minutes}")).unwrap_or_else(|| format!("name:{}", limit.name))
+    // Name and length together name a window, as in the quota forecast:
+    // model-scoped windows share a length with the all-models one (two
+    // weeklies, several monthly meters), so length alone drops all but one.
+    match limit.window_minutes {
+        Some(minutes) => format!("window:{minutes}:{}", limit.name.trim().to_lowercase()),
+        None => format!("name:{}", limit.name.trim().to_lowercase()),
+    }
 }
 
 /// One machine's contribution to a pooled limits answer.
@@ -575,6 +581,28 @@ mod tests {
         assert_eq!(pooled.accounts[0].limits[0].used_percent, 55.0, "the freshest reading wins");
         assert_eq!(pooled.accounts[0].pooled_from, ["studio", "laptop"]);
         assert_eq!(pooled.machines.len(), 2);
+    }
+
+    #[test]
+    fn same_length_windows_with_different_names_both_pool() {
+        let key = Some("antigravity:person@example.com");
+        let weekly = |name: &str, used: f64| UsageLimit {
+            name: name.into(),
+            used_percent: used,
+            window_minutes: Some(10_080),
+            resets_at: None,
+            resets_text: None,
+        };
+        let mut laptop = entry(ProviderKind::Antigravity, Some("default"), key, 40.0, 1000, "laptop");
+        laptop.limits = vec![weekly("Gemini \u{b7} Weekly", 40.0), weekly("Claude \u{b7} Weekly", 70.0)];
+        let mut studio = entry(ProviderKind::Antigravity, Some("default"), key, 55.0, 2000, "studio");
+        studio.limits = vec![weekly("Gemini \u{b7} Weekly", 55.0), weekly("Claude \u{b7} Weekly", 80.0)];
+        let pooled = pool_limits(vec![machine("laptop", true, vec![laptop]), machine("studio", true, vec![studio])]);
+        assert_eq!(pooled.accounts.len(), 1, "one account, one entry");
+        let limits = &pooled.accounts[0].limits;
+        assert_eq!(limits.len(), 2, "both weeklies survive pooling: {limits:?}");
+        assert!(limits.iter().any(|limit| limit.name == "Gemini \u{b7} Weekly" && limit.used_percent == 55.0));
+        assert!(limits.iter().any(|limit| limit.name == "Claude \u{b7} Weekly" && limit.used_percent == 80.0));
     }
 
     #[test]
