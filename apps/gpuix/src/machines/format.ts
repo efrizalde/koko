@@ -11,7 +11,7 @@ export interface StatusInput {
 
 /** "Offline · last seen 2h ago" reads better than a bare "2h": the relative phrase for a last-seen time. */
 export function lastSeen(ms: number | undefined, now = Date.now()): string {
-  if (ms === undefined) return 'last seen unknown'
+  if (ms === undefined || Number.isNaN(new Date(ms).getTime())) return 'last seen unknown'
   const ago = relativeTime(new Date(ms).toISOString(), now)
   return ago === 'now' ? 'last seen just now' : /^\d+[mhdw]$/.test(ago) ? `last seen ${ago} ago` : `last seen ${ago}`
 }
