@@ -66,7 +66,9 @@ export function parseUnifiedDiff(patch: string): FileDiff[] {
       file.binary = true
       continue
     }
-    if (raw.startsWith("index ") || raw.startsWith("--- ") || raw.startsWith("+++ ") || raw.startsWith("similarity") || raw.startsWith("rename to ") || raw.startsWith("old mode") || raw.startsWith("new mode")) continue
+    // --- and +++ are file headers only before the first hunk. Inside one
+    // they are a removed line starting with -- or an added line starting with ++.
+    if (raw.startsWith("index ") || (!hunk && (raw.startsWith("--- ") || raw.startsWith("+++ "))) || raw.startsWith("similarity") || raw.startsWith("rename to ") || raw.startsWith("old mode") || raw.startsWith("new mode")) continue
     const h = HUNK_RE.exec(raw)
     if (h) {
       hunk = {
