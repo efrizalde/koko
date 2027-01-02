@@ -1,7 +1,7 @@
 // Small UI values survive unmounts; native trees and remote data are never persisted here.
 import { load, save } from './persist.ts'
 
-export type PrSection = 'summary' | 'changes' | 'timeline'
+export type PrSection = 'summary' | 'guide' | 'changes' | 'timeline'
 export interface PrView {
   section: PrSection
   file: string | null
@@ -27,7 +27,7 @@ export function readView(key: string): PrView {
     }
   }
   return {
-    section: ['summary', 'changes', 'timeline'].includes(value.section ?? '') ? value.section! : 'summary',
+    section: ['summary', 'guide', 'changes', 'timeline'].includes(value.section ?? '') ? value.section! : 'summary',
     file: typeof value.file === 'string' ? value.file.slice(0, 8192) : null,
     filePage: typeof value.filePage === 'number' && Number.isInteger(value.filePage) ? Math.max(1, Math.min(100, value.filePage)) : 1,
     query: typeof value.query === 'string' ? value.query.slice(0, 256) : '',
