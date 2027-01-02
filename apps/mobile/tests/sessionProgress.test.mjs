@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
-import { applySessionProgress, clearSessionProgress, getSessionProgress } from "../src/state/sessionProgress.ts";
+import {
+  applySessionProgress,
+  clearSessionProgress,
+  followThreadSessionProgress,
+  getSessionProgress,
+  setSessionProgressRouter,
+} from "../src/state/sessionProgress.ts";
 
 afterEach(() => {
   clearSessionProgress();
+  setSessionProgressRouter(null);
 });
 
 const item = (patch = {}) => ({
@@ -29,5 +36,22 @@ test("applies active startup, ignores mismatched finish, and clears by source", 
   assert.deepEqual(getSessionProgress("thread-1"), item());
 
   applySessionProgress(item({ finished: true }), "primary");
+  assert.equal(getSessionProgress("thread-1"), undefined);
+});
+
+test("one follower leaving keeps progress for another mounted screen", () => {
+  const remote = {
+    onNotification: () => () => {},
+    onStatus: () => () => {},
+  };
+  setSessionProgressRouter(() => remote);
+  const stopFirst = followThreadSessionProgress("thread-1");
+  const stopSecond = followThreadSessionProgress("thread-1");
+  applySessionProgress(item(), "remote:thread-1");
+
+  stopFirst();
+  assert.deepEqual(getSessionProgress("thread-1"), item());
+
+  stopSecond();
   assert.equal(getSessionProgress("thread-1"), undefined);
 });

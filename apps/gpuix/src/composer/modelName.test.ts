@@ -48,3 +48,8 @@ test('an unlisted Claude id is made readable; a typed custom id stays as typed',
   expect(modelNameIn([], 'claude-opus-5-6')).toBe('Claude Opus 5.6')
   expect(modelNameIn([], 'opus-5-6')).toBe('opus-5-6')
 })
+
+test('a blank catalog name falls back to the readable id', () => {
+  const blank = status(['claude-opus-5-6', 'claude-opus-5-6', '   '])
+  expect(modelNameIn(blank.models!, 'claude-opus-5-6')).toBe('Claude Opus 5.6')
+})

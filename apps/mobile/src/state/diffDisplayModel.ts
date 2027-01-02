@@ -74,18 +74,37 @@ function ignoreWhitespaceLines(body: readonly string[]): { lines: string[]; hidd
       lines.push(body[i++]!);
       continue;
     }
+    // A no-newline marker rides with the change line before it, so a
+    // whitespace-only last line still pairs with its added spelling
+    // instead of the marker splitting the run in two.
     const dels: string[] = [];
-    while (i < body.length && body[i]!.startsWith("-")) dels.push(body[i++]!);
+    const delMarkers = new Map<number, string>();
+    while (i < body.length && body[i]!.startsWith("-")) {
+      dels.push(body[i++]!);
+      if (body[i]?.startsWith("\\")) delMarkers.set(dels.length - 1, body[i++]!);
+    }
     const adds: string[] = [];
-    while (i < body.length && body[i]!.startsWith("+")) adds.push(body[i++]!);
+    const addMarkers = new Map<number, string>();
+    while (i < body.length && body[i]!.startsWith("+")) {
+      adds.push(body[i++]!);
+      if (body[i]?.startsWith("\\")) addMarkers.set(adds.length - 1, body[i++]!);
+    }
     const paired = new Set<number>();
     dels.forEach((del, n) => {
       const add = adds[n];
       if (add !== undefined && squeeze(del.slice(1)) === squeeze(add.slice(1))) paired.add(n);
     });
-    dels.forEach((del, n) => lines.push(paired.has(n) ? ` ${adds[n]!.slice(1)}` : del));
+    dels.forEach((del, n) => {
+      lines.push(paired.has(n) ? ` ${adds[n]!.slice(1)}` : del);
+      const marker = delMarkers.get(n) ?? (paired.has(n) ? addMarkers.get(n) : undefined);
+      if (marker) lines.push(marker);
+    });
     adds.forEach((add, n) => {
-      if (!paired.has(n)) lines.push(add);
+      if (!paired.has(n)) {
+        lines.push(add);
+        const marker = addMarkers.get(n);
+        if (marker) lines.push(marker);
+      }
     });
     hidden += paired.size;
   }

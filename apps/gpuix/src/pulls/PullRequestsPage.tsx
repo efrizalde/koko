@@ -9,7 +9,9 @@ import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { mapWithConcurrency } from '@/lib/workload'
 import { classifyPrError } from '@/state/prReviewModel'
-import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
+import { errorMessage, problemOf } from '../../../../packages/koko-client/src/problem.ts'
+import { permanentMissKind, sharedNegativeCache } from '../../../../packages/koko-client/src/negativeCache.ts'
+import { activeEnvironment } from '../shell/environment.ts'
 import type { PullRequest } from '../../../../packages/koko-client/src/types.ts'
 import { useApp } from '../state.ts'
 import { prCall } from './client.ts'
@@ -106,16 +108,29 @@ function PullRequestsList() {
     setPending(true)
     const force = lastRefresh.current !== revision
     lastRefresh.current = revision
+    const account = activeEnvironment().id
     void mapWithConcurrency(targets, 3, async project => {
       if (canceled) return { rows: [] as Row[], errors: [] as LoadError[] }
+      const missKey = `pulls:${project.id}`
+      let probe: ReturnType<typeof sharedNegativeCache.begin> | null = null
       try {
         const key = `${project.id}:${filter}`
         const cached = cache.get(key)
         let loaded: Loaded
         if (!force && cached && cached.until > Date.now()) loaded = cached
         else {
+          // A deleted or denied repository answers the same on every remount and reconnect (#479):
+          // serve the remembered miss for its window. Refresh is explicit and bypasses it.
+          const remembered = sharedNegativeCache.lookup(account, missKey, force)
+          if (remembered) {
+            const message = remembered.kind === 'permission' ? 'Permission denied' : 'No such repository'
+            const failure = Object.assign(Error(message), { data: { problem: { kind: remembered.kind, detail: project.name } } })
+            return { rows: [] as Row[], errors: [{ name: project.name, text: `${project.name}: ${message}`, error: failure, projectId: project.id }] }
+          }
           cache.delete(key)
+          probe = sharedNegativeCache.begin(account)
           const result = await prCall(project.id, 'github.pr.list', { project_id: project.id, state: filter, limit: 30 })
+          if (activeEnvironment().id === account) sharedNegativeCache.forget(account, missKey)
           // A group project's members that couldn't be listed don't hide the others.
           const errors = (result.repos ?? []).flatMap(m => m.error && !m.skipped && classifyPrError(m.error) !== 'no-remote' ? [{ name: `${project.name} / ${m.name}`, text: `${project.name} / ${m.name}: ${m.error}`, error: { message: m.error, data: m.problem ? { problem: m.problem } : undefined }, projectId: project.id }] : [])
           loaded = { rows: result.pull_requests, errors }
@@ -125,6 +140,11 @@ function PullRequestsList() {
         return { rows: loaded.rows.map(pr => ({ pr, project })), errors: loaded.errors }
       } catch (e) {
         const message = errorMessage(e)
+        // A rate limit reaches clients as a permission problem; it is transient and never remembered.
+        // A project with no remote is suppressed above, so its miss is never remembered either.
+        const miss = problemOf(e)?.subject === 'gh_rate_limit' || classifyPrError(message) === 'no-remote' ? null : permanentMissKind(e)
+        if (probe && miss) sharedNegativeCache.record(probe, missKey, miss)
+        else if (probe && activeEnvironment().id === account) sharedNegativeCache.forget(account, missKey)
         return { rows: [] as Row[], errors: classifyPrError(message) === 'no-remote' ? [] : [{ name: project.name, text: `${project.name}: ${message}`, error: e, projectId: project.id }] }
       }
     }).then(results => {

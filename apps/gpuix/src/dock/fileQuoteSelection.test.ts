@@ -28,7 +28,20 @@ test('repeated lines resolve to the occurrence nearest the pointer', () => {
   expect(previewLineSelection(repeated, 'same', 0, 5, 2)?.startLine).toBe(2)
 })
 
+test('a repeated block resolves to the occurrence the pointer is inside', () => {
+  const repeated = 'same\nblock\nsame\nblock'
+  // Pointer released on the first line of the second block, as when dragging up.
+  expect(previewLineSelection(repeated, 'same\nblock', 0, 4, 3)).toEqual({ startLine: 3, endLine: 4, text: 'same\nblock' })
+  expect(previewLineSelection(repeated, 'same\nblock', 0, 4, 1)?.startLine).toBe(1)
+})
+
 test('a selection outside the chunk or blank quotes nothing', () => {
   expect(previewLineSelection(TEXT, 'four', 0, 2, 1)).toBeNull()
   expect(previewLineSelection(TEXT, '  ', 0, 4, 1)).toBeNull()
+})
+
+test('lines quoted from a CRLF file carry no carriage returns', () => {
+  const crlf = 'one\r\ntwo\r\nthree\r\nfour'
+  expect(editorLineSelection(crlf, 6, 12)).toEqual({ startLine: 2, endLine: 3, text: 'two\nthree' })
+  expect(previewLineSelection(crlf, 'two\r\nthree', 0, 4, 3)).toEqual({ startLine: 2, endLine: 3, text: 'two\nthree' })
 })

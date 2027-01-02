@@ -118,6 +118,7 @@ export function Switch({ checked: checkedProp, defaultChecked = false, onChecked
       role="switch"
       aria-label={label}
       aria-checked={checked}
+      aria-disabled={disabled || undefined}
       tabIndex={disabled ? -1 : 0}
       onMouseDown={() => { focus.handlers.onMouseDown(); if (!disabled) setPressed(true) }}
       onMouseUp={() => setPressed(false)}

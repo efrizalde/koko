@@ -58,6 +58,9 @@ pub fn grapheme_floor(text: &str, at: usize) -> usize {
 /// The byte index where the grapheme cluster containing byte `at` ends:
 /// the smallest cluster boundary at or after `at`.
 pub fn grapheme_ceil(text: &str, at: usize) -> usize {
+    if at == 0 {
+        return 0;
+    }
     if at >= text.len() {
         return text.len();
     }
@@ -135,6 +138,7 @@ mod tests {
         assert_eq!(grapheme_floor(text, inside), 1);
         assert_eq!(grapheme_ceil(text, inside), 1 + 8);
         assert_eq!(grapheme_floor(text, 0), 0);
+        assert_eq!(grapheme_ceil(text, 0), 0, "the start is already a boundary");
         assert_eq!(grapheme_ceil(text, text.len()), text.len());
     }
 

@@ -63,6 +63,10 @@ describe('binaryDiffInfo', () => {
     expect(rows[0]!.ascii).toBe('SQLite..')
     expect(rows[0]!.bytes[0]!.changed).toBe(false)
     expect(rows[0]!.bytes[7]!.changed).toBe(true)
+    // Damaged hex reads as absent, never as fabricated zero or partial bytes.
+    expect(parseHex('zz')).toEqual(new Uint8Array(0))
+    expect(parseHex('1z')).toEqual(new Uint8Array(0))
+    expect(parseHex('535')).toEqual(new Uint8Array(0))
   })
 
   test('fits images without upscaling and labels statuses', () => {

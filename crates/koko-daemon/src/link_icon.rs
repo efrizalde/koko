@@ -63,7 +63,7 @@ pub fn icon_links(html: &str) -> Vec<IconLink> {
         let path = href.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
         let svg = kind.contains("svg") || path.ends_with(".svg");
         let size = crate::previews::probe::attr(tag, "sizes").and_then(|sizes| {
-            sizes.split_ascii_whitespace().filter_map(|size| size.to_ascii_lowercase().split('x').next()?.parse::<u32>().ok()).max()
+            sizes.split_ascii_whitespace().flat_map(|size| size.split(['x', 'X'])).filter_map(|edge| edge.parse::<u32>().ok()).max()
         });
         out.push(IconLink { href, scheme, svg, size });
     }
@@ -501,6 +501,12 @@ mod tests {
             ["/logo.svg?v=2", "/32.png", "/16.png", "/favicon.ico", "/light.png"]
         );
         assert_eq!(dark.iter().map(|link| link.href.as_str()).collect::<Vec<_>>(), ["/dark.png"]);
+    }
+
+    #[test]
+    fn a_tall_icon_counts_its_largest_edge() {
+        let links = icon_links(r#"<link rel="icon" sizes="16x32" href="/tall.png">"#);
+        assert_eq!(links[0].size, Some(32), "the height is an edge too");
     }
 
     #[test]

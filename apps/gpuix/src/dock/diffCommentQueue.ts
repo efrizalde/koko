@@ -31,8 +31,10 @@ export function createDiffCommentQueue(
     // Delete first so the thread moves to the newest end of the saved order.
     queues.delete(threadId)
     if (next.length) queues.set(threadId, next)
-    const kept = [...queues].slice(-MAX_DIFF_COMMENT_THREADS)
-    save(kept.length ? Object.fromEntries(kept) : undefined)
+    // The cap bounds the live queues too, not only the saved copy: a thread
+    // past it must not keep showing comments a restart would silently drop.
+    while (queues.size > MAX_DIFF_COMMENT_THREADS) queues.delete(queues.keys().next().value!)
+    save(queues.size ? Object.fromEntries(queues) : undefined)
     emit()
   }
 

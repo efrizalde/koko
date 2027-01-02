@@ -24,20 +24,31 @@ const weekdayFormat = new Intl.DateTimeFormat(undefined, { weekday: "short", hou
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const shortDateFormat = new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" });
 
-/** "09:00" → "9:00 AM" (or "09:00" where the phone uses a 24-hour clock). */
+/** A stored date the phone can read, or null. Cached lists restore without item checks, so one unreadable date must read as absent, never throw and take the whole list down. */
+const readableDate = (iso: string): Date | null => {
+  const at = new Date(iso);
+  return Number.isFinite(at.getTime()) ? at : null;
+};
+
+/** "09:00" → "9:00 AM" (or "09:00" where the phone uses a 24-hour clock). An unreadable time is shown as written, like an unknown zone, instead of rolling over or throwing. */
 export function clockLabel(time: string): string {
   const [hour, minute] = time.split(":").map(Number);
-  return timeFormat.format(new Date(2000, 0, 1, hour ?? 0, minute ?? 0));
+  if (hour === undefined || minute === undefined || !Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) return time;
+  return timeFormat.format(new Date(2000, 0, 1, hour, minute));
 }
 
 /** "Weekdays at 9:00 AM", "Every 4 hours", "Once, Thu, Dec 3". The clock time is the schedule's own time zone's. */
 export function timingShort(timing: ScheduleTiming): string {
   switch (timing.kind) {
-    case "once":
-      return `Once, ${shortDateFormat.format(new Date(timing.at))}`;
+    case "once": {
+      const at = readableDate(timing.at);
+      return at ? `Once, ${shortDateFormat.format(at)}` : "Once";
+    }
     case "every_hours":
+      if (!Number.isFinite(timing.hours) || timing.hours <= 0) return "Custom timing";
       return timing.hours === 1 ? "Every hour" : `Every ${timing.hours} hours`;
     case "after_finish":
+      if (!Number.isFinite(timing.minutes) || timing.minutes <= 0) return "Custom timing";
       return timing.minutes === 1 ? "1 min after it finishes" : `${timing.minutes} min after it finishes`;
     case "daily":
       return `Every day at ${clockLabel(timing.time)}`;
@@ -51,7 +62,8 @@ export function timingShort(timing: ScheduleTiming): string {
 }
 
 function weeklyShort(daySet: readonly number[], time: string): string {
-  const sorted = [...new Set(daySet)].sort();
+  const sorted = [...new Set(daySet.filter((day) => Number.isInteger(day) && day >= 0 && day <= 6))].sort((a, b) => a - b);
+  if (daySet.length && !sorted.length) return "Custom timing";
   const at = clockLabel(time);
   if (sorted.length === 7) return `Every day at ${at}`;
   if (sorted.join() === WEEKDAYS) return `Weekdays at ${at}`;
@@ -107,7 +119,8 @@ function sameDay(a: Date, b: Date) {
 
 /** In the phone's time zone: "Today 9:00 AM", "Tomorrow 9:00 AM", "Fri 9:00 AM" within a week, else "Dec 4, 9:00 AM". */
 export function whenLabel(iso: string, now = new Date()): string {
-  const at = new Date(iso);
+  const at = readableDate(iso);
+  if (!at) return "";
   const tomorrow = new Date(now);
   tomorrow.setDate(now.getDate() + 1);
   if (sameDay(at, now)) return `Today ${timeFormat.format(at)}`;
@@ -128,8 +141,9 @@ export function runHistoryLine(run: Pick<ScheduleRun, "started_at" | "late_note"
 
 /** What a finished one-time schedule's page says about its automatic removal (#1523), as the desktop words it. */
 export function cleanupNote(schedule: Pick<Schedule, "cleanup_at">): string | null {
-  if (!schedule.cleanup_at) return null;
-  return `Done. Removed with its run history on ${shortDateFormat.format(new Date(schedule.cleanup_at))} unless you edit or run it. Its threads and files are kept.`;
+  const at = schedule.cleanup_at ? readableDate(schedule.cleanup_at) : null;
+  if (!at) return null;
+  return `Done. Removed with its run history on ${shortDateFormat.format(at)} unless you edit or run it. Its threads and files are kept.`;
 }
 
 /** An agent's proposal (#770) whose current content nobody approved yet. */
@@ -192,7 +206,9 @@ export function scheduleRow(schedule: ListedSchedule, keeper: string, phoneZone:
         : undefined;
   const actionable = !blocked;
   const base = { canPause: actionable && schedule.enabled, canResume: actionable && !schedule.enabled, canRun: actionable, canEdit: true, unseenFailed: schedule.unseen_failed_runs ?? 0, ...(blocked ? { blocked } : {}) };
-  const next = schedule.enabled && schedule.next_run_at && !schedule.unavailable && !approval ? `Next run ${whenLabel(schedule.next_run_at, now)}` : "";
+  const nextLabel = schedule.enabled && schedule.next_run_at && !schedule.unavailable && !approval ? whenLabel(schedule.next_run_at, now) : "";
+  const next = nextLabel ? `Next run ${nextLabel}` : "";
+  const cleanupAt = schedule.cleanup_at ? readableDate(schedule.cleanup_at) : null;
   const detail = [next, awake, schedule.last_run?.late_note ?? ""].filter(Boolean).join(" · ");
   const line = ((): ScheduleRowModel["line"] => {
     // A waiting proposal stays marked as one even from the last known copy (#770):
@@ -216,7 +232,7 @@ export function scheduleRow(schedule: ListedSchedule, keeper: string, phoneZone:
     }
     if (!schedule.enabled) return { text: `Paused · ${timing}`, tone: "muted" };
     if (schedule.timing.kind === "once" && !schedule.next_run_at)
-      return { text: schedule.cleanup_at ? `Done · removed ${shortDateFormat.format(new Date(schedule.cleanup_at))}` : "Done", tone: "muted" };
+      return { text: cleanupAt ? `Done · removed ${shortDateFormat.format(cleanupAt)}` : "Done", tone: "muted" };
     return { text: timing, tone: "normal" };
   })();
   return { line, detail, ...base };

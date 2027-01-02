@@ -111,10 +111,15 @@ export function followThreadSessionProgress(threadId: string): () => void {
   return () => {
     if (stopped) return;
     stopped = true;
-    clearSessionProgress(source);
     const left = (threads.get(threadId) ?? 1) - 1;
     if (left > 0) threads.set(threadId, left);
-    else threads.delete(threadId);
+    else {
+      threads.delete(threadId);
+      // Another mounted screen may still follow this thread. Only the last
+      // follower leaving clears its progress, or that screen loses the
+      // startup label until the machine happens to send another update.
+      clearSessionProgress(source);
+    }
     if (threads.size === 0) {
       followed.get(remote)?.stops.forEach((stop) => stop());
       followed.delete(remote);

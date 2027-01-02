@@ -65,29 +65,33 @@ test("assistant output recorded after a rewind for a removed turn never reappear
     { seq: 2, turn_id: "t1", at, kind: "assistant_message_completed", message_id: "m1", origin: root, text: "kept", thinking: null },
     { seq: 3, turn_id: "t2", at, kind: "turn_started", message_id: "u2", message: { parts: [{ type: "text", text: "two" }] } },
     { seq: 4, turn_id: "t2", at, kind: "assistant_text_delta", message_id: "m2", origin: root, delta: "rolled back" },
-    { seq: 5, turn_id: "t2", at, kind: "workspace_reverted", to_turn_id: "t2", commit: "", files_restored: false, conversation: "forked", removed_turn_ids: ["t2"] },
+    { seq: 5, turn_id: "t2", at, kind: "tool_call_started", call: { id: "late-app", name: "app", input: null }, origin: root },
+    { seq: 6, turn_id: "t2", at, kind: "workspace_reverted", to_turn_id: "t2", commit: "", files_restored: false, conversation: "forked", removed_turn_ids: ["t2"] },
     // In flight when the rewind committed, written after it: explicit,
     // unscoped, and a completion reusing the replacement's message id.
-    { seq: 6, turn_id: "t2", at, kind: "assistant_text_delta", message_id: "m2", origin: root, delta: " resurrect" },
-    { seq: 7, turn_id: null, at, kind: "assistant_text_delta", message_id: "m2", origin: root, delta: " unscoped" },
-    { seq: 8, turn_id: "t3", at, kind: "turn_started", message_id: "u3", message: { parts: [{ type: "text", text: "two, edited" }] } },
-    { seq: 9, turn_id: "t3", at, kind: "assistant_text_delta", message_id: "m2", origin: root, delta: "replacement" },
-    { seq: 10, turn_id: "t2", at, kind: "assistant_message_completed", message_id: "m2", origin: root, text: "", thinking: null },
-    { seq: 11, turn_id: "t3", at, kind: "assistant_message_completed", message_id: "m2", origin: root, text: "replacement", thinking: null },
-    { seq: 12, turn_id: "t2", at, kind: "async_questions_requested", request: { id: "late-question", questions: [] } },
-    { seq: 13, turn_id: "t3", at, kind: "async_questions_requested", request: { id: "replacement-question", questions: [] } },
-    { seq: 14, turn_id: "t2", at, kind: "approval_requested", approval: { id: "late-approval" } },
-    { seq: 15, turn_id: "t3", at, kind: "approval_requested", approval: { id: "replacement-approval" } },
-    { seq: 16, turn_id: "t2", at, kind: "browser_open_requested", request: { id: "late-page", url: "https://example.com/late", host: "example.com" } },
-    { seq: 17, turn_id: "t3", at, kind: "browser_open_requested", request: { id: "replacement-page", url: "https://example.com/replacement", host: "example.com" } },
-    { seq: 18, turn_id: "t2", at, kind: "html_published", visual: { id: "late-visual", title: "Late", height: 300 } },
-    { seq: 19, turn_id: "t3", at, kind: "html_published", visual: { id: "replacement-visual", title: "Replacement", height: 300 } },
-    { seq: 20, turn_id: "t2", at, kind: "image_received", id: "late-image", origin: root, source: "data:image/png;base64,AA==", media: null },
-    { seq: 21, turn_id: "t3", at, kind: "image_received", id: "replacement-image", origin: root, source: "data:image/png;base64,AA==", media: null },
+    { seq: 7, turn_id: "t2", at, kind: "assistant_text_delta", message_id: "m2", origin: root, delta: " resurrect" },
+    { seq: 8, turn_id: "t2", at, kind: "mcp_app_attached", tool_call_id: "late-app", app: { id: "a1" } },
+    { seq: 9, turn_id: null, at, kind: "assistant_text_delta", message_id: "m2", origin: root, delta: " unscoped" },
+    { seq: 10, turn_id: "t3", at, kind: "turn_started", message_id: "u3", message: { parts: [{ type: "text", text: "two, edited" }] } },
+    { seq: 11, turn_id: "t3", at, kind: "assistant_text_delta", message_id: "m2", origin: root, delta: "replacement" },
+    { seq: 12, turn_id: "t2", at, kind: "assistant_message_completed", message_id: "m2", origin: root, text: "", thinking: null },
+    { seq: 13, turn_id: "t3", at, kind: "assistant_message_completed", message_id: "m2", origin: root, text: "replacement", thinking: null },
+    { seq: 14, turn_id: "t2", at, kind: "async_questions_requested", request: { id: "late-question", questions: [] } },
+    { seq: 15, turn_id: "t3", at, kind: "async_questions_requested", request: { id: "replacement-question", questions: [] } },
+    { seq: 16, turn_id: "t2", at, kind: "approval_requested", approval: { id: "late-approval" } },
+    { seq: 17, turn_id: "t3", at, kind: "approval_requested", approval: { id: "replacement-approval" } },
+    { seq: 18, turn_id: "t2", at, kind: "browser_open_requested", request: { id: "late-page", url: "https://example.com/late", host: "example.com" } },
+    { seq: 19, turn_id: "t3", at, kind: "browser_open_requested", request: { id: "replacement-page", url: "https://example.com/replacement", host: "example.com" } },
+    { seq: 20, turn_id: "t2", at, kind: "html_published", visual: { id: "late-visual", title: "Late", height: 300 } },
+    { seq: 21, turn_id: "t3", at, kind: "html_published", visual: { id: "replacement-visual", title: "Replacement", height: 300 } },
+    { seq: 22, turn_id: "t2", at, kind: "image_received", id: "late-image", origin: root, source: "data:image/png;base64,AA==", media: null },
+    { seq: 23, turn_id: "t3", at, kind: "image_received", id: "replacement-image", origin: root, source: "data:image/png;base64,AA==", media: null },
+    { seq: 24, turn_id: "t3", at, kind: "tool_call_started", call: { id: "kept-app", name: "app", input: null }, origin: root },
+    { seq: 25, turn_id: "t3", at, kind: "mcp_app_attached", tool_call_id: "kept-app", app: { id: "a2" } },
   ];
   let state = emptyThreadState();
   for (const event of events) state = applyEvent(state, event);
-  assert.equal(state.lastSeq, 21, "the cursor advances past skipped events");
+  assert.equal(state.lastSeq, 25, "the cursor advances past skipped events");
   const texts = state.blocks.filter((block) => block.kind === "assistant").map((block) => [block.turnId, block.text]);
   assert.deepEqual(texts, [["t1", "kept"], ["t2", "rolled back"], ["t3", "replacement"]]);
   assert.deepEqual(state.pendingQuestions.map((request) => request.id), ["replacement-question"], "a late async question for the removed turn does not return");
@@ -100,4 +104,6 @@ test("assistant output recorded after a rewind for a removed turn never reappear
   assert.deepEqual(visuals, [["t3", "replacement-visual"]], "a late visual for the removed turn does not return");
   const images = state.blocks.filter((block) => block.kind === "image").map((block) => [block.turnId, block.id]);
   assert.deepEqual(images, [["t3", "replacement-image"]], "a late image for the removed turn does not return");
+  const apps = state.blocks.filter((block) => block.kind === "tool" && block.mcpApp).map((block) => block.call.id);
+  assert.deepEqual(apps, ["kept-app"], "a late app attachment for the removed turn does not return");
 });

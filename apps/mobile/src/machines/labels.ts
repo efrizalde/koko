@@ -4,7 +4,8 @@ import type { MachineConnectionStatus, ReconnectPhase } from "../../../../packag
 
 /** "just now", "5 min ago", "2 h ago", "3 d ago". */
 export function lastSeenText(at: number | undefined, now = Date.now()): string {
-  if (at === undefined) return "";
+  // An unreadable stored time is absent, never "NaNd ago" or "Infinity d ago".
+  if (at === undefined || !Number.isFinite(at) || !Number.isFinite(now)) return "";
   const minutes = Math.max(0, (now - at) / 60_000);
   if (minutes < 1) return "just now";
   if (minutes < 60) return `${Math.floor(minutes)} min ago`;

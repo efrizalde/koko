@@ -27,6 +27,7 @@ import { PATCHED_NATIVE } from '../native/local-build.ts'
 import type { BackdropFilter } from '../native/backdrop.ts'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
 import { GlassEdge } from './GlassEdge.tsx'
+import { WebLayer, useWebOcclusionRef } from '../native/web-occlusion.ts'
 
 // ─── Escape stack ─────────────────────────────────────────────────────────
 
@@ -132,6 +133,7 @@ export function ModalLayer({
   onKeyDown,
   onMouseDownOutside,
   backdrop,
+  dim = 0,
   style,
   children,
 }: {
@@ -154,6 +156,8 @@ export function ModalLayer({
   onMouseDownOutside?: () => void
   /** The scene blur under a frosted card (whole-window glass, `frostBackdrop`); it moves with the card's transform. */
   backdrop?: BackdropFilter
+  /** Dim native video and pages under this layer instead of cutting them out: the scrim's alpha. */
+  dim?: number
   style?: StyleDesc
   children?: ReactNode
 }) {
@@ -161,6 +165,10 @@ export function ModalLayer({
   const here = { opacity: 1, translateX: 0, translateY: 0, scale: 1 }
   // `initial` belongs to the mount: re-opening during an exit retargets from what is on screen instead of restarting.
   const mounted = useRef(gen).current
+  // Native video and pages draw above GPUI, so the layer reports its bounds
+  // for a cutout (or, for a scrim, a dim). The cutout clears on the exit
+  // phase, so no hole is left in the page while the layer fades.
+  const occludeRef = useWebOcclusionRef(radius ?? 0, phase === 'enter', dim)
   const paintTransform = PATCHED_NATIVE
     ? { initial: phase === 'enter' && gen === mounted ? away : (false as const), animate: phase === 'enter' ? here : away, transition: { duration, ease }, generation: gen }
     : undefined
@@ -178,6 +186,7 @@ export function ModalLayer({
       style={{ ...(radius !== undefined ? { borderRadius: radius } : {}) }}
     >
       <div
+        ref={occludeRef}
         testId={testId}
         tabIndex={focus ? 0 : undefined}
         autoFocus={focus}
@@ -188,7 +197,7 @@ export function ModalLayer({
         {...(paintTransform ? { paintTransform, onMotionComplete: (event: { motionGeneration?: number }) => { if (phase === 'exit' && event.motionGeneration === gen) onExited?.(event) } } : {})}
         style={{ ...(phase === 'exit' ? { pointerEvents: 'none' } : {}), ...style }}
       >
-        {children}
+        <WebLayer.Provider value={occludeRef.layer}>{children}</WebLayer.Provider>
       </div>
     </anchored>
   )
@@ -256,6 +265,7 @@ export function AlertDialog({
           ease={EASE_OUT_CSS}
           position={{ x: 0, y: 0 }}
           priority={5}
+          dim={0.6}
           testId={testId ? `${testId}-backdrop` : undefined}
           style={{ width: size.width, height: size.height, backgroundColor: 'rgba(0, 0, 0, 0.6)' }}
         />

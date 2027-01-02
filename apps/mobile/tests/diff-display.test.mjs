@@ -129,3 +129,28 @@ test("whitespace-only lines inside a mixed hunk read as context", () => {
   );
   assert.equal(whitespaceHiddenLabel(0, 0), null);
 });
+
+test("a whitespace-only last line hides past its no-newline marker", () => {
+  const mixed = [
+    "diff --git a/a.ts b/a.ts",
+    "--- a/a.ts",
+    "+++ b/a.ts",
+    "@@ -2,2 +2,2 @@",
+    "-const b = 2",
+    "+const b = 3",
+    "-  last()",
+    "\\ No newline at end of file",
+    "+    last()",
+    "\\ No newline at end of file",
+    "",
+  ].join("\n");
+  const result = hideWhitespaceOnlyPatch(mixed);
+  assert.equal(result.hiddenHunks, 0);
+  assert.equal(result.hiddenLines, 1);
+  assert.match(result.text, /^     last\(\)$/m);
+  assert.doesNotMatch(result.text, /^-  last/m);
+  assert.doesNotMatch(result.text, /^\+    last/m);
+  assert.match(result.text, /^-const b = 2$/m);
+  assert.match(result.text, /^\+const b = 3$/m);
+  assert.equal(result.text.match(/No newline at end of file/g)?.length, 1);
+});

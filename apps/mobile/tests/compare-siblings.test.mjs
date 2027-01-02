@@ -41,3 +41,10 @@ test("a lone remaining run has nowhere to switch", () => {
   assert.equal(nextComparisonSibling([a, b], a), null);
   assert.equal(nextComparisonSibling([thread("plain")], thread("plain")), null);
 });
+
+test("a blank comparison group links nothing", () => {
+  const a = thread("a", { comparison_group_id: "   " });
+  const b = thread("b", { comparison_group_id: "   " });
+  assert.deepEqual(comparisonSiblings([a, b], a), []);
+  assert.equal(nextComparisonSibling([a, b], a), null);
+});

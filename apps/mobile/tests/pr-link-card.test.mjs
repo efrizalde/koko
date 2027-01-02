@@ -42,3 +42,12 @@ test("before the pull request loads, the label still names it", () => {
     "#42, acme/app, Open on GitHub",
   );
 });
+
+test("blank parts do not speak as empty segments", () => {
+  assert.equal(prReviewWord(" approved "), "Approved");
+  assert.equal(
+    prCardLabel({ number: 42, title: "  Fix the thing  ", stateWord: " ", checksLabel: "\t", open: true, reviewDecision: " approved " }),
+    "#42, Fix the thing, Approved, Open on GitHub",
+  );
+  assert.equal(prCardLabel({ number: 42, title: "   ", open: false }), "#42, Open on GitHub");
+});

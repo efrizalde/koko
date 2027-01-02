@@ -73,3 +73,25 @@ test("a signed-in duplicate beats a signed-out copy of the same identity", () =>
   assert.equal(flipped[0].instance, "personal");
   assert.equal(flipped[0].disabled, false);
 });
+
+test("blank identity fields read as absent, never as a blank row", () => {
+  const rows = accountMenuRows(
+    ["work"],
+    [account("work", { name: "Work", identity: { email: "  ", plan: " " } })],
+    "claude-code",
+    "default",
+  );
+  assert.equal(rows[0].title, "Work");
+  assert.equal(rows[0].subtitle, undefined);
+  // A blank key does not hide the email identity two instances share.
+  const deduped = accountMenuRows(
+    ["work", "personal"],
+    [
+      account("work", { key: " ", identity: { email: "a@example.com" } }),
+      account("personal", { key: "", identity: { email: "A@example.com" } }),
+    ],
+    "claude-code",
+    "default",
+  );
+  assert.equal(deduped.length, 1);
+});

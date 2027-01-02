@@ -780,3 +780,11 @@ test('unknown, fixed, and absent effort tiers each get their own status line', (
     expect(h.text().toLowerCase()).not.toContain('not supported')
   }
 })
+
+test('a blank catalog name titles the picker row with the readable id', () => {
+  const h = harness()
+  open(h, [{ id: 'claude-opus-5-6', display_name: '   ' }])
+  expect(h.text()).toContain('Claude Opus 5.6')
+  const labels = [...h.custom.values()].map((props) => props['aria-label'])
+  expect(labels).toContain('Pin Claude Opus 5.6 to favorites')
+})

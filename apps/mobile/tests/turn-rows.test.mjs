@@ -91,6 +91,15 @@ test("a completed turn shows its final formatted answer and discloses preceding 
   );
 });
 
+test("a turn with an unreadable duration keeps its step count, without a NaN time", () => {
+  const project = createTurnRows();
+  const damaged = [user, narration, tool, answer, { ...end, durationMs: Number.NaN }];
+  assert.equal(
+    project(damaged, new Set()).find((row) => row.kind === "work").label,
+    "1 step",
+  );
+});
+
 test("live and partially loaded turns remain chronological until their completion arrives", () => {
   const project = createTurnRows();
   assert.deepEqual(
@@ -228,6 +237,8 @@ test("large expanded work stays as individual virtual rows and folding omits its
   assert.equal(workDuration(83000), "1m 23s");
   assert.equal(workDuration(0), "1s");
   assert.equal(workDuration(3_723_000), "1h 2m");
+  assert.equal(workDuration(Number.NaN), "");
+  assert.equal(workDuration(Number.POSITIVE_INFINITY), "");
 });
 
 

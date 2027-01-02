@@ -111,6 +111,24 @@ test("an approval resolved during hydration does not reappear", () => {
   );
   assert.deepEqual(state.approvals, []);
 });
+test("a replayed archive older than the listed row keeps its approval cards", () => {
+  const approval = {
+    id: "a",
+    thread_id: "thread",
+    turn_id: "turn",
+    tool_name: "Bash",
+    input: {},
+    summary: "Run tests",
+    suggestions: [],
+    created_at: thread.created_at,
+  };
+  const live = { ...initial(), threads: [{ ...thread, last_seq: 6 }], approvals: [approval] };
+  const stale = applyIndexEvent(live, event({ kind: "thread_archived" }, 5));
+  assert.equal(stale, live, "a stale archive must not strip a live thread's cards");
+  const archived = applyIndexEvent(live, event({ kind: "thread_archived" }, 7));
+  assert.equal(archived.threads[0]?.status, "archived");
+  assert.deepEqual(archived.approvals, []);
+});
 test("transcript hydration applies only events after its acknowledged sequence", () => {
   const response = {
     thread: { ...thread, last_seq: 6 },

@@ -24,7 +24,8 @@ const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]'])
 export function loopbackPort(address: string): number | null {
   try {
     const url = new URL(address)
-    if (!LOOPBACK.has(url.hostname) || (url.protocol !== 'http:' && url.protocol !== 'https:')) return null
+    // A trailing root dot names the same host (`localhost.` is still this computer).
+    if (!LOOPBACK.has(url.hostname.replace(/\.+$/, '')) || (url.protocol !== 'http:' && url.protocol !== 'https:')) return null
     return Number(url.port) || (url.protocol === 'https:' ? 443 : 80)
   } catch { return null }
 }

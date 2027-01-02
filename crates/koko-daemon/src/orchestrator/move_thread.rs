@@ -16,6 +16,8 @@
 //!    so a crash or a lost answer is never mistaken for "B has nothing";
 //! 4. B's answer finalizes: `moved.state = departed` with the new thread's id, and a notice.
 //!
+//! A move still waiting (for the turn to end, or for the target to come back) is cancelled by a new
+//! message from the person ([`Orchestrator::move_cancel_queued`]): sending keeps the thread here.
 //! Anything that fails before step 3 releases the lease at once, so the thread is writable again. An
 //! `uncertain` move is resolved by asking B (`peer.move.get`) on the next attempt, after a restart or
 //! when the user abandons it. A lease nobody renews expires ([`Orchestrator::move_sweep`]).
@@ -401,6 +403,61 @@ impl Orchestrator {
         }
     }
 
+    /// The move item still waiting for `thread_id`, if one is queued or being sent.
+    fn queued_move_item(&self, thread_id: ThreadId) -> Option<OutboxItem> {
+        [OutboxState::Queued, OutboxState::Sending].into_iter().find_map(|state| {
+            self.inner
+                .store
+                .outbox_list(None, Some(state))
+                .ok()?
+                .into_iter()
+                .find(|item| move_payload(item).is_some_and(|payload| payload.source_thread_id == thread_id))
+        })
+    }
+
+    /// A new message from the person keeps the thread here: cancel a move that is still waiting for
+    /// the turn to end or for the target to come back. A move that already took the lease is left
+    /// alone, because sends are refused then and exactly one writable thread must remain. An attempt
+    /// in flight is waited out briefly: it either takes the lease (the move stands) or gives up for
+    /// now (the queued item is cancelled before it can try again).
+    pub(super) async fn move_cancel_queued(&self, thread_id: ThreadId) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let Some(item) = self.queued_move_item(thread_id) else { return };
+            let moved = self.inner.store.thread_get(thread_id).ok().flatten().and_then(|thread| thread.moved);
+            if moved.is_some() {
+                return;
+            }
+            if let Some(_attempt) = Attempt::start(self, thread_id) {
+                // The lease may have been taken between the read above and the attempt mark.
+                if self.inner.store.thread_get(thread_id).ok().flatten().is_some_and(|thread| thread.moved.is_some()) {
+                    return;
+                }
+                self.move_cancel_item(item.operation_id);
+                let name = self
+                    .remote_hub()
+                    .and_then(|hub| hub.target(&item.target))
+                    .map(|target| target.name)
+                    .unwrap_or_else(|| "the other machine".into());
+                let _ = self.emit(
+                    thread_id,
+                    None,
+                    EventPayload::ProviderNotice {
+                        level: NoticeLevel::Info,
+                        text: format!("Kept here. The move to {name} was cancelled because a new message was sent."),
+                        data: Some(json!({ "kind": "move_released", "machine_id": item.target, "machine_name": name, "operation_id": item.operation_id })),
+                        problem: None,
+                    },
+                );
+                return;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     // ---- the source machine: delivering ----
 
     /// Deliver a queued `move` item. Each call is one attempt at the state machine in the module docs.
@@ -414,6 +471,15 @@ impl Orchestrator {
         let Some(_attempt) = Attempt::start(self, payload.source_thread_id) else {
             return Delivery::Retry("The move is already being sent.".into());
         };
+        // A cancel (Keep here, or a new message) may have landed after the outbox claimed this
+        // item and before this attempt started. It wins: never take the lease for a cancelled move.
+        match self.inner.store.outbox_get_by_operation(item.operation_id) {
+            Ok(Some(current)) if current.state == OutboxState::Cancelled => {
+                return Delivery::Failed("The move was kept here.".into());
+            }
+            Ok(_) => {}
+            Err(error) => return Delivery::Retry(format!("{error:#}")),
+        }
         match tokio::time::timeout(ATTEMPT_CAP, self.move_attempt(&hub, item, &payload)).await {
             Ok(delivery) => delivery,
             Err(_) => {

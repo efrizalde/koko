@@ -76,21 +76,27 @@ async fn github_state(url: &reqwest::Url) -> Value {
     let result = tokio::time::timeout(Duration::from_secs(5), crate::github::run(Path::new("."), "gh", &["api", &endpoint])).await;
     let Ok(Ok(raw)) = result else { return json!({}) };
     let Ok(value) = serde_json::from_str::<Value>(&raw) else { return json!({}) };
-    json!({"state": state_name(&value, kind)})
+    match state_name(&value, kind) {
+        Some(state) => json!({"state": state}),
+        None => json!({}),
+    }
 }
 
 /// The link decoration state for one issue or pull reply. A merged or
 /// closed pull can still carry `draft: true`, so draft only names an open
-/// pull; merged and closed win first.
-fn state_name(value: &Value, kind: &str) -> &'static str {
+/// pull; merged and closed win first. A reply with no state this knows
+/// names nothing, so the link stays neutral instead of reading closed.
+fn state_name(value: &Value, kind: &str) -> Option<&'static str> {
     if value["merged_at"].is_string() {
-        "merged"
+        Some("merged")
     } else if value["state"] == "open" {
-        if value["draft"] == true { "draft" } else { "open" }
+        Some(if value["draft"] == true { "draft" } else { "open" })
+    } else if value["state"] != "closed" {
+        None
     } else if matches!(value["state_reason"].as_str(), Some("not_planned" | "duplicate")) || kind == "pulls" {
-        "not_planned"
+        Some("not_planned")
     } else {
-        "completed"
+        Some("completed")
     }
 }
 
@@ -101,29 +107,31 @@ mod tests {
 
     #[test]
     fn draft_only_names_an_open_pull() {
-        assert_eq!(state_name(&json!({"state": "open", "draft": true}), "pulls"), "draft");
-        assert_eq!(state_name(&json!({"state": "open", "draft": false}), "pulls"), "open");
+        assert_eq!(state_name(&json!({"state": "open", "draft": true}), "pulls"), Some("draft"));
+        assert_eq!(state_name(&json!({"state": "open", "draft": false}), "pulls"), Some("open"));
         assert_eq!(
             state_name(&json!({"state": "closed", "draft": true, "merged_at": "2026-12-28T11:59:14Z"}), "pulls"),
-            "merged",
+            Some("merged"),
             "a merged pull can still carry draft true"
         );
         assert_eq!(
             state_name(&json!({"state": "closed", "draft": true, "merged_at": null}), "pulls"),
-            "not_planned",
+            Some("not_planned"),
             "a closed unmerged draft is closed, not a draft"
         );
     }
 
     #[test]
     fn issue_states_are_unchanged() {
-        assert_eq!(state_name(&json!({"state": "open"}), "issues"), "open");
-        assert_eq!(state_name(&json!({"state": "closed", "state_reason": "completed"}), "issues"), "completed");
-        assert_eq!(state_name(&json!({"state": "closed", "state_reason": "not_planned"}), "issues"), "not_planned");
+        assert_eq!(state_name(&json!({"state": "open"}), "issues"), Some("open"));
+        assert_eq!(state_name(&json!({"state": "closed", "state_reason": "completed"}), "issues"), Some("completed"));
+        assert_eq!(state_name(&json!({"state": "closed", "state_reason": "not_planned"}), "issues"), Some("not_planned"));
         assert_eq!(
             state_name(&json!({"state": "closed", "state_reason": "duplicate"}), "issues"),
-            "not_planned",
+            Some("not_planned"),
             "a duplicate was not completed"
         );
+        assert_eq!(state_name(&json!({}), "issues"), None, "no state names nothing");
+        assert_eq!(state_name(&json!({"state": "locked", "draft": true}), "pulls"), None, "an unknown state is not closed");
     }
 }

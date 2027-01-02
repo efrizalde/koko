@@ -97,6 +97,22 @@ describe('theme import / export', () => {
     expect(imported.theme.syntax?.keyword).toBe('#c8e878')
   })
 
+  test('imports VS Code short hex colors with an alpha digit', () => {
+    const vscode = JSON.stringify({
+      name: 'Short Hex',
+      type: 'dark',
+      colors: {
+        'editor.background': '#141c',
+        'editor.foreground': '#eeff',
+        'button.background': '#d8f7',
+      },
+    })
+    const imported = importThemeFromText(vscode)
+    expect(imported.theme.seed.surface).toBe('#114411')
+    expect(imported.theme.seed.ink).toBe('#eeeeff')
+    expect(imported.theme.seed.accent).toBe('#dd88ff')
+  })
+
   test('imports Zed theme JSON', () => {
     const zed = JSON.stringify({
       themes: [

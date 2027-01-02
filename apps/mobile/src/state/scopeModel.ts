@@ -25,5 +25,5 @@ export function scopeLabel(
 ): string {
   if (scope === "all") return "All projects";
   if (scope === "global") return "Global";
-  return projects.find((p) => p.id === scope)?.name ?? "Project";
+  return projects.find((p) => p.id === scope)?.name.trim() || "Project";
 }

@@ -54,3 +54,9 @@ test('missing prices, explicit zeroes and silent turns are distinct', () => {
   expect(missing({ ...free, unmeasured_turns: 1 }, 'tokens')).toBe(true)
   expect(activity([unknown], '7', now, 'cost', '').buckets.at(-1)?.incomplete).toBe(true)
 })
+
+test('an all time chart spans only the shown provider, and one damaged key hides nothing', () => {
+  const rows = [row('codex', '2020-01-15', 100), row('omp', 'garbage', 99), row('omp', '2025-12-31', 2), row('omp', '2026-01-02', 4)]
+  expect(activity(rows, 'all', now, 'cost', 'omp').buckets.map(b => b.value)).toEqual([2, 4])
+  expect(activity(rows, 'all', now, 'cost', '').buckets.at(-1)?.value).toBe(4)
+})

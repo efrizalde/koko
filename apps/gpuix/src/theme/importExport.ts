@@ -31,7 +31,7 @@ function cleanHex(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
   if (isValidHex6(trimmed)) return trimmed.toLowerCase()
-  const short = trimmed.match(/^#([0-9a-fA-F]{3})$/)
+  const short = trimmed.match(/^#([0-9a-fA-F]{3})[0-9a-fA-F]?$/)
   if (short) {
     return `#${[...short[1]!].map((c) => c + c).join('')}`.toLowerCase()
   }

@@ -27,6 +27,10 @@ const knownUsage = (usage: BudgetUsage): BudgetUsage => ({
   bytes: knownBytes(usage.bytes),
 });
 
+/** A refused file is named in the notice; a blank name reads as the generic attachment. */
+const refusedName = (name: string | null | undefined): string =>
+  name?.trim() ? name : "Attachment";
+
 /** What a draft carries: its attachment parts plus its pre-uploads. */
 export function draftBudgetUsage(
   parts: readonly { type: string; size?: number }[],
@@ -88,7 +92,7 @@ export function admitSeededParts<T extends { type: string; name?: string | null;
       accepted.push(part);
       usage = { count: usage.count + 1, bytes: usage.bytes + bytes };
     } else {
-      refused.push({ name: part.name ?? "Attachment", reason: verdict.reason });
+      refused.push({ name: refusedName(part.name), reason: verdict.reason });
     }
   }
   return { accepted, refused, usage };
@@ -106,7 +110,7 @@ export function admitFiles(current: BudgetUsage, files: readonly PickedFile[]): 
       accepted.push(file);
       usage = { count: usage.count + 1, bytes: usage.bytes + bytes };
     } else {
-      refused.push({ name: file.name, reason: verdict.reason });
+      refused.push({ name: refusedName(file.name), reason: verdict.reason });
     }
   }
   return { accepted, refused, usage };

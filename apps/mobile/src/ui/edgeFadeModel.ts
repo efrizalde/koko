@@ -27,7 +27,10 @@ export function edgeFadeState(offsetY: number, viewportHeight: number, contentHe
 
 // Transparent menus already have their own backdrop. Never compose invalid
 // hex stops from named colors, which Android can render as black bands.
+// Short hex fills expand first, so #fff fades like #ffffff.
 export function edgeFadeStops(fill: string): [string, string] | null {
-  if (!/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(fill)) return null;
-  return [fill, fill.slice(0, 7) + "00"];
+  const short = /^#([0-9a-f]{3,4})$/i.exec(fill);
+  const hex = short ? `#${[...short[1]!].map((digit) => digit + digit).join("")}` : fill;
+  if (!/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(hex)) return null;
+  return [hex, hex.slice(0, 7) + "00"];
 }

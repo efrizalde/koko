@@ -311,6 +311,43 @@ test("downloads: a failing pause falls back to one cancel; failures are forgotte
   third.release();
 });
 
+test("downloads: a view that returns while the last connection closes waits and resumes", async () => {
+  const started = [];
+  const gates = [];
+  const pauseGate = deferred();
+  const queue = new ImageDownloadQueue({
+    concurrency: 1,
+    start: (key, resume) => {
+      started.push({ key, resume });
+      const gate = deferred();
+      gates.push(gate);
+      return { promise: gate.promise, pause: () => pauseGate.promise, cancel: () => {} };
+    },
+  });
+  queue.acquire("one").release();
+  const again = queue.acquire("one");
+  await tick();
+  assert.equal(started.length, 1, "no second connection while the first is closing");
+  pauseGate.resolve("resume-state");
+  await tick();
+  assert.deepEqual(started[1], { key: "one", resume: "resume-state" }, "the returning view resumes once the close lands");
+  gates[1].resolve("file-one");
+  assert.equal(await again.promise, "file-one");
+  again.release();
+
+  // Leaving again before the close lands keeps the resume state too.
+  queue.acquire("two").release();
+  queue.acquire("two").release();
+  await tick();
+  assert.equal(started.filter((s) => s.key === "two").length, 1, "the second view never started a download");
+  const later = queue.acquire("two");
+  await tick();
+  assert.deepEqual(started.at(-1), { key: "two", resume: "resume-state" }, "the next view still resumes");
+  gates.at(-1).resolve("file-two");
+  assert.equal(await later.promise, "file-two");
+  later.release();
+});
+
 test("the staged sweep deletes nothing when any manifest cannot be read, then resumes (#475)", () => {
   const staged = ["file:///staged/a", "file:///staged/b", "file:///staged/orphan"];
   const named = ["file:///staged/a", "file:///staged/b"];
