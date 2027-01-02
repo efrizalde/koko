@@ -2208,9 +2208,12 @@ function refreshRemoteQueue(id: string) {
     .catch(() => {});
 }
 
-/** The first page's params (`FIRST_PAGE_BUDGET`, with the old daemons' `transcript_limit`). */
+/** The first page's params (`FIRST_PAGE_BUDGET`, with the old daemons' `transcript_limit`).
+ * Tool outputs stay out: the daemon hydrates them after the budget page is cut, so a
+ * latest turn full of large outputs would blow the byte bound before the phone sees it.
+ * A step's output loads when the step is opened (`threads.tool_output`). */
 function firstPage() {
-  return { page_budget: { ...FIRST_PAGE_BUDGET }, transcript_limit: RECENT_ENTRIES };
+  return { page_budget: { ...FIRST_PAGE_BUDGET }, transcript_limit: RECENT_ENTRIES, include_tool_output: false };
 }
 /** The size of a page, for the memory budget: its transcript as sent. */
 function pageBytes(result: ResultOf<"threads.get">): number {
@@ -2319,7 +2322,13 @@ export async function loadEarlier(id: string) {
   record.promise = rpc("threads.get", {
     thread_id: id,
     defer_tool_stream: true,
+    include_tool_output: false,
+    // The same budget as the first page bounds an older page inside one huge
+    // turn by rows and bytes; `transcript_limit` is the old daemons' page.
+    // Only the transcript comes back: the first page carried the rest.
+    page_budget: { ...FIRST_PAGE_BUDGET },
     transcript_limit: EARLIER_HISTORY_ENTRIES,
+    transcript_only: true,
     before_seq: base.nextBeforeSeq,
     through_seq: base.lastSeq,
   })

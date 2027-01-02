@@ -634,6 +634,65 @@ mod tests {
     }
 
     #[test]
+    fn a_single_huge_latest_turn_opens_on_its_tail_and_pages_back_exactly() {
+        // One earlier prompt, then a latest turn of twenty thousand rows: the
+        // shape of an agent that ran tools for hours in a single round.
+        let mut rows = turn_entries(&[(1, 1)]);
+        rows.push(TranscriptEntry::User {
+            id: koko_protocol::MessageId::from_u128(9),
+            turn_id: TurnId::from_u128(2),
+            seq: 2,
+            message: koko_protocol::UserMessage::text("start here"),
+            at: Utc::now(),
+            interaction_mode: Default::default(),
+            pal_mentions: Vec::new(),
+        });
+        rows.extend(turn_entries(&(3..=20_002).map(|seq| (2, seq)).collect::<Vec<_>>()));
+        let first_budget = budget(10, 500, 1024 * 1024);
+        let (page, cursor) = transcript_page_budget_ref(&rows, first_budget, None);
+        let (page, gap) = with_opening_prompt(&rows, page, cursor);
+        assert_eq!(page.len(), 501, "the prompt plus a bounded tail");
+        assert_eq!(seq(&page[0]), 2, "the turn opens on its prompt");
+        assert_eq!(seq(page.last().expect("tail")), 20_002, "the newest row is never missing");
+        assert_eq!(cursor, Some(19_503));
+        let gap = gap.expect("gap");
+        assert_eq!((gap.after_seq, gap.before_seq, gap.skipped_rows), (2, 19_503, 19_500));
+        // Paging back by the same budget covers every older row exactly once,
+        // each page bounded, the cursor always moving back.
+        let mut collected: Vec<EventSeq> = Vec::new();
+        let mut cursor = cursor;
+        while let Some(before) = cursor {
+            let (older, next) = transcript_page_budget_ref(&rows, first_budget, Some(before));
+            assert!(older.len() <= 500, "older page rows stay bounded");
+            assert!(older.iter().map(transcript_entry_bytes).sum::<usize>() <= 1024 * 1024, "older page bytes stay bounded");
+            assert!(next.is_none_or(|next| next < before), "cursor must move back");
+            collected.splice(0..0, older.iter().map(seq));
+            cursor = next;
+        }
+        assert_eq!(collected, (1..=19_502).collect::<Vec<_>>());
+
+        // The same turn with large rows instead of many: the byte cap, not the
+        // row cap, cuts the page, and the tail still lands.
+        let mut large = vec![rows[1].clone()];
+        for seq in 3..=202 {
+            large.push(TranscriptEntry::Notice {
+                turn_id: TurnId::from_u128(2),
+                seq,
+                level: NoticeLevel::Info,
+                text: "x".repeat(20_000),
+                at: Utc::now(),
+                data: None,
+                problem: None,
+            });
+        }
+        let (page, cursor) = transcript_page_budget_ref(&large, first_budget, None);
+        assert!(page.len() < 500, "bytes cut before rows");
+        assert!(page.iter().map(transcript_entry_bytes).sum::<usize>() <= 1024 * 1024, "the page fits its byte budget");
+        assert_eq!(seq(page.last().expect("tail")), 202, "the newest large row is never missing");
+        assert!(cursor.is_some_and(|cursor| cursor > 2), "the rest of the turn pages back");
+    }
+
+    #[test]
     fn a_notice_or_another_turn_after_the_long_turn_pulls_nothing_in() {
         let mut rows = vec![TranscriptEntry::User {
             id: koko_protocol::MessageId::from_u128(9),
