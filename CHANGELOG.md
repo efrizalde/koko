@@ -2,7 +2,7 @@
 
 ### Stable 0.5.9 · 2027-01-02
 
-Drop files anywhere on a thread or new chat, read a pull request review guide in its own tab, move a thread by choosing only the machine, and start new chats in the last used project from a searchable recent first picker. Long menus cap and scroll to the active row, terminal paste no longer stalls other terminals, branch switches refuse to overwrite ignored local files, and the daemon keeps dead connections from holding open files. A long run of fixes keeps names, counts, labels, previews, links, and failure notices true across desktop, mobile, and daemon in 207 updates.
+Drop files anywhere on a thread or new chat, read a pull request review guide in its own tab, move a thread by choosing only the machine, and start new chats in the last used project from a searchable recent first picker. Long menus cap and scroll to the active row, terminal paste no longer stalls other terminals, branch switches refuse to overwrite ignored local files, and the daemon keeps dead connections from holding open files. A long run of fixes keeps names, counts, labels, previews, links, and failure notices true across desktop, mobile, and daemon in 208 updates.
 
 - [[store] fix(rewind): drop app attachments from rewound turns](https://github.com/efrizalde/koko/pull/2507)
 - [[store] fix(schedules): one damaged schedule record must not block the rest](https://github.com/efrizalde/koko/pull/2509)
@@ -211,6 +211,7 @@ Drop files anywhere on a thread or new chat, read a pull request review guide in
 - [[client] fix(table-copy): an escaped backslash must not hide a cell split](https://github.com/efrizalde/koko/pull/2733)
 - [[desktop] fix(question-hold): a failed Wait for me must say so](https://github.com/efrizalde/koko/pull/2734)
 - [[mobile] fix(visual): a failed link open must say so](https://github.com/efrizalde/koko/pull/2735)
+- [[desktop] fix(kit): register checked state in radio and segmented tests](https://github.com/efrizalde/koko/pull/2737)
 
 ### Stable 0.5.8 · 2026-12-31
 
