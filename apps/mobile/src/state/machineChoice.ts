@@ -4,7 +4,7 @@
 import { useCallback, useRef, useState, useSyncExternalStore } from "react";
 import type { KokoClient } from "../../../../packages/koko-client/src/client";
 import type { MachineId, MethodName, ParamsOf, ResultOf } from "../../../../packages/koko-client/src/types";
-import { isLiveStatus, resolveChoice, type ResolvedChoice } from "./machineChoiceModel";
+import { isLiveStatus, machineChoiceName, resolveChoice, type ResolvedChoice } from "./machineChoiceModel";
 import { currentClient, getState, machineHub, onClientAttach, rpc, subscribeApp } from "./runtime";
 
 export type { ResolvedChoice };
@@ -36,7 +36,7 @@ export function choiceRpc<M extends MethodName>(choice: ResolvedChoice | undefin
   return rpc(method, params, choiceTarget(choice));
 }
 
-const key = (choice: ResolvedChoice | undefined) => (choice ? `${choice.machineId}:${choice.live}` : "");
+const key = (choice: ResolvedChoice | undefined) => (choice ? `${choice.machineId}:${choice.live}:${choice.name}` : "");
 
 function subscribeAll(fn: () => void) {
   const offHub = machineHub().subscribe(fn);
@@ -54,7 +54,7 @@ export function choiceMenu(current: ResolvedChoice | undefined, pick: (id: Machi
   return hub.view().machines.map((m) => {
     const live = m.machineId === hub.primaryMachineId ? primaryOpen : isLiveStatus(m.status);
     return {
-      title: m.name,
+      title: machineChoiceName(m.name),
       checked: m.machineId === current?.machineId,
       disabled: !live,
       ...(live ? {} : { subtitle: "Offline" }),
