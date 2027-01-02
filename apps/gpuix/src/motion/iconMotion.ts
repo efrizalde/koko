@@ -49,7 +49,7 @@ export type IconMotion =
   'codeInline' | 'addLink' | 'linkBack' | 'checklist' | 'bulletList' | 'codeBlock' |
   'quoteBlock' | 'addImage' | 'outlineToggle' | 'settingsGeneral' | 'settingsAppearance' | 'settingsNotifications' |
   'settingsKeyboard' | 'settingsAgents' | 'settingsAccounts' | 'settingsIntegrations' | 'settingsTools' | 'settingsSkills' |
-  'settingsPlugins' | 'settingsProjects' | 'settingsComputer' | 'settingsBrowser' | 'settingsMachines' | 'settingsDevices' | 'settingsBackground' |
+  'settingsPlugins' | 'settingsProjects' | 'settingsComputer' | 'settingsBrowser' | 'settingsMachines' | 'settingsDevices' | 'settingsRemote' | 'settingsBackground' |
   'settingsStorage' | 'settingsAbout' | 'settingsBack' | 'addAccount' | 'machineMenu' | 'agentMenu' |
   'deleteComputerNote' | 'renameMachine' | 'checkTailscale' | 'getTailscale' | 'addConnector' | 'refreshIntegrations' |
   'addAgent' | 'backPulls' | 'openBrowser' | 'menuPull' | 'refreshPulls' | 'runWorkflow' |
@@ -196,6 +196,7 @@ export const ICON_POSES: Record<IconMotion, PaintTransformValue> = {
   settingsBrowser: ARCHETYPES.pop,
   settingsMachines: ARCHETYPES.pop,
   settingsDevices: ARCHETYPES.pop,
+  settingsRemote: ARCHETYPES.pop,
   settingsBackground: ARCHETYPES.pop,
   settingsStorage: ARCHETYPES.pop,
   settingsAbout: ARCHETYPES.pop,

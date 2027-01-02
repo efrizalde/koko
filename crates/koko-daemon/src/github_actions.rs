@@ -1173,7 +1173,7 @@ jobs:
         let ids: Vec<_> = jobs.iter().map(|j| j.id.as_str()).collect();
         assert_eq!(
             ids,
-            ["changes", "fmt", "clippy", "test", "release", "gpuix", "mobile", "gpuix-macos", "gpuix-windows", "security", "ci"]
+            ["changes", "fmt", "clippy", "test", "screen", "release", "gpuix", "mobile", "gpuix-macos", "gpuix-windows", "security", "ci"]
         );
         assert_eq!(spec(&jobs, "changes").needs, Vec::<String>::new());
         for (id, name) in [("clippy", "clippy (ubuntu-24.04)"), ("test", "test (ubuntu-24.04)")] {
@@ -1191,7 +1191,7 @@ jobs:
         assert_eq!(spec(&jobs, "gpuix-windows").needs, ["changes"]);
         assert_eq!(
             ci.needs,
-            ["changes", "fmt", "clippy", "test", "release", "gpuix", "mobile", "gpuix-macos", "gpuix-windows", "security"]
+            ["changes", "fmt", "clippy", "test", "screen", "release", "gpuix", "mobile", "gpuix-macos", "gpuix-windows", "security"]
         );
     }
 

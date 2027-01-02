@@ -85,6 +85,8 @@ pub struct Inner {
     pub step_up: crate::access::StepUp,
     pub tickets: crate::access::Tickets,
     pub revoked_tokens: broadcast::Sender<uuid::Uuid>,
+    /// Remote control: the connection to this computer's screen, and who may have one.
+    pub screens: crate::screen::Screens,
     pub listen_addr: std::sync::RwLock<Option<std::net::SocketAddr>>,
     pub exposure: crate::exposure::Exposure,
     /// The machine network: this machine's identity and membership, and discovery and sessions with
@@ -280,6 +282,7 @@ impl AppState {
                 step_up: crate::access::StepUp::default(),
                 tickets: crate::access::Tickets::default(),
                 revoked_tokens,
+                screens: Default::default(),
                 listen_addr: std::sync::RwLock::new(None),
                 exposure: Default::default(),
                 network,

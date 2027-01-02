@@ -166,6 +166,21 @@ Changes, files, terminals, approvals, running turns and follow-ups always go to 
 
 **Surface effects** are Adaptive Glass, Native Glass, Frosted or Solid. Native Glass blurs what is behind it on iOS and Android 12 or newer, and can slow scrolling.
 
+<a id="remote-control"></a>
+
+### Remote control
+
+Open a machine's menu and choose **Remote control** to see its screen. Someone at that computer has to turn it on and allow this phone first, see [the guide](../../GUIDE.md#remote-control).
+
+| Your finger | Touch | Trackpad |
+| :--- | :--- | :--- |
+| Tap | Clicks there | Clicks at the pointer |
+| Drag | Scrolls | Moves the pointer |
+| Two fingers | Tap for a right click, pinch to enlarge, drag to move the enlarged picture | Tap for a right click, drag to scroll, pinch to enlarge |
+| Hold | Let go for a right click, move to drag | Let go for a right click, move to drag |
+
+The keyboard button types on the computer, with escape, tab, arrows and the modifier keys in a row above it. Pictures stop while Koko is in the background, and none is stored.
+
 <a id="replies"></a>
 
 ### Suggested replies

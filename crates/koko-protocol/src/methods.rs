@@ -28,6 +28,7 @@ use crate::pals::*;
 use crate::plugin_sync::*;
 use crate::provision::*;
 use crate::schedule::*;
+use crate::screen::*;
 use crate::shared_state::*;
 use crate::skill_sync::*;
 use crate::thread_read::*;
@@ -4380,6 +4381,20 @@ method!(ComputerFrameGet, "computer.frame", Some(Scope::OrchestrationRead), Comp
 
 // Installs software on the daemon machine, so paired devices cannot call it.
 method!(ComputerSetup, "computer.setup", Some(Scope::AccessWrite), ComputerSetupParams, ComputerStatus);
+
+// ---- remote control (`screen.rs`) ----
+
+method!(ScreenStatusGet, "screen.status", Some(Scope::OrchestrationRead), Empty, ScreenStatus);
+// What a computer allows is decided at that computer, so paired devices cannot call these three.
+method!(ScreenAllow, "screen.allow", Some(Scope::AccessWrite), ScreenAllowParams, ScreenStatus);
+method!(ScreenAnswerSend, "screen.answer", Some(Scope::AccessWrite), ScreenAnswerParams, ScreenStatus);
+// Starts macOS's own permission prompts.
+method!(ScreenGrant, "screen.grant", Some(Scope::AccessWrite), Empty, ScreenStatus);
+method!(ScreenStart, "screen.start", Some(Scope::OrchestrationOperate), Empty, ScreenSession);
+method!(ScreenFrameGet, "screen.frame", Some(Scope::OrchestrationOperate), ScreenFrameParams, ScreenFrameResult);
+method!(ScreenInputSend, "screen.input", Some(Scope::OrchestrationOperate), ScreenInputParams, Empty);
+method!(ScreenClipboard, "screen.clipboard", Some(Scope::OrchestrationOperate), ScreenClipboardParams, ScreenClipboardResult);
+method!(ScreenStop, "screen.stop", Some(Scope::OrchestrationOperate), ScreenSessionParams, Empty);
 
 // ---- browser use ----
 
@@ -10155,6 +10170,15 @@ registry!(
     AcpAgentsSetSecret,
     AcpAgentsRemove,
     ComputerFrameGet,
+    ScreenStatusGet,
+    ScreenAllow,
+    ScreenAnswerSend,
+    ScreenGrant,
+    ScreenStart,
+    ScreenFrameGet,
+    ScreenInputSend,
+    ScreenClipboard,
+    ScreenStop,
     BrowserStatusGet,
     BrowserSetup,
     BrowserFrameGet,

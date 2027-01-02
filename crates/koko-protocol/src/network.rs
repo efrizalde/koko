@@ -113,6 +113,9 @@ pub mod features {
     /// persistent per-thread goal the daemon supplies on every turn.
     /// A daemon feature, not a network one, so it is not part of [`ALL`].
     pub const THREAD_GOAL_V1: &str = "thread.goal.v1";
+    /// `screen.*`: this computer answers whether its screen can be seen and used from a paired device.
+    /// A daemon feature, not a network one, so it is not part of [`ALL`].
+    pub const SCREEN_CONTROL_V1: &str = "screen.control.v1";
     /// `threads.swarm.get`: read-only live snapshot of an Antigravity `/swarm`
     /// board, roster, plan, and overview. A daemon feature, not a network one.
     pub const THREAD_SWARM_V1: &str = "threads.swarm.v1";

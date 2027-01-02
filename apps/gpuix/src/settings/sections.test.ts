@@ -27,6 +27,7 @@ const TABS: SettingsTabEntry[] = [
   { id: 'browser', label: 'Browser use', description: 'Let agents open and use web pages.', keywords: '' },
   { id: 'machines', label: 'Machines', description: 'Your network: the machines you code on.', keywords: '' },
   { id: 'devices', label: 'Paired devices', description: 'Phones and other devices that reach all your machines.', keywords: '' },
+  { id: 'remote', label: 'Remote control', description: 'See and use this computer’s screen from your other devices.', keywords: 'desktop vnc rdp share' },
   { id: 'background', label: 'Background activity', description: 'Manage idle agents, terminals, and power use.', keywords: 'activity' },
   { id: 'storage', label: 'Storage', description: 'The space Koko’s threads and files use.', keywords: '' },
   { id: 'about', label: 'About', description: 'App version, updates, and connected machine.', keywords: '' },
@@ -165,7 +166,7 @@ describe('searchSettings', () => {
     'Compaction.tsx': 2, 'Computer.tsx': 21, 'Diagnostics.tsx': 4,
     'FactoryReset.tsx': 1, 'HelperHealth.tsx': 1, 'ImageSupport.tsx': 2,
     'InstalledAgents.tsx': 3, 'Keyboard.tsx': 7, 'Machines.tsx': 20, 'Memory.tsx': 1,
-    'Notifications.tsx': 3, 'PairedDevices.tsx': 3, 'Projects.tsx': 27,
+    'Notifications.tsx': 3, 'PairedDevices.tsx': 3, 'Projects.tsx': 27, 'RemoteControl.tsx': 10,
     'Storage.tsx': 5, 'StorageWorktrees.tsx': 3, 'Tools.tsx': 6, 'Updates.tsx': 2, 'primary.tsx': 24,
     'secondary.tsx': 4,
   }

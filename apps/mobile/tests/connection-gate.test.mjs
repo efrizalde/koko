@@ -4,7 +4,7 @@ import { readdirSync } from "node:fs";
 import { blocksNavigation, hasMachineAccess, requiresConnection } from "../src/state/connectionGate.ts";
 
 test("pairing, reconnect, navigation and local preferences remain usable offline", () => {
-  for (const name of ["index", "menu", "settings", "app-updates", "machines", "machine/[id]",
+  for (const name of ["index", "menu", "settings", "app-updates", "machines", "machine/[id]", "remote-control",
     "connect", "pair", "scan-pairing"]) {
     assert.equal(requiresConnection(name), false, name);
   }
@@ -49,7 +49,7 @@ test("first launch, unpairing and cached connections cannot authorize a composer
 });
 
 test("every Expo page outside the offline allowlist requires a live machine", () => {
-  const local = new Set(["index", "menu", "settings", "machines", "machine/[id]", "app-updates",
+  const local = new Set(["index", "menu", "settings", "machines", "machine/[id]", "remote-control", "app-updates",
     "connect", "pair", "scan-pairing", "dev-kit", "dev-sheet"]);
   const pages = readdirSync(new URL("../app/", import.meta.url), { recursive: true })
     .filter(file => file.endsWith(".tsx") && file !== "_layout.tsx")

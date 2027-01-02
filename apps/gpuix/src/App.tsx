@@ -101,6 +101,8 @@ import { AppUpdateSurface } from './platform/UpdateSurface.tsx'
 import { WhatsNewSurface } from './platform/WhatsNew.tsx'
 import { HarnessUpdatesFollower } from './harnessUpdates/store.tsx'
 import { NetworkIntroSurface } from './machines/NetworkIntro.tsx'
+import { ScreenHost } from './screen/Host.tsx'
+import { ScreenViewer } from './screen/Viewer.tsx'
 import { AccountOffersSurface } from './accounts/OfferCard.tsx'
 import { installWindowSurface } from './platform/surface.ts'
 import { useApp } from './state.ts'
@@ -390,6 +392,8 @@ function Workspace() {
       <CloseDirtyDialog />
       <OutsideFileDialog />
       <WebPageUi />
+      <ScreenViewer />
+      <ScreenHost />
       <GhSetupSheet />
       <Toaster />
       <MoveBarAnnouncer />

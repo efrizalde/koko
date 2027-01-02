@@ -29,6 +29,8 @@ jobs:
     # Pull requests use path selection; manual runs check everything for the stable gate.
     # scripts/ci-paths.mjs owns the paths, which are inputs of each job:
     #   rust     the Cargo workspace and the transcript fixtures its tests embed
+    #   screen   the remote control helper, whose macOS and Windows code only those
+    #            runners can build and run
     #   release  the scripts, workflows, dist config and Cursor SDK host the
     #            release and tooling regression tests read
     #   gpuix    the GPUIX app, the shared TypeScript client (its tests run
@@ -42,6 +44,7 @@ jobs:
       pull-requests: read
     outputs:
       rust: ${{ steps.paths.outputs.rust }}
+      screen: ${{ steps.paths.outputs.screen }}
       release: ${{ steps.paths.outputs.release }}
       macos: ${{ steps.paths.outputs.macos }}
       gpuix: ${{ steps.paths.outputs.gpuix }}
@@ -146,6 +149,37 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           FLAKY_RUNNER: ubuntu-24.04
         run: node scripts/report-flaky-tests.mjs target/nextest/ci/junit.xml
+
+  screen:
+    # The rest of the workspace is checked on Linux only. This helper is mostly code for one
+    # system, so each of the others builds, lints and tests it.
+    name: screen helper (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.screen == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: "1.99.1"
+          components: clippy
+      - name: clippy
+        run: cargo clippy -p koko-screen --all-targets -- -D warnings
+      - name: test
+        run: cargo test -p koko-screen
+      - name: show and drive this runner's own desktop
+        env:
+          KOKO_SCREEN_LIVE: "1"
+        run: |
+          cargo run -q -p koko-screen -- check
+          cargo test -p koko-screen --test live -- --nocapture --test-threads=1
 
   release:
     name: release checks
@@ -296,7 +330,7 @@ jobs:
     # rule needs only this name.
     name: CI
     if: always()
-    needs: [changes, fmt, clippy, test, release, gpuix, mobile, gpuix-macos, gpuix-windows, security]
+    needs: [changes, fmt, clippy, test, screen, release, gpuix, mobile, gpuix-macos, gpuix-windows, security]
     runs-on: ubuntu-24.04
     steps:
       - env:

@@ -28,7 +28,7 @@ export const READ_METHODS: readonly string[] = [
   "projects.map", "projects.members.status", "projects.provision_plan", "projects.roots.preview",
   "projects.scan_repos", "providers.accounts.catalog", "providers.accounts.list", "providers.accounts.login.get",
   "providers.accounts.usage", "providers.list", "queue.list", "requests.progress",
-  "schedules.get", "schedules.list", "schedules.preview", "sessions.import_get",
+  "schedules.get", "schedules.list", "schedules.preview", "screen.frame", "screen.status", "sessions.import_get",
   "sessions.list", "sessions.scan_get", "settings.get", "settings.network_view",
   "skills.inventory", "skills.list", "skills.network_view", "skills.read",
   "spaces.list", "storage.stats", "subagents.messages", "tasks.items.get",
@@ -50,7 +50,8 @@ export const NON_LEDGERED_METHODS: readonly string[] = [
   "browser.command", "browser.input", "clipboard.set", "daemon.drain", "daemon.drain_cancel", "daemon.shutdown",
   "daemon_update.run", "events.subscribe", "events.unsubscribe", "git.push_cancel", "network.relay_page.close",
   "ports.forward", "ports.keep", "ports.stop", "previews.close",
-  "previews.open", "previews.server.open", "terminals.activity.set", "terminals.input",
+  "previews.open", "previews.server.open", "screen.answer", "screen.clipboard", "screen.grant", "screen.input",
+  "screen.start", "screen.stop", "terminals.activity.set", "terminals.input",
   "terminals.resize", "terminals.subscribe", "terminals.unsubscribe", "terminals.visibility",
 ];
 

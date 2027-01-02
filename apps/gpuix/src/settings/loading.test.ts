@@ -21,6 +21,7 @@ const ALL_TABS: SettingsTabId[] = [
   'browser',
   'machines',
   'devices',
+  'remote',
   'background',
   'storage',
   'about',
@@ -42,6 +43,7 @@ describe('settings loading helpers', () => {
       'plugins',
       'machines',
       'devices',
+      'remote',
       'storage',
       'about',
     ])

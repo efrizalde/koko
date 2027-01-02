@@ -213,6 +213,15 @@ expression: names
 - acp.agents.set_secret
 - acp.agents.remove
 - computer.frame
+- screen.status
+- screen.allow
+- screen.answer
+- screen.grant
+- screen.start
+- screen.frame
+- screen.input
+- screen.clipboard
+- screen.stop
 - browser.status
 - browser.setup
 - browser.frame

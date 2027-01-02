@@ -37,6 +37,8 @@ import { Segmented } from '../kit/Segmented.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { useEscapeLayer } from '../kit/AlertDialog.tsx'
 import { MachineBadge } from '../sidebar/MachineBadge.tsx'
+import { canShowScreen, openScreen } from '../screen/store.ts'
+import { S } from '../settings/glyphs.ts'
 import { glyphOfMachine } from '../machines/index.ts'
 import {
   matchesPaletteMachine,
@@ -353,6 +355,7 @@ function PaletteDialog() {
       ...(renamable && isGroupProject(renamable)
         ? [{ id: 'project-repositories', label: GROUP_COPY.paletteEditRepositories, keywords: `repositories members group ${renamable.name}`, group: 'Suggested' as const, icon: <Icon source={N.repo} size={15} color={muted(t, 1)} />, run: () => showDialog({ kind: 'repositories', projectId: renamable.id }) }]
         : []),
+      ...machines.filter(canShowScreen).map((machine) => ({ id: `screen:${machine.machineId}`, label: `Remote control ${machine.name}`, keywords: `remote control desktop screen share see mouse keyboard vnc ${machine.name}`, group: 'Suggested' as const, icon: <Icon source={S.remote} size={15} color={muted(t, 1)} />, run: () => openScreen(machine.machineId) })),
       {
         id: 'settings',
         label: 'Settings',

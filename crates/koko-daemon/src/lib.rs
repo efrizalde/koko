@@ -88,6 +88,7 @@ mod accounts_offers;
 mod accounts_shared;
 mod plugins;
 mod schedules;
+mod screen;
 #[allow(dead_code)]
 mod secret_store;
 mod secrets;
@@ -302,6 +303,10 @@ pub fn run() -> Result<()> {
             Some(pid) => std::process::exit(koko_drivers::process_tree::run_provider_guard(pid)),
             None => std::process::exit(2),
         }
+    }
+    if first.as_deref().is_some_and(|arg| arg == koko_screen::HELPER_ARGUMENT) {
+        // On the main thread, which macOS and Windows want for the notice.
+        std::process::exit(koko_screen::run_helper(args.next().as_deref().and_then(std::ffi::OsStr::to_str)));
     }
     if first.is_some_and(|arg| arg == "account-exec") {
         let rest: Vec<std::ffi::OsString> = args.collect();

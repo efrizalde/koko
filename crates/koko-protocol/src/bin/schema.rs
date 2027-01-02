@@ -299,6 +299,15 @@ fn main() {
     method::<AcpAgentsSetSecret>(&mut methods);
     method::<AcpAgentsRemove>(&mut methods);
     method::<ComputerFrameGet>(&mut methods);
+    method::<ScreenStatusGet>(&mut methods);
+    method::<ScreenAllow>(&mut methods);
+    method::<ScreenAnswerSend>(&mut methods);
+    method::<ScreenGrant>(&mut methods);
+    method::<ScreenStart>(&mut methods);
+    method::<ScreenFrameGet>(&mut methods);
+    method::<ScreenInputSend>(&mut methods);
+    method::<ScreenClipboard>(&mut methods);
+    method::<ScreenStop>(&mut methods);
     method::<BrowserStatusGet>(&mut methods);
     method::<BrowserSetup>(&mut methods);
     method::<BrowserFrameGet>(&mut methods);

@@ -13,6 +13,7 @@ koko-protocol.workspace = true
 koko-store.workspace = true
 koko-drivers.workspace = true
 koko-git.workspace = true
+koko-screen.workspace = true
 koko-client.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true

@@ -34,6 +34,8 @@ A fresh phone pairing normally gets the `agent` role. It can supervise threads a
 
 Koko’s project scopes protect RPC access. Processes still run with the host user’s applicable permissions. For host isolation, use a dedicated user, VM, container, or firewall. Treat connected machines and full-access provider processes as trusted for the data they can see, and revoke access when a device changes hands.
 
+[Remote control](GUIDE.md#remote-control) hands over the whole computer, so it has its own rules on top of a token's scopes. Only the desktop app on the controlled computer can turn it on, answer a question or allow a device for good. A device needs an Operator or Admin pairing and a private route, and is checked again on every request. The screen is captured by a separate process that shows its notice before it takes the first picture and ends when the daemon does. What was typed is never logged. Two things to know: anyone who can read the daemon's token on that computer already acts as its owner there, and an agent with a full shell on a device you always allow can use that device's access.
+
 ### Pages in the agents' browser
 
 [Browser use](GUIDE.md#let-agents-use-a-browser) is off by default. What a page says reaches the agent marked as untrusted information, and these limits hold in every permission mode, whatever a page or an agent asks for:

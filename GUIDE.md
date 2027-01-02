@@ -470,6 +470,30 @@ New pairings use the scoped Agent role. Legacy Operator and Admin require explic
 
 On a host with no screen, `koko pair` prints the code, the host identity, and each address with its invitation. The invitation carries the host identity, and the joining device refuses a host that answers with another. A device that uses the code only asks to join: it gets no access until you approve it on the host. While `koko pair` waits at a terminal, it shows who is asking (the name the device chose, the role it would get, and the address the request came from) and asks you to approve; anything but `y` rejects it. Otherwise it prints the commands: `koko pair status <pairing-id>` shows who is asking, `koko pair approve <pairing-id>` lets the device in, and `koko pair reject <pairing-id>` refuses it. A request lapses 10 minutes after the device asks. Once a device joins, `koko pair` names it, its role, and the `koko tokens revoke` command that removes it. `koko pair cancel <pairing-id>` withdraws a code no device has joined with yet; stopping the wait does not. At a terminal it also draws a QR code. Output to a pipe or log gets no QR and returns at once. Use `--no-qr` to leave out the QR code, `--no-wait` to return at once, or `--wait` to wait from a script. `--no-approval` lets whoever presents the code before it expires join at once with the role chosen here, as invitations made in the desktop app still do, so keep such a code out of shared logs and chat. The desktop and phone apps show that they are waiting for approval and finish joining once you approve.
 
+<a id="remote-control"></a>
+
+### See and use another computer's screen
+
+Remote control shows a paired computer's screen in Koko on your desktop or phone, and lets you use its mouse and keyboard. It is off until someone at that computer turns it on under **Settings → Remote control** in its own Koko app. Nothing else can turn it on: not a paired device, not an agent, not the CLI.
+
+Then connect from another desktop with **Remote control** beside the machine in **Settings → Machines**, or by typing "Remote control" in the command palette. On the phone it is in the machine's menu.
+
+- **It asks first.** The controlled computer asks each time, and closes the question after a minute. Whoever is there can choose **Allow once**, **Always** or **Don't allow**. A device can also be limited to watching.
+- **It shows.** While someone is connected, a notice with a **Stop** button stays on top of the controlled screen. Stopping there takes effect at once.
+- **It ends by itself** after 30 minutes without mouse or keyboard, or 4 hours of only watching.
+- **Only Operator and Admin pairings can ask.** Phones and computers paired as Agent, the default, or Viewer can't. Pair those again from **Settings → Paired devices** and choose Operator. The desktop apps of machines in the same Koko network can already ask each other.
+- **It stays on private routes.** This computer and Tailscale work as they are. The local network and Koko's relays need a second switch in the same settings.
+
+The clipboard is shared only when you choose **Paste on** or **Copy from** in the viewer.
+
+| Controlled computer | What it needs |
+| :--- | :--- |
+| macOS 13 or newer | Screen Recording, and Accessibility to use the mouse and keyboard. Settings opens both. |
+| Windows 10 or newer | Nothing. Koko can't see or answer the lock screen or an administrator prompt. |
+| Linux with X11 | Nothing. Wayland does not let Koko do this yet. |
+
+Someone who controls the screen can do anything you can do there, including approve what an agent asks for. Allow only devices you hold yourself.
+
 ### Use a tunnel or an existing HTTPS proxy
 
 For an SSH tunnel, leave the daemon on the remote host’s loopback interface and forward a local port from your desktop.

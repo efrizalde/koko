@@ -5,6 +5,7 @@ import { BrowserFeed, BrowserHands } from '../../../../packages/koko-client/src/
 import { chooseTab, setDock } from '../dock/store.ts'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
 import { toastProblem } from '../problems/toast.ts'
+import { onViewedScreen, viewedScreen } from '../screen/store.ts'
 import { callThread, threadClientOrNull, threadSyncKey, useApp } from '../state.ts'
 
 /** What the chat's machine says about its browser. `enabled` is that machine's setting, not this one's. */
@@ -57,7 +58,7 @@ function entryFor(threadId: ThreadId, machineId?: string): Entry {
 
 function follow(entry: Entry) {
   entry.feed.size(Math.max(720, ...entry.followers.values()))
-  entry.feed.show(entry.followers.size > 0 && isWindowVisible())
+  entry.feed.show(entry.followers.size > 0 && isWindowVisible() && !viewedScreen())
 }
 
 /** The chat's browser as last seen. Following it is up to `useFollowBrowser`. */
@@ -100,8 +101,8 @@ export function useFollowBrowser(threadId: ThreadId, machineId: string | undefin
     if (!on) return
     entry.followers.set(me, edge)
     follow(entry)
-    const stop = onWindowVisibility(() => follow(entry))
-    return () => { stop(); entry.followers.delete(me); follow(entry) }
+    const stops = [onWindowVisibility(() => follow(entry)), onViewedScreen(() => follow(entry))]
+    return () => { for (const stop of stops) stop(); entry.followers.delete(me); follow(entry) }
   }, [threadId, machineId, on, edge])
 }
 

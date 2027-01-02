@@ -124,9 +124,10 @@ pub async fn upgrade(
             return (StatusCode::INTERNAL_SERVER_ERROR, "auth failure").into_response();
         }
     };
+    let route = crate::screen::Route::of(peer.map(|peer| peer.ip()), &headers, state.network.pages.local_mark());
     match ws {
-        ClientUpgrade::Plain(ws) => ws.on_upgrade(move |socket| run(state, ClientSocket::plain(socket), principal)),
-        ClientUpgrade::Deflate(ws) => ws.on_upgrade(move |socket| run(state, ClientSocket::tungstenite(socket), principal)),
+        ClientUpgrade::Plain(ws) => ws.on_upgrade(move |socket| run(state, ClientSocket::plain(socket), principal, route)),
+        ClientUpgrade::Deflate(ws) => ws.on_upgrade(move |socket| run(state, ClientSocket::tungstenite(socket), principal, route)),
     }
 }
 
@@ -640,6 +641,8 @@ impl SubscribeHeads {
 pub struct ConnectionCtx {
     pub id: Uuid,
     pub principal: Principal,
+    /// How this client reached this computer, for remote control.
+    pub route: crate::screen::Route,
     heads: Arc<SubscribeHeads>,
     /// A replay is a single ordered delivery operation. Live events stay in
     /// the broadcast receiver until acknowledgment and replay are enqueued.
@@ -655,6 +658,10 @@ pub struct ConnectionCtx {
 }
 
 impl ConnectionCtx {
+    pub fn screen_caller(&self) -> crate::screen::Caller<'_> {
+        crate::screen::Caller { principal: &self.principal, route: self.route }
+    }
+
     async fn thread_allowed(&self, state: &AppState, thread_id: ThreadId) -> bool {
         if self.principal.allowed_projects.is_none() {
             return true;
@@ -1124,7 +1131,7 @@ async fn replay_session_progress(state: &AppState, ctx: &ConnectionCtx) {
     }
 }
 
-async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
+async fn run(state: AppState, socket: ClientSocket, principal: Principal, route: crate::screen::Route) {
     let _slot = ConnectionSlot::claim(&state);
     let ClientSocket { sink, mut stream } = socket;
     let (out_tx, out_rx) = mpsc::channel::<QueuedFrame>(64);
@@ -1132,12 +1139,13 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
     let id = Uuid::now_v7();
     let _visibility = VisibilitySlot::claim(&state, id);
     let requests = ws_lanes::RequestBudget::new(id.to_string());
-    // Terminal keystrokes are one ordered stream per connection: a task per request would let two writes pass each other
+    // Keystrokes, for a terminal or for remote control, are one ordered stream per connection: a task per request would let two writes pass each other
     // (and a burst would hit the concurrency limit), so they queue here and run one at a time.
     let (input_tx, mut input_rx) = mpsc::channel::<String>(INPUT_LANE_FRAMES);
     let ctx = Arc::new(ConnectionCtx {
         id,
         principal,
+        route,
         heads: Arc::new(SubscribeHeads::default()),
         delivery: Mutex::new(()),
         subs: Mutex::new(HashMap::new()),
@@ -1184,6 +1192,8 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
     let mut terminal_activity = ctx.principal.has(Scope::TerminalOperate).then(|| state.terminals.subscribe_activity());
     // Only the local desktop app attaches as the updater of this machine's app (ADE-125); the notice names one connection.
     let mut app_update_notices = crate::auth::is_bootstrap(&state, &ctx.principal).then(|| state.app_updates.subscribe());
+    // Only it decides about remote control, so only it hears who asks.
+    let mut screen_changes = crate::auth::is_bootstrap(&state, &ctx.principal).then(|| state.screens.subscribe());
     if !principal_is_active(&state, &ctx.principal) {
         return;
     }
@@ -1249,8 +1259,8 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
                 }
                 match msg {
                     Some(Ok(Message::Text(text))) => {
-                        if is_terminal_input(text.as_str()) {
-                            // Waiting here is the backpressure: the socket is read no faster than the PTY takes input.
+                        if is_ordered_input(text.as_str()) {
+                            // Waiting here is the backpressure: the socket is read no faster than the input is taken.
                             let _ = input_tx.send(text.as_str().to_string()).await;
                             continue;
                         }
@@ -1780,6 +1790,24 @@ async fn run(state: AppState, socket: ClientSocket, principal: Principal) {
                     Err(_) => app_update_notices = None,
                 }
             }
+            changed = async {
+                match screen_changes.as_mut() {
+                    Some(changes) => changes.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                match changed {
+                    // In a task of its own: finding out what the system allows can take a moment.
+                    Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let (state, ctx) = (state.clone(), ctx.clone());
+                        tokio::spawn(async move {
+                            let status = crate::screen::status(&state, ctx.screen_caller()).await;
+                            let _ = ctx.out.notify(SCREEN_CHANGED_NOTIFICATION, status).await;
+                        });
+                    }
+                    Err(_) => screen_changes = None,
+                }
+            }
             activity = async {
                 match terminal_activity.as_mut() {
                     Some(activity) => activity.recv().await,
@@ -1992,10 +2020,13 @@ pub(crate) fn redact_progress(mut progress: koko_protocol::RequestProgress) -> k
 /// Frames the ordered input lane carries: how many may wait for the PTY.
 const INPUT_LANE_FRAMES: usize = 1024;
 
-/// Whether a text frame is a `terminals.input` request (cheap substring test first; the parse only runs for candidates).
-fn is_terminal_input(text: &str) -> bool {
-    text.contains("terminals.input")
-        && serde_json::from_str::<Value>(text).is_ok_and(|v| v.get("method").and_then(Value::as_str) == Some("terminals.input"))
+/// Whether a text frame carries keystrokes, which must arrive in the order they were made: `terminals.input` or
+/// `screen.input` (cheap substring test first; the parse only runs for candidates).
+fn is_ordered_input(text: &str) -> bool {
+    const METHODS: [&str; 2] = ["terminals.input", "screen.input"];
+    METHODS.iter().any(|method| text.contains(method))
+        && serde_json::from_str::<Value>(text)
+            .is_ok_and(|v| v.get("method").and_then(Value::as_str).is_some_and(|method| METHODS.contains(&method)))
 }
 
 /// The answer to a frame that does not parse. Line and column only: the
@@ -2336,6 +2367,7 @@ mod resource_budget_tests {
                 allowed_machines: None,
                 allowed_projects: None,
             },
+            route: crate::screen::Route::Local,
             heads: Arc::new(SubscribeHeads::default()),
             delivery: Mutex::new(()),
             subs: Mutex::new(HashMap::new()),
@@ -2681,6 +2713,7 @@ mod resource_budget_tests {
                 allowed_machines: None,
                 allowed_projects: Some(vec![allowed.id.to_string()]),
             },
+            route: crate::screen::Route::Local,
             heads: Arc::new(SubscribeHeads::default()),
             delivery: Mutex::new(()),
             subs: Mutex::new(HashMap::new()),
@@ -2764,7 +2797,7 @@ mod resource_budget_tests {
             // lossy conversion mirrors what a text frame guarantees.
             let text = String::from_utf8_lossy(&frame);
             let _ = ws_lanes::place(&text);
-            let _ = is_terminal_input(&text);
+            let _ = is_ordered_input(&text);
             if let Err(error) = serde_json::from_str::<ClientFrame>(&text) {
                 assert!(!error.to_string().contains(SENTINEL), "round {round}: parse error echoed frame content");
                 // The wire answer is built from line and column alone, so it

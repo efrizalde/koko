@@ -424,6 +424,24 @@ expression: scopes
   - "access:write"
 - - computer.frame
   - "orchestration:read"
+- - screen.status
+  - "orchestration:read"
+- - screen.allow
+  - "access:write"
+- - screen.answer
+  - "access:write"
+- - screen.grant
+  - "access:write"
+- - screen.start
+  - "orchestration:operate"
+- - screen.frame
+  - "orchestration:operate"
+- - screen.input
+  - "orchestration:operate"
+- - screen.clipboard
+  - "orchestration:operate"
+- - screen.stop
+  - "orchestration:operate"
 - - browser.status
   - "orchestration:read"
 - - browser.setup

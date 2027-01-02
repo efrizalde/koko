@@ -36,6 +36,23 @@ not sent, since it can quote a supplied value such as a wrong `jsonrpc` version.
 | Stream flow control | Credit window per stream; one oversized message may overdraw once | Sender waits for credit; cancellation wakes it |
 | Stream chunk size | 16 KiB | Bodies are cut into chunks, never buffered whole |
 
+## Remote control (`crates/koko-daemon/src/screen/`, `crates/koko-screen/`)
+
+| Surface | Budget | Past the budget |
+| :--- | :--- | :--- |
+| Devices connected at once | 1 | Refused with who is connected |
+| Question on the controlled screen | 1 at a time, 60 s | Refused; after a no, that device waits 30 s, doubling to 1 h |
+| Pictures a viewer waits for | 4 | Refused |
+| Pictures per second | 30, or 8 with less data | The next one waits; only changed areas are sent |
+| Unacknowledged pictures | 2 from Koko's own viewers | Quality falls before the delay grows |
+| Mouse and keyboard events per request | 128 | Invalid params |
+| One picture from the helper | 1 MiB of header, 48 MiB of image | The session ends |
+| No request from the viewer | 20 s | The session ends |
+| No mouse or keyboard | 30 min, or 4 h when only watching | The session ends |
+| Devices and visits remembered | 50 and 20 | The oldest is dropped |
+
+A 1920 by 1080 screen that scrolls without a pause costs about 40% of one processor core and 6.5 MB a second at the controlled computer. A still screen costs nothing but one look every 45 ms.
+
 ## HTTP (`crates/koko-daemon/src/http.rs`, `lib.rs`, `native_tools_mcp.rs`, `previews/proxy.rs`)
 
 | Surface | Budget | Past the budget |
