@@ -54,6 +54,7 @@ import {
   FREE_CHAT_PROJECT_ID,
   isFreeChatProject,
   type AccountSummary,
+  type AcpAgentSummary,
   type ContentPart,
   type InteractionMode,
   type MachineId,
@@ -180,7 +181,8 @@ import { usePalForThread } from './pals/store.ts'
 import { MachinePicker } from './composer/MachinePicker.tsx'
 import { chooseMachine, useMachineLists, useMachineTarget } from './composer/machineTarget.ts'
 import { threadCatalogKey, uncataloguedName } from './composer/modelName.ts'
-import { draftProvider, draftSendAccount } from './composer/draftAccount.ts'
+import { useAcpIcons } from './settings/acpIcons.ts'
+import { draftModelKey, draftProvider, draftSendAccount } from './composer/draftAccount.ts'
 import { infoOf, primaryId } from './accounts/store.ts'
 import { groupPathsKey } from './composer/groupPaths.ts'
 import { Leave, Pop, SwapOnChange, useLeavingList } from './composer/motion.tsx'
@@ -308,7 +310,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
   const palConsultationsRunning = useMemo(() => !pal && activePalConsultations(openBlocks).length > 0, [pal, openBlocks])
   const target = useComposer((d) => (d.target?.threadId === threadId ? d.target.state : null))
   // The agents and accounts of the machine that owns the thread (the machine you are at, unless the thread is another's).
-  const { providers, accounts } = useMachineLists(thread.machineId)
+  const { providers, accounts, acpAgents } = useMachineLists(thread.machineId)
   // A new chat still waiting in the outbox has no thread to send into yet.
   const waitingChatState = useNewChat(threadId)
   const waitingChat = waitingChatState?.state === 'waiting'
@@ -425,13 +427,14 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
       provider={provider}
       providers={composerProviders}
       accounts={accounts}
+      acpAgents={acpAgents}
       accountFollowsDefaults={target ? !target.account_override : undefined}
       accountKept={keepsAccount(thread, provider, accounts, infoOf(thread.machineId ?? primaryId())?.version)}
       onAccountChange={coordinator ? running ? undefined : (instance) => switchHarness({ ...provider, instance: instance ?? 'default' }, model ?? undefined, effort ?? undefined) : (instance) => chooseTarget({ ...provider, instance: instance ?? 'default' }, model ?? undefined, effort ?? undefined, instance === null)}
       model={model ?? undefined}
       effort={effort ?? undefined}
       onModelChange={coordinator ? running ? undefined : (model, effort) => switchHarness(provider, model, effort) : (model, effort) => setThreadModel(threadId, model, effort, thread.machineId)}
-      onProviderChange={coordinator ? running ? undefined : (next, choice) => switchHarness(next, choice?.model, choice?.effort) : (next, choice) => chooseTarget(next, choice?.model, choice?.effort, !choice?.pinAccount)}
+      onProviderChange={coordinator ? running ? undefined : (next, choice) => switchHarness(next, choice?.model, choice?.effort) : (next, choice) => chooseTarget(next, choice?.model, choice?.effort, next.kind === 'acp' ? false : !choice?.pinAccount)}
       catalogLoading={catalogLoading === catalogKey}
       loadPickerRefusals={async (target) => {
         const client = threadClientOrNull(threadId, thread.machineId)
@@ -477,7 +480,7 @@ export function useDraftTarget(stayLocal = false) {
   // Where the chat runs (`composer/machineTarget.ts`): with one machine this is the machine you are at, at no cost. A project that
   // only another machine has runs there. A Coordinator or a task's run stays on the machine you are at.
   const machine = useMachineTarget(projectId ?? null, !stayLocal)
-  const { providers, settings, accounts, loading: listsLoading, loaded: listsLoaded } = useMachineLists(machine.machineId)
+  const { providers, settings, accounts, acpAgents, loading: listsLoading, loaded: listsLoaded } = useMachineLists(machine.machineId)
   // The checkout the lists follow: the chosen machine's own (its path keys that machine's project accounts).
   const project = machine.remote && machine.chosen?.project ? machine.chosen.project : listed
   const available = useMemo(() => selectableProviders(providers).filter((p) => p.available), [providers])
@@ -491,7 +494,7 @@ export function useDraftTarget(stayLocal = false) {
   const status = provider ? available.find((p) => p.kind === provider.kind) : undefined
   const mode: PermissionMode = onlyFullAccess(status ?? provider?.kind) ? 'full-access' : status && !status.supported_permission_modes.includes(preferred) ? status.supported_permission_modes[0] ?? preferred : preferred
   const useWorktree = !projectId ? false : draft.worktree ?? project?.worktrees_default ?? settings?.worktrees_default ?? false
-  return { draft, baseBranch: entry.baseBranch, projectId, project, listed, machine, providers, accounts, listsLoading, listsLoaded, provider, pinAccount, mode, status, useWorktree, choice: provider ? draft.models[provider.kind] : undefined }
+  return { draft, baseBranch: entry.baseBranch, projectId, project, listed, machine, providers, accounts, acpAgents, listsLoading, listsLoaded, provider, pinAccount, mode, status, useWorktree, choice: provider ? draft.models[draftModelKey(provider)] : undefined }
 }
 
 /** What the new chat screen (`Draft.tsx`) adds to the draft composer: an attached Up next task, the pick-up's keyboard entry
@@ -520,7 +523,8 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
     if (status === 'open') ensureLoaded()
   }, [status])
   const coordinator = useApp(s => s.draft.purpose === 'coordinator')
-  const { projectId, project, machine, providers, accounts, listsLoading: loading, provider, pinAccount, mode, useWorktree, choice, draft, baseBranch } = useDraftTarget(coordinator || !!extras.task)
+  const { projectId, project, machine, providers, accounts, acpAgents, listsLoading: loading, provider, pinAccount, mode, useWorktree, choice, draft, baseBranch } = useDraftTarget(coordinator || !!extras.task)
+  const draftProviders = useMemo(() => selectableProviders(providers, provider?.kind), [providers, provider?.kind])
   // Plan or Debug for the new chat (#111). A task run and the Coordinator have no create field
   // for it, so their composer shows no picker and their thread starts in Default.
   const interactionMode: InteractionMode = !coordinator && !extras.task && (draft.interactionMode === 'plan' || draft.interactionMode === 'debug') ? draft.interactionMode : 'default'
@@ -629,37 +633,40 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       interactionMode={coordinator || extras.task ? undefined : interactionMode}
       onInteractionModeChange={(m) => patchDraft({ interactionMode: m }, pane.id)}
       provider={provider}
-      providers={providers}
+      providers={draftProviders}
       accounts={accounts}
+      acpAgents={acpAgents}
       model={choice?.model}
       effort={choice?.effort}
       onModelChange={async (model, effort) => {
         if (!provider) return
         const stored = normalizeCompare(getData(pane.id).draft.compare)
         patchDraft({
-          models: { ...getData(pane.id).draft.models, [provider.kind]: { model, effort } },
+          models: { ...getData(pane.id).draft.models, [draftModelKey(provider)]: { model, effort } },
           // The comparison entry that was the primary route follows the chip, effort included.
           ...(stored.length ? { compare: retargetCompare(stored, currentRoute, { ...currentRoute, model, effort }) } : {}),
         }, pane.id)
       }}
       onProviderChange={async (next, nextChoice) => {
-        const models = nextChoice ? { ...getData(pane.id).draft.models, [next.kind]: nextChoice } : getData(pane.id).draft.models
+        const nextKey = draftModelKey(next)
+        const models = nextChoice ? { ...getData(pane.id).draft.models, [nextKey]: nextChoice } : getData(pane.id).draft.models
         const nextStatus = providers.find((item) => item.kind === next.kind)
         // A Full-access-only harness (Antigravity) gets Full access from the derived mode; the draft keeps its own choice for switching back.
         const keepMode = !nextStatus || onlyFullAccess(nextStatus) || nextStatus.supported_permission_modes.includes(mode)
         const stored = normalizeCompare(getData(pane.id).draft.compare)
         const accountKey = accounts.find((a) => a.provider.kind === next.kind && a.provider.instance === next.instance)?.key
+        const pin = next.kind === 'acp' ? true : nextChoice?.pinAccount ?? next.instance !== 'default'
         patchDraft({
-          provider: { ...next, pinAccount: nextChoice?.pinAccount ?? next.instance !== 'default' },
+          provider: { ...next, pinAccount: pin },
           models,
           ...(keepMode ? {} : { mode: nextStatus!.supported_permission_modes.includes('supervised') ? 'supervised' : nextStatus!.supported_permission_modes[0] ?? mode }),
           ...(stored.length ? {
             compare: retargetCompare(stored, currentRoute, {
               provider: next,
               ...(accountKey ? { accountKey } : {}),
-              pinAccount: nextChoice?.pinAccount ?? next.instance !== 'default',
-              model: nextChoice?.model ?? models[next.kind]?.model,
-              effort: nextChoice?.effort ?? models[next.kind]?.effort,
+              pinAccount: pin,
+              model: nextChoice?.model ?? models[nextKey]?.model,
+              effort: nextChoice?.effort ?? models[nextKey]?.effort,
             }),
           } : {}),
         }, pane.id)
@@ -668,6 +675,15 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       loadPickerRefusals={async (target) => {
         const client = projectClientOrNull(projectId ?? undefined, machine.machineId) ?? localClient()
         return client ? loadPickerRefusals(client, target, projectId ?? undefined) : {}
+      }}
+      onBrowseCatalog={async (next, force) => {
+        const client = projectClientOrNull(projectId ?? undefined, machine.machineId) ?? localClient()
+        if (!client) throw new Error('Reconnect and try again.')
+        return client.call('providers.accounts.catalog', {
+          provider: next,
+          ...(projectId ? { project_id: projectId } : {}),
+          force_refresh: force,
+        })
       }}
       onReloadModels={(force) => machine.machineId ? loadMachineLists(machine.machineId, force, machine.chosen?.projectId) : loadProviders(force, projectId ?? undefined).then(() => {})}
       machinePicker={<><MachinePicker target={machine} />{extras.footer}</>}
@@ -691,8 +707,8 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           const keepMode = !soleStatus || onlyFullAccess(soleStatus) || soleStatus.supported_permission_modes.includes(mode)
           patchDraft({
             compare: next,
-            provider: { ...sole.provider, pinAccount: sole.pinAccount ?? sole.provider.instance !== 'default' },
-            models: { ...getData(pane.id).draft.models, [sole.provider.kind]: { model: sole.model, effort: sole.effort } },
+            provider: { ...sole.provider, pinAccount: sole.provider.kind === 'acp' ? true : sole.pinAccount ?? sole.provider.instance !== 'default' },
+            models: { ...getData(pane.id).draft.models, [draftModelKey(sole.provider)]: { model: sole.model, effort: sole.effort } },
             ...(keepMode ? {} : { mode: soleStatus!.supported_permission_modes.includes('supervised') ? 'supervised' : soleStatus!.supported_permission_modes[0] ?? mode }),
           }, pane.id)
         },
@@ -1107,6 +1123,7 @@ export interface ComposerViewProps {
   provider: ProviderInstance | null
   providers: ProviderStatus[]
   accounts: import('../../../packages/koko-client/src/types.ts').AccountSummary[]
+  acpAgents?: AcpAgentSummary[]
   accountFollowsDefaults?: boolean
   accountKept?: boolean
   onAccountChange?: (instance: string | null) => Promise<void>
@@ -2818,7 +2835,13 @@ export function ComposerView(input: ComposerViewProps) {
     () => (provider && provider.instance !== 'default' ? props.accounts.find(a => a.provider.kind === provider.kind && a.provider.instance === provider.instance) ?? null : null),
     [provider, props.accounts],
   )
-  const modelName = current?.display_name ?? (model ? uncataloguedName(model) : provider ? PROVIDER_LABEL[provider.kind] : '')
+  const triggerAcpAgent = useMemo(
+    () => (provider?.kind === 'acp' ? props.acpAgents?.find((a) => a.instance === provider.instance) ?? null : null),
+    [provider, props.acpAgents],
+  )
+  const acpIcons = useAcpIcons(triggerAcpAgent?.agent.registry_id ? [triggerAcpAgent.agent.registry_id] : [])
+  const triggerAcpIcon = triggerAcpAgent?.agent.registry_id ? acpIcons[triggerAcpAgent.agent.registry_id] : undefined
+  const modelName = current?.display_name ?? (model ? uncataloguedName(model) : provider?.kind === 'acp' ? triggerAccount?.name ?? triggerAcpAgent?.name ?? PROVIDER_LABEL.acp : provider ? PROVIDER_LABEL[provider.kind] : '')
   const tokenReferences = useMemo(
     () => (completion.tokens.length === 0 && attachmentRefs.length === 0
       ? NO_TOKEN_REFS
@@ -3506,6 +3529,8 @@ export function ComposerView(input: ComposerViewProps) {
           catalogLoading={props.catalogLoading}
           changingModel={changingModel}
           accounts={props.accounts}
+          acpAgents={props.acpAgents}
+          triggerAcpIcon={triggerAcpIcon}
           accountFollowsDefaults={props.accountFollowsDefaults}
           accountKept={props.accountKept}
           canSteer={props.canSteer}
@@ -3696,6 +3721,8 @@ const ComposerFooter = memo(function ComposerFooter({
   catalogLoading,
   changingModel,
   accounts,
+  acpAgents,
+  triggerAcpIcon,
   accountFollowsDefaults,
   accountKept,
   canSteer,
@@ -3742,6 +3769,8 @@ const ComposerFooter = memo(function ComposerFooter({
   catalogLoading: boolean
   changingModel: boolean
   accounts: AccountSummary[]
+  acpAgents?: AcpAgentSummary[]
+  triggerAcpIcon?: string
   accountFollowsDefaults?: boolean
   accountKept?: boolean
   canSteer?: boolean
@@ -3803,6 +3832,7 @@ const ComposerFooter = memo(function ComposerFooter({
             loading={catalogLoading}
             busy={changingModel}
             accounts={accounts}
+            acpAgents={acpAgents}
             accountInstance={provider.instance}
             accountFollowsDefaults={accountFollowsDefaults}
             accountKept={accountKept}
@@ -3816,8 +3846,10 @@ const ComposerFooter = memo(function ComposerFooter({
             onBrowseCatalog={hasBrowseCatalog ? (next, force) => actionsRef.current.browseCatalog!(next, force) : undefined}
             onReload={() => actionsRef.current.reload()}
             compare={compare}
-            lead={accountLead(provider.kind, triggerAccount)}
-            accountTip={triggerAccount?.name}
+            lead={provider.kind === 'acp'
+              ? (triggerAcpIcon ? <svg source={triggerAcpIcon} style={{ width: 14, height: 14, flexShrink: 0, color: t.text, pointerEvents: 'none' }} /> : undefined)
+              : accountLead(provider.kind, triggerAccount)}
+            accountTip={provider.kind === 'acp' && modelName === triggerAccount?.name ? undefined : triggerAccount?.name}
             label={() => (
               <ModelTriggerLabel
                 model={modelName}

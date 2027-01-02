@@ -104,6 +104,11 @@ struct AdmittedTarget {
     effort: Option<String>,
 }
 
+/// Two provider instances represent distinct agents when their kinds differ, or when both are ACP agents with different instances.
+pub(super) fn different_harness(a: &ProviderInstance, b: &ProviderInstance) -> bool {
+    a.kind != b.kind || (a.kind == ProviderKind::Acp && a.instance != b.instance)
+}
+
 impl Orchestrator {
     pub(super) async fn session_admission(&self, thread_id: ThreadId) -> Arc<Mutex<()>> {
         self.inner.session_admission.lock().await.entry(thread_id).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
@@ -554,7 +559,7 @@ impl Orchestrator {
     /// survives closing, as before.
     pub(super) fn armed_switch_id(&self, thread: &Thread, stored: Option<&SessionTarget>) -> Option<String> {
         let stored = stored?;
-        if thread.coordinator_project_id.is_some() || stored.provider.kind == thread.provider.kind {
+        if thread.coordinator_project_id.is_some() || !different_harness(&stored.provider, &thread.provider) {
             return None;
         }
         let key = format!("armed_switch:{}", thread.id);
@@ -614,6 +619,11 @@ impl Orchestrator {
         let provider = settings.providers.get(&target.provider.kind).cloned().unwrap_or_default();
         let project = self.inner.store.project_get(thread.project_id)?.ok_or_else(|| anyhow!("Project not found."))?;
         let chosen = pal_account.or_else(|| override_id.clone()).or_else(|| Self::account_it_ran_on(&thread, &target.provider, &provider));
+        let chosen = if target.provider.kind == ProviderKind::Acp && chosen.is_none() && target.provider.instance != "default" {
+            Some(target.provider.instance.clone())
+        } else {
+            chosen
+        };
         target.provider.instance = crate::provider_accounts::resolve(&provider, Some(&project.path), chosen.as_deref());
         // A stored pick that differs from what the thread runs is the pending
         // next-turn choice (#496). An account that only follows defaults, or a
@@ -667,7 +677,7 @@ impl Orchestrator {
     /// to, while that account is still here. A changed default (or project choice) is for new threads; one
     /// that already ran stays on its account and keeps its session (#21). Removing the account lets it follow.
     pub(super) fn account_it_ran_on(thread: &Thread, target: &ProviderInstance, settings: &ProviderSettings) -> Option<String> {
-        let ran = thread.provider_session_id.is_some() && thread.provider.kind == target.kind;
+        let ran = thread.provider_session_id.is_some() && !different_harness(&thread.provider, target);
         let here = thread.provider.instance == "default" || settings.accounts.contains_key(&thread.provider.instance);
         (ran && here).then(|| thread.provider.instance.clone())
     }
@@ -736,15 +746,22 @@ impl Orchestrator {
                 // Arming another harness mints a fresh identity (#218): a
                 // close signal for an earlier arm can never cancel this pick,
                 // and a same-harness pick carries no identity to lapse.
-                let armed_id =
-                    if !immediate && thread.coordinator_project_id.is_none() && params.target.provider.kind != thread.provider.kind {
-                        Uuid::now_v7().to_string()
-                    } else {
-                        String::new()
-                    };
+                let armed_id = if !immediate
+                    && thread.coordinator_project_id.is_none()
+                    && different_harness(&params.target.provider, &thread.provider)
+                {
+                    Uuid::now_v7().to_string()
+                } else {
+                    String::new()
+                };
+                let override_value = if params.target.provider.kind != ProviderKind::Acp && params.inherit_account {
+                    ""
+                } else {
+                    &params.target.provider.instance
+                };
                 self.inner.store.meta_set_many(&[
                     (&target_key, &target_json),
-                    (&override_key, if params.inherit_account { "" } else { &params.target.provider.instance }),
+                    (&override_key, override_value),
                     // A new pick supersedes any handoff prepared for the old arm.
                     (&prepared_key, ""),
                     (&armed_key, &armed_id),
@@ -779,7 +796,7 @@ impl Orchestrator {
             let stored = self.stored_target(&thread)?;
             let current = self.inner.store.meta_get(&format!("armed_switch:{}", thread.id))?.filter(|saved| !saved.is_empty());
             if thread.coordinator_project_id.is_none()
-                && stored.is_some_and(|target| target.provider.kind != thread.provider.kind)
+                && stored.is_some_and(|target| different_harness(&target.provider, &thread.provider))
                 && current.as_deref() == Some(params.armed_switch_id.as_str())
             {
                 self.inner.store.meta_set_many(&[
@@ -1152,14 +1169,15 @@ impl Orchestrator {
         self.validate_permission_recorded(thread, &receiving, receiving.permission_mode)?;
         // The handoff prepared for exactly this switch (#218), consumed only
         // now that validation passed; a superseded preparation is dropped.
-        let switch_handoff = if provider_changed && thread.provider.kind != target.provider.kind {
+        let switch_handoff = if provider_changed && different_harness(&thread.provider, &target.provider) {
             self.take_switch_handoff(thread, &target)?
         } else {
             None
         };
         self.save_account_binding(thread)?;
         let previous = thread.provider.clone();
-        let shared_history = provider_changed && previous.kind == target.provider.kind && self.shares_history(thread, &target.provider);
+        let shared_history =
+            provider_changed && !different_harness(&previous, &target.provider) && self.shares_history(thread, &target.provider);
         let outgoing_session = thread.provider_session_id.clone();
         thread.provider = target.provider;
         thread.model = target.model;

@@ -40,6 +40,7 @@ import {
   refusedEffortsFor,
 } from "../../../../packages/koko-client/src/pickerRefusals.ts";
 import { onlyFullAccess, permissionLockNote, permissionModeFor } from "../../../../packages/koko-client/src/permissionModes.ts";
+import { selectableProviders } from "../../../../packages/koko-client/src/unifiedProviders.ts";
 import { accountLabel } from "../state/accountLabel";
 import { useMachineAccounts } from "../state/accounts";
 import { rememberOwnArmedSwitch } from "../state/armedSwitch";
@@ -142,7 +143,7 @@ export function ModelPickerPanel({
   const { colors, dark } = useTheme();
   const insetFill = colors.raised;
   const machine = useComposerMachine(thread);
-  const providers = useProviders(machine);
+  const providers = selectableProviders(useProviders(machine), thread?.provider.kind);
   const { settings } = useSettings();
   // Accounts from the same machine the agents come from, not the Settings pick.
   const accountSummaries = useMachineAccounts(machine);
@@ -339,7 +340,10 @@ export function ModelPickerPanel({
       .map(choice => ({ account, choice }));
   }) : [];
   const accountChip = providerAccountChip(provider, accountSummaries, instance, ran);
-  const providerName = provider?.display_name ?? providerDisplayName(kind as ProviderKind);
+  const acpName = kind === "acp"
+    ? accountSummaries.find((a) => a.provider.kind === "acp" && a.provider.instance === instance)?.name
+    : undefined;
+  const providerName = acpName ?? provider?.display_name ?? providerDisplayName(kind as ProviderKind);
 
   const context = usage?.context;
   const fraction =

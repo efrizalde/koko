@@ -193,6 +193,8 @@ export function unifyAccounts(machines: readonly MachineAccounts[], options: Uni
     if (isOutdatedMachine(machine)) continue
     for (const account of machine.accounts) {
       const { kind, instance } = account.provider
+      // ACP agents are managed in Settings › Agent providers, never in Accounts.
+      if (kind === 'acp') continue
       const terminal = account.terminal ?? isCliInstance(instance)
       // omp, OpenCode and pi have no sign-in: only profiles the user set up are listed.
       if (withoutSignIn(kind) && terminal) continue

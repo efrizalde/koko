@@ -108,11 +108,27 @@ pub struct Learned {
     /// The session modes the agent advertised.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modes: Vec<String>,
+    /// True after a start or probe failed authentication, until a session binds or credentials change.
+    #[serde(default, skip_serializing_if = "bool_is_false")]
+    pub signed_out: bool,
+}
+
+fn bool_is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Learned {
     pub fn read(path: &Path) -> Learned {
         std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    }
+
+    pub fn set_signed_out(path: &Path, signed_out: bool) {
+        let mut learned = Learned::read(path);
+        if learned.signed_out == signed_out {
+            return;
+        }
+        learned.signed_out = signed_out;
+        learned.write(path);
     }
 
     fn write(&self, path: &Path) {
@@ -215,7 +231,17 @@ impl AcpAgentDriver {
     pub async fn probe_capabilities(&self, launch: &Launch, context: &ProbeContext) -> Result<AcpAgentCapabilities> {
         let bin = launch.resolve_program(context.env.get("PATH").map(String::as_str))?;
         let cwd = context.cwd.clone().unwrap_or_else(std::env::temp_dir);
-        let capabilities = probe::initialize(&bin, &launch.args, &context.env, &cwd).await?;
+        let capabilities = match probe::initialize(&bin, &launch.args, &context.env, &cwd).await {
+            Ok(capabilities) => capabilities,
+            Err(error) => {
+                if let Some(path) = self.learned_path(&launch.instance)
+                    && crate::failure::is_signed_out(ProviderKind::Acp, &error.to_string())
+                {
+                    Learned::set_signed_out(&path, true);
+                }
+                return Err(error);
+            }
+        };
         if let Some(path) = self.learned_path(&launch.instance) {
             let mut learned = Learned::read(&path);
             learned.capabilities = Some(capabilities.clone());
@@ -443,6 +469,7 @@ impl AcpFlavor for Agent {
             *last = Some(options.to_vec());
         }
         let mut learned = Learned::read(path);
+        learned.signed_out = false;
         learned.take_options(options);
         if let Some(modes) = modes {
             learned.modes = modes.available_modes.iter().map(|mode| mode.id.to_string()).collect();
@@ -525,6 +552,9 @@ pub(crate) fn agent_command<'a>(launch: &Launch, bin: &Path, env: impl IntoItera
 fn startup_problem(agent: &Agent, step: Startup, detail: &str, stderr: &str) -> Problem {
     let name = agent.name();
     if crate::failure::is_signed_out(ProviderKind::Acp, detail) || crate::failure::is_signed_out(ProviderKind::Acp, stderr) {
+        if let Some(path) = &agent.learned {
+            Learned::set_signed_out(path, true);
+        }
         return agent
             .problem(
                 ProblemKind::SignedOut,

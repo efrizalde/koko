@@ -48,3 +48,18 @@ test('a draft saved with an account this machine lacks never sends it, even with
   expect(shown.instance).toBe('default')
   expect(draftSendAccount({ kind: 'claude-code', instance: '01a21de2', pinAccount: true }, shown).provider.instance).toBe('default')
 })
+
+test('ACP agents never fall back to default and always pin their instance', async () => {
+  const { draftModelKey } = await import('./draftAccount.ts')
+  const acpStatus = { kind: 'acp' as const, display_name: 'ACP agents', available: true, supported_permission_modes: ['supervised'], models: [], instances: ['copilot'] } as never
+  const copilot = { provider: { kind: 'acp' as const, instance: 'copilot' }, name: 'GitHub Copilot', status: 'unknown' as const, is_default: false, projects: [], managed: true, can_sign_out: false }
+  const picked = draftProvider({ stored: { kind: 'acp', instance: 'default', pinAccount: false }, available: [acpStatus, ...claude], accounts: [copilot], settings: null })!
+  expect(picked).toEqual({ kind: 'acp', instance: 'copilot' })
+  expect(draftSendAccount({ kind: 'acp', instance: 'copilot', pinAccount: false }, picked)).toEqual({ provider: { kind: 'acp', instance: 'copilot' }, pin: true })
+  // With no ACP account listed yet, never invent acp:default.
+  const withoutAccounts = draftProvider({ stored: { kind: 'acp', instance: 'default', pinAccount: false }, available: [acpStatus, ...claude], accounts: [], settings: null })!
+  expect(withoutAccounts).toEqual({ kind: 'claude-code', instance: 'default' })
+  expect(draftModelKey({ kind: 'acp', instance: 'copilot' })).toBe('acp:copilot')
+  expect(draftModelKey({ kind: 'acp', instance: 'goose' })).toBe('acp:goose')
+  expect(draftModelKey({ kind: 'codex', instance: 'default' })).toBe('codex')
+})

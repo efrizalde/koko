@@ -38,6 +38,7 @@ import {
 } from '../../../../packages/koko-client/src/models.ts'
 import type {
   AccountSummary,
+  AcpAgentSummary,
   ModelParameter,
   PickerRefusals,
   ProviderInstance,
@@ -45,6 +46,7 @@ import type {
   ProviderModel,
   ProviderStatus,
 } from '../../../../packages/koko-client/src/types.ts'
+import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 import { NO_REFUSALS, isRefusedModel, modelOffered, offerableEfforts, refusedEffortsFor } from '../../../../packages/koko-client/src/pickerRefusals.ts'
 import { effortStatus, effortStatusLine } from '../../../../packages/koko-client/src/effortStatus.ts'
 import { Icon } from '../icons.tsx'
@@ -110,8 +112,13 @@ function sameAccount(a: ProviderInstance, b: ProviderInstance) {
   return a.kind === b.kind && a.instance === b.instance
 }
 
+function sameAgent(a: ProviderInstance, b: ProviderInstance) {
+  return a.kind === b.kind && (a.kind !== 'acp' || a.instance === b.instance)
+}
+
 type Row =
   | { kind: 'model'; key: string; account: ProviderInstance; model: ProviderModel; showBackend: boolean; disabled?: boolean }
+  | { kind: 'default'; key: string; account: ProviderInstance; label: string; detail: string }
   | { kind: 'more'; key: string; section: string; hidden: number }
   | { kind: 'custom'; key: string; id: string; disabled?: boolean }
 
@@ -176,6 +183,7 @@ export interface ModelPickerProps {
   onEffortChange: (effort: string) => Promise<boolean>
   onProviderChange: (provider: ProviderInstance, choice?: { model?: string; effort?: string; pinAccount?: boolean }) => Promise<boolean>
   accounts: AccountSummary[]
+  acpAgents?: AcpAgentSummary[]
   accountFollowsDefaults?: boolean
   /** The thread already ran and keeps its account whatever the defaults become (`keepsAccount`). */
   accountKept?: boolean
@@ -324,6 +332,7 @@ function ModelPickerPanel({
   onEffortChange,
   onProviderChange,
   accounts,
+  acpAgents,
   accountFollowsDefaults,
   accountKept,
   accountInstance,
@@ -355,20 +364,26 @@ function ModelPickerPanel({
   const recents = useComposer((d) => d.recents)
   const showFavorites = view === 'favorites'
 
-  const preview = canPickProvider && browse && browse.kind !== provider.kind ? browse : null
+  const listedProviders = useMemo(() => selectableProviders(providers, provider.kind), [providers, provider.kind])
+  const preview = canPickProvider && browse && !sameAgent(browse, provider) ? browse : null
   const viewed = preview ?? provider
   const model = preview ? staged?.model : committedModel
   const effort = preview ? staged?.effort : committedEffort
-  const status = preview?.status ?? providers.find((item) => item.kind === viewed.kind)
+  const status = preview?.status ?? listedProviders.find((item) => item.kind === viewed.kind)
   const catalogLoading = preview ? !!preview.loading : loading
-  const canReloadCatalog = preview ? !!onBrowseCatalog && status?.supports_model_switch : canReload
+  const canReloadCatalog = preview ? !!onBrowseCatalog && (status?.supports_model_switch || preview.kind === 'acp') : canReload || (viewed.kind === 'acp' && !!status?.available)
   const catalog = useMemo(() => status?.models ?? [], [status?.models])
   const current = useMemo(() => model ? findModel(catalog, model) : catalog.find((item) => item.is_default), [catalog, model])
   const selectedId = model ? current?.id ?? model : ''
   const multiBackend = useMemo(() => catalogBackends(catalog).length > 1, [catalog])
   const sections = useMemo(() => modelSections(catalog), [catalog])
   const large = catalog.length > MODEL_FLAT_LIMIT
-  const agentName = status?.display_name ?? PROVIDER_LABEL[viewed.kind]
+  const agentName = viewed.kind === 'acp'
+    ? acpAgents?.find((item) => item.instance === viewed.instance)?.name
+      ?? accounts.find((item) => item.provider.kind === 'acp' && item.provider.instance === viewed.instance)?.name
+      ?? preview?.status?.display_name
+      ?? PROVIDER_LABEL[viewed.kind]
+    : status?.display_name ?? PROVIDER_LABEL[viewed.kind]
   const effortValue = effort ?? selectorEffort(current, model) ?? current?.default_effort ?? null
   const search = query.trim()
   const results = useMemo(() => (search && !showFavorites ? searchModels(catalog, search) : []), [catalog, search, showFavorites])
@@ -376,14 +391,15 @@ function ModelPickerPanel({
   const tabs = useMemo(
     () =>
       pickerTabs({
-        agents: providers,
+        agents: listedProviders,
         accounts,
         current: { kind: viewed.kind, instance: preview?.instance ?? accountInstance ?? provider.instance },
         canPickProvider,
         starredView: showFavorites,
         ...(machineName ? { machineName } : {}),
+        ...(acpAgents ? { acpAgents } : {}),
       }),
-    [accountInstance, accounts, canPickProvider, machineName, viewed.kind, preview?.instance, provider.instance, providers, showFavorites],
+    [accountInstance, accounts, acpAgents, canPickProvider, listedProviders, machineName, viewed.kind, preview?.instance, provider.instance, showFavorites],
   )
 
   // Refusal memory (#337): re-read when the panel opens, when the viewed
@@ -436,7 +452,7 @@ function ModelPickerPanel({
       const { kind, instance } = tab
       const account = { kind, instance }
       if (!canPickProvider && !sameAccount(account, provider)) return []
-      const item = providers.find((item) => item.kind === kind)
+      const item = listedProviders.find((item) => item.kind === kind)
       if (!item) return []
       const starred = new Map<string, ProviderModel>()
       for (const f of favorites) {
@@ -445,10 +461,10 @@ function ModelPickerPanel({
         if (!starred.has(entry.id)) starred.set(entry.id, entry)
       }
       if (!starred.size) return []
-      const label = tab.multi ? `${item.display_name} · ${tab.name}` : item.display_name
+      const label = kind === 'acp' ? tab.name : tab.multi ? `${item.display_name} · ${tab.name}` : item.display_name
       return [{ account, label, models: [...starred.values()], backends: catalogBackends(item.models ?? []).length > 1 }]
     })
-  }, [showFavorites, tabs, providers, provider.kind, provider.instance, canPickProvider, favorites])
+  }, [showFavorites, tabs, listedProviders, provider.kind, provider.instance, canPickProvider, favorites])
 
   useEffect(() => {
     refreshRefusals(showFavorites ? favoriteGroups.map((group) => group.account) : [viewed])
@@ -485,6 +501,19 @@ function ModelPickerPanel({
       return out
     }
     const out: Block[] = []
+    if (preview && catalog.length === 0 && !catalogLoading && status?.available) {
+      out.push({
+        key: 'default',
+        label: null,
+        rows: [{
+          kind: 'default',
+          key: `default:${viewed.kind}:${viewed.instance}`,
+          account: { kind: viewed.kind, instance: viewed.instance },
+          label: `Use ${agentName}`,
+          detail: 'Agent default model',
+        }],
+      })
+    }
     if (model && !current) out.push({ key: 'current-custom', label: null, rows: [{ kind: 'custom', key: 'current-custom', id: model, disabled: isRefusedModel(refusalsFor(viewed), model) }] })
     const grouped = sections.length > 1
     if (grouped) {
@@ -509,7 +538,7 @@ function ModelPickerPanel({
     }
     return out
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [catalog, catalogFavorites, current, expanded, favoriteGroups, large, model, multiBackend, provider.kind, provider.instance, sections, viewed.kind, viewed.instance, search, recents, results, showFavorites, refusalsFor])
+  }, [agentName, catalog, catalogFavorites, catalogLoading, current, expanded, favoriteGroups, large, model, multiBackend, preview, provider.kind, provider.instance, sections, status?.available, viewed.kind, viewed.instance, search, recents, results, showFavorites, refusalsFor])
 
   // The list fills what the pane leaves it (the footer varies with the model), so it is read back from the layout.
   const [measured, setMeasured] = useState<number | null>(null)
@@ -519,7 +548,7 @@ function ModelPickerPanel({
     !preview && (row.kind === 'model' ? sameAccount(row.account, provider) && (row.model.id === selectedId || (!selectedId && !!row.model.is_default)) : row.kind === 'custom' && row.id === selectedId)
   const rows = useMemo(() => blocks.flatMap((block) => block.rows), [blocks])
   // A refused current value stays visible but cannot be navigated to or picked.
-  const navigableRows = useMemo(() => rows.filter((row) => !(row.kind !== 'more' && row.disabled)), [rows])
+  const navigableRows = useMemo(() => rows.filter((row) => !(row.kind !== 'more' && row.kind !== 'default' && row.disabled)), [rows])
   const initialKey = (search ? navigableRows[0] : navigableRows.find(isSelected) ?? navigableRows[0])?.key
   const [cursor] = useState(() => createRowCursor(initialKey))
   useLayoutEffect(() => cursor.sync(navigableRows, initialKey), [cursor, navigableRows, initialKey])
@@ -602,6 +631,14 @@ function ModelPickerPanel({
 
   const pick = async (row: Row, instant = false) => {
     if (busy) return
+    if (row.kind === 'default') {
+      const saved = await onProviderChange(row.account, { pinAccount: row.account.kind === 'acp' || preview?.pinAccount })
+      if (saved) {
+        rememberSource(false)
+        close(instant)
+      }
+      return
+    }
     if (row.kind !== 'more' && row.disabled) return
     if (row.kind === 'more') {
       setExpanded((value) => ({ ...value, [row.section]: (value[row.section] ?? MODEL_SECTION_PREVIEW) + SECTION_STEP }))
@@ -738,18 +775,21 @@ function ModelPickerPanel({
     // A login on another machine can't be fixed from here; its tooltip says where.
     if (tab.notSetUp) {
       close()
-      void import('../settings/SettingsScreen.tsx').then((m) => m.openSettingsTab('agents'))
+      if (tab.kind === 'acp') void import('../settings/SettingsScreen.tsx').then((m) => m.openSettings({ tab: 'agents', section: 'acp-agents' }))
+      else void import('../settings/SettingsScreen.tsx').then((m) => m.openSettingsTab('agents'))
       return
     }
     if (tab.needsSignIn) {
       if (tab.signedOutOn) return
       close()
+      // ACP agents configure keys or terminal sign-ins in Settings → Agent providers.
+      if (tab.kind === 'acp') void import('../settings/SettingsScreen.tsx').then((m) => m.openSettings({ tab: 'agents', section: 'acp-agents' }))
       // Antigravity's own login is the machine's terminal login: signed in from Accounts, where it is asked for as that.
-      if (tab.kind === 'antigravity' && tab.instance === 'default') void import('../settings/SettingsScreen.tsx').then((m) => m.openSettingsTab('accounts'))
+      else if (tab.kind === 'antigravity' && tab.instance === 'default') void import('../settings/SettingsScreen.tsx').then((m) => m.openSettingsTab('accounts'))
       else showDialog({ kind: 'account', provider: tab.kind, instance: tab.instance })
       return
     }
-    if (tab.kind === provider.kind) {
+    if (sameAgent(tab, provider)) {
       setView('all')
       setBrowse(null)
       const changeAccount = tab.instance !== (accountInstance ?? provider.instance) || (accountFollowsDefaults && tab.multi)
@@ -764,8 +804,9 @@ function ModelPickerPanel({
     setView('all')
     resetList()
     const next = { kind: tab.kind, instance: tab.instance }
-    if (canPickModel) browseCatalog({ ...next, pinAccount: tab.multi || undefined })
-    else await onProviderChange(next, tab.multi ? { pinAccount: true } : undefined)
+    const pinAccount = tab.kind === 'acp' || tab.multi || undefined
+    if (canPickModel) browseCatalog({ ...next, pinAccount })
+    else await onProviderChange(next, pinAccount ? { pinAccount: true } : undefined)
     focusInput()
   }
 
@@ -810,7 +851,7 @@ function ModelPickerPanel({
         cursor={cursor}
         shortcut={shortcutOf.get(row.key)}
         selected={isSelected(row)}
-        compareSelected={compareActive && row.kind !== 'more' ? compareKeys.has(compareKey({
+        compareSelected={compareActive && row.kind !== 'more' && row.kind !== 'default' ? compareKeys.has(compareKey({
           provider: row.kind === 'model' ? row.account : viewed,
           model: row.kind === 'model' ? row.model.id : row.id,
         })) : undefined}
@@ -1111,6 +1152,10 @@ function sameRowData(a: Row, b: Row): boolean {
       const other = b as typeof a
       return a.model === other.model && sameAccount(a.account, other.account) && a.showBackend === other.showBackend && !!a.disabled === !!other.disabled
     }
+    case 'default': {
+      const other = b as typeof a
+      return a.label === other.label && a.detail === other.detail && sameAccount(a.account, other.account)
+    }
     case 'more': return a.hidden === (b as typeof a).hidden && a.section === (b as typeof a).section
     case 'custom': return a.id === (b as typeof a).id && !!a.disabled === !!(b as typeof a).disabled
   }
@@ -1182,7 +1227,10 @@ const ModelRow = memo(function ModelRow({
   let title: string
   let detail: string | null = null
   let description: string | null = null
-  if (row.kind === 'custom') {
+  if (row.kind === 'default') {
+    title = row.label
+    detail = row.detail
+  } else if (row.kind === 'custom') {
     title = row.id
     detail = disabled ? 'Not available for this agent' : selected ? 'Custom ID' : 'Use as model ID'
   } else {

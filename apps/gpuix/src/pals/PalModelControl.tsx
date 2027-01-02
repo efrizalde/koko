@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { PalModel, ProviderInstance } from '../../../../packages/koko-client/src/types.ts'
 import { findModel, modelQualifier, selectorEffort, triggerTraits } from '../../../../packages/koko-client/src/models.ts'
+import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
 import { accountLead, ModelPicker, ModelTriggerLabel } from '../composer/ModelPicker.tsx'
 import { ensureLoaded, getData, loadProviders, useComposer } from '../composer/store.ts'
@@ -66,7 +67,7 @@ export function PalModelControl({
   const settings = useComposer((s) => s.settings)
   const accounts = useComposer((s) => s.accounts)
   const loading = useComposer((s) => s.providersLoading)
-  const available = useMemo(() => providers.filter((p) => p.available && p.kind !== 'acp'), [providers])
+  const available = useMemo(() => selectableProviders(providers, model.provider?.kind).filter((p) => p.available && p.kind !== 'acp'), [providers, model.provider?.kind])
   useEffect(() => { if (connection === 'open') ensureLoaded() }, [connection])
 
   const fallback = available.find((p) => p.kind === settings?.default_provider) ?? available[0]

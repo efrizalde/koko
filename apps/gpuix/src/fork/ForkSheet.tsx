@@ -34,6 +34,7 @@ import { forkSheetSpoken } from './forkSheetSpoken.ts'
 import { provisionContextOf } from '../provision/targets.ts'
 import { FolderField, useProvisionPlan } from '../provision/parts.tsx'
 import { defaultPath, displayPath, expandPath, notYetDetail, partialGroupDetail, pathAccepted } from '../../../../packages/koko-client/src/provision.ts'
+import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
 import { ownProjectOf } from '../machines/merged.ts'
 import { threadClient } from '../state.ts'
 
@@ -238,7 +239,7 @@ function ModelChoice({ catalog, lists, agent, machineName, model, effort, busy, 
   const current = model ? findModel(catalog, model) : catalog.find((item) => item.is_default)
   const traits = triggerTraits(current, model)
   return <div testId="fork-model" style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}>
-    <ModelPicker provider={{ kind: agent, instance: 'default' }} providers={lists.providers} machineName={machineName} model={model} effort={effort} accounts={lists.accounts}
+    <ModelPicker provider={{ kind: agent, instance: 'default' }} providers={selectableProviders(lists.providers, agent)} acpAgents={lists.acpAgents} machineName={machineName} model={model} effort={effort} accounts={lists.accounts}
       canPickModel canPickProvider canReload loading={lists.loading} busy={busy} side="bottom" priority={7}
       onModelChange={(next, nextEffort) => onPick(next || null, nextEffort ?? null)}
       onEffortChange={(next) => onPick(model, next)}

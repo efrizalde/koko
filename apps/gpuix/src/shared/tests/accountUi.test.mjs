@@ -189,3 +189,64 @@ test("agents that aren't installed sort after the installed ones, each group kee
   // Favorites stays first.
   assert.equal(pickerTabs({ ...base, agents: mixed, accounts: [] })[0].type, "starred")
 })
+
+test("each ACP agent is a standalone provider row with its real name and status", () => {
+  const acpAgent = { kind: "acp", display_name: "ACP agents", available: true }
+  const copilot = acct("acp", "copilot", "GitHub Copilot", { color: "blue", status: "unknown" })
+  const goose = acct("acp", "goose", "Goose", { color: "green", status: "signed_out" })
+  const gemini = acct("acp", "gemini", "Gemini CLI", { color: "purple", status: "unknown" })
+  const acpAgents = [
+    { instance: "copilot", name: "GitHub Copilot", agent: { source: "registry", registry_id: "github-copilot-cli", program: "/bin/copilot" }, permission_modes: [] },
+    { instance: "goose", name: "Goose", agent: { source: "registry", registry_id: "goose", program: "/bin/goose" }, permission_modes: [], problem: { kind: "signed_out", title: "Sign in to Goose" } },
+    {
+      instance: "gemini",
+      name: "Gemini CLI",
+      agent: { source: "registry", registry_id: "gemini", program: "/bin/gemini", env: {} },
+      permission_modes: [],
+      capabilities: { protocol_version: 1, load_session: true, list_sessions: false, fork: false, images: false, mcp_http: false, auth_methods: [{ id: "key", name: "API key", kind: "env_var", env: [{ name: "GEMINI_API_KEY" }] }] },
+    },
+  ]
+
+  // Empty accounts list never synthesizes acp:default ("CLI account").
+  assert.deepEqual(accountTabs(pickerTabs({ ...base, agents: [acpAgent], accounts: [] })), [])
+
+  // Single ACP agent still shows its real name, never "ACP agents".
+  const single = accountTabs(pickerTabs({ ...base, agents: [acpAgent], accounts: [copilot], current: { kind: "codex", instance: "default" }, acpAgents }))
+  assert.equal(single.length, 1)
+  assert.equal(single[0].rail, "GitHub Copilot")
+  assert.equal(single[0].tooltip, "GitHub Copilot")
+  assert.equal(single[0].multi, false)
+  assert.equal(single[0].color, null)
+  assert.equal(single[0].registryId, "github-copilot-cli")
+
+  // Multiple ACP agents remain standalone, carry sign-in / missing-key dots, and disable siblings when canPickProvider is false.
+  const multi = accountTabs(pickerTabs({ ...base, agents: [acpAgent], accounts: [copilot, goose, gemini], current: { kind: "acp", instance: "copilot" }, canPickProvider: false, acpAgents }))
+  assert.deepEqual(multi.map((t) => [t.rail, t.selected, t.disabled, t.needsSignIn, t.acpFix]), [
+    ["GitHub Copilot", true, false, false, undefined],
+    ["Goose", false, true, true, "sign_in"],
+    ["Gemini CLI", false, true, true, "add_key"],
+  ])
+  assert.equal(multi[1].tooltip, "Start a new thread to use Goose")
+  assert.equal(multi[1].ariaLabel, "Goose, needs sign-in")
+  assert.equal(multi[2].ariaLabel, "Gemini CLI, needs an API key")
+
+  // When switching is allowed, tooltips show the sign-in / API key remediation directly.
+  const enabled = accountTabs(pickerTabs({ ...base, agents: [acpAgent], accounts: [copilot, goose, gemini], current: { kind: "acp", instance: "copilot" }, canPickProvider: true, acpAgents }))
+  assert.equal(enabled[1].tooltip, "Goose, needs sign-in")
+  assert.equal(enabled[2].tooltip, "Gemini CLI, needs an API key")
+
+  // Remote setup belongs to the other machine. Never open local sign-in for it.
+  const remote = accountTabs(pickerTabs({ ...base, agents: [acpAgent], accounts: [goose, gemini], machineName: "Studio", canPickProvider: true, acpAgents }))
+  assert.deepEqual(remote.map((tab) => [tab.signedOutOn, tab.tooltip]), [
+    ["Studio", "Goose · signed out on Studio"],
+    ["Studio", "Gemini CLI · needs an API key on Studio"],
+  ])
+
+  // Missing binary sorts after available rows.
+  const missing = [{ ...acpAgents[0], problem: { kind: "tool_missing", title: "missing" } }]
+  const sorted = accountTabs(pickerTabs({ ...base, agents: [{ kind: "codex", display_name: "Codex", available: true }, acpAgent], accounts: [copilot], current: { kind: "codex", instance: "default" }, acpAgents: missing }))
+  assert.deepEqual(sorted.map((t) => [t.rail, t.notSetUp, t.acpFix]), [["Codex", false, undefined], ["GitHub Copilot", true, "missing"]])
+
+  // ACP agents never show a multi-account "Following defaults" line.
+  assert.equal(followLine({ accounts: [copilot, goose], current: { kind: "acp", instance: "copilot" }, followsDefaults: true }), null)
+})

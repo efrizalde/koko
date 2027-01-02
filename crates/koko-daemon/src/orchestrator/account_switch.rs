@@ -728,6 +728,11 @@ impl Orchestrator {
         let project = self.inner.store.project_get(thread.project_id)?.ok_or_else(|| anyhow!("Project not found."))?;
         let override_id = self.inner.store.meta_get(&format!("account_override:{}", thread.id))?.filter(|s| !s.is_empty());
         let chosen = override_id.or_else(|| Self::account_it_ran_on(thread, &provider, &raw));
+        let chosen = if provider.kind == ProviderKind::Acp && chosen.is_none() && provider.instance != "default" {
+            Some(provider.instance.clone())
+        } else {
+            chosen
+        };
         provider.instance = crate::provider_accounts::resolve(&raw, Some(&project.path), chosen.as_deref());
         Ok(provider)
     }

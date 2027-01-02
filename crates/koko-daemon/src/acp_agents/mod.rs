@@ -142,6 +142,73 @@ fn registry_entry(state: &AppState, id: &str) -> Option<registry::Entry> {
 
 // ---- installed agents ----
 
+/// Whether `agent` requires an API key that has not been configured yet (and offers no other sign-in).
+pub fn needed_key(agent: &AcpAgent, capabilities: Option<&AcpAgentCapabilities>) -> bool {
+    let Some(capabilities) = capabilities else { return false };
+    let methods = &capabilities.auth_methods;
+    let keys: Vec<&AcpAuthEnvVar> =
+        methods.iter().filter(|method| method.kind == AcpAuthKind::EnvVar).flat_map(|method| method.env.iter()).collect();
+    if keys.is_empty() || methods.iter().any(|method| method.kind != AcpAuthKind::EnvVar) {
+        return false;
+    }
+    !keys.iter().any(|key| key.set || agent.env.get(&key.name).is_some_and(|value| !value.is_empty()))
+}
+
+/// Fast non-spawning identity state for an ACP agent, from saved credentials and learned state.
+pub fn cached_identity(state: &AppState, instance: &str) -> Option<AccountStatus> {
+    let account = acp_settings(state).accounts.get(instance).cloned()?;
+    let agent = account.acp?;
+    let learned = Learned::read(&learned_path(state, instance));
+    if needed_key(&agent, learned.capabilities.as_ref()) {
+        return Some(AccountStatus::NeedsSignIn);
+    }
+    if learned.signed_out {
+        return Some(AccountStatus::SignedOut);
+    }
+    None
+}
+
+/// Probe an ACP agent's readiness without opening a session.
+pub async fn probe_identity(
+    state: &AppState,
+    instance: &str,
+    context: &koko_drivers::ProbeContext,
+    force: bool,
+) -> (AccountStatus, Option<AccountIdentity>) {
+    let Some(account) = acp_settings(state).accounts.get(instance).cloned() else {
+        return (AccountStatus::Unknown, None);
+    };
+    let Some(agent) = account.acp.clone() else {
+        return (AccountStatus::Unknown, None);
+    };
+    let learned = Learned::read(&learned_path(state, instance));
+    if needed_key(&agent, learned.capabilities.as_ref()) {
+        return (AccountStatus::NeedsSignIn, None);
+    }
+    if learned.signed_out {
+        return (AccountStatus::SignedOut, None);
+    }
+    if learned.capabilities.is_none() || force {
+        let Some(launch) = launch(instance, &account) else {
+            return (AccountStatus::Unknown, None);
+        };
+        let driver = AcpAgentDriver::new(Some(&state.paths.root.join("cache")));
+        match driver.probe_capabilities(&launch, context).await {
+            Ok(capabilities) => {
+                if needed_key(&agent, Some(&capabilities)) {
+                    return (AccountStatus::NeedsSignIn, None);
+                }
+            }
+            Err(error) => {
+                if koko_drivers::failure::is_signed_out(ProviderKind::Acp, &error.to_string()) {
+                    return (AccountStatus::SignedOut, None);
+                }
+            }
+        }
+    }
+    (AccountStatus::Unknown, None)
+}
+
 fn summary(state: &AppState, instance: &str, account: &ProviderAccount, problem: Option<Problem>) -> AcpAgentSummary {
     let agent = account.acp.clone().unwrap_or_default();
     let mut learned = Learned::read(&learned_path(state, instance));
@@ -152,6 +219,22 @@ fn summary(state: &AppState, instance: &str, account: &ProviderAccount, problem:
             }
         }
     }
+    let problem = problem.or_else(|| {
+        if let Some(launch) = launch(instance, account)
+            && let Err(error @ koko_drivers::DriverError::BinaryNotFound(_)) =
+                launch.resolve_program(agent.env.get("PATH").map(String::as_str))
+        {
+            return Some(probe_problem(&account.name, &error));
+        }
+        if learned.signed_out {
+            return Some(
+                Problem::new(ProblemKind::SignedOut, "The agent asked to sign in.")
+                    .with_subject("acp")
+                    .with_copy(format!("Sign in to {}", account.name), "Add its key or sign in below, then check again."),
+            );
+        }
+        None
+    });
     let latest_version = agent
         .registry_id
         .as_deref()
@@ -475,6 +558,8 @@ pub async fn update(state: &AppState, params: AcpAgentsUpdateParams) -> Result<A
     {
         remove_unused_version(state, id, old);
     }
+    Learned::set_signed_out(&learned_path(state, &params.instance), false);
+    state.account_identities.invalidate(&ProviderInstance { kind: ProviderKind::Acp, instance: params.instance.clone() });
     finish(state, &params.instance).await
 }
 
@@ -499,6 +584,8 @@ pub async fn set_secret(state: &AppState, params: AcpAgentsSetSecretParams) -> R
         }
         Ok(())
     })?;
+    Learned::set_signed_out(&learned_path(state, &params.instance), false);
+    state.account_identities.invalidate(&ProviderInstance { kind: ProviderKind::Acp, instance: params.instance.clone() });
     finish(state, &params.instance).await
 }
 
@@ -551,6 +638,8 @@ pub fn terminal_sign_in(state: &AppState, instance: &str) -> Result<Vec<String>>
     if command.len() > 1 + 128 {
         bail!("The sign-in command is too long.");
     }
+    Learned::set_signed_out(&learned_path(state, instance), false);
+    state.account_identities.invalidate(&ProviderInstance { kind: ProviderKind::Acp, instance: instance.to_owned() });
     Ok(command)
 }
 
@@ -591,5 +680,36 @@ mod tests {
         assert!(newer("1.0.0-beta", "1.0.0-alpha.1"));
         assert!(!newer("1.0.0-alpha.beta", "1.0.0-beta"));
         assert!(!newer("1.0.0+build.2", "1.0.0+build.1"), "build metadata never counts");
+    }
+
+    #[test]
+    fn needed_key_checks_env_only_auth_methods() {
+        let caps = AcpAgentCapabilities {
+            auth_methods: vec![AcpAuthMethod {
+                id: "api_key".into(),
+                name: "API key".into(),
+                description: None,
+                kind: AcpAuthKind::EnvVar,
+                env: vec![AcpAuthEnvVar { name: "GEMINI_API_KEY".into(), label: None, secret: true, optional: false, set: false }],
+                args: vec![],
+            }],
+            ..Default::default()
+        };
+        let mut agent = AcpAgent { source: AcpAgentSource::Local, program: "gemini".into(), ..Default::default() };
+        assert!(needed_key(&agent, Some(&caps)));
+        agent.env.insert("GEMINI_API_KEY".into(), "koko-secret:acp.g.GEMINI_API_KEY".into());
+        assert!(!needed_key(&agent, Some(&caps)));
+        // Terminal sign-in alongside env_var means the key isn't strictly required.
+        let mut mixed = caps.clone();
+        mixed.auth_methods.push(AcpAuthMethod {
+            id: "login".into(),
+            name: "Login".into(),
+            description: None,
+            kind: AcpAuthKind::Terminal,
+            env: vec![],
+            args: vec![],
+        });
+        agent.env.clear();
+        assert!(!needed_key(&agent, Some(&mixed)));
     }
 }

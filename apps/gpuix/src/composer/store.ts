@@ -23,7 +23,7 @@ import { uploadMediaType } from '../../../../packages/koko-client/src/mediaTypes
 import { TEXT_PREVIEW_BYTES, textPreviewRange } from '../../../../packages/koko-client/src/textPreview.ts'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { NO_REFUSALS } from '../../../../packages/koko-client/src/pickerRefusals.ts'
-import { PAL_QUEUE_JOIN_FEATURE, QUEUE_EDIT_LOCK_FEATURE, QUEUE_PAUSE_FEATURE, type PickerRefusals } from '../../../../packages/koko-client/src/types.ts'
+import { ACP_AGENTS_FEATURE, PAL_QUEUE_JOIN_FEATURE, QUEUE_EDIT_LOCK_FEATURE, QUEUE_PAUSE_FEATURE, type AcpAgentSummary, type PickerRefusals } from '../../../../packages/koko-client/src/types.ts'
 import { extractPalMentions } from '../../../../packages/koko-client/src/composerTokens.ts'
 import { palMentionPart } from '../../../../packages/koko-client/src/userInput.ts'
 import { recordPalMentions } from '../pals/store.ts'
@@ -78,7 +78,7 @@ export interface DraftChoices {
   /** Interaction mode the new chat starts in (#111); absent is `default`. */
   interactionMode?: InteractionMode
   provider: (ProviderInstance & { pinAccount?: boolean }) | null
-  models: Partial<Record<ProviderKind, { model?: string; effort?: string }>>
+  models: Partial<Record<string, { model?: string; effort?: string }>>
   /** `undefined` is the most recently active project; `null` is Free chat. */
   projectId: ProjectId | null | undefined
   worktree: boolean | null
@@ -106,6 +106,7 @@ export interface DraftChoices {
 export interface RemoteLists {
   providers: ProviderStatus[]
   accounts: AccountSummary[]
+  acpAgents: AcpAgentSummary[]
   settings: Settings | null
   loading: boolean
   /** The machine answered once; until then the lists are empty, not "no agents". */
@@ -117,6 +118,7 @@ export interface ComposerData {
   providersLoading: boolean
   settings: Settings | null
   accounts: AccountSummary[]
+  acpAgents: AcpAgentSummary[]
   target: { threadId: ThreadId; state: ThreadTargetState } | null
   /** Per-account model catalog of the open thread's target (`providers.accounts.catalog`). */
   catalog: { key: string; status: ProviderStatus } | null
@@ -144,6 +146,7 @@ const initialData: ComposerData = {
   providersLoading: false,
   settings: null,
   accounts: [],
+  acpAgents: [],
   target: null,
   catalog: null,
   catalogLoading: null,
@@ -245,6 +248,11 @@ function rpc(threadId?: ThreadId, machineId?: string) { return need(threadId ? t
 
 let loadedFor: unknown = null
 
+function readAcpAgents(client: KokoClient, probe: boolean): Promise<AcpAgentSummary[] | null> {
+  if (client.info?.features && !client.info.features.includes(ACP_AGENTS_FEATURE)) return Promise.resolve(null)
+  return client.call('acp.agents.list', { probe }).then((r) => r.agents, () => null)
+}
+
 /** Load what the composer reads, once per connection. */
 export function ensureLoaded() {
   const client = localClient()
@@ -257,6 +265,7 @@ export function ensureLoaded() {
     const settings = (params as { settings?: Settings } | null)?.settings
     if (settings && client === localClient()) patch({ settings })
     void loadProviders(false).catch(() => {})
+    void readAcpAgents(client, false).then((acpAgents) => { if (acpAgents && localClient() === client) patch({ acpAgents }) })
   })
   // Like the desktop's provider cache: paint the last catalog at once, since
   // `providers.list` probes every agent CLI and can take seconds.
@@ -267,6 +276,7 @@ export function ensureLoaded() {
   void readAccounts(client)
     .then((r) => { if (localClient() === client) patch({ accounts: r.accounts }) })
     .catch(() => {})
+  void readAcpAgents(client, false).then((acpAgents) => { if (acpAgents && localClient() === client) patch({ acpAgents }) })
 }
 
 /** Read the account list again (an account was added, changed or removed elsewhere, e.g. Settings). */
@@ -298,6 +308,11 @@ export function loadProviders(force: boolean, projectId?: ProjectId): Promise<Pr
   if (providerLoad && !force) return providerLoad
   patch({ providersLoading: true })
   const owner = () => projectId ? projectClient(projectId) : localClient(), client = need(owner())
+  if (!projectId) {
+    void readAcpAgents(client, force).then((acpAgents) => {
+      if (acpAgents && owner() === client) patch({ acpAgents })
+    })
+  }
   const request = client
     .call('providers.list', { ...(projectId ? { project_id: projectId } : {}), ...(force ? { force_refresh: true } : {}) })
     .then((r) => {
@@ -351,11 +366,12 @@ const remoteFollowUps = new Map<MachineId, ProviderFollowUp>()
 export function loadMachineLists(machineId: MachineId, force = false, projectId?: ProjectId): Promise<void> {
   const running = remoteLoads.get(machineId)
   if (running && !force) return running
-  const empty: RemoteLists = { providers: [], accounts: [], settings: null, loading: false, loaded: false }
+  const empty: RemoteLists = { providers: [], accounts: [], acpAgents: [], settings: null, loading: false, loaded: false }
   const set = (next: Partial<RemoteLists>) => patch((d) => ({ remote: { ...d.remote, [machineId]: { ...empty, ...d.remote[machineId], ...next } } }))
   let owner: ReturnType<typeof clientFor>
   try { owner = clientFor(machineId) } catch { set({ loading: false }); return Promise.resolve() }
   set({ loading: true })
+  void readAcpAgents(owner, force).then((acpAgents) => { if (acpAgents) set({ acpAgents }) })
   const load = Promise.all([
     owner.call('providers.list', { ...(projectId ? { project_id: projectId } : {}), ...(force ? { force_refresh: true } : {}) }),
     readAccounts(owner),

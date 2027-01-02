@@ -13,7 +13,10 @@ import { N } from './glyphs.ts'
 import { handoffSpoken } from './handoffSpoken.ts'
 import { Dialog, DialogHeader, muted } from './overlay.tsx'
 import { getNav, setNav, useNav, type NavState } from './store.ts'
+import type { ProviderKind, ProviderModel } from '../../../../packages/koko-client/src/types.ts'
 import { selectableProviders } from '../../../../packages/koko-client/src/unifiedProviders.ts'
+import { useComposer } from '../composer/store.ts'
+import { useAcpIcons } from '../settings/acpIcons.ts'
 
 /** The target row's trailing slot: the arrow fades in with a 4px slide on hover and out over 100 ms (`t-reveal`); the loader swaps in for it when the hand-off starts (`IconSwap`). */
 export function HandoffTrailing({ busy, hover, decorative = false }: { busy: boolean; hover: boolean; decorative?: boolean }) {
@@ -40,6 +43,8 @@ function HandoffBody({ handoff }: { handoff: NonNullable<NavState['handoff']> })
   const t = useTheme()
   const c = useControls()
   const providers = useNav((s) => s.providers)
+  const accounts = useComposer((s) => s.accounts)
+  const acpAgents = useComposer((s) => s.acpAgents)
   const thread = useNav((s) => s.children[threadId])
   const [busy, setBusy] = useState<string | null>(null)
   const [busyName, setBusyName] = useState<string | null>(null)
@@ -48,8 +53,28 @@ function HandoffBody({ handoff }: { handoff: NonNullable<NavState['handoff']> })
   const [focused, setFocused] = useState<string | null>(null)
   const inFlight = useRef(false)
   const listed = useApp((s) => s.threads.find((x) => x.id === threadId))
-  const kind = (thread ?? listed)?.provider.kind
-  const choices = selectableProviders(providers).filter((p) => p.available && p.kind !== kind)
+  const current = thread ?? listed
+  const kind = current?.provider.kind
+  const instance = current?.provider.instance
+  const choices = selectableProviders(providers).flatMap<{ key: string; kind: ProviderKind; instance: string; name: string; model?: ProviderModel; registryId: string | null }>((p) => {
+    if (!p.available) return []
+    if (p.kind === 'acp') {
+      return accounts
+        .filter((a) => a.provider.kind === 'acp' && a.provider.instance !== 'default' && !(kind === 'acp' && a.provider.instance === instance))
+        .map((a) => ({
+          key: `acp:${a.provider.instance}`,
+          kind: p.kind,
+          instance: a.provider.instance,
+          name: a.name,
+          model: undefined,
+          registryId: acpAgents.find((x) => x.instance === a.provider.instance)?.agent.registry_id ?? null,
+        }))
+    }
+    if (p.kind === kind) return []
+    const model = p.models?.find((m) => m.is_default) ?? p.models?.[0]
+    return [{ key: p.kind, kind: p.kind, instance: 'default', name: p.display_name, model, registryId: null }]
+  })
+  const acpIcons = useAcpIcons(choices.flatMap((choice) => (choice.registryId ? [choice.registryId] : [])))
   const close = () => {
     if (!inFlight.current && getNav().handoff === handoff) setNav({ handoff: null })
   }
@@ -63,17 +88,18 @@ function HandoffBody({ handoff }: { handoff: NonNullable<NavState['handoff']> })
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: 16, paddingRight: 16, paddingTop: 4, paddingBottom: 20 }}>
         <div testId="handoff-announcer" role="status" aria-live="polite" aria-label={handoffSpoken({ error, busyName })} style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }} />
         {choices.length === 0 && <Label color={muted(t, 1)}>No other agent is installed in this environment.</Label>}
-        {choices.map((p) => {
-          const model = p.models?.find((m) => m.is_default) ?? p.models?.[0]
-          const lit = busy === p.kind || target === p.kind || hover === p.kind || focused === p.kind
+        {choices.map((choice) => {
+          const model = choice.model
+          const iconSvg = choice.registryId ? acpIcons[choice.registryId] : undefined
+          const lit = busy === choice.key || target === choice.kind || hover === choice.key || focused === choice.key
           const pick = async () => {
             if (inFlight.current) return
             inFlight.current = true
-            setBusy(p.kind)
-            setBusyName(p.display_name)
+            setBusy(choice.key)
+            setBusyName(choice.name)
             setError(null)
             try {
-              await handOff(threadId, { kind: p.kind, instance: 'default' }, model?.id)
+              await handOff(threadId, { kind: choice.kind, instance: choice.instance }, model?.id)
               if (getNav().handoff === handoff) setNav({ handoff: null })
             } catch (e) {
               if (getNav().handoff === handoff) setError(problemSentence(e, { action: 'hand off' }))
@@ -85,16 +111,16 @@ function HandoffBody({ handoff }: { handoff: NonNullable<NavState['handoff']> })
           }
           return (
             <div
-              key={p.kind}
-              testId={`handoff-${p.kind}`}
+              key={choice.key}
+              testId={`handoff-${choice.kind === 'acp' ? choice.key.replace(':', '-') : choice.kind}`}
               role="button"
               tabIndex={busy ? -1 : 0}
-              aria-label={model ? `Hand off to ${p.display_name}, ${model.display_name}` : `Hand off to ${p.display_name}`}
+              aria-label={model ? `Hand off to ${choice.name}, ${model.display_name}` : `Hand off to ${choice.name}`}
               aria-disabled={busy ? true : undefined}
-              onMouseEnter={() => setHover(p.kind)}
-              onMouseLeave={() => setHover((h) => (h === p.kind ? null : h))}
-              onFocus={() => setFocused(p.kind)}
-              onBlur={() => setFocused((f) => (f === p.kind ? null : f))}
+              onMouseEnter={() => setHover(choice.key)}
+              onMouseLeave={() => setHover((h) => (h === choice.key ? null : h))}
+              onFocus={() => setFocused(choice.key)}
+              onBlur={() => setFocused((f) => (f === choice.key ? null : f))}
               onClick={() => void pick()}
               onKeyDown={(e) => {
                 if (e.key === 'enter' || e.key === 'space') void pick()
@@ -109,15 +135,15 @@ function HandoffBody({ handoff }: { handoff: NonNullable<NavState['handoff']> })
                 paddingBottom: 6,
                 borderRadius: 10,
                 cursor: busy ? 'default' : 'pointer',
-                opacity: busy && busy !== p.kind ? 0.5 : 1,
+                opacity: busy && busy !== choice.key ? 0.5 : 1,
                 ...(lit ? { backgroundColor: t.buttonSecondaryHover } : {}),
                 ...(busy ? {} : { focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }),
               }}
             >
-              <ProviderMark kind={p.kind} size={16} />
+              {iconSvg ? <svg source={iconSvg} style={{ width: 16, height: 16, flexShrink: 0, color: t.text, pointerEvents: 'none' }} /> : <ProviderMark kind={choice.kind} size={16} />}
               <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
                 <Label color={t.text} truncate>
-                  {p.display_name}
+                  {choice.name}
                 </Label>
                 {model && (
                   <Label color={muted(t, 1)} size={13} truncate>
@@ -125,7 +151,7 @@ function HandoffBody({ handoff }: { handoff: NonNullable<NavState['handoff']> })
                   </Label>
                 )}
               </div>
-              <HandoffTrailing busy={busy === p.kind} hover={hover === p.kind || focused === p.kind} decorative />
+              <HandoffTrailing busy={busy === choice.key} hover={hover === choice.key || focused === choice.key} decorative />
             </div>
           )
         })}

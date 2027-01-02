@@ -38,7 +38,7 @@ describe('threadModels', () => {
   })
 
   test("a thread on another machine uses that machine's list", () => {
-    const remote = { m2: { providers: [after], accounts: [], settings: null, loading: false, loaded: true } }
+    const remote = { m2: { providers: [after], accounts: [], acpAgents: [], settings: null, loading: false, loaded: true } }
     expect(threadModels({ ...data, catalog: null, remote }, 't1', claude, 'm2')).toBe(after.models!)
     expect(threadModels({ ...data, catalog: null }, 't1', claude, 'm3')).toEqual([])
   })

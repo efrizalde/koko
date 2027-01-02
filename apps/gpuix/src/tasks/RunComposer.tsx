@@ -57,18 +57,23 @@ export function RunComposer({ ids, onEmptyChange }: { ids: string[]; onEmptyChan
   const providers = useComposer((s) => s.providers)
   const settings = useComposer((s) => s.settings)
   const accounts = useComposer((s) => s.accounts)
+  const acpAgents = useComposer((s) => s.acpAgents)
   const loading = useComposer((s) => s.providersLoading)
   const available = useMemo(() => selectableProviders(providers).filter((p) => p.available), [providers])
   const [projectId, setProjectId] = useState(single?.project_id ?? projects[0]?.id ?? '')
   const project = projects.find((p) => p.id === projectId)
   const [choices, setChoices] = useState<SendPrefs>(() => load<Record<string, SendPrefs>>(SEND_KEY, {})[projectId || 'global'] ?? {})
-  const fallback = savedProvider(available, settings?.default_provider) ?? available[0]
+  const firstAcp = accounts.find((a) => a.provider.kind === 'acp' && a.provider.instance !== 'default')?.provider.instance
+  const usable = (candidate: (typeof available)[number] | undefined) =>
+    candidate && (candidate.kind !== 'acp' || !!firstAcp) ? candidate : undefined
+  const fallback = usable(savedProvider(available, settings?.default_provider)) ?? available.find((p) => p.kind !== 'acp' || !!firstAcp)
+  const chosenValid = choices.provider && available.some((p) => p.kind === choices.provider!.kind) && (choices.provider.kind !== 'acp' || choices.provider.instance !== 'default')
   const provider = followup
     ? run!.provider
-    : choices.provider && available.some((p) => p.kind === choices.provider!.kind)
-      ? choices.provider
+    : chosenValid
+      ? choices.provider!
       : fallback
-        ? { kind: fallback.kind, instance: 'default' }
+        ? { kind: fallback.kind, instance: fallback.kind === 'acp' ? firstAcp! : 'default' }
         : null
   const status = available.find((p) => p.kind === provider?.kind)
   const preferred = choices.permissionMode ?? settings?.default_permission_mode ?? 'supervised'
@@ -252,6 +257,16 @@ export function RunComposer({ ids, onEmptyChange }: { ids: string[]; onEmptyChan
         provider={provider}
         providers={available}
         accounts={accounts}
+        acpAgents={acpAgents}
+        onBrowseCatalog={async (next, force) => {
+          const client = getClient()
+          if (!client) throw new Error('Reconnect and try again.')
+          return client.call('providers.accounts.catalog', {
+            provider: next,
+            ...(projectId ? { project_id: projectId } : {}),
+            force_refresh: force,
+          })
+        }}
         mode={permission}
         onModeChange={(permissionMode) => setChoices({ ...choices, permissionMode })}
         model={model}

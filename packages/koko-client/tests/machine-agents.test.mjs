@@ -80,3 +80,8 @@ test("without a catalog the target machine chooses", () => {
   assert.deepEqual(targetModel([], "claude-code", { kind: "claude-code", model: "opus", effort: "low" }), { model: null, effort: null });
   assert.deepEqual(targetModel(catalog, null, null), { model: null, effort: null });
 });
+
+test("Cursor is hidden once Grok Build is listed on the machine", () => {
+  const agents = machineAgents([harness("codex"), harness("cursor", false), harness("grok-build")], []);
+  assert.deepEqual(agents.map((agent) => agent.kind), ["codex", "grok-build"]);
+});
