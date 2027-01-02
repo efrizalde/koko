@@ -50,7 +50,8 @@ export function parsePairingInvitation(
 ): PairingInvitation | null {
   try {
     const link = new URL(value);
-    if (!(["koko:", "koko:"].includes(link.protocol)) || link.hostname !== "pair") return null;
+    // The URL parser keeps the host's case for a non-special scheme, unlike https.
+    if (link.protocol !== "koko:" || link.hostname.toLowerCase() !== "pair") return null;
     const code = link.searchParams.get("code") ?? "";
     if (!/^\d{6}$/.test(code)) return null;
     return {

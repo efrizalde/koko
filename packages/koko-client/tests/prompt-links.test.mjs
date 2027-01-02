@@ -35,6 +35,11 @@ test("a fragment never injects query parameters", () => {
   assert.equal(parsed.repo, undefined);
 });
 
+test("the prompt host reads in any case, like a thread link host", () => {
+  assert.equal(parsePromptLink("koko://PROMPT?text=hi")?.text, "hi");
+  assert.equal(chatLink("KOKO://Prompt?text=hi").kind, "prompt");
+});
+
 test("unknown hosts and empty prompts are refused", () => {
   for (const href of ["koko://evil?text=hi", "koko://prompt", "koko://prompt?text=%20", "https://example.com/?text=hi", "koko://prompt/extra?text=hi"])
     assert.equal(parsePromptLink(href), null, href);
