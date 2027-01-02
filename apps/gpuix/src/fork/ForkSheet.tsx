@@ -132,7 +132,7 @@ export function ForkSheet({ threadId, machineId, close, mode = 'fork' }: { threa
         const result = await callThread(threadId, 'threads.move_to_machine', { ...moveParams(threadId, target), ...provision }, machineId)
         toast.success(moveQueuedText(result.target_name, target.online), { description: target.online ? 'This thread becomes read-only with a link once it arrives.' : 'It waits in the outbox; nothing is locked meanwhile.' })
       } else {
-        const result = await callThread(threadId, 'threads.fork_to_machine', { ...forkParams(threadId, target, state, generated, null, agent, choice), ...provision }, machineId)
+        const result = await callThread(threadId, 'threads.fork_to_machine', { ...forkParams(threadId, target, state, generated ?? '', null, agent, choice), ...provision }, machineId)
         toast.success(forkQueuedText(result.target_name, target.online), { description: target.online ? 'A notice in this thread links to the new one when it arrives.' : 'It waits in the outbox.' })
       }
       close()

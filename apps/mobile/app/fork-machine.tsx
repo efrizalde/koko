@@ -72,7 +72,7 @@ export default function ForkMachine() {
         const result = await rpc("threads.move_to_machine", moveParams(threadId, selected));
         showToast(moveQueuedText(result.target_name, selected.online));
       } else {
-        const result = await rpc("threads.fork_to_machine", forkParams(threadId, selected, { note, pushOrigin: false }, generated));
+        const result = await rpc("threads.fork_to_machine", forkParams(threadId, selected, { note, pushOrigin: false }, generated ?? ""));
         showToast(forkQueuedText(result.target_name, selected.online));
       }
       haptics.success();
