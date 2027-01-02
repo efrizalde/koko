@@ -104,7 +104,13 @@ fn block_text(mut line: &str) -> Option<&str> {
     }
     let hashes = line.chars().take_while(|&ch| ch == '#').count();
     if (1..=6).contains(&hashes) && (line[hashes..].is_empty() || line[hashes..].starts_with([' ', '\t'])) {
-        line = line[hashes..].trim_end_matches(['#', ' ']);
+        let rest = line[hashes..].trim_end_matches([' ', '\t']);
+        let closing = rest.len() - rest.trim_end_matches('#').len();
+        let before = &rest[..rest.len() - closing];
+        // Only a closing sequence goes: hashes set off by a space, as in
+        // "## Done ##". A hash joined to the last word is part of it, as
+        // in "# C#", and stays.
+        line = if closing > 0 && (before.trim().is_empty() || before.ends_with([' ', '\t'])) { before } else { rest };
     }
     let line = line.trim_start();
     let bullet = ["- ", "* ", "+ "].iter().find_map(|bullet| line.strip_prefix(bullet));
@@ -289,6 +295,9 @@ mod tests {
     #[test]
     fn the_first_meaningful_line_wins() {
         assert_eq!(reply_preview("# Done\n\nThe login bug is fixed.").unwrap(), "Done");
+        assert_eq!(reply_preview("# C#\n\nThe parser is fixed.").unwrap(), "C#");
+        assert_eq!(reply_preview("## F# and C# ##").unwrap(), "F# and C#");
+        assert_eq!(reply_preview("## Done ##").unwrap(), "Done");
         assert_eq!(reply_preview("\n\n---\n> All **green** now.").unwrap(), "All green now.");
         assert_eq!(reply_preview("- [x] Shipped the fix").unwrap(), "Shipped the fix");
         assert_eq!(reply_preview("| Name | Value |\n|---|---|\n| a | b |").unwrap(), "Name Value");

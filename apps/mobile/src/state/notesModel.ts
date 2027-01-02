@@ -342,8 +342,16 @@ export function noteMarkdown(title: string, body: string) {
 
 /** Deleted notes stay for 30 days; after that the daemon removes them. */
 export const RETENTION_DAYS = 30;
-export function daysLeft(deletedAt: string, now = Date.now()) {
-  const left =
-    RETENTION_DAYS - Math.floor((now - Date.parse(deletedAt)) / 86_400_000);
-  return Math.max(0, left);
+
+/**
+ * Whole days a deleted note has left, capped at the retention so a future
+ * deleted time (clock skew, a damaged cached record) never promises more.
+ * Null when the deleted time cannot be read: the row then shows no count
+ * instead of "NaNd left".
+ */
+export function daysLeft(deletedAt: string, now = Date.now()): number | null {
+  const deleted = Date.parse(deletedAt);
+  if (!Number.isFinite(deleted) || !Number.isFinite(now)) return null;
+  const left = RETENTION_DAYS - Math.floor((now - deleted) / 86_400_000);
+  return Math.min(RETENTION_DAYS, Math.max(0, left));
 }

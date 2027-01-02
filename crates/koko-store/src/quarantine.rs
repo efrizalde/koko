@@ -107,6 +107,11 @@ impl Store {
     }
 
     /// The newest quarantine records for one thread, newest first.
+    /// One record that no longer decodes (a damaged row, or a time written
+    /// by a version with a different shape) is skipped and logged by event
+    /// identity, so it cannot hide every other quarantine record for the
+    /// thread. Database errors still surface; only the damaged record is
+    /// isolated, and it stays stored untouched.
     pub fn provider_event_quarantine_latest(&self, thread_id: ThreadId, limit: i64) -> Result<Vec<QuarantinedEventRecord>> {
         self.with(|c| {
             let mut st = c.prepare(
@@ -115,19 +120,36 @@ impl Store {
                  FROM provider_event_quarantine
                  WHERE thread_id = ?1 ORDER BY id DESC LIMIT ?2",
             )?;
-            let rows = st.query_map(params![thread_id.to_string(), limit.max(0)], |r| {
-                Ok(QuarantinedEventRecord {
-                    thread_id,
-                    event_identity: r.get(0)?,
-                    event_count: r.get::<_, i64>(1)?.max(0) as u32,
-                    cause_summary: r.get(2)?,
-                    cause_bytes: r.get::<_, i64>(3)?.max(0) as u64,
-                    cause_truncated: r.get::<_, i64>(4)? != 0,
-                    cause_hash: r.get(5)?,
-                    quarantined_at: parse_time(r.get(6)?)?,
-                })
-            })?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            let rows = st
+                .query_map(params![thread_id.to_string(), limit.max(0)], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        (|| {
+                            Ok(QuarantinedEventRecord {
+                                thread_id,
+                                event_identity: r.get(0)?,
+                                event_count: r.get::<_, i64>(1)?.max(0) as u32,
+                                cause_summary: r.get(2)?,
+                                cause_bytes: r.get::<_, i64>(3)?.max(0) as u64,
+                                cause_truncated: r.get::<_, i64>(4)? != 0,
+                                cause_hash: r.get(5)?,
+                                quarantined_at: parse_time(r.get(6)?)?,
+                            })
+                        })(),
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut records = Vec::with_capacity(rows.len());
+            for (event_identity, row) in rows {
+                match row {
+                    Ok(record) => records.push(record),
+                    Err(rusqlite::Error::FromSqlConversionFailure(_, _, error)) => {
+                        tracing::warn!(target: "koko::store", %event_identity, %error, "skipped a quarantine record that could not be read");
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Ok(records)
         })
     }
 }
@@ -213,5 +235,24 @@ mod tests {
         assert_eq!(records.len() as i64, QUARANTINE_RECORDS_PER_THREAD);
         assert_eq!(records[0].event_identity, format!("text_delta:m{}", QUARANTINE_RECORDS_PER_THREAD + 4));
         assert_eq!(records.last().unwrap().event_identity, "text_delta:m5");
+    }
+
+    #[test]
+    fn one_damaged_quarantine_record_does_not_block_the_rest() {
+        let (store, thread_id) = fixture();
+        store.provider_event_quarantine_record(thread_id, "text_delta:good", 1, "disk full").unwrap();
+        store.provider_event_quarantine_record(thread_id, "text_delta:damaged", 1, "disk full").unwrap();
+        store
+            .with(|c| {
+                c.execute(
+                    "UPDATE provider_event_quarantine SET quarantined_at = 'not-a-time' WHERE event_identity = 'text_delta:damaged'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let records = store.provider_event_quarantine_latest(thread_id, 10).unwrap();
+        assert_eq!(records.iter().map(|r| r.event_identity.as_str()).collect::<Vec<_>>(), vec!["text_delta:good"]);
     }
 }

@@ -42,6 +42,9 @@ impl Keep {
         }
         if let Err(error) = write(&self.file, &now) {
             tracing::debug!(target: "koko::browser", %error, "could not save the open tabs");
+            // Keep the last saved state, so the next save retries this one
+            // instead of treating unsaved tabs as already on disk.
+            return;
         }
         *saved = now;
     }
@@ -77,5 +80,19 @@ mod tests {
         assert!(!root.path().join("cache/agent-browser/tabs.json").exists());
         std::fs::write(root.path().join("cache/agent-browser/tabs.json"), "{").unwrap();
         assert!(Keep::new(root.path()).all().is_empty(), "a damaged file is no tabs");
+    }
+
+    #[test]
+    fn a_failed_save_is_retried_by_the_next_save() {
+        let root = crate::headless_browser::TestDir::new();
+        let thread: ThreadId = uuid::Uuid::now_v7();
+        let tabs = Tabs { urls: vec!["http://localhost:3000/a".into()], front: 0, next_tab: 3 };
+        let keep = Keep::new(root.path());
+        // No cache folder yet, so this write fails and nothing is on disk.
+        keep.save(BTreeMap::from([(thread, tabs.clone())]));
+        std::fs::create_dir_all(root.path().join("cache/agent-browser")).unwrap();
+        // The same tabs again: a failed save must not count as saved.
+        keep.save(BTreeMap::from([(thread, tabs.clone())]));
+        assert_eq!(Keep::new(root.path()).all().get(&thread), Some(&tabs));
     }
 }

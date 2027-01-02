@@ -238,6 +238,68 @@ async fn a_running_thread_moves_only_when_its_turn_ends() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_message_while_a_move_waits_for_the_turn_cancels_the_move() {
+    let Some(p) = Pair::new().await else { return };
+    p.make_dirty();
+    assert!(matches!(p.parent_now().status, ThreadStatus::Running | ThreadStatus::AwaitingApproval), "{:?}", p.parent_now().status);
+
+    let queued = p.a.state.orchestrator.move_to_machine(p.move_params()).await.unwrap();
+    eventually(|| async {
+        let item = p.move_item(queued.operation_id);
+        (item.attempts > 0 && item.state == OutboxState::Queued).then_some(())
+    })
+    .await;
+
+    // The person writes a follow-up instead of waiting: the thread stays here.
+    p.a.state
+        .orchestrator
+        .enqueue_client(methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: p.parent.id,
+            message: UserMessage::text("actually, keep going here"),
+            paused: false,
+        })
+        .await
+        .unwrap();
+    assert_eq!(p.move_item(queued.operation_id).state, OutboxState::Cancelled);
+    assert!(p.parent_now().moved.is_none(), "no lease was taken");
+    assert!(p.moves_on_b().is_empty());
+    let (text, data) = p.notice_on_a(|text| text.starts_with("Kept here.")).await;
+    assert!(text.contains("cancelled because a new message was sent"), "{text}");
+    assert_eq!(data.unwrap()["kind"], json!("move_released"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_message_while_a_move_waits_for_an_offline_machine_cancels_the_move() {
+    let Some(p) = Pair::new().await else { return };
+    p.make_dirty();
+    p.idle_parent().await;
+    p.b_offline().await;
+
+    let queued = p.a.state.orchestrator.move_to_machine(p.move_params()).await.unwrap();
+    assert_eq!(p.move_item(queued.operation_id).state, OutboxState::Queued);
+
+    p.a.state
+        .orchestrator
+        .send_client_message(methods::ThreadsSendParams {
+            thread_id: p.parent.id,
+            message: UserMessage::text("stay here after all"),
+            message_id: None,
+            interaction_mode: None,
+            pal_mentions: Vec::new(),
+            reply_to_consultation_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(p.move_item(queued.operation_id).state, OutboxState::Cancelled);
+    assert!(p.parent_now().moved.is_none(), "no lease was taken");
+    assert!(p.moves_on_b().is_empty());
+    let (text, data) = p.notice_on_a(|text| text.starts_with("Kept here.")).await;
+    assert!(text.contains("cancelled because a new message was sent"), "{text}");
+    assert_eq!(data.unwrap()["kind"], json!("move_released"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_move_for_an_offline_machine_waits_in_the_outbox_without_locking_the_thread() {
     let Some(p) = Pair::new().await else { return };
     p.make_dirty();

@@ -136,10 +136,62 @@ export function setDefaultEditor(id: string) {
   editorsChanged()
 }
 
-export function folderEditorOptions(editors: Editor[], preferred: Editor | null, explorer: boolean) {
-  const choices = editors.filter(editor => editor.app && editor.id !== 'textedit')
+export function folderEditorOptions(editors: Editor[], preferred: Editor | null, explorer: boolean, remote?: RemoteFolderTarget | null) {
+  const choices = remote ? remoteFolderEditors(editors, remote) : editors.filter(editor => editor.app && editor.id !== 'textedit')
   const selected = explorer ? null : choices.find(editor => editor.id === preferred?.id) ?? choices[0] ?? null
   return { choices, selected }
+}
+
+/** A saved SSH route to the machine a folder lives on: `user@host`, plus its SSH port when it is not the default. */
+export interface RemoteFolderTarget { target: string; port?: number }
+/** The editors with a known remote-folder form: the VS Code family over SSH, and Zed. Others are not offered remotely. */
+const REMOTE_SCHEMES: Record<string, string> = { vscode: 'vscode', cursor: 'cursor', windsurf: 'windsurf' }
+/** `user@host` or `user@[ipv6]`, the shape a saved SSH target is stored in. No user means the account is unknown. */
+const knownSshTarget = (target: RemoteFolderTarget | null | undefined): target is RemoteFolderTarget =>
+  !!target && /^[a-z\d_.][a-z\d_.-]*@(?:[a-z\d_.][a-z\d_.-]*|\[[0-9a-f:]+\])$/i.test(target.target.trim())
+    && (target.port === undefined || (Number.isInteger(target.port) && target.port >= 1 && target.port <= 65535))
+
+/** Installed editors that can open a folder on another machine. Empty when the SSH user or host is not known. */
+export function remoteFolderEditors(editors: Editor[], target: RemoteFolderTarget | null | undefined): Editor[] {
+  if (!knownSshTarget(target)) return []
+  return editors.filter(editor => editor.app && (editor.id in REMOTE_SCHEMES || editor.id === 'zed'))
+}
+
+/** The far folder as a URL path: forward slashes, no leading slash, spaces encoded. Null when it is not absolute. */
+function remoteFolderPath(folder: string): string | null {
+  const slashed = folder.replaceAll('\\', '/')
+  if (!slashed.startsWith('/') && !/^[a-z]:\//i.test(slashed)) return null
+  return slashed.replace(/^\/+/, '').split('/').map(segment => /^[a-z]:$/i.test(segment) ? segment : encodeURIComponent(segment)).join('/')
+}
+
+/**
+ * How to open `folder` on the machine `target` names, in `editor`: a URL to hand the system, or a command to run.
+ * The VS Code family takes its remote URL scheme (`vscode://vscode-remote/ssh-remote+user@host/path`) on macOS and
+ * Windows, and its command-line `--remote` form on Linux, where the installed entry is the tool itself. Zed takes
+ * an `ssh://` address through its command-line tool. Null when the editor or the target has no known remote form.
+ */
+export function remoteFolderPlan(editor: Editor, target: RemoteFolderTarget, folder: string, platform: NodeJS.Platform = process.platform): { url: string } | { command: string; args: string[] } | null {
+  const pathPart = remoteFolderPath(folder)
+  if (!pathPart || !knownSshTarget(target)) return null
+  const authority = target.port && target.port !== 22 ? `${target.target.trim()}:${target.port}` : target.target.trim()
+  if (editor.id === 'zed') {
+    const command = platform === 'darwin' ? path.join(editor.app, 'Contents/MacOS/cli') : editor.app
+    return { command, args: [`ssh://${authority}/${pathPart}`] }
+  }
+  const scheme = REMOTE_SCHEMES[editor.id]
+  if (!scheme) return null
+  if (platform === 'linux') return { command: editor.app, args: ['--remote', `ssh-remote+${authority}`, folder] }
+  const remoteUrl = `${scheme}://vscode-remote/ssh-remote+${authority}/${pathPart}`
+  return platform === 'darwin' ? { command: 'open', args: [remoteUrl] } : { url: remoteUrl }
+}
+
+/** Open a folder on another machine in `editor` over the saved SSH route; remembers it as the default. */
+export function openRemoteFolderInEditor(editor: Editor, target: RemoteFolderTarget, folder: string): Promise<void> {
+  const plan = remoteFolderPlan(editor, target, folder)
+  if (!plan) return Promise.reject(new Error(`Unable to open ${editor.name}. Check the saved SSH route for this machine, then try again.`))
+  setDefaultEditor(editor.id)
+  if ('url' in plan) return openTarget(plan.url).catch(() => { throw new Error(`Unable to open ${editor.name}. Check that it is installed, then try again.`) })
+  return launch(plan.command, plan.args, editor)
 }
 
 /** Start a program and resolve once it has spawned; never through a shell. */

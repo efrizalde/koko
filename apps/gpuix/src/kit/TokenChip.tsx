@@ -29,7 +29,7 @@ export function TokenChip({ children, lead, onRemove, removeLabel, removeTestId,
       {onRemove && (
         <div
           testId={removeTestId ?? (testId ? `${testId}-remove` : undefined)}
-          role="button" tabIndex={disabled ? -1 : 0} aria-label={removeLabel ?? `Remove ${children}`}
+          role="button" tabIndex={disabled ? -1 : 0} aria-label={removeLabel ?? `Remove ${children}`} aria-disabled={disabled || undefined}
           onClick={disabled ? undefined : onRemove}
           onKeyDown={(e) => { if (!disabled && (e.key === 'enter' || e.key === 'space')) onRemove() }}
           style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 18, height: 18, borderRadius: RADIUS.pill, flexShrink: 0, cursor: disabled ? 'default' : 'pointer', hover: { backgroundColor: c.ink(0.1) }, active: { backgroundColor: c.ink(0.15) }, focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }}

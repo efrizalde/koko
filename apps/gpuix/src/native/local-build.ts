@@ -69,6 +69,8 @@ if (EXTENDED_ARIA) {
     'aria-checked',
     'aria-disabled',
     'aria-pressed',
+    'aria-invalid',
+    'aria-valuetext',
     'aria-valuemin',
     'aria-valuemax',
     'aria-valuenow',

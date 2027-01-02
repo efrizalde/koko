@@ -939,10 +939,26 @@ fn row_to_item(r: &rusqlite::Row<'_>) -> rusqlite::Result<(TaskItem, Option<Date
     Ok((item, deleted_at))
 }
 
+/// Every task matching `clause`. One record that no longer decodes (a damaged
+/// row, or a status written by a version with a different shape) is skipped
+/// and logged by row id, so it cannot hide every other task from the list.
+/// Database errors still surface; only the damaged record is isolated, and it
+/// stays stored untouched. Reading that one task directly still reports the
+/// error.
 fn query_items<P: rusqlite::Params>(c: &Connection, clause: &str, params: P) -> Result<Vec<TaskItem>> {
     let mut st = c.prepare(&format!("{ITEM_SELECT} {clause}"))?;
-    let rows = st.query_map(params, row_to_item)?;
-    Ok(rows.map(|row| row.map(|(item, _)| item)).collect::<Result<Vec<_>, _>>()?)
+    let rows = st.query_map(params, |r| Ok((r.get::<_, String>(0)?, row_to_item(r))))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut items = Vec::with_capacity(rows.len());
+    for (id, row) in rows {
+        match row {
+            Ok((item, _)) => items.push(item),
+            Err(rusqlite::Error::FromSqlConversionFailure(_, _, error)) => {
+                tracing::warn!(target: "koko::store", id = %id, %error, "skipped a task record that could not be read");
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(items)
 }
 
 /// The task with its runs and notes, and when it was deleted.
@@ -1241,6 +1257,22 @@ mod tests {
 
     fn titles(store: &Store, status: TaskStatus) -> Vec<String> {
         store.task_items_list().unwrap().into_iter().filter(|t| t.status == status).map(|t| t.title).collect()
+    }
+
+    #[test]
+    fn one_damaged_task_record_does_not_block_the_rest() {
+        let store = Store::open_in_memory().unwrap();
+        let good = store.task_item_create(new_task(None, "Good")).unwrap();
+        let damaged = store.task_item_create(new_task(None, "Damaged")).unwrap();
+        store
+            .with(|c| {
+                c.execute("UPDATE task_items SET status = 'from-a-newer-version' WHERE id = ?1", params![damaged.id.to_string()])?;
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(store.task_items_list().unwrap().iter().map(|t| t.id).collect::<Vec<_>>(), vec![good.id]);
+        assert!(store.task_item_get(damaged.id).is_err(), "reading the damaged task itself still reports the error");
     }
 
     #[test]

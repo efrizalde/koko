@@ -2,7 +2,7 @@
 // When choice that was picked.
 import { describe, expect, test } from 'bun:test'
 import type { Schedule, ScheduleDraft } from '../../../../packages/koko-client/src/types.ts'
-import { cleanupNote, clockLabel, countdown, daysCaption, fitWords, listLine, outcomeLabel, presetOf, proposalReview, repoReview, summaryParts, timingPhrase, timingShort } from './format.ts'
+import { cleanupNote, clockLabel, countdown, daysCaption, fitWords, fullWhen, listLine, outcomeLabel, presetOf, proposalReview, repoReview, summaryParts, timingPhrase, timingShort, whenLabel, whenPhrase } from './format.ts'
 
 // The clock follows the locale the suite runs in ("9:00 AM" or "09:00"), so expected times come from the same formatter.
 const nine = clockLabel('09:00')
@@ -52,6 +52,18 @@ describe('countdown and days', () => {
     expect(countdown(at(192), now)).toBe('in 3 h 12 min')
     expect(countdown(at(14 * 60 + 20), now)).toBe('in 14 h')
     expect(countdown(at(3 * 1440), now)).toBe('in 3 days')
+  })
+  test('an unreadable stored date reads as unknown, never throws or counts NaN', () => {
+    expect(whenLabel('not-a-date', now)).toBe('')
+    expect(whenPhrase('not-a-date', now)).toBe('')
+    expect(fullWhen('not-a-date')).toBe('')
+    expect(countdown('not-a-date', now)).toBe('')
+    expect(timingPhrase({ kind: 'once', at: 'not-a-date' })).toBe('once, date unknown')
+    expect(timingShort({ kind: 'once', at: 'not-a-date' })).toBe('Once, date unknown')
+    expect(cleanupNote({ cleanup_at: 'not-a-date' })).toBeNull()
+    const parts = summaryParts({ draft: draft(), machine: 'this computer', next: 'not-a-date', now })
+    expect(parts.headline).toBe('Next run unknown')
+    expect(parts.next).toBeNull()
   })
   test('the caption under the day pills names the pattern', () => {
     expect(daysCaption([1, 2, 3, 4, 5])).toBe('Every weekday')
