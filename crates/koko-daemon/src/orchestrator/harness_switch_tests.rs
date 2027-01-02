@@ -176,6 +176,64 @@ async fn a_send_executes_the_switch_with_a_transcript_summary_when_signed_out() 
 }
 
 #[tokio::test]
+async fn a_switch_with_a_saved_session_id_does_not_reopen_the_previous_provider() {
+    let fixture = Fixture::new();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    assert!(thread.provider_session_id.is_some());
+    conversation(&fixture, &thread);
+    fixture
+        .orchestrator
+        .set_thread_target(methods::ThreadTargetParams {
+            thread_id: thread.id,
+            target: switch_target(ProviderKind::Codex),
+            inherit_account: false,
+        })
+        .await
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), fixture.orchestrator.send(thread.id, UserMessage::text("continue")))
+        .await
+        .expect("switch must not deadlock on the sessions lock")
+        .unwrap();
+    let switched = fixture.store.thread_get(thread.id).unwrap().unwrap();
+    assert_eq!(switched.provider.kind, ProviderKind::Codex);
+    let message = fixture.orchestrator.portable_message(&switched, &UserMessage::text("continue")).unwrap();
+    assert!(message.plain_text().contains("patched the parser"));
+    assert!(fixture.store.events_for_thread(thread.id).unwrap().iter().any(|event| matches!(
+        &event.payload,
+        EventPayload::SessionTransitioned { handoff_source: Some(HandoffSource::Transcript), handoff_summary: Some(summary), .. }
+            if summary.contains("Fix the parser")
+    )));
+}
+
+#[tokio::test]
+async fn a_switch_survives_a_stalled_handoff_send_or_reply_and_interrupt() {
+    for block_send in [true, false] {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        conversation(&fixture, &thread);
+        let thread = fixture.store.thread_get(thread.id).unwrap().unwrap();
+        let session = TestSession { hang_interrupt: !block_send, ..Default::default() };
+        let interrupts = session.interrupts.clone();
+        let (live, _, messages) = fixture.park_recording_session(&thread, Instant::now(), session).await;
+        let blocked = if block_send { Some(messages.lock().await) } else { None };
+        fixture.orchestrator.set_handoff_timeout(Duration::from_millis(50));
+        let target = switch_target(ProviderKind::Codex);
+        tokio::time::timeout(Duration::from_secs(5), fixture.orchestrator.prepare_harness_switch(&thread, &target, None))
+            .await
+            .expect("stalled provider must not block a switch")
+            .unwrap();
+        drop(blocked);
+        assert_eq!(messages.lock().await.len(), usize::from(!block_send));
+        assert_eq!(interrupts.load(Ordering::SeqCst), 1);
+        assert!(live.turn.lock().await.is_none());
+        let prepared = fixture.orchestrator.take_switch_handoff(&thread, &target).unwrap().unwrap();
+        assert_eq!(prepared.source, HandoffSource::Transcript);
+        assert!(prepared.summary.contains("Fix the parser"));
+    }
+}
+
+#[tokio::test]
 async fn a_superseded_preparation_never_reports_its_summary() {
     let fixture = Fixture::new();
     let mut thread = fixture.thread(ThreadStatus::Idle);
