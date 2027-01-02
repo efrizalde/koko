@@ -3,7 +3,7 @@
     "version": "0.5.9",
     "channel": "Stable",
     "date": "2027-01-02",
-    "summary": "Drop files anywhere on a thread or new chat, read a pull request review guide in its own tab, move a thread by choosing only the machine, and start new chats in the last used project from a searchable recent first picker. Long menus cap and scroll to the active row, terminal paste no longer stalls other terminals, branch switches refuse to overwrite ignored local files, and the daemon keeps dead connections from holding open files. A long run of fixes keeps names, counts, labels, previews, links, and failure notices true across desktop, mobile, and daemon in 207 updates.",
+    "summary": "Drop files anywhere on a thread or new chat, read a pull request review guide in its own tab, move a thread by choosing only the machine, and start new chats in the last used project from a searchable recent first picker. Long menus cap and scroll to the active row, terminal paste no longer stalls other terminals, branch switches refuse to overwrite ignored local files, and the daemon keeps dead connections from holding open files. A long run of fixes keeps names, counts, labels, previews, links, and failure notices true across desktop, mobile, and daemon in 208 updates.",
     "links": [
       {
         "label": "Drop app attachments from rewound turns",
@@ -832,6 +832,10 @@
       {
         "label": "A failed link open must say so",
         "url": "https://github.com/efrizalde/koko/pull/2735"
+      },
+      {
+        "label": "Register checked state in radio and segmented tests",
+        "url": "https://github.com/efrizalde/koko/pull/2737"
       }
     ]
   },
