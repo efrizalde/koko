@@ -37,7 +37,7 @@ test("the rest of a batch is everything except Main", () => {
 });
 
 test("initial paths survive the route param and malformed values read as none", () => {
-  assert.deepEqual(parseInitialPaths(JSON.stringify(["/a", "/b", "/a", 3, ""])), ["/a", "/b"]);
+  assert.deepEqual(parseInitialPaths(JSON.stringify(["/a", "/b", "/a", 3, "", "   "])), ["/a", "/b"]);
   assert.deepEqual(parseInitialPaths(undefined), []);
   assert.deepEqual(parseInitialPaths("not json"), []);
   assert.deepEqual(parseInitialPaths(JSON.stringify({ path: "/a" })), []);
