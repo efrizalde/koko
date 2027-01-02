@@ -427,7 +427,7 @@ export function ConnectScene() {
 
                 <div style={{ display: 'flex', flexDirection: 'row', gap: 8 }}>
                   {inviteText && (
-                    <Button variant="secondary" size="sm" style={{ flexGrow: 1, minWidth: 0 }} onClick={() => { copyText(inviteText); toast.success('Pairing link copied.') }}>
+                    <Button variant="secondary" size="sm" style={{ flexGrow: 1, minWidth: 0 }} onClick={() => { void copyText(inviteText).then((ok) => { if (ok) toast.success('Pairing link copied.') }) }}>
                       Copy link
                     </Button>
                   )}
