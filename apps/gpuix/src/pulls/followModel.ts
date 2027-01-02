@@ -57,7 +57,8 @@ export function followEvents(previous: FollowSignature | null, next: FollowSigna
   if (next.state !== 'OPEN') return []
   const events: FollowEvent[] = []
   if (!next.draft) {
-    const fresh = next.failing.filter(name => !previous.failing.includes(name))
+    // Failures stay quiet while a draft, so leaving draft surfaces the ones already failing.
+    const fresh = next.failing.filter(name => previous.draft || !previous.failing.includes(name))
     if (fresh.length) events.push({ kind: 'checks', text: fresh.length === 1 ? `Check failed: ${fresh[0]}` : `${fresh.length} checks failed` })
   }
   if (next.review !== previous.review && next.review === 'APPROVED') events.push({ kind: 'verdict', text: 'Approved' })
@@ -67,7 +68,7 @@ export function followEvents(previous: FollowSignature | null, next: FollowSigna
     events.push({ kind: 'comments', text: count === 1 ? '1 new comment' : `${count} new comments` })
   }
   if (!mergeUnknown(next) && next.conflict && !previous.conflict) events.push({ kind: 'conflict', text: 'Now has conflicts' })
-  if (!mergeUnknown(next) && !next.draft && !next.conflict && READY_STATES.includes(next.mergeState) && !READY_STATES.includes(previous.mergeState)) {
+  if (!mergeUnknown(next) && !next.draft && !next.conflict && READY_STATES.includes(next.mergeState) && (previous.draft || !READY_STATES.includes(previous.mergeState))) {
     events.push({ kind: 'ready', text: 'Ready to merge' })
   }
   return events

@@ -27,6 +27,9 @@ test('check failures announce once per new failing check, never for drafts or al
   // A second check joining the failures announces again, naming only the count.
   expect(followEvents(failing, sig({ failing: ['Tests', 'Types'] }))).toEqual([{ kind: 'checks', text: 'Check failed: Types' }])
   expect(followEvents(sig({ draft: true }), sig({ draft: true, failing: ['Tests'] }))).toEqual([])
+  // Leaving draft surfaces the failures that were quiet while it was a draft.
+  expect(followEvents(sig({ draft: true, failing: ['Tests'] }), sig({ failing: ['Tests'] })))
+    .toEqual([{ kind: 'checks', text: 'Check failed: Tests' }])
 })
 
 test('verdicts, new comments, conflicts and readiness each announce once', () => {
@@ -38,6 +41,9 @@ test('verdicts, new comments, conflicts and readiness each announce once', () =>
   expect(followEvents(sig(), sig({ conflict: true, mergeState: 'DIRTY' }))).toEqual([{ kind: 'conflict', text: 'Now has conflicts' }])
   expect(followEvents(sig(), sig({ mergeState: 'CLEAN' }))).toEqual([{ kind: 'ready', text: 'Ready to merge' }])
   expect(followEvents(sig({ mergeState: 'CLEAN' }), sig({ mergeState: 'CLEAN' }))).toEqual([])
+  // A clean draft marked ready becomes ready to merge even though the merge state did not change.
+  expect(followEvents(sig({ draft: true, mergeState: 'CLEAN' }), sig({ mergeState: 'CLEAN' })))
+    .toEqual([{ kind: 'ready', text: 'Ready to merge' }])
 })
 
 test('merge and close announce alone and end the follow', () => {
