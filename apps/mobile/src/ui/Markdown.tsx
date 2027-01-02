@@ -61,6 +61,7 @@ import { showToast } from "./Toast";
 import { seedComposerText } from "../state/draft";
 import { promptLinkRouteParams } from "../state/promptLinkModel";
 import { failedToast } from "./failedToast";
+import { copyWithFeedback } from "./copyFeedback";
 import { majorityDirection } from "../../../../packages/koko-client/src/textDirection";
 import { findFileLinkDiff } from "../features/fileLinkDiff";
 import { haptics } from "./haptics";
@@ -80,6 +81,15 @@ function proseDirection(text: string) {
 export function openLink(url: string) {
   if (/^(https?:|mailto:)/i.test(url))
     void Linking.openURL(url).catch(() => {});
+}
+
+/** Copy a block, saying so, the way the table copy below already does. */
+function copyBlock(text: string, action: string) {
+  void copyWithFeedback(
+    () => Clipboard.setStringAsync(text),
+    showToast,
+    (error, retry) => failedToast(error, action, { retry }),
+  );
 }
 /** In a chat message a task reference also reads its title and notices when it is deleted. */
 const ChatRefs = createContext(false);
@@ -421,7 +431,7 @@ export const Code = memo(function Code({
         <IconButton
           name="doc.on.doc"
           label="Copy code"
-          onPress={() => void Clipboard.setStringAsync(text)}
+          onPress={() => copyBlock(text, "copy the code")}
         />
       </View>
       <CodeBody text={text} diff={diff} />
@@ -487,7 +497,7 @@ const MathBlock = memo(function MathBlock({ tex, source }: { tex: string; source
           <IconButton
             name="doc.on.doc"
             label="Copy formula"
-            onPress={() => void Clipboard.setStringAsync(source)}
+            onPress={() => copyBlock(source, "copy the formula")}
           />
         </View>
       </View>
