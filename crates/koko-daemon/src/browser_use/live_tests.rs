@@ -1094,6 +1094,54 @@ async fn disguised_presses_ask_or_are_refused() {
     rig.browser.shutdown().await;
 }
 
+/// Card details in another frame still refuse the parent page's onward button, even under full access.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a real browser"]
+async fn card_details_in_another_frame_refuse_the_onward_button() {
+    let frames = serve(|path, _| match path {
+        "/card" => Some("<title>Pay</title><input autocomplete=cc-number aria-label='Card number'>".into()),
+        "/plain" => Some("<title>Notes</title><input aria-label=Nickname>".into()),
+        _ => None,
+    })
+    .await;
+    let port = serve(move |path, _| {
+        let page = |frame: String| {
+            format!(
+                "<title>Checkout</title><form onsubmit=\"event.preventDefault();document.title='paid'\">\
+                 <input aria-label='Promo code'><button>Continue</button></form><button>Help</button>{frame}"
+            )
+        };
+        match path {
+            "/" => Some(page(format!("<iframe src='http://pay.test.local:{frames}/card' width=400 height=200></iframe>"))),
+            "/loading-title" => Some(page("<iframe title='Secure payment input frame' width=400 height=200></iframe>".into())),
+            "/loading-name" => Some(page("<iframe name='payment-frame' width=400 height=200></iframe>".into())),
+            "/loading-allow" => Some(page("<iframe allow='payment *' width=400 height=200></iframe>".into())),
+            "/plain" => Some(page(format!("<iframe src='http://pay.test.local:{frames}/plain' width=400 height=200></iframe>"))),
+            _ => None,
+        }
+    })
+    .await;
+    let rig = Rig::new(PermissionMode::FullAccess);
+    // A loaded frame of another origin holding card fields: refused, not asked about.
+    let page = rig.call("open", json!({ "url": format!("http://shop.test.local:{port}/") })).await;
+    has(&page, &["Card number"]);
+    has(&rig.act(json!([{ "press": find(&page, "Continue") }])).await, &["Koko does not do this", "hand_over"]);
+    has(&rig.act(json!([{ "type": "SALE", "into": find(&page, "Promo code"), "submit": true }])).await, &["Koko does not do this"]);
+    // Other buttons beside card details only ask, which full access answers.
+    has(&rig.act(json!([{ "press": find(&page, "Help") }])).await, &["✓"]);
+    // A payment frame still loading shows an empty document; its title, name or allow still counts.
+    for path in ["/loading-title", "/loading-name", "/loading-allow"] {
+        let page = rig.call("open", json!({ "url": format!("http://shop.test.local:{port}{path}") })).await;
+        has(&rig.act(json!([{ "press": find(&page, "Continue") }])).await, &["Koko does not do this"]);
+    }
+    // An unrelated frame with no card fields keeps ordinary navigation.
+    let page = rig.call("open", json!({ "url": format!("http://shop.test.local:{port}/plain") })).await;
+    has(&rig.act(json!([{ "press": find(&page, "Continue") }])).await, &["✓"]);
+    let page = rig.call("open", json!({ "url": format!("http://shop.test.local:{port}/plain") })).await;
+    has(&rig.act(json!([{ "type": "SALE", "into": find(&page, "Promo code"), "submit": true }])).await, &["✓"]);
+    rig.browser.shutdown().await;
+}
+
 /// What was read on one site does not leave for another in an address or a box unless the user saw it.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs a real browser"]
