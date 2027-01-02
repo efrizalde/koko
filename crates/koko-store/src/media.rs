@@ -125,13 +125,51 @@ fn sniff(bytes: &[u8]) -> Option<&'static str> {
         Some("image/gif")
     } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         Some("image/webp")
-    } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis") {
-        Some("image/avif")
+    } else if let Some(mime) = iso_bmff_image(bytes) {
+        Some(mime)
+    } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        Some("image/tiff")
+    } else if bytes.len() >= 14
+        && bytes.starts_with(b"BM")
+        && u32::from_le_bytes([bytes[2], bytes[3], bytes[4], bytes[5]]) as usize == bytes.len()
+    {
+        // The two letter mark alone is weak, so the header must also name
+        // the exact length of the bytes in hand.
+        Some("image/bmp")
     } else if bytes.starts_with(b"%PDF-") {
         Some("application/pdf")
     } else {
         None
     }
+}
+
+/// The image type an ISO-BMFF `ftyp` box names: AVIF or HEIC. The major
+/// brand decides when it names a family; otherwise a compatible brand
+/// inside the box does, and a generic HEIF major brand with no specific
+/// brand beside it reads as HEIC, as image validation reads it.
+fn iso_bmff_image(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 16 || &bytes[4..8] != b"ftyp" {
+        return None;
+    }
+    match &bytes[8..12] {
+        b"avif" | b"avis" | b"avio" => return Some("image/avif"),
+        b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs" => return Some("image/heic"),
+        _ => {}
+    }
+    let declared = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let end = match declared {
+        0 => bytes.len(),
+        1 => 16,
+        size => size.min(bytes.len()),
+    };
+    for brand in bytes.get(16..end).unwrap_or(&[]).as_chunks::<4>().0 {
+        match brand {
+            b"avif" | b"avis" | b"avio" => return Some("image/avif"),
+            b"heic" | b"heix" | b"hevc" => return Some("image/heic"),
+            _ => {}
+        }
+    }
+    matches!(&bytes[8..12], b"mif1" | b"mif2" | b"msf1").then_some("image/heic")
 }
 
 /// Bytes of a strict base64 string that encodes back to exactly the same text,
@@ -484,6 +522,41 @@ mod tests {
         let before = serde_json::to_string(&received).unwrap();
         externalize_payload(&mut received, &media).unwrap();
         assert_eq!(serde_json::to_string(&received).unwrap(), before);
+    }
+
+    #[test]
+    fn unnamed_heic_bmp_and_tiff_blocks_move_out_and_restore_exactly() {
+        let dir = tempfile::tempdir().unwrap();
+        let media = MediaDir::new(dir.path());
+        let mut heic = vec![0u8; 30_000];
+        heic[..24].copy_from_slice(&[
+            0, 0, 0, 24, b'f', b't', b'y', b'p', b'h', b'e', b'i', b'c', 0, 0, 0, 0, b'm', b'i', b'f', b'1', b'h', b'e', b'i', b'c',
+        ]);
+        let mut generic_avif = heic.clone();
+        generic_avif[8..12].copy_from_slice(b"mif1");
+        generic_avif[20..24].copy_from_slice(b"avif");
+        let mut bmp = vec![0u8; 30_000];
+        bmp[..2].copy_from_slice(b"BM");
+        bmp[2..6].copy_from_slice(&30_000u32.to_le_bytes());
+        let mut tiff = vec![0u8; 30_000];
+        tiff[..4].copy_from_slice(b"MM\0*");
+        for (bytes, mime) in [(heic, "image/heic"), (generic_avif, "image/avif"), (bmp, "image/bmp"), (tiff, "image/tiff")] {
+            let original = json!({ "data": BASE64.encode(&bytes) });
+            let mut value = original.clone();
+            let mut externalizer = Externalizer::new(&media);
+            externalizer.value(&mut value).unwrap();
+            assert_eq!(externalizer.made.len(), 1, "{mime} must move out of the log");
+            assert_eq!(value["data"][MEDIA_REF_KEY]["mime"], mime);
+            inline_value(&mut value, &media).unwrap();
+            assert_eq!(value, original, "{mime} must restore exactly");
+        }
+        // A BMP mark whose header names another length is not a BMP here.
+        let mut stray = vec![0u8; 30_000];
+        stray[..2].copy_from_slice(b"BM");
+        let original = json!({ "data": BASE64.encode(&stray) });
+        let mut value = original.clone();
+        Externalizer::new(&media).value(&mut value).unwrap();
+        assert_eq!(value, original);
     }
 
     #[test]

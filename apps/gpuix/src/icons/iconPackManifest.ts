@@ -12,10 +12,10 @@ export interface IconPackManifestEntry {
 }
 
 export const ICON_PACK_MANIFEST: Record<string, IconPackManifestEntry> = {
-  "line": { size: 0, sha256: "a5e0322c81b6492a914b99f40897187e23a449d1cbe59599c97ed81673f35e07", glyphCount: 347, missing: [] },
+  "line": { size: 0, sha256: "fb5baf4c5bcaf89783d09d5e8f8f989bd6bba8a11e29d0a9985c1e1e643f447a", glyphCount: 347, missing: [] },
   "current": { size: 0, sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", glyphCount: 351, missing: [] },
   "hugeicons": { size: 0, sha256: "5abd82ce9bd576bc55fc7e37b0df4b6c2ffbb3caf98c855e42ce1f696c47504d", glyphCount: 347, missing: [] },
-  "duo": { size: 0, sha256: "ea4856ab6c3cc0950cb55adaf1ab110acbd489d16b2f7478d7eb7dfe67849aef", glyphCount: 347, missing: [] },
+  "duo": { size: 0, sha256: "57ec0cd26647e2843dd9745f9d9d85852114d359d159668b9ff9001ecc878eb2", glyphCount: 347, missing: [] },
   "solid": { size: 0, sha256: "dc5b295f5be3af4a25a3fae1a6b981bae3de1ad51b62b22489c2df6918770002", glyphCount: 347, missing: [] },
   "bauhaus": { size: 0, sha256: "9ecf46dc10a6a8dd67def0c95eb4f2987a0616c47b39988c7d9fd97fc839e1f8", glyphCount: 347, missing: [] },
   "anime": { size: 927613, sha256: "e71724249c8c2ccfa51a5f03b22a76517483ef95d18528aa3d60b63b377fe4cb", glyphCount: 347, missing: [] },

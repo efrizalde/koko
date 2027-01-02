@@ -41,7 +41,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { useRef, useSyncExternalStore } from 'react'
 import { clientFor, machineHub } from '../machines/index.ts'
-import { localClient, seenThrough, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneIds, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent, onThreadClosed, threadShownInPane } from '../state.ts'
+import { localClient, seenThrough, threadClient, projectClient, machineOfThreadId, ownProjectId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneIds, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent, onThreadClosed, threadShownInPane } from '../state.ts'
+import { recordProjectUse } from '../draft/recentProjects.ts'
 import type { MentionPart } from '../../../../packages/koko-client/src/userInput.ts'
 import type { QuestionDraftAttachment } from '../../../../packages/koko-client/src/questionDrafts.ts'
 import type {
@@ -79,7 +80,7 @@ export interface DraftChoices {
   interactionMode?: InteractionMode
   provider: (ProviderInstance & { pinAccount?: boolean }) | null
   models: Partial<Record<string, { model?: string; effort?: string }>>
-  /** `undefined` is the most recently active project; `null` is Free chat. */
+  /** `undefined` is the last-used project (`draft/recentProjects.ts`); `null` is Free chat. */
   projectId: ProjectId | null | undefined
   worktree: boolean | null
   /** Group projects: the members and per-member branches of the new chat (`groups/tray.ts`), for one project. */
@@ -580,6 +581,9 @@ function noteSteerOutcome(send: PendingSend, outcome: SteerOutcome) {
 /** Sends to a thread; resolves with the pending send's id (send-and-advance waits on it, `composer/sendAdvance.ts`).
  *  `onSteerOutcome` hears the confirmed outcome of a steer (`steerFeedback.ts`); it does not steer the send. */
 export async function sendToThread(threadId: ThreadId, message: UserMessage, delivery: 'send' | 'queue' | 'steer', fromQueue = false, onSteerOutcome?: (outcome: SteerOutcome) => void): Promise<string> {
+  // Writing in a thread is use: the next new chat starts in its project.
+  const written = getState().threads.find((t) => t.id === threadId) ?? (getState().open.thread?.id === threadId ? getState().open.thread : undefined)
+  if (written) recordProjectUse(ownProjectId(written), machineHub().view().projects)
   // A new chat the daemon has not made yet has no queue to join: a follow-up typed while it starts
   // (or while its failure shows) goes as a pending send behind the first prompt (`deliverPending`),
   // so it can neither overtake it nor replace it, and a failed create keeps it as a bubble.

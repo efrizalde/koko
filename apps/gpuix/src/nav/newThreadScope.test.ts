@@ -23,6 +23,18 @@ test('the thread on screen wins over Space and machine filter', () => {
   expect(scope).toEqual({ projectId: 'thread-project', via: 'thread', machineId: 'vps' })
 })
 
+test('the last-used project wins over the Space and pins the filtered machine', () => {
+  const scope = resolveNewThreadScope({
+    ...base,
+    recentProjectId: 'recent-project',
+    spaceProjectIds: ['space-project'],
+    machineFilter: 'vps',
+    machineProjectIds: ['machine-project'],
+    projectOnMachine: (id) => id === 'recent-project',
+  })
+  expect(scope).toEqual({ projectId: 'recent-project', via: 'recent', machineId: 'vps' })
+})
+
 test('a free-chat thread falls through to the Space (threadProjectId null)', () => {
   const scope = resolveNewThreadScope({ ...base, spaceProjectIds: ['space-project', 'other'] })
   expect(scope).toEqual({ projectId: 'space-project', via: 'space', machineId: null })
