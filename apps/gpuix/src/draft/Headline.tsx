@@ -6,7 +6,7 @@ import { memo, useMemo, useState } from 'react'
 import { COORDINATOR_DRAFT_HINT } from '../../../../packages/koko-client/src/coordinator.ts'
 import { Icon } from '../icons.tsx'
 import { G } from '../composer/glyphs.ts'
-import { muted, PickerItem, PickerMenu, PickerSeparator } from '../composer/Menu.tsx'
+import { PickerItem, PickerMenu, PickerSeparator } from '../composer/Menu.tsx'
 import { RADIUS } from '../kit/controls.ts'
 import { SearchField } from '../kit/SearchField.tsx'
 import { Swap } from '../motion/kit.tsx'
@@ -101,7 +101,7 @@ export const Headline = memo(function Headline({ projects, projectId, name, coor
                 <PickerItem key={p.id} id={p.id} order={index} testId={`heading-project-${p.id}`} onSelect={() => pick(p.id)}>
                   <Icon name="folder" size={18} color={t.text} style={{ opacity: 0.8 }} />
                   <Label color={t.text} truncate style={{ flexGrow: 1 }}>{p.name}</Label>
-                  {hint && <Label color={muted(t, 0.7)} size={12} truncate style={{ flexShrink: 1, maxWidth: 130 }}>{hint}</Label>}
+                  {hint && <Label color={t.textSecondary} size={12} truncate style={{ flexShrink: 1, maxWidth: 130 }}>{hint}</Label>}
                   {p.id === projectId && <Icon source={G.checkBold} size={14} color={t.text} />}
                 </PickerItem>
               ))}
