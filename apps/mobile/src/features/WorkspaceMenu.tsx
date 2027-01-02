@@ -17,6 +17,7 @@ import { openAgents } from "./AgentsSheet";
 import { openSwarm } from "./SwarmBoard";
 import { useSwarm } from "../state/useSwarm";
 import { openPullPage } from "./openPull";
+import { openPullLinkWithToast } from "./pullLinkOpen";
 import { Alert, confirm } from "../ui/Alert";
 import { showToast } from "../ui/Toast";
 import { IconButton } from "../ui/primitives";
@@ -166,7 +167,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
         void (async () => {
           try {
             const pr = await rpc("github.pr.create", { thread_id: threadId!, commit_first: true });
-            showToast(`Opened pull request #${pr.number}`, { title: "View", onPress: () => void Linking.openURL(pr.url) });
+            showToast(`Opened pull request #${pr.number}`, { title: "View", onPress: () => void openPullLinkWithToast(pr.url, (target) => Linking.openURL(target), showToast) });
             await Promise.all([reload(), refresh(threadMachine(threadId))]);
           } catch (e) {
             failedToast(e, { action: "open the pull request", goal: "open a pull request" }, { params: { thread_id: threadId } });
@@ -222,7 +223,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
               title: `${pull.name} #${pull.pullRequest.number}`,
               subtitle: pull.pullRequest.title,
               icon: "arrow.up.right" as const,
-              onPress: () => void Linking.openURL(pull.pullRequest.url),
+              onPress: () => void openPullLinkWithToast(pull.pullRequest.url, (target) => Linking.openURL(target), showToast),
             })),
             ...(plan.create.length
               ? [{ title: `${prButtonLabel(plan.create.length)}…`, icon: "arrow.up.doc" as const, onPress: () => createGroupPrs(plan.create.length) }]
@@ -240,7 +241,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
                 onPress: () =>
                   thread?.project_id
                     ? openPullPage({ projectId: thread.project_id, number: git.pull_request!.number, threadId: thread.id })
-                    : void Linking.openURL(git.pull_request!.url),
+                    : void openPullLinkWithToast(git.pull_request!.url, (target) => Linking.openURL(target), showToast),
               }
             : { title: "Create pull request…", icon: "arrow.up.doc", disabled: !remote, onPress: createPr },
         ]

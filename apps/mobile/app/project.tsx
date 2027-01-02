@@ -8,6 +8,7 @@ import { scopeSummary, supportsProjectRoots } from "../../../packages/koko-clien
 import { FREE_CHAT_PROJECT_ID } from "../../../packages/koko-client/src/types";
 import { GroupRepositories } from "../src/features/GroupRepositories";
 import { projectMenuItems } from "../src/features/projectActions";
+import { openPullLinkWithToast } from "../src/features/pullLinkOpen";
 import { setDraft, useDraft } from "../src/state/draft";
 import { homeOf, REMOVE_PROJECT_BODY, removeProjectTitle, shortPath } from "../src/state/projectList";
 import type { PullRequest, Thread } from "../src/state/protocol";
@@ -260,7 +261,7 @@ export default function ProjectPage() {
               subtitle={`${pr.repo ? `${project.members?.find((m) => m.path === pr.repo)?.name ?? pr.repo} · ` : ""}#${pr.number} · ${pr.head} → ${pr.base}${pr.is_draft ? " · Draft" : ""}`}
               subtitleLines={1}
               leading="arrow.triangle.pull"
-              onPress={() => void Linking.openURL(pr.url)}
+              onPress={() => void openPullLinkWithToast(pr.url, (target) => Linking.openURL(target), showToast)}
             />
           ))
         ) : (
