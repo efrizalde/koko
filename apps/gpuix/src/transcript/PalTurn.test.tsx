@@ -36,6 +36,9 @@ test('a calm Pal turn still shows the messages sent into it, running and settled
       const tree = painted(<ThemeProvider><Turn group={group!} threadId="pal-thread" isLast threadRunning={running} /></ThemeProvider>)
       expect(tree).toContain('opening request')
       expect(tree).toContain('sent while busy')
+      expect(tree).not.toContain('Steered')
+      const regular = painted(<ThemeProvider><Turn group={group!} threadId="regular" isLast threadRunning={running} /></ThemeProvider>)
+      expect(regular).toContain('Steered')
     }
   } finally {
     setPalsState({ pals: before })
