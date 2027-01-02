@@ -108,8 +108,13 @@ export function splitMarkdownSections(body: string): { headings: OutlineHeading[
       previousBlank = false
       continue
     }
-    if (/^<details(?=[\s>])/i.test(trimmed)) details++
-    else if (/^<\/details\s*>/i.test(trimmed)) details = Math.max(0, details - 1)
+    // A block that opens and closes on one line counts both tags, in order,
+    // so it cannot hide the headings after it; nested blocks keep their depth.
+    if (/^<\/?details(?=[\s>])/i.test(trimmed)) {
+      for (const tag of trimmed.matchAll(/<(\/?)details(?=[\s>])/gi)) {
+        details = tag[1] ? Math.max(0, details - 1) : details + 1
+      }
+    }
     if (details > 0 || BLOCKQUOTE.test(line)) {
       paragraph = -1
       previousBlank = false
