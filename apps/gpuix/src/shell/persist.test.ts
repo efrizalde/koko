@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { preservedStateFileName, prunePreservedStateFiles, readStateFile, serializeStateFile, stateFileNoticeText, writeAllowed } from './persist.ts'
@@ -107,4 +107,41 @@ test('the flush body reuses each key\'s cached serialization instead of stringif
   })
   // A key read back from the file at startup is cached after its first flush.
   expect(cache.get('koko.sidebar.width')).toBe('280')
+})
+
+test('a failed state write stays pending, so the close flush retries it without a new change', async () => {
+  // The store is module state keyed by the data dir, so this runs in a child
+  // process with its own scratch dir. A directory where the temp file goes
+  // makes each write fail; removing it lets the retry land.
+  const dir = mkdtempSync(path.join(tmpdir(), 'koko-persist-retry-'))
+  const script = `
+    import { save, flush, flushBeforeClose } from ${JSON.stringify(path.join(import.meta.dir, 'persist.ts'))}
+    import { mkdirSync, readFileSync, rmdirSync } from 'node:fs'
+    import path from 'node:path'
+    const target = path.join(process.env.KOKO_DATA_DIR, 'gpuix-ui.json')
+    const tmp = target + '.' + process.pid + '.tmp'
+    const block = () => mkdirSync(tmp)
+    const unblock = () => rmdirSync(tmp)
+    save('koko.composer.drafts', [['t1', { text: 'first', attachments: [] }]])
+    block(); flush(); unblock(); flush()
+    if (!readFileSync(target, 'utf8').includes('first')) throw new Error('sync retry lost the draft')
+    save('koko.composer.drafts', [['t1', { text: 'second', attachments: [] }]])
+    block()
+    await Bun.sleep(600)
+    unblock()
+    await flushBeforeClose()
+    if (!readFileSync(target, 'utf8').includes('second')) throw new Error('async retry lost the draft')
+  `
+  try {
+    const child = Bun.spawn([process.execPath, '-e', script], {
+      env: { ...process.env, KOKO_DATA_DIR: dir, KOKO_URL: undefined },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
+    expect(stderr).toBe('')
+    expect(code).toBe(0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
