@@ -3,6 +3,7 @@
 // first; before any use is recorded, the newest thread decides, then the
 // name. A thread's creation time stands in for its age, never its update
 // time, so agent activity alone cannot move a project up the list.
+import { foldSearchText } from '../../../../packages/koko-client/src/searchText.ts'
 import { isSubagentThread } from '../../../../packages/koko-client/src/subagents.ts'
 import type { Project, Thread } from '../../../../packages/koko-client/src/types.ts'
 
@@ -85,14 +86,16 @@ export function parentFolder(path: string): string | undefined {
 
 /**
  * Search text with separators and camel-case folded away, so `my app`
- * matches `my-app`, `my_app` and `MyApp` alike.
+ * matches `my-app`, `my_app` and `MyApp` alike. Accents fold the way the
+ * shared search folds them (`cafe` finds `café`), and letters outside
+ * Latin scripts stay, so a Japanese name is searchable at all.
  */
 export function foldProjectSearch(text: string): string {
-  return text
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
+  const spaced = text
+    .replace(/([\p{Ll}0-9])(\p{Lu})/gu, '$1 $2')
+    .replace(/(\p{Lu}+)(\p{Lu}\p{Ll})/gu, '$1 $2')
+  return foldSearchText(spaced)
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
     .trim()
     .replace(/\s+/g, ' ')
 }
