@@ -363,8 +363,8 @@ impl Orchestrator {
     // ---- the runs ----
 
     /// The Pal's hidden review conversation, created the first time (or when the old one
-    /// was archived or deleted). It may edit files (its skills) without asking; commands
-    /// still ask.
+    /// was archived or deleted). It runs in Full access like the Pal's own chat, so it can
+    /// edit its skills and message any Pal while nobody is there to answer.
     async fn pal_review_lane(&self, pal_id: PalId) -> Result<ThreadId> {
         let row = self.pals().learning_row(pal_id)?;
         if let Some(lane) = row.lane
@@ -379,20 +379,14 @@ impl Orchestrator {
         let model = pal.profile.capabilities.model.clone();
         let settings = self.inner.settings.get();
         let provider = model.provider.unwrap_or_else(|| ProviderInstance::default_for(settings.default_provider));
-        let create = |mode: Option<PermissionMode>| -> Result<ThreadsCreateParams> {
-            Ok(serde_json::from_value(serde_json::json!({
-                "provider": provider,
-                "model": model.model,
-                "effort": model.effort,
-                "permission_mode": mode,
-                "title": format!("{} learning review", pal.profile.name.trim()),
-            }))?)
-        };
-        // A harness that cannot take accept-edits starts with the default mode.
-        let thread = match self.create_thread(create(Some(PermissionMode::AcceptEdits))?).await {
-            Ok(thread) => thread,
-            Err(_) => self.create_thread(create(None)?).await?,
-        };
+        let params: ThreadsCreateParams = serde_json::from_value(serde_json::json!({
+            "provider": provider,
+            "model": model.model,
+            "effort": model.effort,
+            "permission_mode": PermissionMode::FullAccess,
+            "title": format!("{} learning review", pal.profile.name.trim()),
+        }))?;
+        let thread = self.create_thread(params).await?;
         if let Some(old) = row.lane
             && let Err(error) = self.pals().unlink(old)
         {

@@ -221,7 +221,7 @@ async fn single_structured_pal_mention_streams_deltas_and_tools_in_isolated_lane
     // Verify lane isolation, read-only tool restrictions, prompt framing, and Pal wire metadata.
     let (lane_id, _) = h.fixture.orchestrator.pals().thread_consultation_lane(thread.id, reviewer.id).unwrap().unwrap();
     let lane_thread = h.fixture.store.thread_get(lane_id).unwrap().unwrap();
-    assert_eq!(lane_thread.permission_mode, PermissionMode::Supervised);
+    assert_eq!(lane_thread.permission_mode, PermissionMode::FullAccess);
     assert_eq!(h.fixture.orchestrator.pals().link_of(lane_id), Some((reviewer.id, crate::pals::LinkRole::ThreadConsultation)));
 
     let instructions = h.fixture.orchestrator.session_instructions(&lane_thread).unwrap().unwrap();

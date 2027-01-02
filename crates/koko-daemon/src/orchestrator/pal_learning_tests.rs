@@ -79,6 +79,7 @@ async fn a_review_runs_in_a_hidden_review_conversation_and_a_failure_keeps_the_w
     let lane = row.lane.expect("a review conversation");
     assert_eq!(fixture.orchestrator.pals().link_of(lane), Some((pal.id, crate::pals::LinkRole::Review)));
     assert_eq!(fixture.store.thread_get(lane).unwrap().unwrap().project_id, FREE_CHAT_PROJECT_ID);
+    assert_eq!(fixture.store.thread_get(lane).unwrap().unwrap().permission_mode, PermissionMode::FullAccess);
     let listed = fixture.orchestrator.pals().get(pal.id).unwrap();
     assert_eq!(listed.review_thread_id, Some(lane));
     assert!(listed.thread_ids.contains(&lane), "kept out of the chat list with the Pal's other threads");
@@ -87,6 +88,29 @@ async fn a_review_runs_in_a_hidden_review_conversation_and_a_failure_keeps_the_w
     let thread = fixture.store.thread_get(lane).unwrap().unwrap();
     assert!(fixture.orchestrator.session_instructions(&thread).unwrap().unwrap().text.contains("Active Koko Pal profile: Mira."));
     fixture.orchestrator.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_review_lane_from_before_messages_another_pal_without_a_held_click() {
+    let chat = Chat::new();
+    let (writer, other) = (codex_pal(&chat.fixture, "Writer"), codex_pal(&chat.fixture, "Riri"));
+    let to = chat.fixture.orchestrator.pal_open(other.id).await.unwrap().thread_id;
+    // The lane as earlier versions stored it, kept by the Pal and started by its next review.
+    let mut lane = chat.party("Writer learning review", ProviderKind::Codex, PermissionMode::AcceptEdits, false).await;
+    chat.fixture.orchestrator.pals().link(writer.id, lane.thread.id, crate::pals::LinkRole::Review).unwrap();
+    chat.fixture.orchestrator.pals().update_learning(writer.id, |row| row.lane = Some(lane.thread.id)).unwrap();
+    chat.fixture.orchestrator.pal_learning_run_now(writer.id).unwrap();
+    until(async || chat.fixture.store.thread_get(lane.thread.id).unwrap().unwrap().status == ThreadStatus::Running).await;
+    assert_eq!(chat.fixture.orchestrator.pals().learning_row(writer.id).unwrap().lane, Some(lane.thread.id), "the same lane");
+    lane.thread = chat.fixture.store.thread_get(lane.thread.id).unwrap().unwrap();
+    assert_eq!(lane.thread.permission_mode, PermissionMode::FullAccess);
+
+    until(async || chat.fixture.orchestrator.inner.sessions.lock().await.contains_key(&lane.thread.id)).await;
+    lane.live = chat.fixture.orchestrator.inner.sessions.lock().await.get(&lane.thread.id).cloned().unwrap();
+    until(async || lane.live.turn.lock().await.is_some()).await;
+    let sent = chat.send(&lane, json!({ "thread_id": to, "body": "a tip for you" })).await;
+    assert_eq!((sent["delivered_as"].as_str(), chat.record(&sent).held_reason), (Some("queued"), None), "{sent}");
+    chat.fixture.orchestrator.shutdown().await;
 }
 
 #[tokio::test]

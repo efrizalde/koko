@@ -4,16 +4,19 @@
 // terminal launch would use is left out of it.
 import type { ProviderModel, ProviderStatus } from "../../../../packages/koko-client/src/types";
 
+const readable = (value: unknown): value is string =>
+  typeof value === "string" && !!value.trim();
+
 const strings = (value: unknown): string[] =>
-  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+  Array.isArray(value) ? value.filter(readable) : [];
 
 function cachedModel(value: unknown): ProviderModel | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const model = value as ProviderModel;
-  if (typeof model.id !== "string" || !model.id) return undefined;
+  if (!readable(model.id)) return undefined;
   return {
     ...model,
-    display_name: typeof model.display_name === "string" && model.display_name ? model.display_name : model.id,
+    display_name: readable(model.display_name) ? model.display_name : model.id,
     ...(model.efforts !== undefined ? { efforts: strings(model.efforts) } : {}),
   };
 }
@@ -21,12 +24,11 @@ function cachedModel(value: unknown): ProviderModel | undefined {
 function cachedProvider(value: unknown): ProviderStatus | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const provider = value as ProviderStatus;
-  if (typeof provider.kind !== "string" || !provider.kind) return undefined;
+  if (!readable(provider.kind)) return undefined;
   const { binary_path: _binaryPath, ...rest } = provider;
   return {
     ...rest,
-    display_name:
-      typeof provider.display_name === "string" && provider.display_name ? provider.display_name : provider.kind,
+    display_name: readable(provider.display_name) ? provider.display_name : provider.kind,
     available: provider.available === true,
     supported_permission_modes: strings(provider.supported_permission_modes) as ProviderStatus["supported_permission_modes"],
     supports_fork: provider.supports_fork === true,

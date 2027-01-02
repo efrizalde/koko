@@ -30,7 +30,7 @@ export function ComposerShortcuts({ running, steer, canSteer, launch }: { runnin
   return <PickerMenu testId="composer-shortcuts" label="Keyboard shortcuts" side="top" align="start" width={348} padding={10}
     trigger={open => <Tip label="Keyboard shortcuts · Enter" size={28}><IconButton label="Keyboard shortcuts" icon={keyboard} motion="keyboardShortcuts" active={open} /></Tip>}>
     <PickerLabel>{running ? 'While running' : launch ? 'New chat' : 'In this thread'}</PickerLabel>
-    {rows.map(([name, keys]) => <div key={keys.join('')} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, height: 28, paddingLeft: 6, paddingRight: 6 }}>
+    {rows.map(([name, keys]) => <div key={keys.join('')} style={{ display: 'flex', flexShrink: 0, alignItems: 'center', justifyContent: 'space-between', gap: 8, height: 28, paddingLeft: 6, paddingRight: 6 }}>
       <Label color={t.text} size={13} truncate>{name}</Label>
       <Kbd keys={keys} />
     </div>)}

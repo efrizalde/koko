@@ -20,6 +20,7 @@ describe('diffRepoOptions', () => {
 describe('diffRepoEmptyLabel', () => {
   test('names the chosen repository when others have changes', () => {
     expect(diffRepoEmptyLabel('apps/web', 3)).toBe('No changes in web. Other repositories have changes.')
+    expect(diffRepoEmptyLabel('apps/web/', 3)).toBe('No changes in web. Other repositories have changes.')
     expect(diffRepoEmptyLabel('web', 0)).toBeNull()
     expect(diffRepoEmptyLabel(null, 3)).toBeNull()
   })

@@ -6,6 +6,7 @@ import type { ReactNode } from 'react'
 
 const { Menu, ContextMenu, MenuItem, MenuSub, Tip, tipLayout, TIP_MAX_WIDTH, MENU_DESCRIPTION_LIMIT, menuDescription } = await import('./overlay.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
+const { PickerMenu, PickerItem, CheckMark } = await import('../composer/Menu.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
 const { handleGpuixEvent } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/event-registry.js')).href)
@@ -19,6 +20,7 @@ function harness(opts?: { windowSize?: { width: number; height: number }; getBou
     "remote-menu": { x: 320, y: 75, width: 216, height: 80 },
   }
   const children = new Map<number, number[]>(), custom = new Map<number, Record<string, any>>(), styles = new Map<number, Record<string, any>>(), types = new Map<number, string>(), words = new Map<number, string>()
+  const revealed: number[] = []
   let rootId = 0
   const detach = (id: number) => { for (const list of children.values()) { const at = list.indexOf(id); if (at >= 0) list.splice(at, 1) } }
   const renderer = {
@@ -40,6 +42,7 @@ function harness(opts?: { windowSize?: { width: number; height: number }; getBou
     getWindowSize: () => opts?.windowSize ?? { width: 1200, height: 800 },
     getElementBounds: (id: number) => opts?.getBounds?.(id, custom.get(id), children.get(id) ?? []) ?? bounds[custom.get(id)?.testId] ?? null,
     focusElement() {},
+    scrollIntoView: (id: number) => { revealed.push(id) },
     setWindowKeyEvents() {}, setWindowSelectionChange() {},
     addLayoutObserver: () => 1, removeLayoutObserver() {}, isLayoutObserverActive: () => true,
   }
@@ -53,6 +56,7 @@ function harness(opts?: { windowSize?: { width: number; height: number }; getBou
     walk: () => walk(rootId),
     parent,
     children,
+    revealed,
     custom,
     styles,
     types,
@@ -271,5 +275,95 @@ test('only the bare Right arrow opens a submenu and only the bare Left arrow lea
     expect(h.find('remote-menu')).toBeDefined()
     h.fire(root, { eventType: 'keyDown', key: 'left' })
     expect(h.find('remote-menu')).toBeUndefined()
+  } finally { h.close() }
+})
+
+test('a long menu caps at about twelve rows and scrolls, opens on its checked choice, and arrows reveal the active row', async () => {
+  const h = harness()
+  try {
+    h.render(<ThemeProvider><Menu testId="long" open trigger={() => <div />}>
+      {Array.from({ length: 30 }, (_, i) => (
+        <MenuItem key={i} id={`row-${i}`} testId={`row-${i}`} label={`Row ${i}`} checked={i === 20} onSelect={() => {}} />
+      ))}
+    </Menu></ThemeProvider>)
+    expect(h.styles.get(h.find('long-menu'))).toMatchObject({ maxHeight: 335, overflowY: 'scroll', overflowX: 'hidden' })
+    // Opened on the current choice, not the top.
+    expect(h.revealed).toEqual([h.find('row-20')])
+    const root = h.find('long-menu')
+    h.fire(root, { eventType: 'keyDown', key: 'down' })
+    h.fire(root, { eventType: 'keyDown', key: 'down' })
+    expect(h.revealed.slice(1)).toEqual([h.find('row-0'), h.find('row-1')])
+    h.fire(root, { eventType: 'keyDown', key: 'up' })
+    expect(h.revealed.at(-1)).toBe(h.find('row-0'))
+    // Arrowing during the opening repeats takes over: no late scroll back to the checked row.
+    await Bun.sleep(250)
+    expect(h.revealed).toEqual([h.find('row-20'), h.find('row-0'), h.find('row-1'), h.find('row-0')])
+  } finally { h.close() }
+})
+
+test('a context menu caps taller than a menu, and a short window shrinks both caps', () => {
+  const h = harness()
+  try {
+    h.render(<ThemeProvider><ContextMenu at={{ x: 40, y: 40 }} testId="ctx" onClose={() => {}}>
+      <MenuItem id="copy" label="Copy" onSelect={() => {}} />
+    </ContextMenu></ThemeProvider>)
+    expect(h.styles.get(h.find('ctx'))).toMatchObject({ maxHeight: 439, overflowY: 'scroll' })
+  } finally { h.close() }
+  const short = harness({ windowSize: { width: 1200, height: 300 } })
+  try {
+    short.render(<ThemeProvider><Menu testId="short" open trigger={() => <div />}>
+      <MenuItem id="copy" label="Copy" onSelect={() => {}} />
+    </Menu></ThemeProvider>)
+    expect(short.styles.get(short.find('short-menu'))).toMatchObject({ maxHeight: 284 })
+  } finally { short.close() }
+})
+
+test('a submenu caps and scrolls by default, keeps an explicit taller cap, and opens on its checked choice', async () => {
+  const h = harness()
+  try {
+    h.render(<ThemeProvider><Menu testId="root" open trigger={() => <div />}>
+      <MenuSub id="tags" testId="tags" label="Tag" hint="work">
+        {Array.from({ length: 30 }, (_, i) => (
+          <MenuItem key={i} id={`tag-${i}`} testId={`tag-${i}`} label={`tag-${i}`} checked={i === 25} onSelect={() => {}} />
+        ))}
+      </MenuSub>
+      <MenuSub id="events" testId="events" label="Events" maxHeight={360}>
+        <MenuItem id="event" label="Event" onSelect={() => {}} />
+      </MenuSub>
+    </Menu></ThemeProvider>)
+    h.fire(h.find('tags'), { eventType: 'click', x: 100, y: 80 })
+    await pause()
+    expect(h.styles.get(h.find('tags-menu'))).toMatchObject({ maxHeight: 335, overflowY: 'scroll' })
+    // The open scroll repeats while the panel settles, always to the checked tag.
+    expect(h.revealed.length).toBeGreaterThan(1)
+    expect(new Set(h.revealed)).toEqual(new Set([h.find('tag-25')]))
+    h.fire(h.find('events'), { eventType: 'click', x: 100, y: 110 })
+    await pause()
+    // The explicit cap named the rows' height; the panel adds its padding and border back.
+    expect(h.styles.get(h.find('events-menu'))).toMatchObject({ maxHeight: 370 })
+  } finally { h.close() }
+})
+
+test('a picker caps and scrolls, opens on its check-marked choice, and arrows reveal the active row', () => {
+  const h = harness()
+  try {
+    h.render(<ThemeProvider><PickerMenu testId="pick" trigger={() => <div />}>
+      <PickerItem id="toggle" testId="toggle" keepOpen onSelect={() => {}}>
+        <div>Toggle</div>
+        <CheckMark color="#000" visible />
+      </PickerItem>
+      {Array.from({ length: 30 }, (_, i) => (
+        <PickerItem key={i} id={`opt-${i}`} testId={`opt-${i}`} onSelect={() => {}}>
+          <div>{`Option ${i}`}</div>
+          <CheckMark color="#000" visible={i === 18} />
+        </PickerItem>
+      ))}
+    </PickerMenu></ThemeProvider>)
+    h.fire(h.find('pick'), { eventType: 'click' })
+    expect(h.styles.get(h.find('pick-menu'))).toMatchObject({ maxHeight: 335, overflowY: 'scroll', overflowX: 'hidden' })
+    // The checked keepOpen toggle is not the choice; the list opens on the check-marked option.
+    expect(h.revealed).toEqual([h.find('opt-18')])
+    h.fire(h.find('pick-menu'), { eventType: 'keyDown', key: 'down' })
+    expect(h.revealed.at(-1)).toBe(h.find('toggle'))
   } finally { h.close() }
 })

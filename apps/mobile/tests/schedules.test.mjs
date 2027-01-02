@@ -9,7 +9,7 @@ registerHooks({ resolve(specifier, context, next) {
   return next(specifier, context);
 } });
 
-const { awakeLine, cleanupNote, clockLabel, groupByMachine, joinWords, mergeLists, runHistoryLine, scheduleRow, timingLine, timingShort, zoneLabel } = await import("../src/state/schedulesModel.ts");
+const { awakeLine, cleanupNote, clockLabel, groupByMachine, joinWords, mergeLists, runHistoryLine, scheduleRow, timingLine, timingShort, whenLabel, zoneLabel } = await import("../src/state/schedulesModel.ts");
 
 const at9 = clockLabel("09:00");
 const schedule = (patch = {}) => ({
@@ -483,4 +483,29 @@ test("#1523: a finished one-time schedule lists after the live ones and says whe
   const plain = schedule({ ...once, id: "plain" });
   assert.equal(scheduleRow(plain, "fedora", "Asia/Jakarta").line.text, "Done");
   assert.equal(cleanupNote(plain), null);
+});
+
+test("an unreadable stored date or time reads as absent, never throws", () => {
+  // Cached schedule lists restore without item checks, so one damaged
+  // record must not take the whole list down with it.
+  assert.equal(clockLabel("09:00"), at9);
+  assert.equal(clockLabel("garbage"), "garbage", "shown as written, like an unknown zone");
+  assert.equal(clockLabel("25:99"), "25:99", "never rolled over into a real-looking time");
+  assert.equal(timingShort({ kind: "once", at: "garbage" }), "Once");
+  assert.equal(timingShort({ kind: "weekly", days: [7], time: "09:00" }), "Custom timing");
+  assert.equal(timingShort({ kind: "weekly", days: [1, 7], time: "09:00" }), `Mondays at ${at9}`, "the readable day still reads");
+  assert.equal(timingShort({ kind: "every_hours", hours: Number.NaN, from: "00:00" }), "Custom timing");
+  assert.equal(timingShort({ kind: "after_finish", minutes: -5 }), "Custom timing");
+  assert.equal(whenLabel("garbage"), "");
+  assert.equal(cleanupNote({ cleanup_at: "garbage" }), null);
+  assert.equal(runHistoryLine({ started_at: "garbage", machine_name: "fedora" }), "fedora");
+  const row = scheduleRow(schedule({ next_run_at: "garbage" }), "fedora", "Asia/Jakarta");
+  assert.equal(row.line.text, `Weekdays at ${at9}`);
+  assert.equal(row.detail, "Needs fedora awake", "no Next run line for an unreadable date");
+  const done = scheduleRow(
+    schedule({ timing: { kind: "once", at: "2026-12-01T02:00:00Z" }, next_run_at: undefined, cleanup_at: "garbage" }),
+    "fedora",
+    "Asia/Jakarta",
+  );
+  assert.equal(done.line.text, "Done");
 });

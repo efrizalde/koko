@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { failure, type Failure } from '../problems/Line.tsx'
+import { toastProblem } from '../problems/toast.ts'
 import type { ProviderKind, Settings } from '../../../../packages/koko-client/src/types.ts'
 import { changedSharedFields } from '../../../../packages/koko-client/src/sharedState.ts'
 import { getClient, useApp } from '../state.ts'
@@ -23,8 +24,10 @@ let queue: Promise<void> = Promise.resolve()
 /**
  * Optimistic and in order: the page shows the change at once and every control stays usable while it saves (a control
  * that went disabled mid-click lost focus, and the page moved). Each write sends the whole document as the page has it,
- * so changes made while an earlier one saves are included. A failure goes back to the last confirmed document and sets
- * `error`; Settings shows it as a problem toast.
+ * so changes made while an earlier one saves are included. A failure with nothing queued behind it goes back to the
+ * last confirmed document, sets `error`, and toasts here, so a save from onboarding or a Pal pane is not silent until
+ * Settings opens. A failure with a write queued behind it keeps the document: the queued write sends it again, and
+ * only its outcome is shown.
  */
 export function updateSettings(patch: Partial<Settings>): Promise<void> {
   const client = getClient()
@@ -42,12 +45,13 @@ export function updateSettings(patch: Partial<Settings>): Promise<void> {
       revision++
       confirmed = saved
       // A later write already holds the newer document; the last one to land adopts the daemon's.
-      if (inFlight === 1) emit({ settings: saved })
+      if (inFlight === 1) emit({ settings: saved, error: null })
       // A shared field also goes to the other machines (a queued change waits for an offline one); per-machine fields stay here.
       void shareSettings(changedSharedFields(before, saved))
     } catch (error) {
-      if (getClient() !== client) return
+      if (getClient() !== client || inFlight > 1) return
       emit({ settings: confirmed, error: failure('save the settings', error) })
+      toastProblem(error, { action: 'save the settings', id: 'settings-save' })
     }
   }).finally(() => { inFlight--; if (getClient() === client && !inFlight) emit({ saving: false }) })
   queue = write

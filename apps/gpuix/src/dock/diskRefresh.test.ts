@@ -30,8 +30,10 @@ describe('following the checkout on disk (#591)', () => {
     // docs is collapsed and gone is no longer named by any listing (the checkout deleted it):
     // neither is polled, so a deleted folder is never retried forever.
     expect(refreshDirs(listings, new Set(['src', 'src/deep', 'gone']))).toEqual(['', 'src', 'src/deep'])
-    // A pinned expanded folder is reachable even when its parent listing omits it.
-    expect(refreshDirs(listings, new Set(['.config']), new Set(['.config']))).toEqual(['', '.config'])
+    // A pinned expanded folder is reachable even when its parent listing omits it,
+    // and so are the expanded folders inside it.
+    const pinnedListings = { ...listings, '.config': [dir('.config/sub')], '.config/sub': [file('.config/sub/x.ts')] }
+    expect(refreshDirs(pinnedListings, new Set(['.config', '.config/sub']), new Set(['.config']))).toEqual(['', '.config', '.config/sub'])
     // Nothing expanded: just the root, where a checkout's added and removed files first show.
     expect(refreshDirs(listings, new Set())).toEqual([''])
   })

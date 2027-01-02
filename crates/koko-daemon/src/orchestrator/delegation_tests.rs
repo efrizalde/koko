@@ -1008,6 +1008,93 @@ async fn a_queued_follow_up_holds_the_delegation_until_that_turn_settles() {
 }
 
 #[tokio::test]
+async fn a_child_waiting_on_its_remote_agent_stays_running_until_it_settles() {
+    let t = Delegating::new().await;
+    let result = t.delegate(json!({"task": "mid job"})).await;
+    let child = t.delegation(&result["task_id"]);
+    let agent = t.agent("mid job").await;
+    // An agent this child delegated to another machine is still running, so
+    // its result will start the child again when it lands.
+    let now = chrono::Utc::now();
+    let mut remote = t
+        .fixture
+        .store
+        .remote_child_insert(&RemoteChild {
+            task_id: Uuid::now_v7(),
+            operation_id: Uuid::now_v7(),
+            parent_thread_id: child.id,
+            target: "other-machine".into(),
+            remote_thread_id: None,
+            state: RemoteChildState::Running,
+            stop_requested: false,
+            last_seq: 0,
+            title: "remote leaf job".into(),
+            provider: None,
+            model: None,
+            info: DelegationInfo {
+                task_id: Uuid::nil(),
+                operation_id: Uuid::nil(),
+                parent_thread_id: child.id,
+                depth: 2,
+                role: DelegationRole::General,
+                workspace: DelegationWorkspace::Shared,
+                default_override: None,
+                owns: vec![],
+                status: DelegationStatus::Running,
+                result: None,
+                error: None,
+                terminal_reason: None,
+                files_touched: vec![],
+                conflicts: vec![],
+                base_commit: None,
+                branch: None,
+                head_commit: None,
+                diffstat: None,
+                worktree_state: None,
+                started_at: now,
+                completed_at: None,
+                parent_notified: true,
+            },
+            completed_at_from_target: false,
+            created_at: now,
+            updated_at: now,
+        })
+        .unwrap();
+    t.end_parent_turn().await;
+
+    // The child ends its turn while its remote agent still runs: the parent
+    // hears nothing yet and the delegation stays running.
+    agent.finish("waiting for the remote leaf").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(t.delegation(&result["task_id"]).delegation.unwrap().status, DelegationStatus::Running);
+    assert!(t.queued_results().is_empty(), "no holding text reaches the parent");
+
+    // The remote result lands and starts the next turn; that turn's text is
+    // the result the parent gets.
+    remote.state = RemoteChildState::Completed;
+    remote.info.status = DelegationStatus::Completed;
+    remote.info.result = Some("remote leaf done".into());
+    assert!(t.fixture.store.remote_child_update(&remote).unwrap());
+    t.fixture
+        .orchestrator
+        .enqueue(methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: child.id,
+            message: UserMessage::text("remote leaf done"),
+            paused: false,
+        })
+        .unwrap();
+    eventually(|| async {
+        let _ = t.fixture.orchestrator.drain_queues().await;
+        agent.transcript().await.contains("remote leaf done").then_some(())
+    })
+    .await;
+    agent.finish("final answer").await;
+    let items = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!((items[0].status, items[0].result.as_deref()), (DelegationStatus::Completed, Some("final answer")));
+}
+
+#[tokio::test]
 async fn failed_children_report_their_error_to_the_parent() {
     let t = Delegating::new().await;
     let result = t.delegate(json!({"task": "doomed job"})).await;

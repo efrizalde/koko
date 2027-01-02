@@ -19,6 +19,9 @@ export interface ResolvedChoice {
   live: boolean;
 }
 
+/** A machine name as the picker reads it: trimmed, never blank. */
+export const machineChoiceName = (name: string): string => name.trim() || "Machine";
+
 const LIVE = new Set(["online", "relaying", "needs-update"]);
 export const isLiveStatus = (status: string) => LIVE.has(status);
 
@@ -30,7 +33,7 @@ export function resolveChoice(args: {
   primaryOpen: boolean;
 }): ResolvedChoice | undefined {
   const { picked, machines, primaryId, primaryOpen } = args;
-  const of = (m: ChoiceMachine, live: boolean): ResolvedChoice => ({ machineId: m.machineId, name: m.name, primary: m.machineId === primaryId, live });
+  const of = (m: ChoiceMachine, live: boolean): ResolvedChoice => ({ machineId: m.machineId, name: machineChoiceName(m.name), primary: m.machineId === primaryId, live });
   const primary = machines.find((m) => m.machineId === primaryId);
   const liveOf = (m: ChoiceMachine) => (m.machineId === primaryId ? primaryOpen : LIVE.has(m.status));
   const chosen = picked ? machines.find((m) => m.machineId === picked) : undefined;

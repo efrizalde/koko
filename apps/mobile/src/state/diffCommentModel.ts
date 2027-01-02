@@ -58,7 +58,10 @@ export function parsePatchLines(patch: string): PatchLine[] {
   let oldNo = 0;
   let newNo = 0;
   let inHunk = false;
-  for (const raw of patch.split("\n")) {
+  for (const splitLine of patch.split("\n")) {
+    // A CRLF file's lines carry a carriage return before the newline; it is
+    // the line ending, not code, so it never reaches the row or the quote.
+    const raw = splitLine.endsWith("\r") ? splitLine.slice(0, -1) : splitLine;
     const hunk = HUNK.exec(raw);
     if (hunk) {
       oldNo = Number(hunk[1]);

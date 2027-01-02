@@ -19,6 +19,8 @@ const client = {
 }
 const real = await import('../state.ts')
 mock.module('../state.ts', () => ({ ...real, getClient: () => client, localClient: () => client }))
+const toasts: { error: unknown; action: string; id?: string }[] = []
+mock.module('../problems/toast.ts', () => ({ toastProblem: (error: unknown, context: { action: string; id?: string }) => { toasts.push({ error, ...context }); return context.id ?? '' } }))
 const { latestError, latestReadError, latestSettings, retrySettingsRead, setProviderEnabled, setSettings, updateSettings } = await import('./store.ts')
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 const doc = () => latestSettings() as unknown as Doc
@@ -47,6 +49,7 @@ test('a change shows at once, and a second one made while the first saves is sen
 test('a failed save goes back to the confirmed document and reports the failure', async () => {
   sent.length = 0
   answers.length = 0
+  toasts.length = 0
   setSettings({ generate_titles: true, worktrees_default: false, providers: {} } as never)
   const write = updateSettings({ generate_titles: false } as never)
   expect(doc().generate_titles).toBe(false)
@@ -55,6 +58,33 @@ test('a failed save goes back to the confirmed document and reports the failure'
   await write
   expect(doc()).toEqual({ generate_titles: true, worktrees_default: false, providers: {} })
   expect(latestError()?.action).toBe('save the settings')
+  // The store itself says so, so a save from onboarding or a Pal pane is not silent
+  // until Settings happens to open.
+  expect(toasts).toHaveLength(1)
+  expect(toasts[0]?.action).toBe('save the settings')
+  expect(toasts[0]?.id).toBe('settings-save')
+})
+
+test('a change queued behind a failed save is sent with it, not dropped', async () => {
+  sent.length = 0
+  answers.length = 0
+  toasts.length = 0
+  setSettings({ generate_titles: true, worktrees_default: false, providers: {} } as never)
+  const first = updateSettings({ generate_titles: false } as never)
+  await tick()
+  const second = updateSettings({ worktrees_default: true } as never)
+  answers[0]!.reject(new Error('disk full'))
+  await first
+  await tick()
+  // The queued write carries both changes; nothing went back yet and no failure was shown.
+  expect(sent).toHaveLength(2)
+  expect(sent[1]).toEqual({ generate_titles: false, worktrees_default: true, providers: {} })
+  expect(doc()).toEqual({ generate_titles: false, worktrees_default: true, providers: {} })
+  answers[1]!.resolve({ ...sent[1]! })
+  await second
+  expect(doc()).toEqual({ generate_titles: false, worktrees_default: true, providers: {} })
+  expect(latestError()).toBeNull()
+  expect(toasts).toHaveLength(0)
 })
 
 test('disabling one provider and re-enabling another preserves the other choices', async () => {

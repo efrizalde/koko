@@ -176,6 +176,9 @@ export function modelLabel(model: string | null | undefined): string {
 }
 
 export function clockDuration(ms: number): string {
+  // An unreadable duration (a damaged task time, say) reads as absent,
+  // never as "NaNh NaNm" in a row's meta line.
+  if (!Number.isFinite(ms)) return ''
   const s = Math.max(0, Math.round(ms / 1000))
   if (s < 60) return `${s}s`
   const m = Math.floor(s / 60)

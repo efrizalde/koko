@@ -96,6 +96,8 @@ test('a pasted image is "Pasted image N" and every image has a thumbnail; a file
   expect(attachmentView({ label: 'image2', name: 'design.png', media_type: 'image/png', path: '/Users/me/design.png' })).toEqual({ title: 'design.png', preview: '/Users/me/design.png' })
   expect(attachmentView({ label: 'file1', name: 'spec.pdf', media_type: 'application/pdf', path: '/Users/me/spec.pdf' })).toEqual({ title: 'spec.pdf', preview: null })
   expect(attachmentView({ label: 'pasted1', name: 'pasted-text.txt', media_type: 'text/plain', path: 'data:text/plain;base64,AAAA' })).toEqual({ title: 'Pasted text 1', preview: null })
+  expect(attachmentView({ label: 'image3', name: 'clipboard.png', media_type: 'IMAGE/PNG', path: 'data:image/png;base64,AAAA' })).toEqual({ title: 'Pasted image 3', preview: 'data:image/png;base64,AAAA' })
+  expect(attachmentView({ label: 'audio1', name: 'clip.m4a', media_type: 'Audio/MP4', path: 'data:audio/mp4;base64,AAAA' })).toEqual({ title: 'Pasted audio 1', preview: null })
 })
 
 test('a token inside a fenced block does not stand as attached', () => {

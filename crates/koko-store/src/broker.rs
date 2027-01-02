@@ -116,12 +116,29 @@ impl Store {
         })
     }
 
-    /// Open loans of one role, oldest first.
+    /// Open loans of one role, oldest first. One record that no longer
+    /// decodes (a damaged row, or a provider written by a version with a
+    /// different shape) is skipped and logged by loan id, so it cannot block
+    /// credential rotation for every other loan. Database errors still
+    /// surface; only the damaged record is isolated, and it stays stored
+    /// untouched. Reading that one loan directly still reports the error.
     pub fn loans_open(&self, role: LoanRole) -> Result<Vec<LoanRow>> {
         self.with(|c| {
             let mut statement = c.prepare(&format!("{SELECT} WHERE role = ?1 AND released_at IS NULL ORDER BY created_at"))?;
-            let rows = statement.query_map(params![role.as_str()], row_to_loan)?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            let rows = statement
+                .query_map(params![role.as_str()], |r| Ok((r.get::<_, String>(0)?, row_to_loan(r))))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut loans: Vec<LoanRow> = Vec::with_capacity(rows.len());
+            for (id, row) in rows {
+                match row {
+                    Ok(loan) => loans.push(loan),
+                    Err(rusqlite::Error::FromSqlConversionFailure(_, _, error)) => {
+                        tracing::warn!(target: "koko::store", id = %id, %error, "skipped a loan record that could not be read");
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Ok(loans)
         })
     }
 
@@ -159,17 +176,23 @@ impl Store {
     }
 
     /// Every account this machine ever lent, released loans included: what a broker that is being replaced
-    /// signs out of, after its borrowers have already let their loans go.
+    /// signs out of, after its borrowers have already let their loans go. A record whose provider no longer
+    /// decodes is skipped and logged, so the readable accounts still sign out instead of none of them.
     pub fn accounts_ever_lent(&self) -> Result<Vec<(ProviderKind, String)>> {
         self.with(|c| {
             let mut statement =
                 c.prepare("SELECT DISTINCT provider, account FROM broker_loans WHERE role = 'lender' ORDER BY provider, account")?;
-            let rows = statement.query_map([], |r| {
-                let provider: String = r.get(0)?;
-                let provider = serde_json::from_value(serde_json::Value::String(provider)).map_err(crate::other)?;
-                Ok((provider, r.get::<_, String>(1)?))
-            })?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            let rows = statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut accounts: Vec<(ProviderKind, String)> = Vec::with_capacity(rows.len());
+            for (provider, account) in rows {
+                match serde_json::from_value(serde_json::Value::String(provider.clone())) {
+                    Ok(provider) => accounts.push((provider, account)),
+                    Err(error) => {
+                        tracing::warn!(target: "koko::store", provider = %provider, account = %account, %error, "skipped a lent account record that could not be read");
+                    }
+                }
+            }
+            Ok(accounts)
         })
     }
 
@@ -234,5 +257,22 @@ mod tests {
         // The history of what was lent outlives the loans.
         store.loan_release("a").unwrap();
         assert_eq!(store.accounts_ever_lent().unwrap(), vec![(ProviderKind::ClaudeCode, "default".to_string())]);
+    }
+
+    #[test]
+    fn one_damaged_loan_record_does_not_block_the_rest() {
+        let store = Store::open_in_memory().unwrap();
+        store.loan_open(&loan("good", LoanRole::Lender)).unwrap();
+        store.loan_open(&loan("damaged", LoanRole::Lender)).unwrap();
+        store
+            .with(|c| {
+                c.execute("UPDATE broker_loans SET provider = 'from-a-newer-version', account = 'other' WHERE loan_id = 'damaged'", [])?;
+                Ok(())
+            })
+            .unwrap();
+
+        assert_eq!(store.loans_open(LoanRole::Lender).unwrap().iter().map(|l| l.loan_id.as_str()).collect::<Vec<_>>(), ["good"]);
+        assert_eq!(store.accounts_ever_lent().unwrap(), vec![(ProviderKind::ClaudeCode, "default".to_string())]);
+        assert!(store.loan_get("damaged").is_err(), "reading the damaged loan itself still reports the error");
     }
 }

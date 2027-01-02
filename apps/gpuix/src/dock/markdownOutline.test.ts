@@ -28,6 +28,14 @@ test('headings inside fences, quotes, details, comments, and indented code are n
   expect(outline(body)).toEqual([[1, 'Real'], [2, 'Real too']])
 })
 
+test('a details block that opens and closes on one line does not hide later headings', () => {
+  const body = [
+    '# Real', '', '<details><summary>More</summary>Hidden text</details>', '', '## Real too', '',
+    '<details><details></details>', '# Hidden', '</details>', '', '### Real three',
+  ].join('\n')
+  expect(outline(body)).toEqual([[1, 'Real'], [2, 'Real too'], [3, 'Real three']])
+})
+
 test('a table delimiter row is not a setext underline', () => {
   expect(outline('| a | b |\n| --- | --- |\n| 1 | 2 |\n\n# After')).toEqual([[1, 'After']])
 })

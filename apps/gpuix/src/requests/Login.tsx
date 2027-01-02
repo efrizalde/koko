@@ -178,7 +178,7 @@ function DeviceCode({ code, url }: { code: string; url?: string | null }) {
   const k = useCardTokens()
   const [copied, setCopied] = useState(false)
   useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 1500); return () => clearTimeout(timer) }, [copied])
-  const copy = () => { copyText(code); setCopied(true) }
+  const copy = () => { void copyText(code).then((ok) => { if (ok) setCopied(true) }) }
   const pieces = code.split(/([-–])/)
   return (
     <Well>

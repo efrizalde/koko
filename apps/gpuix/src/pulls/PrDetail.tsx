@@ -27,6 +27,7 @@ import { SuccessCheck } from '../motion/SuccessCheck.tsx'
 import { SendPopover } from './PrSend.tsx'
 import { withoutFootnotes } from './markdown/footnotes.ts'
 import { Changes, Timeline } from './PrTabs.tsx'
+import { Guide } from './guide/Guide.tsx'
 import { useReview, type Review } from './useReview.ts'
 import { Sidebar } from './detail/Sidebar.tsx'
 import { Summary, SIDEBAR_BREAKPOINT } from './detail/Summary.tsx'
@@ -58,9 +59,11 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
   const memberName = repo ? project.members?.find(m => m.path === repo)?.name ?? repo : undefined
   const { detail, loading, error } = review
   const [tab, setTab] = useState<Tab>(() => viewKey ? readView(viewKey).section : 'summary')
+  // The file a Guide step asked Changes to open; the saved view carries it across unmounts too.
+  const [guideFile, setGuideFile] = useState<string | undefined>(undefined)
   // A tab chosen by pointer rises in (`t-pane`); the keyboard shows it at once.
   const [paneIn, setPaneIn] = useState(false)
-  const go = (next: Tab, byKey = false) => { setTab(next); if (viewKey) saveView(viewKey, { section: next }); setPaneIn(!byKey && !getNav().keyboardNav) }
+  const go = (next: Tab, byKey = false) => { if (next !== 'changes') setGuideFile(undefined); setTab(next); if (viewKey) saveView(viewKey, { section: next }); setPaneIn(!byKey && !getNav().keyboardNav) }
   const [merged, flashMerged] = useFlash()
   const [sendOpen, setSendOpen] = useState(false)
   const [reviewOpen, setReviewOpen] = useState(false)
@@ -154,11 +157,11 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
   return <div testId="pr-detail" style={{ ...column, flexGrow: 1, minHeight: 0 }}>
     <div style={{ ...row, flexWrap: 'wrap', gap: 6, minHeight: 46, paddingLeft: 12, paddingRight: 12, paddingTop: 4, paddingBottom: 4, borderBottomWidth: 1, borderColor: t.border }}>
       {showBack && <IconButton icon={A.backPulls} motion="backPulls" label="Back to pull requests" testId="pr-back" onClick={onBack} />}
-      {/* Summary, Changes and Timeline are tabs (ADE-55 §2.7), not a segmented control. */}
+      {/* Summary, Guide, Changes and Timeline are tabs (ADE-55 §2.7), not a segmented control. */}
       <div style={{ ...row, height: 38, flexShrink: 1, minWidth: 0 }}>
         <Tabs testId="pr-tab" minWidth={0} overflow={false} animate={false} underlineGap={9} active={tab} onSelect={(key) => go(key as Tab)}
-          items={(['summary', 'changes', 'timeline'] as const).map((key): TabsItem => ({
-            key, label: key === 'summary' ? 'Summary' : key === 'changes' ? 'Changes' : 'Timeline', testId: `pr-tab-${key}`,
+          items={(['summary', 'guide', 'changes', 'timeline'] as const).map((key): TabsItem => ({
+            key, label: key === 'summary' ? 'Summary' : key === 'guide' ? 'Guide' : key === 'changes' ? 'Changes' : 'Timeline', testId: `pr-tab-${key}`,
             ...(key === 'changes' && width >= 736 && pr?.additions != null && pr.deletions != null ? { extra: <div style={{ ...row, gap: 3 }}><Label color={t.green} size={12}>{`+${pr.additions}`}</Label><Label color={t.red} size={12}>{`−${pr.deletions}`}</Label></div> } : {}),
             ...(key === 'timeline' && width >= 480 && timelineTotal != null && (!gitlab || timelineTotal > 0) ? { detail: String(timelineTotal) } : {}),
           }))} />
@@ -193,7 +196,7 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
     </div>
     {error && <div style={{ padding: 24 }}><Problem error={error} projectId={project.id} noun="this pull request" refresh={review.refresh} /></div>}
     {!detail && !error && <div style={{ padding: 24 }}><PrLoading label={`Loading ${requestName}…`} /></div>}
-    {detail && <Rise key={tab} kind="pane" play={paneIn} style={{ flexGrow: 1, minHeight: 0 }}>{tab === 'summary' ? <Summary viewKey={viewKey} detail={detail} projectId={project.id} {...(repo ? { repo } : {})} repoName={memberName ?? project.name} width={width} side={side} renameError={review.renameError} onRename={async title => { const ok = await review.rename(title); if (ok) onChanged(); return ok }} /> : tab === 'changes' ? <Changes viewKey={viewKey} projectId={project.id} number={number} repo={repo} review={review} compact={width < 700} /> : <Timeline viewKey={viewKey} projectId={project.id} number={number} repo={repo} review={review} onSend={() => { setSendOpen(true); setReviewOpen(false) }} />}</Rise>}
+    {detail && <Rise key={tab} kind="pane" play={paneIn} style={{ flexGrow: 1, minHeight: 0 }}>{tab === 'summary' ? <Summary viewKey={viewKey} detail={detail} projectId={project.id} {...(repo ? { repo } : {})} repoName={memberName ?? project.name} width={width} side={side} renameError={review.renameError} onRename={async title => { const ok = await review.rename(title); if (ok) onChanged(); return ok }} /> : tab === 'guide' ? <Guide viewKey={viewKey} projectId={project.id} number={number} repo={repo} headSha={detail.head_sha} onOpenFile={path => { setGuideFile(path); if (viewKey) saveView(viewKey, { file: path }); go('changes') }} /> : tab === 'changes' ? <Changes viewKey={viewKey} initialFile={guideFile} projectId={project.id} number={number} repo={repo} review={review} compact={width < 700} /> : <Timeline viewKey={viewKey} projectId={project.id} number={number} repo={repo} review={review} onSend={() => { setSendOpen(true); setReviewOpen(false) }} />}</Rise>}
     {pipeline && detail && <Dialog testId="pr-pipeline" width={920} onClose={() => setPipeline(null)}>
       <div style={{ height: 620, display: 'flex', flexDirection: 'column' }}>
         {pipeline.error

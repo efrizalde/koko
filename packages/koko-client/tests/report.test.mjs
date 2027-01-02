@@ -72,6 +72,23 @@ test("tokens, keys, passwords and credentials in URLs are stripped", () => {
   for (const [input, expected] of cases) assert.equal(redact(input), expected, input);
 });
 
+test("credentials inside escaped JSON and quoted flag values are stripped whole", () => {
+  const cases = [
+    [String.raw`request {\"password\": \"correct horse battery\", \"ok\": true} done`, String.raw`request {\"password\": \"<secret>\", \"ok\": true} done`],
+    [String.raw`{\"access_token\":\"abc def ghi\",\"name\":\"x\"}`, String.raw`{\"access_token\":\"<secret>\",\"name\":\"x\"}`],
+    ['{"password": "correct horse", "ok": true}', '{"password": "<secret>", "ok": true}'],
+    // A quote inside the value is escaped one level deeper than the closing quote.
+    [String.raw`{\"password\": \"say \\\"hello world\\\" now\", \"ok\": true}`, String.raw`{\"password\": \"<secret>\", \"ok\": true}`],
+    [String.raw`headers {\"Cookie: session=first value; theme=second\", \"ok\": true}`, String.raw`headers {\"Cookie: <secret>\", \"ok\": true}`],
+    ['run --password "correct horse battery" --verbose', 'run --password "<secret>" --verbose'],
+    [String.raw`argv [\"--password\", \"correct horse\", \"--verbose\"]`, String.raw`argv [\"--password\", \"<secret>\", \"--verbose\"]`],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(redact(input), expected, input);
+    assert.equal(redact(expected), expected, `redacting twice: ${expected}`);
+  }
+});
+
 test("ids and hashes that help a report survive", () => {
   const text = "thread 0194a5c0-7d1e-7a3b-9c2d-1f4e5a6b7c8d at 3f786850e387550fdab836ed7e6dc881de23001b, version 0.19.0";
   assert.equal(redact(text), text);

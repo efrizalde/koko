@@ -57,6 +57,10 @@ test("the dev override is read in development builds only", () => {
 test("the footer names the first member that is too old, or nothing", () => {
   assert.equal(parityFooter(["satyamas", "instabox"]), "Update Koko on satyamas to 0.21 to manage more of your network here.");
   assert.equal(parityFooter([]), null);
+  // A blank first name must not hide the footer or read as a gap in it.
+  assert.equal(parityFooter(["", "instabox"]), "Update Koko on instabox to 0.21 to manage more of your network here.");
+  assert.equal(parityFooter(["   ", " instabox "]), "Update Koko on instabox to 0.21 to manage more of your network here.");
+  assert.equal(parityFooter(["", "  "]), "Update Koko on the older machine to 0.21 to manage more of your network here.");
 });
 
 // ---- the outbox ----
@@ -212,7 +216,7 @@ test("the header says where the thread runs only with two machines, and flags an
 
 test("the sheet keeps the spec's words", () => {
   assert.equal(FORK_COPY.forkAction, "Fork thread");
-  assert.equal(FORK_COPY.moveAction, "Continue there");
+  assert.equal(FORK_COPY.moveAction, "Move there");
 });
 
 // ---- one row per machine (user feedback on #184) ----

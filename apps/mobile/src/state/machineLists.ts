@@ -158,10 +158,17 @@ export function buildLists(
     threads.push(projectId ? displayThread(entry.thread, projectId) : entry.thread);
   }
   const activity: ThreadActivitySummary[] = [];
-  const listed = new Set(byThread.keys());
+  const seenActivity = new Set<string>();
   for (const machine of view.machines) {
     if (only && machine.machineId !== only) continue;
-    for (const item of activityOf(machine.machineId) ?? []) if (listed.has(item.thread_id)) activity.push(item);
+    for (const item of activityOf(machine.machineId) ?? []) {
+      // Thread ids are unique per machine, not across machines: a summary
+      // only counts for the listed thread its own machine owns, and once.
+      if (byThread.get(item.thread_id)?.machineId !== machine.machineId) continue;
+      if (seenActivity.has(item.thread_id)) continue;
+      seenActivity.add(item.thread_id);
+      activity.push(item);
+    }
   }
 
   const projectOf: ListsView["projectOf"] = (thread) => {

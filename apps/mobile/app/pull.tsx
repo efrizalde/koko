@@ -19,6 +19,7 @@ import {
   sortChecks,
   summarizeChecks,
 } from "../../../packages/koko-client/src/pullRequests";
+import { copyLinkWithToast } from "../src/features/copyLink";
 import { CHECK_PHASE, PrStateGlyph, prStateColor } from "../src/features/PullRequests";
 import { ProblemRow } from "../src/ui/Problem";
 import { count } from "../src/state/format";
@@ -91,8 +92,7 @@ export default function PullRequestScreen() {
 
   function copyLink() {
     if (!p) return;
-    void Clipboard.setStringAsync(p.url);
-    showToast("Link copied");
+    void copyLinkWithToast(p.url, Clipboard.setStringAsync, showToast);
   }
   function close() {
     confirm({

@@ -56,7 +56,8 @@ export function parsePromptLink(href: string): PromptLink | null {
   if (value.startsWith("<") && value.endsWith(">")) value = value.slice(1, -1)
   let url: URL
   try { url = new URL(value) } catch { return null }
-  if (url.protocol !== "koko:" || url.hostname !== "prompt" || (url.pathname && url.pathname !== "/")) return null
+  // The URL parser keeps the host's case for a non-special scheme, unlike https.
+  if (url.protocol !== "koko:" || url.hostname.toLowerCase() !== "prompt" || (url.pathname && url.pathname !== "/")) return null
   return promptLinkFrom(name => url.searchParams.get(name))
 }
 

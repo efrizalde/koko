@@ -15,7 +15,8 @@
 //! `post_tokens`) or the latest usage reported after it is where it landed.
 //! A compaction with no reported size on either side is not counted, and a
 //! pending outcome is only judged once a usage report has arrived after the
-//! notice, so a stale pre-compaction reading never counts as the result.
+//! notice, or the next notice reports the size it starts from, so a stale
+//! pre-compaction reading never counts as the result.
 //! Harnesses that never report a context size never trip the breaker.
 
 /// Consecutive ineffective compactions that trip the breaker. Conservative:
@@ -101,8 +102,10 @@ impl CompactionBreaker {
         }
         // The previous compaction was never judged and the harness is already
         // compacting again: the latest reading since its notice is where it
-        // landed, which is what sent the harness back to compacting.
-        if let Some(trip) = self.judge_pending() {
+        // landed, which is what sent the harness back to compacting. This
+        // notice's own starting size is that reading when it reports one,
+        // even when no usage report arrived between the two notices.
+        if let Some(trip) = self.judge_pending(pre_tokens) {
             return Some(trip);
         }
         let from = pre_tokens.or(self.last_usage)?;
@@ -123,15 +126,16 @@ impl CompactionBreaker {
         if self.tripped {
             return None;
         }
-        self.judge_pending()
+        self.judge_pending(None)
     }
 
-    fn judge_pending(&mut self) -> Option<String> {
+    fn judge_pending(&mut self, landing: Option<u64>) -> Option<String> {
         let from = self.pending_from?;
-        if !self.usage_since_pending {
-            return None;
-        }
-        let post = self.last_usage?;
+        let post = match landing {
+            Some(post) => post,
+            None if self.usage_since_pending => self.last_usage?,
+            None => return None,
+        };
         self.pending_from = None;
         self.usage_since_pending = false;
         self.judge(from, post)
@@ -261,6 +265,28 @@ mod tests {
         assert_eq!(breaker.note_compacted(None, None), None);
         breaker.note_usage(183_000);
         assert!(breaker.note_compacted(None, None).is_some(), "the third ineffective landing trips");
+    }
+
+    #[test]
+    fn a_notice_reporting_only_its_starting_size_judges_the_previous_compaction() {
+        // A harness that reports where each compaction starts but never
+        // where it lands, and sends no usage report between notices: the
+        // next starting size is where the previous compaction landed, so
+        // repeated ineffective compactions still trip instead of each
+        // pending outcome overwriting the one before it.
+        let mut breaker = CompactionBreaker::default();
+        assert_eq!(breaker.note_compacted(Some(180_000), None), None);
+        assert_eq!(breaker.note_compacted(Some(181_000), None), None);
+        assert_eq!(breaker.note_compacted(Some(182_000), None), None);
+        assert!(breaker.note_compacted(Some(183_000), None).is_some(), "the third ineffective landing trips");
+
+        // A starting size below where the previous compaction began means
+        // that compaction did shrink the context, so it clears the count.
+        let mut breaker = CompactionBreaker::default();
+        assert_eq!(ineffective(&mut breaker), None);
+        assert_eq!(breaker.note_compacted(Some(180_000), None), None);
+        assert_eq!(breaker.note_compacted(Some(40_000), Some(38_000)), None);
+        assert_eq!(breaker.ineffective, 0);
     }
 
     #[test]

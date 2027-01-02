@@ -12,7 +12,7 @@ import { EASE_OUT, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
  * `paintTransform` (no layout per frame) where the addon has it.
  */
 export function MiniChrome({ title, otherThread, revealed, onHover, children }: { title: string; otherThread?: string; revealed: boolean; onHover?: (over: boolean) => void; children: ReactNode }) {
-  const t = useTheme(), layer = useWebOcclusion('preview-mini-header')
+  const t = useTheme(), layer = useWebOcclusion('preview-mini-header', 0, 0, false, 'preview')
   const rise = revealed || REDUCED_MOTION ? 0 : -2
   const props = {
     testId: layer.id, onMouseEnter: () => onHover?.(true), onMouseLeave: () => onHover?.(false),

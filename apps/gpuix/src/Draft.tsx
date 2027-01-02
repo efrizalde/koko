@@ -18,6 +18,7 @@ import { useSpaceProjects } from './spaces/current.ts'
 import { COLUMN, GUTTER } from './Transcript.tsx'
 import { useMessageColumnWidth } from './transcript/columnWidth.ts'
 import { patchDraft } from './composer/store.ts'
+import { PaneDropSurface } from './composer/PaneDrop.tsx'
 import { useComposerShape } from './composer/surface.ts'
 import { LandingTray, landingTrayShown } from './composer/Tray.tsx'
 import { Rise } from './motion/kit.tsx'
@@ -209,6 +210,7 @@ export function Draft() {
       rootRef={(node) => { root.current = node }}
       blockRef={(node) => { block.current = node }}
       gutter={compact ? 20 : GUTTER}
+      dropKey={`${coordinator ? 'coordinator' : 'project'}:${projectId ?? 'free'}`}
       enter={enter}
       headline={headline(false)}
       middle={<>
@@ -237,10 +239,12 @@ const sameRect = (a: LayoutRect | null, b: LayoutRect | null) => !!a && !!b && a
  * The screen's geometry, shared by the live screen and the send transition's frozen copy so both lay out identically: a
  * centred column, the block between 7 : 13 spacers, the pick-up hanging from the block's bottom outside the flow.
  */
-function DraftLayout({ rootRef, blockRef, gutter, enter = false, headline, middle, pickup, paint, frozen = false }: {
+function DraftLayout({ rootRef, blockRef, gutter, dropKey, enter = false, headline, middle, pickup, paint, frozen = false }: {
   rootRef?: (node: PublicInstance | null) => void
   blockRef?: (node: PublicInstance | null) => void
   gutter: number
+  /** The draft composer's key: files dropped anywhere on the screen attach to it. Absent on the frozen copy. */
+  dropKey?: string
   enter?: boolean
   headline: ReactNode
   /** The tray and composer (or, frozen, a spacer of their height). */
@@ -258,7 +262,7 @@ function DraftLayout({ rootRef, blockRef, gutter, enter = false, headline, middl
   const a11y = useAccessibilityDisplay()
   const bg = getResolvedBackground(t.variant)
   const effBg = effectiveWindowState(appearancePrefs.window[t.variant], bg, a11y)
-  return (
+  const layout = (
     <div style={outer}>
       {!frozen && effBg.showDraftBackground && <DraftBackground config={bg} />}
       <div ref={rootRef} testId={frozen ? 'draft-exit' : 'draft'} style={inner}>
@@ -285,4 +289,6 @@ function DraftLayout({ rootRef, blockRef, gutter, enter = false, headline, middl
       </div>
     </div>
   )
+  // The frozen send-transition copy keeps its exact geometry and takes no drops.
+  return frozen || !dropKey ? layout : <PaneDropSurface draftKey={dropKey} enabled pillAboveComposer>{layout}</PaneDropSurface>
 }

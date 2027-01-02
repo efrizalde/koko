@@ -75,6 +75,9 @@ wasmi = { version = "=2.0.6", default-features = false, features = ["std", "vali
 # Schedules (#297): IANA time zones and DST-aware wall-clock math, reading the system tz database (bundled on
 # Windows). Already in the lock through serde_with; the 5-field cron parser on top of it is in `schedules/cron.rs`.
 jiff = "=0.2.35"
+# TCP keepalive timing on accepted connections (`socket_limits.rs`), including the Windows
+# ioctl form; already in the tree through tokio. `all` exposes the probe count.
+socket2 = { version = "=0.6.5", features = ["all"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring.workspace = true

@@ -11,6 +11,7 @@ import { cornerPosition, nearestCorner } from '../../../../packages/koko-client/
 import { REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
 import { useComposerOverlayHeight } from '../composer/height.ts'
+import { WebLayer, useWebOcclusionRef } from '../native/web-occlusion.ts'
 type Corner = 'top-end' | 'top-start' | 'bottom-end' | 'bottom-start'
 const corners: Corner[] = ['top-end', 'top-start', 'bottom-end', 'bottom-start']
 /** Shared native corner snap. The overlay exists only during the drag. */
@@ -23,6 +24,8 @@ export function Floating({ storageKey, width, height, testId, children, insetEnd
   const g = useGlass()
   const { renderer } = useGpuix()
   const card = useRef<PublicInstance | null>(null)
+  // Lowest floating band: over a playing video, under cards, menus and dialogs.
+  const occludeRef = useWebOcclusionRef(radius, !leaving, 0, false, 'preview')
   const container = useRef<PublicInstance | null>(null)
   const [corner, setCorner] = useState<Corner>(() => { const saved = load<Corner>(storageKey, defaultCorner); return corners.includes(saved) ? saved : defaultCorner })
   const samples = useRef<{ x: number; y: number; time: number }[]>([])
@@ -75,7 +78,7 @@ export function Floating({ storageKey, width, height, testId, children, insetEnd
       {...(!drag && snap && !REDUCED_MOTION ? { motion: { generation: snap.generation, isExit: false, initial: { translateX: snap.x, translateY: snap.y }, animate: { translateX: 0, translateY: 0 }, transition: { type: 'spring', duration: 0.4, bounce: 0, velocityX: snap.vx, velocityY: snap.vy } } } as object : !drag && !entered.current ? { motion: { generation: 0, isExit: false, initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { duration: DURATION.fast, ease: [...EASE.smoothOut] } } } as object : {})}
       onMotionComplete={() => { entered.current = true }}
       style={{ borderRadius: radius }}>
-    <div ref={card} testId={testId} onMouseUp={finish}
+    <div ref={(node: PublicInstance | null) => { card.current = node; occludeRef(node) }} testId={testId} onMouseUp={finish}
       paintTransform={leaving && PATCHED_NATIVE ? { initial: { opacity: 1, scale: 1 }, animate: REDUCED_MOTION ? { opacity: 0 } : { opacity: 0, scale: SCALE.small }, transition: REDUCED_MOTION ? { ...LEAVE, duration: 0.1 } : LEAVE, generation: leaveGeneration } : undefined}
       onMotionComplete={event => { if (leaving && event.motionGeneration === leaveGeneration) onLeft?.() }}
       backdrop={frostBackdrop(g, 'menus', radius)}
@@ -86,7 +89,7 @@ export function Floating({ storageKey, width, height, testId, children, insetEnd
         renderer?.clearSelection?.(); entered.current = true; samples.current = [{ x: e.x, y: e.y, time: Date.now() }]; setSnap(null)
         if (b && p) setDrag({ x: e.x, y: e.y, left: b.x - p.x, top: b.y - p.y, dx: 0, dy: 0, parentX: p.x, parentY: p.y, parentWidth: p.width, parentHeight: p.height })
       }} style={{ ...(overlayDrag ? { position: 'absolute' as const, top: 0, left: 0, right: 72, height: 24, zIndex: 2 } : { height: 10 }), flexShrink: 0, cursor: 'grab', userSelect: 'none', backgroundColor: overlayDrag ? 'transparent' : t.buttonSecondary }} />
-      {children}
+      <WebLayer.Provider value={occludeRef.layer}>{children}</WebLayer.Provider>
     </div>
     </anchored>
     </div>

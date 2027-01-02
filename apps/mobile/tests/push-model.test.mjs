@@ -71,6 +71,11 @@ test("first screen row count covers the fold plus one", () => {
   assert.equal(firstScreenRowCount(640, 64), 11);
   assert.equal(firstScreenRowCount(0, 64), 1);
   assert.equal(firstScreenRowCount(800, 0), 1);
+  // An unreadable height must not blank the first screen with a NaN count.
+  assert.equal(firstScreenRowCount(Number.NaN, 64, 180), 1);
+  assert.equal(firstScreenRowCount(Number.POSITIVE_INFINITY, 64, 180), 1);
+  assert.equal(firstScreenRowCount(800, Number.NaN, 180), 1);
+  assert.equal(firstScreenRowCount(800, 64, Number.NaN), 14);
 });
 
 test("settling is one-way, even during a back swipe", () => {

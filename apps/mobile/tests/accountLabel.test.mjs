@@ -15,3 +15,9 @@ test("a named account reads the same either way", () => {
   assert.equal(accountLabel("work", true), "Work");
   assert.equal(accountLabel("work"), "Work");
 });
+
+test("a blank account instance still names the row", () => {
+  assert.equal(accountLabel(""), "Account");
+  assert.equal(accountLabel("   ", true), "Account");
+  assert.equal(accountLabel(" work "), "Work");
+});

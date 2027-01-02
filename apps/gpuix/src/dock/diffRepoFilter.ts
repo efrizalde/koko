@@ -11,5 +11,6 @@ export function diffRepoOptions(changed: readonly string[], selected: string | n
 /** Empty-list words when the chosen repository has no changes but others do. */
 export function diffRepoEmptyLabel(selected: string | null, total: number): string | null {
   if (!selected || !total) return null
-  return `No changes in ${selected.split('/').pop() ?? selected}. Other repositories have changes.`
+  const name = selected.replace(/\/+$/, '').split('/').pop()
+  return `No changes in ${name || selected}. Other repositories have changes.`
 }

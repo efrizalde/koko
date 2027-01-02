@@ -187,7 +187,7 @@ export function AgentsScene() {
   const press = useRef(createPress()).current
   const cont = () => press(() => {
     void saveDefaultAgent(view.default).then((saved) => {
-      if (!saved) toast.error('Couldn’t save your default agent.', { description: 'Choose it in Settings › General.' })
+      if (!saved) toast.error('Couldn’t save your default agent.', { id: 'settings-save', description: 'Choose it in Settings › General.' })
     })
     goFrom('agents', 'projects')
   })

@@ -139,6 +139,12 @@ export function chatLink(href: string, basePath?: string): ChatLink {
   const location = /(?::(\d+)(?::\d+)?|#L(\d+)(?:C\d+)?(?:-L?\d+(?:C\d+)?)?)$/.exec(value);
   const line = location ? Number(location[1] ?? location[2]) : undefined;
   if (location) value = value.slice(0, location.index);
+  // A heading fragment or query after the file name (`guide.md#setup`,
+  // `guide.md?plain=1`) names a place in the file, not part of its path:
+  // keeping it makes the open look for a file that does not exist. Only a
+  // suffix in the last segment goes, so a `#` in a folder name stays, and
+  // an encoded `%23` still names a literal hash in the file name.
+  value = value.replace(/(\.[A-Za-z0-9]+)[#?][^/\\]*$/, "$1");
   try { value = decodeURIComponent(value); } catch { return { kind: "unsupported" }; }
   if (!value || /[\u0000-\u001f\u007f]/.test(value) || value.startsWith("//")) return { kind: "unsupported" };
   // A relative link in a file preview is relative to that file's directory.

@@ -128,7 +128,9 @@ export class ListCache {
     let kept = items.slice(0, MAX_ITEMS);
     while (kept.length && JSON.stringify(kept).length > MAX_BYTES) kept = kept.slice(0, Math.floor(kept.length * 0.8));
     data.machines[machineId] = { ...data.machines[machineId], [kind]: { savedAt: Date.now(), items: kept } };
-    this.wipedWhileBlocked.delete(machineId);
+    // A wipe remembered while blocked stands until the saved file is read:
+    // a fresh list for the same machine must not let its wiped lists merge
+    // back in under the new one when the file recovers.
     this.boundMachines();
     this.schedule();
   }

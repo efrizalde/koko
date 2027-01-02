@@ -29,6 +29,13 @@ function continues(lines: string[], start: number): number {
   return end
 }
 
+/** Whether the character at `i` is backslash escaped: an odd run of backslashes before it. */
+const escaped = (line: string, i: number) => {
+  let run = 0
+  while (line[i - 1 - run] === '\\') run++
+  return run % 2 === 1
+}
+
 /** References omitted outside inline code spans; a space left before punctuation goes too. */
 function omitReferences(line: string): string {
   let out = ''
@@ -44,7 +51,7 @@ function omitReferences(line: string): string {
       i = end
       continue
     }
-    if (line[i] === '[' && line[i + 1] === '^' && line[i - 1] !== '!') {
+    if (line[i] === '[' && line[i + 1] === '^' && !escaped(line, i) && !(line[i - 1] === '!' && !escaped(line, i - 1))) {
       REFERENCE.lastIndex = i
       const match = REFERENCE.exec(line)
       if (match && match.index === i && label(match[1]!) && line[i + match[0].length] !== '(') {

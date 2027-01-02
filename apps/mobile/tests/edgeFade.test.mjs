@@ -21,4 +21,6 @@ test("scrolling glass menus skip the overlay and tinted surfaces preserve their 
   assert.equal(edgeFadeStops("transparent"), null);
   assert.deepEqual(edgeFadeStops("#192129B8"), ["#192129B8", "#19212900"]);
   assert.deepEqual(edgeFadeStops("#ffffff"), ["#ffffff", "#ffffff00"]);
+  assert.deepEqual(edgeFadeStops("#fff"), ["#ffffff", "#ffffff00"]);
+  assert.deepEqual(edgeFadeStops("#fff8"), ["#ffffff88", "#ffffff00"]);
 });

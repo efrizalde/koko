@@ -110,6 +110,7 @@ pub(crate) fn claims_image(name: &str, media_type: &str) -> bool {
             | "image/gif"
             | "image/webp"
             | "image/avif"
+            | "image/avif-sequence"
             | "image/heic"
             | "image/heif"
             | "image/heic-sequence"
@@ -333,7 +334,7 @@ fn iso_bmff_image(bytes: &[u8]) -> Option<&'static str> {
     for brand in bytes.get(16..end).unwrap_or(&[]).as_chunks::<4>().0 {
         match brand {
             b"avif" | b"avis" | b"avio" => return Some("image/avif"),
-            b"heic" | b"heix" | b"hevc" => return Some("image/heic"),
+            b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs" => return Some("image/heic"),
             _ => {}
         }
     }
@@ -366,7 +367,7 @@ fn validate_iso_bmff(bytes: &[u8]) -> Result<(), ImageProblem> {
         return Err(ImageProblem::Corrupt);
     }
     let children = meta.start + 4..meta.end;
-    let (width, height) = declared_size(bytes, children)?.ok_or(ImageProblem::Corrupt)?;
+    let (width, height) = declared_size(bytes, children, 0)?.ok_or(ImageProblem::Corrupt)?;
     if width == 0 || height == 0 {
         return Err(ImageProblem::Corrupt);
     }
@@ -397,13 +398,22 @@ fn read_box(bytes: &[u8], offset: usize, parent_end: usize) -> Result<(&[u8], st
     Ok((&header[4..8], payload_at..end, end))
 }
 
+/// How deep the `meta` walk may nest. Real files declare their size two
+/// containers down (`iprp` holding `ipco`); a crafted file can nest those
+/// boxes millions deep inside the upload cap, and validation must refuse
+/// it in words instead of overflowing the stack.
+const MAX_BOX_DEPTH: usize = 8;
+
 /// The largest image size (`ispe`) declared under a `meta` box, walking the
 /// `iprp` and `ipco` containers that hold it. Every box level walked must
 /// tile its parent exactly, so a description that runs past its container
 /// or leaves a torn remainder is corrupt, not merely unusual. Thumbnails
 /// and grid tiles declare their own sizes; the largest is the one the
 /// decode budget has to cover.
-fn declared_size(bytes: &[u8], range: std::ops::Range<usize>) -> Result<Option<(u32, u32)>, ImageProblem> {
+fn declared_size(bytes: &[u8], range: std::ops::Range<usize>, depth: usize) -> Result<Option<(u32, u32)>, ImageProblem> {
+    if depth > MAX_BOX_DEPTH {
+        return Err(ImageProblem::Corrupt);
+    }
     let mut largest: Option<(u32, u32)> = None;
     let mut offset = range.start;
     while offset < range.end {
@@ -422,7 +432,7 @@ fn declared_size(bytes: &[u8], range: std::ops::Range<usize>) -> Result<Option<(
                 }
             }
             b"iprp" | b"ipco" => {
-                if let Some(size) = declared_size(bytes, payload)?
+                if let Some(size) = declared_size(bytes, payload, depth + 1)?
                     && largest.is_none_or(|(w, h)| u64::from(size.0) * u64::from(size.1) > u64::from(w) * u64::from(h))
                 {
                     largest = Some(size);
@@ -641,6 +651,32 @@ mod tests {
     }
 
     #[test]
+    fn deeply_nested_description_boxes_are_refused_not_followed() {
+        // A crafted file can nest `iprp` boxes far past any real encoder
+        // inside the upload cap. The walk must refuse it as corrupt
+        // instead of recursing until the stack gives out.
+        fn boxed(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+            let mut bytes = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
+            bytes.extend_from_slice(kind);
+            bytes.extend_from_slice(payload);
+            bytes
+        }
+        let mut inner = vec![0; 4];
+        inner.extend_from_slice(&640u32.to_be_bytes());
+        inner.extend_from_slice(&480u32.to_be_bytes());
+        let mut nested = boxed(b"ispe", &inner);
+        for _ in 0..64 {
+            nested = boxed(b"iprp", &nested);
+        }
+        let mut meta = vec![0; 4];
+        meta.extend_from_slice(&nested);
+        assert_eq!(validate(&bmff(b"avif", &[(b"meta", &meta), (b"mdat", &[1; 32])])), Err(ImageProblem::Corrupt));
+        // The nesting a real encoder writes still validates.
+        let meta = meta_declaring(640, 480);
+        assert_eq!(validate(&bmff(b"avif", &[(b"meta", &meta), (b"mdat", &[1; 32])])), Ok("image/avif"));
+    }
+
+    #[test]
     fn an_image_past_the_dimension_budget_is_too_large_not_corrupt() {
         // One pixel past the dimension budget, in formats that decode
         // through the shared path. The limit fires while the decoder is
@@ -665,6 +701,7 @@ mod tests {
         assert!(claims_image("burst.heics", "application/octet-stream"));
         assert!(claims_image("live.heifs", "application/octet-stream"));
         assert!(claims_image("shot.hif", "application/octet-stream"));
+        assert!(claims_image("burst", "image/avif-sequence"));
         assert!(claims_image("burst", "image/heic-sequence"));
         assert!(claims_image("live", "image/heif-sequence"));
         // Legacy names for supported formats claim the same byte check.
@@ -713,6 +750,10 @@ mod tests {
         // Generic brands alone name no codec, so nothing is claimed.
         let generic = bmff_compat(b"miaf", &[b"mif1", b"miaf"], &[0; 16]);
         assert_eq!(validate(&generic), Err(ImageProblem::NotImage));
+        // A sequence brand beside a generic major brand names the format
+        // too, the same as when it leads the file.
+        let sequence = bmff_compat(b"miaf", &[b"mif1", b"hevx"], &meta);
+        assert_eq!(validate(&sequence), Ok("image/heic"));
         // A specific major brand decides over the compatible list.
         let specific = bmff_compat(b"avif", &[b"heic"], &meta);
         assert_eq!(validate(&specific), Ok("image/avif"));

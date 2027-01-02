@@ -49,6 +49,15 @@ test('a preview tab is replaced by the next preview open and kept by a permanent
   expect(g.preview).toBe('file:project:c.ts')
 })
 
+test('a diff for a file named * is not the whole change set', () => {
+  let g = openIn(chatGroup(), { kind: 'diff' })
+  g = openIn(g, { kind: 'diff', path: '*' })
+  expect(keys(g)).toEqual([CHAT, 'diff:*', 'diff:%2A'])
+  expect(tabKey({ kind: 'diff', path: '%2A' })).toBe('diff:%252A')
+  // A stored group keeps both tabs instead of deduping one away.
+  expect(readGroup(JSON.parse(JSON.stringify(g)))?.tabs).toHaveLength(3)
+})
+
 test('close picks the right neighbour and never closes the chat', () => {
   let g = [file('a'), file('b'), file('c')].reduce((group, tab) => openIn(group, tab), chatGroup())
   g = openIn(g, file('b'))

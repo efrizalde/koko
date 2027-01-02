@@ -143,7 +143,7 @@ impl Orchestrator {
                 provider: thread.provider.clone(),
                 model: thread.model.clone(),
                 effort: thread.effort.clone(),
-                permission_mode: Some(PermissionMode::Supervised),
+                permission_mode: Some(PermissionMode::FullAccess),
                 machine: ScheduleMachine::Home,
                 timing: routine.timing.clone(),
                 time_zone: routine.time_zone.clone(),

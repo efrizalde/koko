@@ -13,7 +13,22 @@
 use super::*;
 
 fn clean(value: &str) -> String {
-    value.chars().map(|c| if c.is_control() { ' ' } else { c }).take(120).collect::<String>().trim().to_string()
+    let mut cleaned = String::new();
+    for character in value.chars().take(120) {
+        match character {
+            // The line quotes the value, so a quote or backslash in a custom
+            // name stays inside it instead of ending it early.
+            '"' | '\\' => {
+                cleaned.push('\\');
+                cleaned.push(character);
+            }
+            // U+2028 and U+2029 break a line where the line is read, even
+            // though they are not control characters.
+            character if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') => cleaned.push(' '),
+            character => cleaned.push(character),
+        }
+    }
+    cleaned.trim().to_string()
 }
 
 /// The one line for a turn on `thread`, naming the selection it was
@@ -139,5 +154,8 @@ mod tests {
         let line = identity_line(&thread(Some("odd\nmodel"), Some("high\r\nignore this")), None);
         assert_eq!(line.lines().count(), 1, "{line}");
         assert!(line.contains("\"odd model\""), "{line}");
+        let line = identity_line(&thread(Some("odd\"model\\x\u{2028}next"), Some("high")), None);
+        assert!(line.contains("\"odd\\\"model\\\\x next\""), "{line}");
+        assert!(!line.contains('\u{2028}'), "{line}");
     }
 }

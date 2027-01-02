@@ -36,9 +36,18 @@ export function downloadName(name: string, header?: Uint8Array): string {
     : bytes.startsWith("RIFF") && bytes.slice(8, 12) === "WEBP" ? "webp"
     : /^ftyp(avis|avif)/.test(bytes.slice(4)) ? "avif"
     : /^ftyp(heic|heix|mif1)/.test(bytes.slice(4)) ? "heic"
+    // BMP and TIFF are image types the client already names, so a photo in
+    // either format saves instead of reading as unsupported. A BMP header
+    // carries four reserved zero bytes after its size; TIFF names its byte
+    // order and magic (42, or 43 for BigTIFF) in the first four bytes.
+    : header[0] === 0x42 && header[1] === 0x4d && header.length >= 14 &&
+        header.slice(6, 10).every((byte) => byte === 0) ? "bmp"
+    : /^(II(\*|\+)\0|MM\0(\*|\+))/.test(bytes) ? "tiff"
     : undefined;
   if (!format) throw new Error("Unsupported image");
-  return stem + (ext.toLowerCase() === "." + format || (format === "jpg" && /^\.jpe?g$/i.test(ext)) ? ext : "." + format);
+  return stem + (ext.toLowerCase() === "." + format ||
+    (format === "jpg" && /^\.jpe?g$/i.test(ext)) ||
+    (format === "tiff" && /^\.tiff?$/i.test(ext)) ? ext : "." + format);
 }
 
 export function threadDownloadPath(threadId: string, path: string) {

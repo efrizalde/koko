@@ -73,7 +73,7 @@ export function clipVerdict(input: {
   discarded: boolean;
 }): ClipVerdict {
   if (input.discarded) return { action: "discard" };
-  if (input.size != null && !Number.isFinite(input.size))
+  if (input.size == null || !Number.isFinite(input.size))
     return {
       action: "refuse",
       reason: "That recording could not be read, so nothing was attached. Hold the shutter to try again.",

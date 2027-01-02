@@ -87,14 +87,14 @@ export function foldArchivedHits(hits: readonly ThreadSearchHit[]): ArchivedRow[
   const order: ArchivedRow[] = []
   for (const hit of hits) {
     if (hit.thread.archived_with) continue
-    const row = { hit, childTitles: [] as string[] }
-    rows.set(hit.thread.id, row)
-    order.push(row)
+    rows.set(hit.thread.id, { hit, childTitles: [] })
   }
+  // Rows keep hit order: an orphan child keeps the place its match earned
+  // instead of sinking below every non-child hit.
   for (const hit of hits) {
     const parent = hit.thread.archived_with ? rows.get(hit.thread.archived_with) : undefined
     if (parent) parent.childTitles.push(hit.thread.title || 'Untitled')
-    else if (hit.thread.archived_with) order.push({ hit, childTitles: [] })
+    else order.push(hit.thread.archived_with ? { hit, childTitles: [] } : rows.get(hit.thread.id)!)
   }
   return order
 }

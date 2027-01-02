@@ -10,8 +10,10 @@ import type { IconMotion } from '../motion/iconMotion.ts'
 import { N } from '../nav/glyphs.ts'
 import { ContextMenu, MenuItem, Tip } from '../nav/overlay.tsx'
 import { ink, useTheme } from '../ui.tsx'
+import { toastProblem } from '../problems/toast.ts'
 import { NotesHeaderActions } from './Header.tsx'
 import { NoteMenu } from './NoteMenu.tsx'
+import { runNotePin } from './pin.ts'
 import { ProjectDot, SHARE } from './kit.tsx'
 import { noteSession, peekNoteSession, subscribeNoteTabMeta } from './session.ts'
 import {
@@ -168,7 +170,14 @@ function NoteEditorActions({ id }: { id: string }) {
   const readText = () => ({ title: snap.title, body: snap.body })
   return (
     <>
-      {!note.deleted_at && <IconButton icon={note.pinned ? A.pinNoteFilled : A.pinNote} motion="pinNote" label={note.pinned ? 'Unpin' : 'Pin'} testId="note-pin" pressed={note.pinned} onClick={() => void rpc(id).call('notes.pin', { id, pinned: !note.pinned }).then(recordNote).catch(() => {})} />}
+      {!note.deleted_at && <IconButton icon={note.pinned ? A.pinNoteFilled : A.pinNote} motion="pinNote" label={note.pinned ? 'Unpin' : 'Pin'} testId="note-pin" pressed={note.pinned} onClick={() => {
+        const pinned = !note.pinned
+        // A failure says so with a retry, like the same pin in the note menu.
+        runNotePin(
+          async () => recordNote(await rpc(id).call('notes.pin', { id, pinned })),
+          (error, retry) => toastProblem(error, { action: pinned ? 'pin the note' : 'unpin the note', retry }),
+        )
+      }} />}
       <NoteMenu note={note} readText={readText} part="share" trigger={() => <IconButton icon={SHARE} motion="shareNote" label="Share" />} />
       <NoteMenu note={note} readText={readText} part="more" trigger={() => <IconButton icon={A.menuNote} motion="menuNote" label="More" />} />
     </>

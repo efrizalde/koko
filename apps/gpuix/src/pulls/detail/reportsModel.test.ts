@@ -6,6 +6,8 @@ describe('report words', () => {
     expect(reportSize(812)).toBe('812 B')
     expect(reportSize(46 * 1024)).toBe('46 KB')
     expect(reportSize(1.25 * 1024 * 1024)).toBe('1.3 MB')
+    expect(reportSize(1023.5 * 1024 - 1)).toBe('1023 KB')
+    expect(reportSize(1024 * 1024 - 1)).toBe('1 MB')
     expect(reportSize(-1)).toBe('')
   })
   test('HTML is named as source, never as a preview', () => {

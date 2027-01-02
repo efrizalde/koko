@@ -93,6 +93,9 @@ test("reset and stale copy", () => {
   assert.equal(resetsLabel(null, now), null);
   assert.equal(resetsLabel(null, now, "Dec 19, 3:10am (Asia/Jakarta)"), "Resets Dec 19, 3:10am (Asia/Jakarta)");
   assert.equal(resetsLabel(now / 1000 + 130 * 60, now, "ignored"), "Resets in 2h 10m");
+  assert.equal(resetsLabel(Number.NaN, now), null);
+  assert.equal(resetsLabel(Number.POSITIVE_INFINITY, now, "tomorrow"), "Resets tomorrow");
+  assert.equal(resetsLabel(Number.NEGATIVE_INFINITY, now), null);
   assert.equal(staleLabel(undefined), null);
   assert.ok(staleLabel("login_refresh")?.includes("Sign in"));
   assert.equal(

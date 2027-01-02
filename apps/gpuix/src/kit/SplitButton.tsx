@@ -58,7 +58,7 @@ export function SplitButton({ children, variant = 'primary', size = 'md', onClic
         <div style={{ position: 'absolute', left: 0, top: 6, bottom: 6, width: 1, backgroundColor: fg, opacity: 0.22 }} />
       </div>
       <Menu testId={menuTestId} align={menuAlign} trigger={() => (
-        <div role="button" aria-label={menuLabel} style={{ ...part, backgroundColor: mbg, cursor: menuOff ? 'default' : 'pointer', width: 24, borderTopRightRadius: r, borderBottomRightRadius: r, ...(menuOff ? {} : { hover: { backgroundColor: v.hover }, active: { backgroundColor: v.press } }) }}>
+        <div role="button" aria-label={menuLabel} aria-disabled={menuOff || undefined} style={{ ...part, backgroundColor: mbg, cursor: menuOff ? 'default' : 'pointer', width: 24, borderTopRightRadius: r, borderBottomRightRadius: r, ...(menuOff ? {} : { hover: { backgroundColor: v.hover }, active: { backgroundColor: v.press } }) }}>
           <Icon source={N.chevronDown} size={12} color={mfg} style={{ pointerEvents: 'none' }} />
         </div>
       )}>{menuOff ? null : menu}</Menu>

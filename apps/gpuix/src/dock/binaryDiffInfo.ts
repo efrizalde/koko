@@ -57,11 +57,12 @@ export function formatByteDelta(before: number, after: number): { label: string;
 /** Parse a lowercase/uppercase hex string into bytes. */
 export function parseHex(hex: string): Uint8Array {
   const clean = hex.trim()
-  if (!clean || clean.length % 2 !== 0) return new Uint8Array(0)
+  // A damaged header must read as absent, never as fabricated bytes:
+  // parseInt alone would turn "zz" into 0 and "1z" into 1.
+  if (!clean || clean.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(clean)) return new Uint8Array(0)
   const out = new Uint8Array(clean.length / 2)
   for (let i = 0; i < out.length; i++) {
-    const byte = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16)
-    out[i] = Number.isNaN(byte) ? 0 : byte
+    out[i] = Number.parseInt(clean.slice(i * 2, i * 2 + 2), 16)
   }
   return out
 }

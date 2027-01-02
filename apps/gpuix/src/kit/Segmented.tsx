@@ -1,8 +1,8 @@
 // The one segmented control (ADE-55, Direction C): a radiogroup on a recessed ink track (28 high, `sm` 24; 2 px inset, radius 11)
 // with one raised thumb that slides between segments (radius 9 = track − inset, concentric). The thumb is an accent tint and
 // the selected label takes the tinted accent; the others are secondary and light on hover. Labels are 13/500 (`sm` 12) with
-// 12 px segment padding; an icon-only option takes 7. `count` trails a label in `text3`. Arrow keys move the choice and the
-// focus (roving tab index), skipping `unavailable` options, which stay visible, explain themselves in a tooltip and ignore
+// 12 px segment padding; an icon-only option takes 7. `count` trails a label in `text3` and is spoken with it. Arrow keys move the choice and the
+// focus (roving tab index), skipping `unavailable` options, which stay visible, explain themselves in a tooltip and in the spoken name, and ignore
 // input. While `busy` the control keeps focus but ignores input. Replaces the Settings, Usage, PR-list and Tasks segmented
 // controls. `tone="neutral"` is the quiet Tasks style (spec §3.3): an ink thumb and the plain text colour. An icon-only segment
 // shows its label in a tooltip. Slide: `.t-tabs-pill` (250 ms smooth-out; the first placement lands without motion; Reduce Motion jumps).
@@ -180,6 +180,8 @@ export function Segmented({ options, value, onChange, busy = false, 'aria-label'
       {options.map((option) => {
         const selected = option.value === value
         const blocked = !!option.unavailable
+        const reason = option.unavailable?.trim()
+        const spoken = [option.count != null ? `${option.label}, ${option.count}` : option.label, reason].filter(Boolean).join('. ')
         const color = selected ? selFg : hover === option.value && !blocked && !busy ? t.text : blocked ? t.textTertiary : t.textSecondary
         const button = (
           <div
@@ -187,7 +189,7 @@ export function Segmented({ options, value, onChange, busy = false, 'aria-label'
             ref={(node: PublicInstance | null) => { if (node) buttons.current.set(option.value, node); else buttons.current.delete(option.value) }}
             testId={testId ? `${testId}-${option.value}` : undefined}
             role="radio"
-            aria-label={option.label}
+            aria-label={spoken}
             aria-checked={selected}
             aria-disabled={busy || blocked || undefined}
             tabIndex={selected ? 0 : -1}
