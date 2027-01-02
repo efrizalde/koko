@@ -61,6 +61,7 @@ import { showToast } from "./Toast";
 import { seedComposerText } from "../state/draft";
 import { promptLinkRouteParams } from "../state/promptLinkModel";
 import { failedToast } from "./failedToast";
+import { openMarkdownLink } from "./markdownLinkOpen";
 import { copyWithFeedback } from "./copyFeedback";
 import { majorityDirection } from "../../../../packages/koko-client/src/textDirection";
 import { findFileLinkDiff } from "../features/fileLinkDiff";
@@ -79,8 +80,9 @@ function proseDirection(text: string) {
 }
 
 export function openLink(url: string) {
-  if (/^(https?:|mailto:)/i.test(url))
-    void Linking.openURL(url).catch(() => {});
+  void openMarkdownLink(url, (target) => Linking.openURL(target), (error, retry) =>
+    failedToast(error, "open the link", { retry }),
+  );
 }
 
 /** Copy a block, saying so, the way the table copy below already does. */
